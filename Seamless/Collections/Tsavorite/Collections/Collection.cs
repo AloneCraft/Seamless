@@ -1175,6 +1175,11 @@ internal interface IEncodedKeyLength<TKey>{
     int GetEncodedKeyLength(TKey key);
 }
 
+/// <summary>この保存の形で持てる長さかを、書く前に確かめる。</summary>
+internal interface IStoredEntryLimit<TKey,TValue>{
+    void ThrowIfTooLarge(TKey key,TValue value,string table);
+}
+
 public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer, TMode>:Collection<
     TKey,//TKey
     TValue,//TValue
@@ -1186,10 +1191,12 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
     SpanByteStoreFunctions,//TStoreFunctions
     SpanByteStoreAllocator,//TAllocator
     TMode
->,IEncodedKeyLength<TKey> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
+>,IEncodedKeyLength<TKey>,IStoredEntryLimit<TKey,TValue> where TKeySerializer : global::Seamless.Collections.Serializers.IStrategy<TKey>
     where TValueSerializer : global::Seamless.Collections.Serializers.IStrategy<TValue>
     where TMode : struct, IAccessMode {
     int IEncodedKeyLength<TKey>.GetEncodedKeyLength(TKey key)=>this.keySerializer.GetEncodedLength(ref key);
+    void IStoredEntryLimit<TKey,TValue>.ThrowIfTooLarge(TKey key,TValue value,string table)=>
+        StoredEntryTooLargeException.ThrowIfTooLarge(this.keySerializer.GetEncodedLength(ref key),this.valueSerializer.GetEncodedLength(ref value),table);
 
     public sealed class KeyIterator:IterateLookupIteratorFunctions_List<TKey>, ICreate<KeyIterator> {
         public KeyIterator():this(null){}

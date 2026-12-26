@@ -186,7 +186,7 @@ async function 書き出しを描く(場所, 引数, 文脈) {
         入れ替え(下, 要素('details', {}, 要素('summary', {}, `書き出す表 ${受けた.tables.length} 件`), 要素('ul', {}, 受けた.tables.map(名 => 要素('li', {}, 名)))),
             受けた.canExport && 要素('p.注意', {}, '元のアクセス制限は移しません。書き出した後に、使う人の権限を決めてください。'),
             受けた.issues?.length > 0 && 要素('details', { open: true }, 要素('summary.注意', {}, `SeamlessDB と同じ動きにならない所が ${受けた.issues.length} 件あります`), 違いの表(受けた.issues)),
-            受けた.notices.length > 0 && [一覧([{ 名: '対象', 値: 行 => 行.object }, { 名: '理由', 値: 行 => 行.reason }, { 名: '扱い', 値: 行 => 行.canOmit ? '除いて書き出せます' : '書き出せません' }], 受けた.notices),
+            受けた.notices.length > 0 && [一覧([{ 名: '対象', 値: 行 => 行.object }, { 名: '理由', 組: '折り返し', 値: 行 => 行.reason }, { 名: '扱い', 値: 行 => 行.canOmit ? '除いて書き出せます' : '書き出せません' }], 受けた.notices),
                 受けた.canExport && 要素('label', {}, 了解, ' 書き出さない項目を確認しました')], 要素('div.道具', {}, 実行));
     }
 }

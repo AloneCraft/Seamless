@@ -10,7 +10,7 @@ public sealed partial class SqlViewTranslator{
     /// <summary>
     /// 訳したサンプルDBのビューを FLinq で展開して実行し、本物の SQL Server のビューの結果と比べる。
     /// ビューごとに [LinqIntercept(true)] のメソッド(ビューを読んで ToArray する)を作り、FLinq がビューの本体を取り込んで展開する。
-    /// 比べるのは重複を除いた行の集合と、結果に重複が無いこと(ビューは集合を返す)。
+    /// 比べるのは行の値と、同じ行の数。
     /// 展開できなかったビュー(コンパイルエラー・FLinq の警告・実行時の展開できない例外)は、理由とともに別に数える。
     /// </summary>
     [SqlServerFact,Trait("Category","SampleData")]public void SampleViewsMatchSqlServerThroughFLinq(){
@@ -90,12 +90,10 @@ public sealed partial class SqlViewTranslator{
                     timeouts++;
                     continue;
                 }
-                var (outcome,duplicates,failure)=task.Result;
+                var (outcome,failure)=task.Result;
                 if(failure is not null){
                     notExpanded.Add($"{name}: 実行時 {Shorten(failure)}");
-                }else if(duplicates>0){
-                    mismatched.Add($"{name}: 結果に重複が {duplicates} 行ある");
-                }else if(expected.Equals(outcome)){
+                }else if(expected.Equals(outcome)&&expected.Repeated==outcome!.Repeated){
                     matched.Add($"{name}({expected.Rows?.Count??0}行)");
                 }else{
                     mismatched.Add($"{name}\n    本物: {Summary(expected)}\n    訳 : {Summary(outcome!)}");
@@ -140,7 +138,7 @@ public sealed partial class SqlViewTranslator{
         builder.Append("}\n}\n");
         return builder.ToString();
     }
-    private static (Outcome? Outcome,int Duplicates,string? Failure) RunExpanded(MethodInfo method,object reader){
+    private static (Outcome? Outcome,string? Failure) RunExpanded(MethodInfo method,object reader){
         try{
             var rows=(Array)method.Invoke(null,[reader])!;
             var keys=new SortedSet<string>(StringComparer.Ordinal);
@@ -148,15 +146,13 @@ public sealed partial class SqlViewTranslator{
                 var values=row!.GetType().GetProperties().Where(static property=>property.Name!="EqualityContract").Select(property=>property.GetValue(row)).ToArray();
                 keys.Add(Key(values));
             }
-            // 値の文字列が同じでも行の値が違う(型の違い)ことはないので、行の数との差を重複の数とする。
-            var distinct=rows.Cast<object>().Distinct().Count();
-            return (new(keys,null),rows.Length-distinct,null);
+            return (new(keys,null){Repeated=rows.Length-keys.Count},null);
         }catch(Exception error){
             var inner=Unwrap(error);
             if(ErrorNumber(inner) is{} number){
-                return (new(null,number),0,null);
+                return (new(null,number),null);
             }
-            return (null,0,inner.GetType().Name+": "+inner.Message);
+            return (null,inner.GetType().Name+": "+inner.Message);
         }
     }
     private static string Shorten(string text){

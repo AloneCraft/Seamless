@@ -530,6 +530,8 @@ public sealed partial class SqlViewTranslator{
         }finally{StubData.Set([]);compiled.Unload();}
     }
     private sealed record Outcome(SortedSet<string>? Rows,int? Error){
+        /// <summary>同じ値の行があるために、Rows に入らなかった行の数。</summary>
+        internal int Repeated{get;init;}
         /// <summary>整数をより狭い整数型へ変えたときの桁あふれか。番号は本物が 220、普通の C# の計算は 8115 で、どちらもエラーで止まるので同じとみなす。</summary>
         public bool NarrowedInteger{get;init;}
         /// <summary>番号の無い例外。本物の結果とは、いつも違うとみなす。</summary>
@@ -550,14 +552,15 @@ public sealed partial class SqlViewTranslator{
         try{
             using var reader=command.ExecuteReader();
             var rows=new SortedSet<string>(StringComparer.Ordinal);
+            var repeated=0;
             while(reader.Read()){
                 var values=new object?[reader.FieldCount];
                 for(var i=0;i<values.Length;i++){
                     values[i]=reader.IsDBNull(i)?null:reader.GetDataTypeName(i).Split('.')[^1]=="geography"?reader.GetSqlBytes(i).Value:reader.GetValue(i);
                 }
-                rows.Add(Key(values));
+                if(!rows.Add(Key(values))){repeated++;}
             }
-            return new(rows,null);
+            return new(rows,null){Repeated=repeated};
         }catch(SqlException error){
             // money からの変換も 220 になるが、文面の値に小数が付く。
             return new(null,error.Number){NarrowedInteger=error.Number==220&&IntegerValue.IsMatch(error.Message)};
@@ -568,11 +571,12 @@ public sealed partial class SqlViewTranslator{
         try{
             var set=(System.Collections.IEnumerable)getter.Invoke(null,[reader])!;
             var rows=new SortedSet<string>(StringComparer.Ordinal);
+            var repeated=0;
             foreach(var row in set){
                 var values=row!.GetType().GetProperties().Where(static property=>property.Name!="EqualityContract").Select(property=>property.GetValue(row)).ToArray();
-                rows.Add(Key(values));
+                if(!rows.Add(Key(values))){repeated++;}
             }
-            return new(rows,null);
+            return new(rows,null){Repeated=repeated};
         }catch(Exception error){
             var actual=Unwrap(error);
             return ErrorNumber(actual) is{} number?new(null,number){NarrowedInteger=actual is OverflowException}:new(null,null){Unexpected=$"番号の無い例外 {actual.GetType().Name}: {actual.Message}"};

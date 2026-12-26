@@ -180,11 +180,12 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     }
     private async Task StartAsync(string solutionRoot){
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
+        WebView2 control=null;
         try{
             var server=ServerPath();
             var ui=Path.Combine(ExtensionFolder,"ui");
             if(!File.Exists(server)||!Directory.Exists(ui)){throw new FileNotFoundException("拡張機能のファイルが足りません。拡張機能を入れ直してください。");}
-            var control=new WebView2();
+            control=new WebView2();
             this.view=control;
             this.area.Children.Insert(0,control);
             var data=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SeamlessDB","VisualStudio","WebView2");
@@ -207,6 +208,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
             this.start.Visibility=Visibility.Collapsed;
             this.OpenRequested();
         }catch(Exception error){
+            // 別のソリューションへ変わると、準備中の画面は閉じられて失敗になる。後から始めた画面には触らない。
+            if(this.view!=control){return;}
             this.CloseView();
             this.root=null;
             var reason=error is WebView2RuntimeNotFoundException?"Microsoft Edge WebView2 ランタイムが必要です。":error.Message;

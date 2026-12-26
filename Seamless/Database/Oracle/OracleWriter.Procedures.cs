@@ -48,6 +48,7 @@ internal sealed partial class OracleWriter{
         this.body.Clear();
         this.indent=1;
         var returns=false;
+        List<string> tables=[];
         if(IsSelectOnly(definition)){
             if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
             this.outputs=[];
@@ -59,16 +60,20 @@ internal sealed partial class OracleWriter{
             this.states.Variables(definition.ProcedureStatements);
             this.outputs=[..definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(parameter=>this.Quote(parameter.Name)+":="+this.Parameter(parameter.Name)+";")];
             returns=OracleProcedureFlow.ReturnsStatus(definition.ProcedureStatements);
+            this.BeginNumbers(definition.ProcedureStatements);
+            this.EmptyWorkTables();
             if(returns){this.Line(status+":=0;");}
             this.indent=0;
             this.Statements(definition.ProcedureStatements);
+            this.EndNumbers();
             this.indent=1;
             // 最後の RETURN は、書かなくても同じ。出力引数へは、もう値を戻してある。
             if(this.body.Count>0&&this.body[^1]=="    RETURN;"){this.body.RemoveAt(this.body.Count-1);}
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(definition.ProcedureStatements);
+            new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements)).Check(definition.ProcedureStatements);
+            tables=this.CreateWorkTables();
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
             this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
         }
@@ -88,7 +93,7 @@ internal sealed partial class OracleWriter{
             text.Append("    "+this.Variable(parameter.Name)+" "+VariableType(type)+":="+this.Held(this.Quote(parameter.Name),type)+";\n");
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
-        return [text.Append("END;").ToString()];
+        return [..tables,text.Append("END;").ToString()];
     }
     // 変数と分岐を使う関数。手続きと同じ文で書き、最後に値を返す。
     private IReadOnlyList<string> Steps(NativeScalarFunction function){
@@ -98,7 +103,7 @@ internal sealed partial class OracleWriter{
         this.outputs=[];
         this.Bind(function.Parameters);
         var statements=OracleTextStates.Steps(function);
-        this.states.Variables(statements);
+        this.states.Variables(statements,function.Result);
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
         if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。");}
         this.Declare(result+" "+VariableType(type)+";");
@@ -107,7 +112,7 @@ internal sealed partial class OracleWriter{
         this.Statements(statements.Add(new NativeScalarReturn(function.Result)));
         this.resultType=null;
         this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
-        new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(statements);
+        new OracleProcedureFlow(source,this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).Check(statements);
         var text=new StringBuilder("CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(type)+" IS\n");
         foreach(var parameter in function.Parameters){
             var given=this.types.Variables[parameter.Name];
@@ -136,7 +141,7 @@ internal sealed partial class OracleWriter{
         this.countRows=null;
         var first=this.body.Count;
         foreach(var statement in statements){
-            if(statement is NativeProcedurePosition){continue;}
+            if(OracleProcedureFlow.IsMark(statement)){continue;}
             this.Statement(statement,out var next);
             this.countRows=next;
         }
@@ -205,23 +210,36 @@ internal sealed partial class OracleWriter{
             case NativeScalarIf branch:{
                 this.Line(this.Test(branch.Condition));
                 this.Line("IF "+condition+"=1 THEN");
+                var before=(this.knowsIdentity,this.unsettledIdentity);
                 this.Statements(branch.WhenTrue);
+                var first=(Known:this.knowsIdentity,Unsettled:this.unsettledIdentity);
+                (this.knowsIdentity,this.unsettledIdentity)=before;
                 if(!branch.WhenFalse.IsEmpty){
                     this.Line("ELSE");
                     this.Statements(branch.WhenFalse);
                 }
+                (this.knowsIdentity,this.unsettledIdentity)=(this.knowsIdentity&&first.Known,this.unsettledIdentity||first.Unsettled);
                 this.Line("END IF;");
                 return;
             }
             case NativeProcedureWhile loop:{
                 this.countRows=null;
                 this.Line("LOOP");
-                this.indent++;
-                this.Line(this.Test(loop.Condition));
-                this.Line("EXIT WHEN "+condition+"=0;");
-                this.indent--;
+                var rows=ReadsRows(loop);
+                if(!rows){
+                    this.indent++;
+                    this.Line(this.Test(loop.Condition));
+                    this.Line("EXIT WHEN "+condition+"=0;");
+                    this.indent--;
+                }
+                // 1周もしないことがある。
+                var known=this.knowsIdentity;
+                this.unsettledIdentity|=OracleProcedureFlow.All(loop.Body).Any(static inner=>inner is NativeProcedureCatch guarded&&Inserts(guarded.Body));
+                var unsettled=this.unsettledIdentity;
                 this.Statements(loop.Body);
+                (this.knowsIdentity,this.unsettledIdentity)=(known,this.unsettledIdentity||unsettled);
                 this.Line("END LOOP;");
+                this.readsAll=rows&&!Breaks(loop.Body);
                 return;
             }
             case NativeProcedureLoopExit exit:this.Line(exit.Continues?"CONTINUE;":"EXIT;");return;
@@ -239,10 +257,16 @@ internal sealed partial class OracleWriter{
             }
             case NativeProcedureTransaction transaction:this.Transaction(transaction);return;
             case NativeProcedureCatch guarded:{
+                var before=(Known:this.knowsIdentity,Unsettled:this.unsettledIdentity);
                 this.Line("BEGIN");
                 this.Statements(guarded.Body);
+                var completed=(Known:this.knowsIdentity,Unsettled:this.unsettledIdentity);
+                // 失敗した追加も番号を使うことがあり、その後の番号は決まらない。
+                (this.knowsIdentity,this.unsettledIdentity)=(before.Known,before.Unsettled||Inserts(guarded.Body));
                 this.Line("EXCEPTION WHEN OTHERS THEN");
-                this.Statements(guarded.Handler);
+                this.Handler(guarded);
+                // CATCH が必ず外へ出るなら、後の文へ来るのは、失敗しなかったときだけ。
+                (this.knowsIdentity,this.unsettledIdentity)=Leaves(guarded.Handler)?completed:(this.knowsIdentity&&completed.Known,this.unsettledIdentity||completed.Unsettled);
                 this.Line("END;");
                 return;
             }
@@ -255,6 +279,17 @@ internal sealed partial class OracleWriter{
                 for(var index=0;index<types.Length;index++){this.Result(result.Columns[index].Name,this.states.Get(result.Rows.Items[index]) with{Long=false});}
                 return;
             }
+            case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
+            // 表は、手続きの前に作り、手続きの初めに空にしてある。
+            case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:return;
+            case NativeProcedureExplicitNumbers numbers:this.AllowNumbers(numbers);return;
+            case NativeProcedureTruncate{Schema:""} truncate:
+                this.Line("DELETE FROM "+this.Relation("",truncate.Table)+";");
+                if(this.numbered.TryGetValue(truncate.Table,out var restarted)){this.Line(this.LastNumber(restarted)+":=NULL;");}
+                return;
+            case NativeProcedureCursorOpen open:this.OpenCursor(open);return;
+            case NativeProcedureCursorFetch fetch:this.FetchCursor(fetch);return;
+            case NativeProcedureCursorClose close:counts=this.CloseCursor(close.Name);return;
             case NativeProcedureAssignment assignment:counts=this.Assign(assignment);return;
             case NativeProcedureInsertRows insert:counts=this.Insert(insert);return;
             case NativeProcedureUpdate update:{
@@ -353,7 +388,7 @@ internal sealed partial class OracleWriter{
     }
 
     // ---- 書き込み ----
-    private NativeTable Table(string schema,string table)=>source.Table(schema,table)??throw new NotSupportedException("書き込む表の宣言が見つかりません。 "+schema+"."+table);
+    private NativeTable Table(string schema,string table)=>(schema.Length==0?source.WorkTables.Where(item=>item.Name==table).Select(WorkRow).SingleOrDefault():source.Table(schema,table))??throw new NotSupportedException("書き込む表の宣言が見つかりません。 "+schema+"."+table);
     private void TableRow(string schema,string table,NativeExpression[] expressions){
         var row=this.Table(schema,table);
         this.types.Table(schema,table,row.Columns.Select(static column=>column.Name),expressions);
@@ -374,26 +409,28 @@ internal sealed partial class OracleWriter{
                 throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
             }
         }
-        if(insert.Columns.IsEmpty){
+        var numbers=insert.Schema.Length==0?this.numbered.GetValueOrDefault(insert.Table):null;
+        if(insert.Columns.IsEmpty&&numbers is null){
             // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。
             var stored=known?.Columns.FirstOrDefault(static item=>item.ComputedDefinition is null)
                 ??throw new NotSupportedException("既定値だけの行を入れる列が見つかりません。 "+insert.Table);
-            this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.Quote(stored.Name)+") VALUES (DEFAULT);");
-            return this.AfterWrite();
+            return this.InsertPlain(insert.Schema,insert.Table,"INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.Quote(stored.Name)+") VALUES (DEFAULT)",true);
         }
-        var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
+        string? select=null;
+        string[][]? values=null;
         if(insert.Rows is{} rows){
             var index=0;
-            target+=" "+this.Lines(rows,[..insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name))],[..insert.Columns.Select(this.Quote)],(expression,text,_)=>this.Stored(insert.Schema,insert.Table,insert.Columns[index++],expression,text));
+            select=this.Lines(rows,[..insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name))],[..insert.Columns.Select(this.Quote)],(expression,text,_)=>this.Stored(insert.Schema,insert.Table,insert.Columns[index++],expression,text));
         }else{
-            target+=" VALUES "+string.Join(",",insert.Values.Select(row=>"("+string.Join(",",row.Values.Select((value,index)=>{
+            values=[..insert.Values.Select(row=>row.Values.Select((value,index)=>{
                 _=this.types.Of(value);
                 this.states.Row([],[value]);
                 return this.Stored(insert.Schema,insert.Table,insert.Columns[index],value,this.Expression(value));
-            }))+")"));
+            }).ToArray())];
         }
-        this.Line(target+";");
-        return this.AfterWrite();
+        if(numbers is not null){return this.InsertNumbered(numbers,insert,values,select);}
+        return this.InsertPlain(insert.Schema,insert.Table,"INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+") "
+            +(select??"VALUES "+string.Join(",",values!.Select(static row=>"("+string.Join(",",row)+")"))),values is{Length:1});
     }
     private SqlTypeDescriptor ColumnType(string schema,string table,string column)=>
         source.Column(schema,table,column)??throw new NotSupportedException("書き込む列の型が決まりません。 "+table+"."+column);

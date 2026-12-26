@@ -45,7 +45,9 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         if(!HoldsText(type)){return new(column.IsNullable,false);}
         var large=OracleWriter.IsLarge(type!);
         // キーの列に空の文字列がある表は、行を書く前に断る。長さの決まった文字は、空白で埋めて持つ。
-        var never=large||filled?.Contains((table.Schema,table.Name,column.Name))==true||type!.Name is "char" or "nchar" or "binary"||table.PrimaryKey.Contains(column.Name)
+        var never=large||filled?.Contains((table.Schema,table.Name,column.Name))==true||type!.Name is "char" or "nchar" or "binary"
+            // 手続きの中だけの表は、行を先に調べられない。キーの列にも空の文字列が入りうる。
+            ||table.Schema.Length!=0&&table.PrimaryKey.Contains(column.Name)
             ||source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==table.Schema)?.Tables.Any(item=>item.Name==table.Name)==true&&source.IsUnique(table.Schema,table.Name,column.Name);
         return new(column.IsNullable,!column.IsNullable&&!never,large);
     }
@@ -172,6 +174,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                 foreach(var argument in call.Arguments){_=this.Of(argument);}
                 return source.Function(call.Schema,call.Name) is{} function?this.Function(function):Missing;
             case NativeSqlOperator operation:return this.Operator(operation);
+            case NativeLocalExpression local:return this.Of(local.Expression);
             default:return Missing;
         }
     }
@@ -190,7 +193,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             this.Parameters[parameter.Name]=Parameter(parameter);
         }
         var statements=Steps(function);
-        this.Variables(statements);
+        this.Variables(statements,function.Result);
         // 途中の RETURN と、最後の RETURN の、どの値も返りうる。
         return Held(OracleProcedureFlow.All(statements).OfType<NativeScalarReturn>().Select(static exit=>exit.Value).Append(function.Result).Select(value=>{
             _=types.Of(value);
@@ -206,17 +209,27 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     }
     // ---- 変数 ----
     /// <summary>変数に入りうる値を、すべての代入から集める。値は別の変数からも来るので、変わらなくなるまで繰り返す。</summary>
-    internal void Variables(ImmutableArray<NativeScalarStatement> statements){
+    /// <param name="last">文の後に計算する値。</param>
+    internal void Variables(ImmutableArray<NativeScalarStatement> statements,NativeExpression? last=null){
         var all=OracleProcedureFlow.All(statements).ToArray();
         foreach(var declaration in all.OfType<NativeProcedureDeclare>()){
             types.Variables[declaration.Name]=NativeTypeSource.Parse(declaration.SqlType);
-            this.Parameters[declaration.Name]=new(!Initialized(statements,declaration.Name),false);
+            this.Parameters[declaration.Name]=new(OracleInitialValues.AreRead(statements,declaration.Name,last),false);
         }
+        var cursors=new Dictionary<string,ImmutableArray<NativeExpression>>(StringComparer.Ordinal);
         bool changed;
         do{
             changed=false;
             foreach(var statement in all){
                 switch(statement){
+                    case NativeProcedureCursorOpen open:
+                        types.Rows(open.Rows.Source,open.Rows.Items);
+                        this.Rows(open.Rows.Source,open.Rows.Items);
+                        cursors[open.Name]=open.Rows.Items;
+                        break;
+                    case NativeProcedureCursorFetch fetch:
+                        for(var index=0;index<fetch.Targets.Length;index++){Add(fetch.Targets[index],cursors[fetch.Name][index]);}
+                        break;
                     case NativeScalarSet assignment:
                         _=types.Of(assignment.Value);
                         this.Row([],[assignment.Value]);
@@ -238,12 +251,6 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             var joined=Either(known,state);
             if(joined!=known){(this.Parameters[name],changed)=(joined,true);}
         }
-    }
-    // 宣言のすぐ次で、定数を入れているか。それなら、初めの NULL を読むことが無い。
-    private static bool Initialized(ImmutableArray<NativeScalarStatement> statements,string name){
-        var list=statements.Where(static statement=>statement is not NativeProcedurePosition).ToArray();
-        var index=Array.FindIndex(list,statement=>statement is NativeProcedureDeclare declaration&&declaration.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
-        return index>=0&&index+1<list.Length&&list[index+1] is NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}} first&&first.Name.Equals(name,StringComparison.OrdinalIgnoreCase);
     }
     /// <summary>関数の文を、手続きの文と同じ並びに直す。</summary>
     internal static ImmutableArray<NativeScalarStatement> Steps(NativeScalarFunction function){

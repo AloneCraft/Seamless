@@ -94,6 +94,8 @@ namespace Tsavorite.core
         // ── ValueLength field (low kValueLengthBits bits after KeyLength) ───────────
         const int kValueLengthShift = kKeyLengthShift + kKeyLengthBits;
         internal const int kValueLengthBits = 24;
+        /// <summary>The maximum encoded byte length of a value stored inline in this record format.</summary>
+        public const int MaximumInlineValueSize = (1 << kValueLengthBits) - 2;
         internal const ulong kValueLengthLowBitsMask = (1UL << kValueLengthBits) - 1;   // The bit mask at the low bit positions of the shifted ulong
         const ulong kValueLengthMask = kValueLengthLowBitsMask << kValueLengthShift;
 

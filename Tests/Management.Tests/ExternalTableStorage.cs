@@ -254,7 +254,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                 Assert.True(browser.ExitCode==0,await browserErrors);
                 deadline.CancelAfter(TimeSpan.FromMinutes(4));
                 await UntilFileAsync(ready);
-                var checkpoint=JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(ready),ManagementJson.Options);
+                var checkpoint=JsonSerializer.Deserialize<JsonElement>(StartupFile.Read(ready)!,ManagementJson.Options);
                 Assert.Equal(host.Id,checkpoint.GetProperty("pid").GetInt32());
                 ProcessStartTime.AssertSame(host.StartTime.ToUniversalTime(),checkpoint.GetProperty("created").GetDateTime());
                 if(checkpoint.TryGetProperty("error",out var error)){Assert.Fail(error.GetString()!);}

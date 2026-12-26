@@ -154,8 +154,11 @@ public sealed class ImportedProductsToSqlServer{
         var texts=Table("texts","Ordinal");
         texts=texts with{UniqueKeys=[]};
         ViewCatalog View(string name,string query)=>new(name,[..texts.Columns.Where(column=>query.Contains(column.Name,StringComparison.Ordinal))],null,$"CREATE VIEW app.{name} AS {query}");
+        ViewCatalog Numbered(string name,string table)=>new(name,[texts.Columns[0],new(1,"n",new(DatabaseTypeKind.Int64,true,SqlTypeName:"bigint"),false)],null,
+            $"CREATE VIEW app.{name} AS SELECT id,ROW_NUMBER() OVER(PARTITION BY code ORDER BY id) AS n FROM app.{table}");
         var catalog=new DatabaseCatalog("Collations",[new("app",[..names.Select((collation,index)=>Table("t"+index,collation)),Table("quotes",names[0]),Table("spaces",names[0]),texts],[
-            View("kinds","SELECT DISTINCT code FROM app.texts"),View("grouped","SELECT code FROM app.t0 GROUP BY code"),View("largest","SELECT MAX(code) AS code FROM app.texts")
+            View("kinds","SELECT DISTINCT code FROM app.texts"),View("grouped","SELECT code FROM app.t0 GROUP BY code"),View("largest","SELECT MAX(code) AS code FROM app.texts"),
+            View("largestover","SELECT id,MAX(code) OVER(PARTITION BY id) AS code FROM app.texts"),Numbered("numbered","texts"),Numbered("numbered0","t0")
         ])],names[0]);
         var rows=Enumerable.Range(0,names.Length).ToDictionary(static index=>"t"+index,static _=>new object?[][]{[1,"b "],[2,"か\"x"],[3,"😀"],[4,"😁"]});
         rows["texts"]=[[1,"x "],[2,"x"],[3,""],[4,"x\t"],[5," "],[6,"x"]];
@@ -167,15 +170,16 @@ public sealed class ImportedProductsToSqlServer{
         var failures=new List<ExportFailure>();
         _=Prepare(source,new(Target.Server,target.Name),failures);
         // 文字コードの順で比べる列の並べ替えと重複の除去は書ける。ほかの比べ方と、代わりの値が1つに決まらない集約は断る。
-        Assert.True(failures.Count==2,string.Join("\n",failures));
-        Assert.Equal(["app.grouped","app.largest"],failures.Select(static failure=>failure.Object).Order());
+        Assert.True(failures.Count==4,string.Join("\n",failures));
+        Assert.Equal(["app.grouped","app.largest","app.largestover","app.numbered0"],failures.Select(static failure=>failure.Object).Order());
         failures.Clear();
-        _=Prepare(source,new(Target.Server,target.Name){ExcludedViews=["app.grouped","app.largest"]},failures);
+        string[] refused=["app.grouped","app.largest","app.largestover","app.numbered0"];
+        _=Prepare(source,new(Target.Server,target.Name){ExcludedViews=refused},failures);
         // 空白だけが違う値は重なる。形の違う引用符は、SQL Server でも別の文字になる。
         var failure=Assert.Single(failures);
         Assert.Equal("app.spaces",failure.Object);
         Assert.Contains("2 行",failure.Reason);
-        var options=new DatabaseExportOptions(Target.Server,target.Name){ExcludedTables=["app.spaces"],ExcludedViews=["app.grouped","app.largest"]};
+        var options=new DatabaseExportOptions(Target.Server,target.Name){ExcludedTables=["app.spaces"],ExcludedViews=refused};
         await ExportAsync(source,options);
         for(var index=0;index<names.Length;index++){
             Assert.Equal("1|'b '\n2|'か\"x'\n3|'😀'\n4|'😁'",await target.Read($"SELECT id,code FROM app.t{index} ORDER BY id"));
@@ -190,6 +194,8 @@ public sealed class ImportedProductsToSqlServer{
             Assert.Equal(descending?"1|'x '\n4|'x\t'\n2|'x'\n6|'x'":"3|''\n5|' '\n2|'x'\n6|'x'",await target.Read(sql));
         }
         Assert.Equal(5,(await target.Read("SELECT code FROM app.kinds")).Split('\n').Length);
+        // OVER の組も、後ろの空白だけが違う値を分ける。
+        Assert.Equal("1|1\n2|1\n3|1\n4|1\n5|1\n6|2",await target.Read("SELECT id,n FROM app.numbered ORDER BY id"));
         Assert.Equal("1|'\"x'\n2|'“x'",await target.Read("SELECT id,code FROM app.quotes ORDER BY id"));
     }
 }

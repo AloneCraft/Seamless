@@ -81,7 +81,8 @@ public abstract partial class DatabaseContainer{
                 if(!(writer?.Add(record)??table.DirectAdd(record))){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
                 table.SeedEqualityIndexes?.Invoke(this,record);
                 if(Interlocked.Increment(ref this.rowCount)<=0){throw new OverflowException("The unpublished snapshot row count overflowed.");}
-            }catch{this.failed=true;throw;}
+            }catch(global::Seamless.Collections.Tsavorite.StoredEntryTooLargeException error){this.failed=true;throw error.For(table.Name);}
+            catch{this.failed=true;throw;}
         }
 
         internal MigrationWriter<TRecord> OpenMigrationWriter<TKey,TRecord>(StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
@@ -111,7 +112,8 @@ public abstract partial class DatabaseContainer{
                 if(!added){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
                 table.SeedEqualityIndexes?.Invoke(this,record);
                 if(Interlocked.Increment(ref this.rowCount)<=0){throw new OverflowException("The unpublished snapshot row count overflowed.");}
-            }catch{this.failed=true;throw;}
+            }catch(global::Seamless.Collections.Tsavorite.StoredEntryTooLargeException error){this.failed=true;throw error.For(table.Name);}
+            catch{this.failed=true;throw;}
         }
 
         internal sealed class MigrationWriter<TRecord>(UnpublishedSnapshotBuilder snapshot,string table,Action<TRecord> write):IDisposable{

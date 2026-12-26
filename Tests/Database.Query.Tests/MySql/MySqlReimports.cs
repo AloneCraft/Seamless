@@ -30,7 +30,9 @@ public sealed class MySqlReimports(ITestOutputHelper output){
         ("VariableRowsJoined","INSERT INTO `VariableRowsJoined@sum 2` SELECT * FROM `VariableRowsJoined@sum`;","","写し"),
         ("WithRecursion","_depth=101) */","_depth=101 */","SET_VAR"),
     ];
-    /// <summary>書き出した定義を全部読み、作った C# をもう一度 MySQL へ書き出して、書く手続きも含めて答えを比べる。</summary>
+    // OVER は、MySQL へ書けるが、MySQL から読む変換がまだ無い。
+    private static readonly string[] windows=["NeighborRows","NeighborTexts","NumberRows","PartTotals","PastTotals","RankedGroups","RankRows","RankTexts","RunningTotals","WithNumbered"];
+    /// <summary>書き出した定義を、OVER を使う物のほかは全部読み、作った C# をもう一度 MySQL へ書き出して、書く手続きも含めて答えを比べる。</summary>
     [MySqlFact,Trait("Category","LiveMySql")]
     public async Task WrittenDefinitionsComeBackWithTheSameAnswers(){
         await using var first=await MySqlServer.CreateAsync(CrossProductFiles.Tables(),definitions.Written,types:definitions.Types);
@@ -41,7 +43,9 @@ public sealed class MySqlReimports(ITestOutputHelper output){
         foreach(var routine in schema.Routines){output.WriteLine($"---- {routine.Name}\n{routine.Definition}");}
         // lower_case_table_names が 1 のサーバーは、表とビューの名前を小文字で覚える。
         var ignoresCase=StringComparer.OrdinalIgnoreCase;
-        Assert.Equal(definitions.Written.Select(static item=>item.Name).Order(ignoresCase),schema.Views.Select(static view=>view.Name).Concat(schema.Routines.Select(static routine=>routine.Name)).Order(ignoresCase),ignoresCase);
+        Assert.Equal(windows.Order(ignoresCase),catalog.ImportIssues.Where(static issue=>issue.Difference.Contains("ウィンドウ関数(OVER)は、まだ変換できません。",StringComparison.Ordinal)).Select(static issue=>issue.Name).Order(ignoresCase),ignoresCase);
+        string[] expected=[..definitions.Written.Select(static item=>item.Name).Except(windows,ignoresCase)];
+        Assert.Equal(expected.Order(ignoresCase),schema.Views.Select(static view=>view.Name).Concat(schema.Routines.Select(static routine=>routine.Name)).Order(ignoresCase),ignoresCase);
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog with{Name=CrossProductFiles.DatabaseName},new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
         foreach(var issue in generated.Compatibility.Where(issue=>!catalog.ImportIssues.Contains(issue))){output.WriteLine($"C#|{issue.Kind}|{issue.Code}|{issue.Name}|{issue.Difference}");}
         var again=new MySqlAnswers.Definitions(generated.Files,Tables([..schema.Tables.Select(static table=>table.Name)]));
@@ -50,17 +54,17 @@ public sealed class MySqlReimports(ITestOutputHelper output){
         foreach(var (name,reason) in second.Failures){output.WriteLine($"作れない|{name}|{reason}");}
         var (same,known,different)=(0,0,new List<string>());
         string[] written=[..again.Written.Select(static item=>item.Name).Except(second.Failures.Keys,ignoresCase)];
-        output.WriteLine("戻らない|"+string.Join(",",definitions.Written.Select(static item=>item.Name).Except(written,ignoresCase)));
+        output.WriteLine("戻らない|"+string.Join(",",expected.Except(written,ignoresCase)));
         var asked=from item in definitions.Cases.Where(item=>written.Contains(item.Name,ignoresCase)) from call in item.Calls select (item,call);
         // 手続きは表を初めの行へ戻してから呼ぶので、1つずつ。ほかは8つずつ同時に呼ぶ。
         foreach(var part in asked.Where(static one=>one.item.Kind!="procedure").Chunk(8).Concat(asked.Where(static one=>one.item.Kind=="procedure").Chunk(1))){
             var answers=await Task.WhenAll(part.Select(async one=>{
-                var expected=one.call.Stopped??one.call.Answer;
-                var ordered=expected.Results?.FirstOrDefault()?.Ordered==true;
+                var answer=one.call.Stopped??one.call.Answer;
+                var ordered=answer.Results?.FirstOrDefault()?.Ordered==true;
                 var actual=await second.AskAsync(one.item,first.Written(one.item.Name,one.call.Arguments),"",ordered);
                 // 引数の名前には、書き出すたびに p_ が付く。
                 actual=actual with{Outputs=actual.Outputs?.ToDictionary(static pair=>pair.Key[2..],static pair=>pair.Value)};
-                return CrossProductFiles.Difference(expected,actual) is null?(true,null):(false,Difference:CrossProductFiles.Difference(await first.AskAsync(one.item,one.call.Arguments,"",ordered),actual));
+                return CrossProductFiles.Difference(answer,actual) is null?(true,null):(false,Difference:CrossProductFiles.Difference(await first.AskAsync(one.item,one.call.Arguments,"",ordered),actual));
             }));
             foreach(var ((item,call),(equal,difference)) in part.Zip(answers)){
                 if(equal){same++;}
@@ -71,7 +75,7 @@ public sealed class MySqlReimports(ITestOutputHelper output){
         }
         output.WriteLine($"同じ {same}|1回目の書き出しと同じ {known}|違う {different.Count}|もう一度書き出した定義 {written.Length}/{definitions.Written.Count}");
         foreach(var item in different){output.WriteLine("違う|"+item+"\n"+string.Join("\n",again.Written.Single(written=>written.Name.Equals(item[..item.IndexOf(' ')],StringComparison.OrdinalIgnoreCase)).Statements));}
-        Assert.Empty(definitions.Written.Select(static item=>item.Name).Except(written,ignoresCase));
+        Assert.Empty(expected.Except(written,ignoresCase));
         Assert.Empty(different);
     }
     /// <summary>書き出した手続きか補助の関数を1か所でも書き換えたら、元と同じ意味に読まないで、理由を出して断ること。</summary>

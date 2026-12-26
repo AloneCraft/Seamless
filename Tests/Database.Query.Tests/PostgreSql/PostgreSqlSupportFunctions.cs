@@ -175,6 +175,15 @@ public sealed class PostgreSqlSupportFunctions(ITestOutputHelper output){
     [PostgreSqlFact,Trait("Category","LivePostgreSql")]
     public async Task SearchesGiveTheAnswersOfCSharp(){
         string[] collations=["Latin1_General_100_CI_AS","SQL_Latin1_General_CP1_CI_AS","Latin1_General_100_CI_AI_SC","Latin1_General_100_CS_AS","Latin1_General_100_CS_AS_WS","Japanese_CI_AS","Japanese_XJIS_140_CI_AI","Japanese_CS_AS","Japanese_CS_AS_KS_WS","Latin1_General_BIN2"];
+        if(await PostgreSqlServer.MajorVersionAsync()<19){
+            // 18 以前は、アクセントを無視して引用符を分ける照合順序を作れない。違う答えを返さずに、作るときに止まる。
+            var missing=collations.Where(static name=>name.Contains("_AI",StringComparison.Ordinal)).ToArray();
+            foreach(var name in missing){
+                var error=await Assert.ThrowsAsync<PostgreSqlException>(()=>PostgreSqlServer.CreateAsync([],[],["'a' COLLATE "+PostgreSqlSupport.Collation(name)+"='b'"]));
+                Assert.Contains("PostgreSQL 19 以上へ書き出してください。",error.Message);
+            }
+            collations=[..collations.Except(missing)];
+        }
         var plain=new Regex("^["+PostgreSqlSupport.PlainCharacters.Replace("\\U0001F300-\\U0001F3FA\\U0001F400-\\U0001F64F\\U0001F680-\\U0001F6FF\\U0001F900-\\U0001F9FF\\U00020000-\\U0002A6DF","")+"]$",RegexOptions.CultureInvariant);
         string[][] pools=[
             ["a","A","b","c","z","1","9"," ","-","]","^"],

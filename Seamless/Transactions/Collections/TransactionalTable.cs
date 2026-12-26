@@ -15,7 +15,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     private readonly Func<TKey,(bool Found,TRecord Row)> read;
     private readonly Action<TKey,TRecord> write;
     private readonly Action<TKey> remove;
-    private readonly Action<TKey>? checkWriteKey;
+    private readonly Action<TKey,TRecord>? checkWrite;
     private readonly Func<TRecord,TKey> keyOf;
     private readonly Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows;
     private readonly ExecutionScope resources;
@@ -30,10 +30,10 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     }
     internal TransactionalTable(int partition,int tableId,string codecIdentity,ExecutionScope resources,long memoryLimit,
         Func<TKey,(bool Found,TRecord Row)> read,Action<TKey,TRecord> write,Action<TKey> remove,Func<TRecord,TKey> keyOf,
-        Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows,Action<TKey>? checkWriteKey,bool detachedBaseRows=false,
+        Func<IEnumerator<KeyValuePair<TKey,TRecord>>> openRows,Action<TKey,TRecord>? checkWrite,bool detachedBaseRows=false,
         Func<long?>? knownRowCount=null,Func<(long Rows,ulong Residency)?>? joinWorkload=null){
         this.Partition=partition;this.TableId=tableId;this.CodecIdentity=codecIdentity;this.resources=resources;this.memoryLimit=memoryLimit;
-        this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.openRows=openRows;this.checkWriteKey=checkWriteKey;
+        this.read=read;this.write=write;this.remove=remove;this.keyOf=keyOf;this.openRows=openRows;this.checkWrite=checkWrite;
         this.detachedBaseRows=detachedBaseRows;
         this.knownRowCount=knownRowCount;this.joinWorkload=joinWorkload;
     }
@@ -108,7 +108,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             this.context?.EnsureWritable();
             this.context?.CheckTableAccess(this.table,true);
             if(!this.table.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.table.keyOf(row))){throw new ArgumentException("Record key does not match the indexer key.",nameof(row));}
-            this.table.checkWriteKey?.Invoke(key);
+            this.table.checkWrite?.Invoke(key,row);
             this.changes.Set(key,new(false,this.table.Snapshot(row)));
         }
         public bool Add(TRecord row){this.context?.EnsureWritable();this.context?.CheckTableAccess(this.table,true);var key=this.table.keyOf(row);if(this.Read(key).Found){return false;}this.Set(key,row);return true;}

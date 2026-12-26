@@ -56,9 +56,11 @@ public sealed class OrdinalText{
         Assert.Equal(-1,rule.IndexOf("“a”","\"a",0,out _));
         Assert.Equal(-1,rule.IndexOf("\"a\"","”",0,out _));
     }
-    [Fact]public void QuotesOfSqlServerAreNotChanged(){
+    /// <summary>SQL Server の実物も、アクセントを無視する照合順序で、形の違う引用符を別の文字とする。</summary>
+    [Fact]public void QuotesOfSqlServerAreDifferentLetters(){
         var (noAccent,accent)=(SqlCollation.Get("Latin1_General_100_CI_AI"),SqlCollation.Get("Latin1_General_100_CI_AS"));
-        Assert.Equal((0,0),(noAccent.Compare("'","‘"),noAccent.IndexOf("‘","'",0,out _)));
+        Assert.True(noAccent.Compare("'","‘")<0);
+        Assert.Equal(-1,noAccent.IndexOf("‘","'",0,out _));
         Assert.True(accent.Compare("'","‘")<0&&accent.Compare("‘","'b")<0);
         // 全角とアクセントの違いは、_NOPAD でも元のまま無視する。
         var noPad=SqlCollation.Get("Latin1_General_100_CI_AI_NOPAD");

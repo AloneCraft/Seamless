@@ -108,6 +108,42 @@ public sealed class MySqlImports(ITestOutputHelper output){
         whole.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);
     }
 
+    /// <summary>保存できる長さを超える行を、保存する前に見つけ、理由と場所を付けて止まること。文字は、元の文字コードに依らず、1文字を2バイトと数える。</summary>
+    [MySqlFact]public async Task RowsTooLargeToKeepStopTheImport(){
+        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE fits(id int PRIMARY KEY,body longtext COLLATE utf8mb4_0900_bin,data longblob)","INSERT INTO fits VALUES(1,NULL,NULL),(2,REPEAT('あ',5000000),REPEAT(X'01',3300000))",
+            ..new[]{("letters","longtext COLLATE utf8mb4_0900_bin","REPEAT('a',8388600)"),("bytes","longblob","REPEAT(X'01',8388600)"),("emoji","longtext COLLATE utf8mb4_0900_bin","REPEAT('😀',4194300)"),("huge","longtext COLLATE utf8mb4_0900_bin","REPEAT('a',40000000)")}.SelectMany(static item=>
+                new[]{$"CREATE TABLE {item.Item1}(id int PRIMARY KEY,v {item.Item2})",$"INSERT INTO {item.Item1} VALUES(1,''),(7,{item.Item3})"})])]);
+        Assert.Empty(server.Failures);
+        var (_,tables)=await Tables(server);
+        using(var source=new MySqlImportSource(server.Connect(),[tables["fits"]],true,default)){source.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);}
+        foreach(var name in new[]{"letters","bytes","emoji","huge"}){
+            using var source=new MySqlImportSource(server.Connect(),[tables[name]],true,default);
+            var error=Assert.Throws<NotSupportedException>(()=>source.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default));
+            output.WriteLine(error.Message);
+            Assert.StartsWith(name+" に、大きすぎて取り込めない行があります。1行の値は、合わせて約16MBまでです。",error.Message);
+            Assert.EndsWith("`id`='7'",error.Message);
+        }
+    }
+
+    /// <summary>保存できる長さを超える主キーを、保存する前に見つけること。境目までは止めないこと。一意のキーの長さは問わない。</summary>
+    [MySqlFact]public async Task LongPrimaryKeysStopTheImport(){
+        (string Name,string Keys,string Fits,string Long)[] cases=[("one","name varchar(750) COLLATE utf8mb4_0900_bin,PRIMARY KEY(name)","REPEAT('あ',492)","REPEAT('あ',493)"),
+            ("emoji","name varchar(750) COLLATE utf8mb4_0900_bin,PRIMARY KEY(name)","REPEAT('😀',246)","REPEAT('😀',247)"),("raw","name varbinary(900),PRIMARY KEY(name)","REPEAT(X'01',492)","REPEAT(X'01',493)"),
+            ("pair","a int,name varchar(700) COLLATE utf8mb4_0900_bin,PRIMARY KEY(a,name)","1,REPEAT('a',489)","1,REPEAT('a',490)"),("unique","a int PRIMARY KEY,name varchar(750) COLLATE utf8mb4_0900_bin UNIQUE","1,REPEAT('a',750)","")];
+        await using var server=await MySqlServer.CreateAsync([],[("schema",[..cases.SelectMany(static item=>new[]{$"CREATE TABLE `{item.Name}`({item.Keys})",$"INSERT INTO `{item.Name}` VALUES({item.Fits})"})])]);
+        Assert.Empty(server.Failures);
+        var (_,tables)=await Tables(server);
+        foreach(var item in cases){
+            using(var source=new MySqlImportSource(server.Connect(),[tables[item.Name]],true,default)){source.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default);}
+            if(item.Long.Length==0){continue;}
+            await server.Run([$"INSERT INTO `{item.Name}` VALUES({item.Long})"]);
+            using var longer=new MySqlImportSource(server.Connect(),[tables[item.Name]],true,default);
+            var error=Assert.Throws<NotSupportedException>(()=>longer.StageForImport(new("",[],""),static ()=>false,static (_,_)=>{},default));
+            Assert.StartsWith(item.Name+" に、主キーが長すぎて取り込めない行があります。",error.Message);
+            Assert.Equal("1\n",await server.Run([$"SELECT COUNT(*) FROM `{item.Name}` WHERE "+error.Message.Split("調べてください。 ")[1]]));
+        }
+    }
+
     /// <summary>止めた行を、2つの列の主キーでも、主キーの無い表でも探せること。</summary>
     [MySqlFact]public async Task TheRefusedRowCanBeFound(){
         await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE pair(`a``b` varchar(5) COLLATE utf8mb4_0900_bin,b binary(2),t time,PRIMARY KEY(`a``b`,b))","INSERT INTO pair VALUES('it''s',X'01FF','25:00:00')",

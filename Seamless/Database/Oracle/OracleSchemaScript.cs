@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Numerics;
-using System.Security.Cryptography;
 using System.Text;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
@@ -19,13 +18,11 @@ internal sealed record OracleStatement(string Name,string Sql);
 /// 行を入れる前に流す物(BeforeRows)と、入れた後に流す物(AfterRows)に分ける。同じ動きにできない表は、理由を付けて断る。
 /// </summary>
 internal sealed class OracleSchemaScript{
-    private const int maximumNameBytes=128;
     private readonly DatabaseCatalog catalog;
     private readonly NativeTypeSource source;
     private readonly OracleWriter writer;
     private readonly ICollection<ExportFailure> failures;
-    // スキーマごとに、もう使った名前。Oracle では、索引と制約の名前は、表の中ではなく、スキーマの中で1つだけ。
-    private readonly Dictionary<string,HashSet<string>> indexNames=new(StringComparer.Ordinal),constraintNames=new(StringComparer.Ordinal);
+    private readonly OracleNames names;
     private readonly List<OracleStatement> sequences=[],tables=[],indexes=[],checks=[],keys=[],foreignKeys=[];
     private readonly List<CompatibilityIssue> differences=[];
 
@@ -37,7 +34,8 @@ internal sealed class OracleSchemaScript{
     /// <param name="owners">スキーマの名前から、利用者の名前を引く表。</param>
     internal OracleSchemaScript(DatabaseCatalog catalog,IReadOnlySet<(string Schema,string Table,string Column)> filled,IReadOnlyDictionary<string,string> owners,ICollection<ExportFailure> failures){
         this.failures=failures;
-        this.catalog=catalog with{Schemas=[..catalog.Schemas.Select(schema=>new SchemaCatalog(schema.Name,[..schema.Tables.Select(table=>this.Named(schema.Name,table))],schema.Views,schema.Routines))]};
+        this.names=new((schema,table,name,free)=>this.Differs(CompatibilityObjectKind.Constraint,schema,table,null,"NAME",$"索引か制約の名前 {name} は、長すぎるか、同じスキーマの別の物と重なるため、{free} にします。"));
+        this.catalog=this.names.Named(catalog);
         this.source=new(this.catalog,new(catalog.Name,"",[],[]));
         this.writer=new(this.source,filled,owners);
         foreach(var sequence in catalog.ImportedSqlSequences??[]){this.Try(sequence.Schema+"."+sequence.Name,()=>this.Sequence(sequence));}
@@ -68,47 +66,6 @@ internal sealed class OracleSchemaScript{
         try{write();}catch(NotSupportedException error){this.failures.Add(new(name,error.Message));}
     }
     private void Differs(CompatibilityObjectKind kind,string schema,string name,string? column,string code,string text)=>this.differences.Add(new(kind,schema,name,column,"ORACLE_"+code,text,[]));
-
-    // ---- 名前 ----
-    // 主キーは、同じ名前の索引も作る。
-    private TableCatalog Named(string schema,TableCatalog table){
-        var (indexes,constraints)=(Names(this.indexNames,schema),Names(this.constraintNames,schema));
-        // 同じ索引が、簡単な形と詳しい形の両方に載っていることがある。
-        var additional=(table.AdditionalIndexes??[]).DistinctBy(static index=>index.Name).ToArray();
-        var known=additional.Select(static index=>index.Name).ToHashSet(StringComparer.Ordinal);
-        return new(table.Name,table.Columns,table.PrimaryKey is{} primary?primary with{Name=this.FreeName(schema,table,primary.Name,indexes,constraints)}:null,
-            [..table.UniqueKeys.DistinctBy(static key=>key.Name).Select(key=>key with{Name=this.FreeName(schema,table,key.Name,indexes)})],
-            [..table.ForeignKeys.Select(key=>key with{Name=this.FreeName(schema,table,key.Name,constraints)})],
-            [..table.CheckConstraints.Select(check=>check with{Name=this.FreeName(schema,table,check.Name,constraints)})],table.Triggers){
-            SecondaryIndexes=[..table.SecondaryIndexes.Where(index=>!known.Contains(index.Name)).DistinctBy(static index=>index.Name).Select(index=>index with{Name=this.FreeName(schema,table,index.Name,indexes)})],
-            AdditionalIndexes=[..additional.Select(index=>index with{Name=this.FreeName(schema,table,index.Name,indexes)})],
-            TemporalPeriod=table.TemporalPeriod,MemoryOptimized=table.MemoryOptimized
-        };
-    }
-    private static HashSet<string> Names(Dictionary<string,HashSet<string>> names,string schema){
-        if(!names.TryGetValue(schema,out var used)){names.Add(schema,used=new(StringComparer.Ordinal));}
-        return used;
-    }
-    // 重なれば、表の名前を前に付ける。それでも重なるか、長すぎれば、短くして印を足す。
-    private string FreeName(string schema,TableCatalog table,string name,params HashSet<string>[] used){
-        var free=name;
-        for(var attempt=0;Encoding.UTF8.GetByteCount(free+OracleWriter.TextIndex)>maximumNameBytes||used.Any(names=>names.Contains(free)||names.Contains(free+OracleWriter.TextIndex));attempt++){
-            var kept=table.Name+"_"+name;
-            if(attempt>0||Encoding.UTF8.GetByteCount(kept+OracleWriter.TextIndex)>maximumNameBytes){
-                var mark="_"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FormattableString.Invariant($"{schema}.{table.Name}.{name}.{attempt}"))))[..8].ToLowerInvariant();
-                while(Encoding.UTF8.GetByteCount(kept+mark+OracleWriter.TextIndex)>maximumNameBytes){kept=kept[..^(char.IsLowSurrogate(kept[^1])?2:1)];}
-                kept+=mark;
-            }
-            free=kept;
-        }
-        foreach(var names in used){
-            names.Add(free);
-            // 文字の主キーに足す索引の名前も、取っておく。
-            if(used.Length>1&&names==used[0]){names.Add(free+OracleWriter.TextIndex);}
-        }
-        if(free!=name){this.Differs(CompatibilityObjectKind.Constraint,schema,table.Name,null,"NAME",$"索引か制約の名前 {name} は、長すぎるか、同じスキーマの別の物と重なるため、{free} にします。");}
-        return free;
-    }
 
     // ---- 番号 ----
     private void Sequence(SqlSequenceDefinition item){
@@ -160,7 +117,7 @@ internal sealed class OracleSchemaScript{
             var relation=this.writer.Relation(key.ReferencedSchema,key.ReferencedTable);
             var list="("+string.Join(",",columns.Order(StringComparer.Ordinal).Select(this.writer.Quote))+")";
             if(this.referenced.Add(relation+list)){
-                var name=this.FreeName(key.ReferencedSchema,parent,key.ReferencedTable+"_REFERENCED",Names(this.constraintNames,key.ReferencedSchema),Names(this.indexNames,key.ReferencedSchema));
+                var name=this.names.ReferencedName(key.ReferencedSchema,parent);
                 this.keys.Add(new(key.ReferencedSchema+"."+key.ReferencedTable,"ALTER TABLE "+relation+" ADD CONSTRAINT "+this.writer.Quote(name)+" UNIQUE "+list));
             }
         }
