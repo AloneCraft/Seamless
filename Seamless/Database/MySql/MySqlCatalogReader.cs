@@ -253,13 +253,9 @@ internal static partial class MySqlCatalogReader{
                 "元の DB では、文字コードの順に並びます。取り込んだ後は、Unicode の順に並びます。等しいかどうかの判定は同じです。");
             this.Explain(table,source.Where(static column=>column.Has("on update")),"ON_UPDATE","行を書き換えると、元の DB では今の時刻に変わります。取り込んだ後は、変わりません。");
             this.Explain(table,source.Where(static column=>column.Has("INVISIBLE")),"INVISIBLE","元の DB では SELECT * に出ません。取り込んだ後は出ます。");
-            // 文字をつなぐ計算列が読む列は、長さを C# に残す。残さないと、つないだ長さが決まらず、MySQL へ書き戻せない。
-            var measured=computed.Values.SelectMany(static column=>column.ComputedExpression?.Arguments??[]).Select(static argument=>argument.Column).ToHashSet(StringComparer.Ordinal);
             return [..source.Select((column,index)=>{
                 if(computed.TryGetValue(column.Name,out var formula)){return formula;}
-                var type=types[index];
-                if(type.MaximumLength<=4000&&measured.Contains(column.Name)){type=type with{DeclaresLength=true};}
-                var result=new ColumnCatalog(column.Number-1,column.Name,type,false);
+                var result=new ColumnCatalog(column.Number-1,column.Name,types[index],false);
                 if(column.Has("auto_increment")){return this.Identity(table,result);}
                 if(column.Default is not{} text){return result;}
                 if(!column.Has("DEFAULT_GENERATED")&&MySqlTypes.Default(text,types[index]) is{} value){return result with{DefaultDefinition=value.ToSql(),DefaultExpression=value};}

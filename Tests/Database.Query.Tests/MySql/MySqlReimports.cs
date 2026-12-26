@@ -8,8 +8,6 @@ namespace Database.Verification.Tests.MySql;
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlReimports(ITestOutputHelper output){
     private static MySqlAnswers.Definitions definitions=>MySqlAnswers.Definitions.Shared;
-    // 取り込めるが、もう一度は書き出せない定義。共通の部品が、集合演算の結果の Count(行,条件) を読めない。
-    private static readonly string[] onlyRead=["CountOfGroups","CountOfUnion","UnionLengthsCounted"];
     // 書き出した手続きの1か所を書き換えた物と、断る理由。
     private static readonly (string Name,string From,string To,string Reason)[] changes=[
         ("ChangeStock","@seamless__rows+1","@seamless__rows+2","@ で始まる変数"),
@@ -72,9 +70,8 @@ public sealed class MySqlReimports(ITestOutputHelper output){
             }
         }
         output.WriteLine($"同じ {same}|1回目の書き出しと同じ {known}|違う {different.Count}|もう一度書き出した定義 {written.Length}/{definitions.Written.Count}");
-        foreach(var item in different){output.WriteLine("違う|"+item);}
-        Assert.Equal(onlyRead,definitions.Written.Select(static item=>item.Name).Except(written,ignoresCase).Order(ignoresCase));
-        Assert.All(onlyRead,name=>Assert.Contains(again.Problems,problem=>problem.Contains(name+" — この関数の呼び出しは、SQL へ直せません。 System.Linq.Enumerable.Count",StringComparison.OrdinalIgnoreCase)));
+        foreach(var item in different){output.WriteLine("違う|"+item+"\n"+string.Join("\n",again.Written.Single(written=>written.Name.Equals(item[..item.IndexOf(' ')],StringComparison.OrdinalIgnoreCase)).Statements));}
+        Assert.Empty(definitions.Written.Select(static item=>item.Name).Except(written,ignoresCase));
         Assert.Empty(different);
     }
     /// <summary>書き出した手続きか補助の関数を1か所でも書き換えたら、元と同じ意味に読まないで、理由を出して断ること。</summary>
