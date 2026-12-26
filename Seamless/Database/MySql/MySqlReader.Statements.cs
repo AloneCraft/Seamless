@@ -125,7 +125,8 @@ internal sealed partial class MySqlReader{
         if(target.Kind is MySqlKind.Date or MySqlKind.DateTime&&value.Kind is MySqlKind.Date or MySqlKind.DateTime){return value.TypeText==target.TypeText?value.Sql:$"CAST({value.Sql} AS {target.TypeText})";}
         if(target.Kind==value.Kind&&target.Kind is MySqlKind.Time or MySqlKind.Timestamp){return value.Sql;}
         if(target.Kind==MySqlKind.Text&&value.Kind!=MySqlKind.Bytes){
-            value=this.AsText(value);
+            // 文字の列や変数に入れるときは、数字になる。
+            value=this.AsText(AsDigits(value));
             check=target.Length is{} size&&!(value.Length<=size);
             if(check&&!strict){throw Refuse($"{place} に入らない文字を、黙って切る設定(strict でない sql_mode)です。");}
             if(check){this.NoteWide(value);}
@@ -486,6 +487,7 @@ internal sealed partial class MySqlReader{
         static bool Totals(MySqlExpression expression)=>expression switch{
             MySqlCall{Name:"COUNT" or "SUM" or "AVG" or "MIN" or "MAX",Schema:null}=>true,
             MySqlCall call=>call.Arguments.Any(Totals),
+            MySqlOver over=>over.Call.Arguments.Concat(over.Window.Partition).Concat(over.Window.Order.Select(static key=>key.Expression)).Any(Totals),
             MySqlBinary binary=>Totals(binary.Left)||Totals(binary.Right),
             MySqlUnary unary=>Totals(unary.Operand),
             MySqlCast cast=>Totals(cast.Operand),
