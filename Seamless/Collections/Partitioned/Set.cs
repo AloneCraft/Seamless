@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq.Expressions;
 using Operations=Seamless.Collections.Tsavorite.TsavoriteSetOperations;
 namespace Seamless.Collections.Partitioned;
 /// <summary>
@@ -54,6 +55,14 @@ public class Set<TKey,TRecord>:Seamless.Collections.ISet<TKey,TRecord>,ICollecti
     }
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
     public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
+    /// <summary>
+    /// 更新する列の組を作る。<c>Set&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
+    /// キーを計算で作る列と、列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
+    /// </summary>
+    public static ColumnSet<TRecord> Columns(params Expression<Func<TRecord,object?>>[] columns)=>ColumnSet<TRecord>.Create(RecordKey<TKey,TRecord>.Layout,RecordRow<TKey,TRecord>.Size,RecordKey<TKey,TRecord>.BreaksKey,columns);
+    /// <summary>同じキーの行の、選んだ列だけを <paramref name="item"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
+    /// <returns>キーの行がなければ false。</returns>
+    public bool Update(TRecord item,ColumnSet<TRecord> columns)=>this.Table.Update(item.Key,item,columns);
     public bool Remove(TRecord item)=>this.Contains(item)&&this.Table.Remove(item.Key);
     public bool Remove(TKey key)=>this.Table.Remove(key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TRecord value)=>this.Table.Remove(key,out value);

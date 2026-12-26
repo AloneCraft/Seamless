@@ -13,6 +13,10 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract int Size{get;}
     /// <summary>キーのほかに返すものがあるか。ない型では、まとめて引くときに有無だけを答える。</summary>
     static abstract bool HasRow{get;}
+    /// <summary>行の中で、値の部分が始まる場所。固定長の行だけで使う。</summary>
+    static abstract int RowAt{get;}
+    /// <summary>値の列の並び。列だけの更新ができない型では null。</summary>
+    static abstract RowLayout<TRow>? Layout{get;}
     static abstract bool Matches(ref byte row,ref TKey key);
     static abstract ulong Hash(ref byte row);
     static abstract void Write(ref byte to,ref TKey key,ref TRow row);
@@ -25,6 +29,8 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
 }
 /// <summary>行の全体がキー。<see cref="HashSet{T}"/> が使う。</summary>
 internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
+    public static int RowAt=>0;
+    public static RowLayout<T>? Layout=>null;
     public static bool HasRow=>false;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
@@ -47,6 +53,8 @@ internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
 }
 /// <summary>キーを含む行。キーは行の中に1回だけ置く。<see cref="Set{TKey,TRecord}"/> が使う。</summary>
 internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TRecord> where TRecord:IRecord<TKey>{
+    public static int RowAt=>0;
+    public static RowLayout<TRecord>? Layout=>RecordKey<TKey,TRecord>.Layout;
     public static bool HasRow=>true;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
@@ -71,12 +79,31 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord Read(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord ReadItem(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
     public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
-    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRecord row)=>KeyedRecord<TKey,TRecord>.Serialize(key,ref row);
-    public static TRecord Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>KeyedRecord<TKey,TRecord>.Deserialize(key,rest);
-    public static TRecord DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>KeyedRecord<TKey,TRecord>.Deserialize(key,rest);
+    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRecord row){
+        if(Layout is null){
+            return KeyedRecord<TKey,TRecord>.Serialize(key,ref row);
+        }else{
+            return Layout.Encode(ref row);
+        }
+    }
+    public static TRecord Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest){
+        if(Layout is null){
+            return KeyedRecord<TKey,TRecord>.Deserialize(key,rest);
+        }else{
+            var row=default(TRecord)!;
+            var own=Auto<TKey>.Deserialize(key);
+            RecordKey<TKey,TRecord>.Restore(ref own,ref row);
+            Layout.Decode(rest,ref row);
+            return row;
+        }
+    }
+    public static TRecord DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>Decode(key,rest);
 }
 /// <summary>キーの後ろに値を続けた行。<see cref="Dictionary{TKey,TValue}"/> が使う。</summary>
 internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValuePair<TKey,TValue>>{
+    private static readonly RowLayout<TValue>? Columns=RowLayout<TValue>.Create(static _=>false);
+    public static int RowAt=>Unsafe.SizeOf<TKey>();
+    public static RowLayout<TValue>? Layout=>Columns;
     public static bool HasRow=>true;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
@@ -96,9 +123,23 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TValue Read(ref byte row)=>Unsafe.ReadUnaligned<TValue>(ref Unsafe.Add(ref row,Unsafe.SizeOf<TKey>()));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static KeyValuePair<TKey,TValue> ReadItem(ref byte row)=>new(Unsafe.ReadUnaligned<TKey>(ref row),Read(ref row));
     public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
-    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TValue row)=>Auto<TValue>.Serialize(ref row);
-    public static TValue Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>Auto<TValue>.Deserialize(rest);
-    public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(Auto<TKey>.Deserialize(key),Auto<TValue>.Deserialize(rest));
+    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TValue row){
+        if(Layout is null||!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){
+            return Auto<TValue>.Serialize(ref row);
+        }else{
+            return Layout.Encode(ref row);
+        }
+    }
+    public static TValue Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest){
+        if(Layout is null||!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){
+            return Auto<TValue>.Deserialize(rest);
+        }else{
+            var row=default(TValue)!;
+            Layout.Decode(rest,ref row);
+            return row;
+        }
+    }
+    public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(Auto<TKey>.Deserialize(key),Decode(key,rest));
 }
 /// <summary>キーのバイトの比較と、混ぜた数。長さが定数なら、短い命令になる。</summary>
 internal static class RowBytes{

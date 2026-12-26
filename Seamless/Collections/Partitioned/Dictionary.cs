@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
+using System.Linq.Expressions;
 namespace Seamless.Collections.Partitioned;
 /// <summary><see cref="Dictionary{TKey,TValue}.TryAdd"/> の結果。メモリやファイルの上限に達したときは例外になる。</summary>
 public enum TryAddResult{
@@ -75,6 +76,14 @@ public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.I
     }
     /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
     public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
+    /// <summary>
+    /// 更新する列の組を作る。<c>Dictionary&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
+    /// 列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
+    /// </summary>
+    public static ColumnSet<TValue> Columns(params Expression<Func<TValue,object?>>[] columns)=>ColumnSet<TValue>.Create(PairRow<TKey,TValue>.Layout,PairRow<TKey,TValue>.Size,static _=>false,columns);
+    /// <summary>キーの値の、選んだ列だけを <paramref name="value"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
+    /// <returns>キーがなければ false。</returns>
+    public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Table.Update(key,value,columns);
     public bool Remove(TKey key)=>this.Table.Remove(key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.Remove(key,out value);
     public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Table.Remove(item.Key);

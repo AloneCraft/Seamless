@@ -151,6 +151,25 @@
         <Compile Include="LookupMethods/**/*.cs" />
       </ItemGroup>
     </When>
+    <When Condition="'$(ExperimentMode)'=='ColumnUpdates'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>14</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
+        <AssemblyName>ColumnUpdates</AssemblyName>
+        <RootNamespace>ColumnUpdates</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <PackageReference Include="MemoryPack" Version="1.*" />
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+      </ItemGroup>
+      <ItemGroup>
+        <Compile Include="ColumnUpdates/**/*.cs" />
+      </ItemGroup>
+    </When>
     <When Condition="'$(ExperimentMode)'=='UpdateMethods'">
       <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -192,13 +211,14 @@
     <None Include="HistoryStoreModes/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='HistoryStoreModes'" />
     <None Include="PartitionedTable/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='PartitionedTable'" />
     <None Include="LookupMethods/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='LookupMethods'" />
+    <None Include="ColumnUpdates/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='ColumnUpdates'" />
     <None Include="UpdateMethods/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdateMethods'" />
     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
   </ItemGroup>
   <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" Condition="'$(ExperimentMode)'=='TransactionModes'" />
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods or GroupByLazyBench." />
+    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates or GroupByLazyBench." />
   </Target>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>

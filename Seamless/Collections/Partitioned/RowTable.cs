@@ -14,7 +14,7 @@ namespace Seamless.Collections.Partitioned;
 /// <remarks>
 /// 索引は [キーを混ぜた数の上16ビット][行の場所48ビット] の8バイトの枠を続けて並べる。行の場所は [塊の番号][塊の中の位置÷8] で、塊がファイルへ移っても変わらない。
 /// 行は塊の後ろへ足す。固定長の行には見出しがない。可変長の行の見出しは [器の大きさ][キーの長さ][残りの長さ] の12バイト。
-/// メモリにある行はその場で上書きする。開いている列挙がこれから読む行だけ、変える前の行を丸ごと別に残す。残すのは、列挙1つにつき1行1回まで。
+/// メモリにある行はその場で上書きする。開いている列挙がこれから読む行だけ、変える前の行を丸ごと、列だけの更新では変える列の前の値を、別に残す。残すのは、列挙1つにつき、同じ行や列を1回まで。
 /// 残した行はファイルへ移せない。長い列挙の途中で多くの行を変えて上限に達したら、変える側が例外になる。
 /// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。ファイルの行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
 /// </remarks>
@@ -58,8 +58,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         public readonly Stack<int> FreeNumbers=new();
         public System.Collections.Generic.Dictionary<long,Old>? Olds;
     }
-    /// <summary>変える前の行。Bytes が null のものは、行が元の場所にそのまま残り、索引からだけ外れたことを表す。</summary>
-    private sealed class Old(long until,byte[]? bytes,int size,Old? older){
+    /// <summary>
+    /// 変える前の行。Columns があれば、Bytes はその列の前の値だけで、ほかの列は元の場所か、これより新しい前の行にある。
+    /// Bytes が null のものは、行が元の場所にそのまま残り、索引からだけ外れたことを表す。
+    /// </summary>
+    private sealed class Old(long until,byte[]? bytes,ColumnSet<TRow>? columns,int size,Old? older){
+        public readonly ColumnSet<TRow>? Columns=columns;
         public readonly long Until=until;
         public readonly byte[]? Bytes=bytes;
         public readonly int Size=size;
@@ -184,6 +188,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         }else{
             var key=KeyLength(row);
             return TStrategy.DecodeItem(new(row+Header,key),new(row+Header+key,RestLength(row)));
+        }
+    }
+    /// <summary>行の中で、キーのほかの部分が始まる場所。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static int RowStart(byte* row){
+        if(TStrategy.Size!=0){
+            return TStrategy.RowAt;
+        }else{
+            return Header+KeyLength(row);
         }
     }
     // ---- 探す ----
@@ -400,28 +412,33 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
     /// <summary>その場で上書きしてよいか。ファイルにある行は書き換えない。読み取りが開いていれば、先に前の行を残す。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool CanOverwrite(Partition p,long address,ref byte* row){
         if(this.cursors.Count!=0){
-            return this.KeepOld(p,address,ref row);
+            return this.KeepOld(p,address,ref row,null);
         }else{
             return p.Blocks[(int)(address>>16)].Memory!=null;
         }
     }
-    [MethodImpl(MethodImplOptions.NoInlining)]private bool KeepOld(Partition p,long address,ref byte* row){
+    [MethodImpl(MethodImplOptions.NoInlining)]private bool KeepOld(Partition p,long address,ref byte* row,ColumnSet<TRow>? columns){
         ref var block=ref p.Blocks[(int)(address>>16)];
         if(block.Memory==null){
             return false;
         }else{
         }
-        var olds=p.Olds??=[];
-        olds.TryGetValue(address,out var newest);
         // 残した後に新しい読み取りが開いていない行と、これから読まれない行は、残さなくてよい
-        if(newest is not null&&newest.Until==this.version||!this.WillBeRead(p,address)){
+        if(this.IsKept(p,address,columns)||!this.WillBeRead(p,address)){
             return true;
         }else{
         }
+        var olds=p.Olds??=[];
+        olds.TryGetValue(address,out var newest);
         var size=SizeOf(row);
-        var bytes=new Span<byte>(row,size).ToArray();
-        var old=new Old(this.version,bytes,size,newest);
-        this.Charge(old,120+size);
+        byte[] bytes;
+        if(columns is null){
+            bytes=new Span<byte>(row,size).ToArray();
+        }else{
+            bytes=columns.Keep(row+RowStart(row));
+        }
+        var old=new Old(this.version,bytes,columns,size,newest);
+        this.Charge(old,128+bytes.Length);
         olds[address]=old;
         // 場所を空けるために、この塊がファイルへ移ったかもしれない
         if(block.Memory==null){
@@ -482,9 +499,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         if(this.cursors.Count!=0&&(p.Olds is not null&&p.Olds.ContainsKey(address)||this.WillBeRead(p,address))){
             var olds=p.Olds??=[];
             olds.TryGetValue(address,out var newest);
-            var old=new Old(this.version,null,size,newest);
-            if(this.memory.TryResize(this.memory.Bytes+96)){
-                old.Charged=96;
+            var old=new Old(this.version,null,null,size,newest);
+            if(this.memory.TryResize(this.memory.Bytes+104)){
+                old.Charged=104;
             }else{
                 // 行はもう索引から外れているので、ここでは止めない。足りない分は次の確保で例外になる
             }

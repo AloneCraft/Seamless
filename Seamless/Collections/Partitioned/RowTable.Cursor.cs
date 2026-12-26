@@ -20,6 +20,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         /// <summary>開いた時点で書きかけだった塊と、その長さ。ここより後ろの行は、開いた後に足された。</summary>
         private readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
         private byte[] buffer=[];
+        private byte[] patched=[];
         private long charged;
         private int bufferedBlock;
         private int partition;
@@ -96,22 +97,54 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         /// <summary>行が開いた時点で生きていたら、その時点の中身を取り出す。</summary>
         private bool Visible(Partition p,long address,byte* row){
             if(p.Olds is not null&&p.Olds.TryGetValue(address,out var old)&&old.Until>=this.Snapshot){
-                while(old.Older is not null&&old.Older.Until>=this.Snapshot){
-                    old=old.Older;
-                }
-                if(old.Bytes is not null){
-                    fixed(byte* bytes=old.Bytes){
-                        this.current=ReadItem(bytes);
-                    }
-                    return true;
-                }else{
-                }
+                this.current=this.Rebuild(old,row);
+                return true;
             }else if(IsEnded(p,address)){
                 return false;
             }else{
             }
             this.current=ReadItem(row);
             return true;
+        }
+        /// <summary>いまの行から始めて、残した前の値を新しい順に戻していき、開いた時点の行にする。</summary>
+        private TItem Rebuild(Old? old,byte* row){
+            byte[]? whole=null;
+            var copied=false;
+            for(;old is not null&&old.Until>=this.Snapshot;old=old.Older){
+                if(old.Bytes is null){
+                    // 索引から外れただけで、行は元の場所にある
+                }else if(old.Columns is null){
+                    whole=old.Bytes;
+                    copied=false;
+                }else{
+                    if(!copied){
+                        // 残した行はほかの列挙も読むので、写しに戻す
+                        ReadOnlySpan<byte> from=whole;
+                        if(whole is null){
+                            from=new(row,SizeOf(row)-Unused(row));
+                        }else{
+                        }
+                        if(this.patched.Length<from.Length){
+                            this.patched=GC.AllocateUninitializedArray<byte>(from.Length,true);
+                        }else{
+                        }
+                        from.CopyTo(this.patched);
+                        copied=true;
+                    }else{
+                    }
+                    var to=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0);
+                    old.Columns.Restore(old.Bytes,to+RowStart(to));
+                }
+            }
+            if(copied){
+                return ReadItem((byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0));
+            }else if(whole is not null){
+                fixed(byte* bytes=whole){
+                    return ReadItem(bytes);
+                }
+            }else{
+                return ReadItem(row);
+            }
         }
         private byte* Buffered(ref Block block){
             if(this.buffer.Length<block.Used){
@@ -149,6 +182,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             }
             this.closed=true;
             this.buffer=[];
+            this.patched=[];
             if(!this.table.IsDisposed){
                 this.table.memory.Resize(this.table.memory.Bytes-this.charged);
                 this.table.Close(this);

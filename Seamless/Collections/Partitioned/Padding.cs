@@ -63,7 +63,8 @@ internal static class Padding{
             }
         }
     }
-    private static int OffsetOf(Type type,FieldInfo field){
+    internal static bool ContainsReferences(Type type)=>(bool)typeof(RuntimeHelpers).GetMethod(nameof(RuntimeHelpers.IsReferenceOrContainsReferences))!.MakeGenericMethod(type).Invoke(null,[])!;
+    internal static int OffsetOf(Type type,FieldInfo field){
         var method=new DynamicMethod("OffsetOf",typeof(int),[type.MakeByRefType()],typeof(Padding).Module,true);
         var il=method.GetILGenerator();
         il.Emit(OpCodes.Ldarg_0);
@@ -74,7 +75,7 @@ internal static class Padding{
         il.Emit(OpCodes.Ret);
         return (int)method.Invoke(null,[null])!;
     }
-    private static int SizeOf(Type type){
+    internal static int SizeOf(Type type){
         var method=new DynamicMethod("SizeOf",typeof(int),[],typeof(Padding).Module,true);
         var il=method.GetILGenerator();
         il.Emit(OpCodes.Sizeof,type);
