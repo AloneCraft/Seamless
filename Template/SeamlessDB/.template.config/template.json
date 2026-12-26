@@ -52,7 +52,7 @@
       "datatype": "bool",
       "defaultValue": "false",
       "displayName": "【見本】商品の表と操作の例を入れる",
-      "description": "まず試すときの見本です。入れなければ、表のない空の構成を作ります (SQL Server や PostgreSQL からの取り込みもできます)。"
+      "description": "まず試すときの見本です。入れなければ、表のない空の構成を作ります (SQL Server、PostgreSQL、MySQL、Oracle からの取り込みもできます)。"
     },
     "projectIdentifier": {
       "type": "derived",

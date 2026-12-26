@@ -118,6 +118,15 @@ public sealed class ExternalVendors{
         Assert.StartsWith("SQL Server につながりません。",error.Message,StringComparison.Ordinal);
     }
 
+    /// <summary>Server が返す製品は、画面にも、接続の入力と文の作り方がある。</summary>
+    [Fact]public void TheConnectionFormKnowsEveryVendor(){
+        var directory=new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_SOURCE_REPOSITORY")??AppContext.BaseDirectory);
+        while(!File.Exists(Path.Combine(directory.FullName,"Seamless.slnx"))){directory=directory.Parent??throw new InvalidOperationException("リポジトリの場所が分かりません。");}
+        var forms=File.ReadAllText(Path.Combine(directory.FullName,"tools","vscode-rel","ui","connection.js"));
+        var written=System.Text.RegularExpressions.Regex.Matches(forms,@"^    (\w+): \{\r?$",System.Text.RegularExpressions.RegexOptions.Multiline).Select(static match=>match.Groups[1].Value);
+        Assert.Equal(written.Order(StringComparer.Ordinal),ExternalVendor.All.Select(static vendor=>vendor.Id).Order(StringComparer.Ordinal));
+    }
+
     [Fact]public void SqlServerNeverShowsThePassword(){
         var vendor=ExternalVendor.Get("SqlServer");
         var endpoint=vendor.Resolve(new("SqlServer","Server=db1;Database=shop;User ID=reader",Password),new Credentials());

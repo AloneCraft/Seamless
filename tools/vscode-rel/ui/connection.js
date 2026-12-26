@@ -34,6 +34,10 @@ export const 接続の形 = {
     // Oracle は、サーバーの中のサービスへつなぐ。画面に出る DB の名前は、表を持つ利用者の名前である。証明書を使う通信には、サーバー側の準備が要る。
     Oracle: {
         Windows認証: false, サービス: true, 暗号化: [証明書なし, 暗号化なし],
+        説明: {
+            取り込み: 'Oracle では、DB の代わりに、表を持つ利用者を1つ選びます。',
+            書き出し: 'Oracle では、スキーマごとに「DB の名前_スキーマの名前」という利用者を作り、その中に表を置きます。パスワードは付けません。書き出した後に、管理者が決めてください。'
+        },
         文: ({ server, service, user, encryption }) => ['Data Source=' + 包む(service ? server + '/' + service : server), 'User Id=' + 包む(user), ...(encryption === 'none' ? ['Encrypt=False'] : [])]
     }
 };
