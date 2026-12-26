@@ -218,7 +218,7 @@ internal sealed partial class OracleWriter{
         var plain=SqlTypeRules.IsExactNumeric(first)&&SqlTypeRules.IsExactNumeric(second)||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return "("+leftText+operation+rightText+")";}
         if(SqlTypeRules.IsString(first)!=SqlTypeRules.IsString(second)&&!SqlTypeRules.IsInteger(common)&&common.Name!="float"
-            &&(SqlTypeRules.IsString(first)?left:right) is not NativeConstantExpression{Value:string}){
+            &&(SqlTypeRules.IsString(first)?left:right) is var word&&word is not NativeConstantExpression{Value:string}&&!(SqlTypeRules.IsTemporal(common)&&Written(word) is not null)){
             throw new NotSupportedException("文字と "+common+" の比較は、文字の読み方が製品で違うため書けません。");
         }
         return "("+this.ConvertValue(left,leftText,first,common,this.states.Get(left))+operation+this.ConvertValue(right,rightText,second,common,this.states.Get(right))+")";
