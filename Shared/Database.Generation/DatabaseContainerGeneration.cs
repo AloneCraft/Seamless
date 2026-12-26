@@ -382,6 +382,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             var database=(INamedTypeSymbol)databaseGroup.Key!;
             var bridge=new StringBuilder();
             bridge.AppendLine("#nullable enable");
+            bridge.AppendLine("#pragma warning disable CS8981");
             var metadataKey="Seamless.TableRule."+database.PlainName();
             foreach(var (_,table,call) in databaseGroup){
                 var handler=call.Handler!;
@@ -580,6 +581,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             if(checkMethods.Count==0&&triggers.Count==0&&defaults.Count==0){continue;}
             var bridge=new StringBuilder();
             bridge.AppendLine("#nullable enable");
+            bridge.AppendLine("#pragma warning disable CS8981");
             var factory=DefaultFactory(table,defaults);
             var metadataKey="Seamless.TableRule."+database.PlainName();
             foreach(var check in checkMethods){AppendBinding("CHECK","Check",check);}
@@ -680,6 +682,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             var database=(INamedTypeSymbol)group.Key!;
             var bridge=new StringBuilder();
             bridge.AppendLine("#nullable enable");
+            bridge.AppendLine("#pragma warning disable CS8981");
             if(!database.ContainingNamespace.IsGlobalNamespace){bridge.AppendLine($"namespace {database.ContainingNamespace.ToDisplayString()};");}
             bridge.AppendLine($"partial class {Identifier(database.Name)}{{");
             if(group.Any(static item=>item.Check)){

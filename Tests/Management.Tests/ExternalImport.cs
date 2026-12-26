@@ -1613,7 +1613,8 @@ public sealed class ExternalImport{
         Assert.Equal(expectedLimit.Columns,actualLimit.Columns);
         Assert.Equal(expectedLimit.Rows,actualLimit.Rows);
         Assert.Equal(530,(await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(originalSql,"DECLARE @depth int=3; "+recursiveLimitSql))).Number);
-        Assert.Equal(530,(await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(adventureSql,"EXEC dbo.SeamlessRecursiveLimit @depth=3"))).Number);
+        var exhausted=await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(adventureSql,"EXEC dbo.SeamlessRecursiveLimit @depth=3"));
+        Assert.True(exhausted.Number==530,exhausted.Number+" "+exhausted.Message);
         const string temporaryOutputRoutine="#SeamlessImportedOutputExample";
         await using(var create=new SqlCommand("CREATE PROCEDURE "+temporaryOutputRoutine+" "+outputBody,originalSql)){
             await create.ExecuteNonQueryAsync();

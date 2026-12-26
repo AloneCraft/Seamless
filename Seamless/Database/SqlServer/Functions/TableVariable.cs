@@ -22,4 +22,6 @@ public sealed class TableVariable<TRow>:SqlServerWorkRows<TRow> where TRow:struc
     public int UpdateWhere(Func<TRow,bool> predicate,Func<TRow,TRow> change)=>this.UpdateRows(predicate,change);
     /// <summary>条件に合う行を消し、その数を返す。</summary>
     public int DeleteWhere(Func<TRow,bool> predicate)=>this.DeleteRows(predicate);
+    /// <summary>相手の行と照合して書く。続けて相手と決まりを書き、最後に Execute を呼ぶ。</summary>
+    public MergeTarget<TRow> Merge()=>new(new Merger(this.MergeRows),"",this.Name);
 }

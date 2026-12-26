@@ -15,6 +15,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 名前の長さの上限(バイト数)。PostgreSQL は、超えた分を黙って切る。
     private const int maximumNameBytes=63;
     private NativeExpressionTypes types=new(source);
+    // PostgreSQL から取り込んだ DB では、decimal(38,20) は桁の決まりが無い小数。
+    private readonly bool? fromPostgreSql=source.FromPostgreSql??=source.Catalog is{} known&&PostgreSqlTypes.UsesOwnText(known)!=false;
     /// <summary>書き込むとトリガーが動く表。</summary>
     internal IReadOnlySet<(string Schema,string Table)> Triggered{get;init;}=new HashSet<(string Schema,string Table)>();
     /// <summary>利用者が書き出しから外した、ビューや手続きの名前。</summary>
@@ -70,6 +72,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         "smallint"=>"smallint",
         "int" or "null"=>"integer",
         "bigint"=>"bigint",
+        "decimal" when type==NativeTypeSource.OpenDecimal=>"numeric",
         "decimal"=>FormattableString.Invariant($"numeric({type.Precision??18},{type.Scale??0})"),
         "money"=>"numeric(19,4)",
         "smallmoney"=>"numeric(10,4)",
@@ -86,6 +89,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         "smalldatetime"=>"timestamp(0)",
         // 7桁目は PostgreSQL に無い。0でない行は、行を書き出すときに止める。
         "datetime2"=>FormattableString.Invariant($"timestamp({Math.Min(type.Scale??7,(byte)6)})"),
+        "time"=>FormattableString.Invariant($"time({Math.Min(type.Scale??7,(byte)6)})"),
         _=>throw new NotSupportedException("同じ動きをする型が PostgreSQL にありません。 "+type)
     };
     private string Collation(SqlTypeDescriptor type)=>type.Collation??source.DefaultCollation;
@@ -93,7 +97,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // ---- 定義 ----
     internal override string SelectOf(NativeQueryDefinition definition){
         this.Begin(definition.Parameters);
-        return this.Select(definition);
+        return this.Program(definition.Plpgsql) is null?this.Select(definition):"";
     }
     private string Select(NativeQueryDefinition definition){
         var recursion=definition.Query.RecursiveCte is{} cte?this.Recursion(cte):"";
@@ -117,6 +121,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         }
     }
     private static string Declared(string value,SqlTypeDescriptor type,bool utf16)=>type.Name switch{
+        "decimal" when type==NativeTypeSource.OpenDecimal=>value,
         "decimal" or "char" or "nchar" or "datetime2"=>value+"::"+Type(type),
         "money" or "smallmoney"=>Money(value,type),
         "datetime"=>PostgreSqlSupport.Schema+".to_datetime("+value+")",
@@ -124,7 +129,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         _=>value
     };
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
+        if(NativeTypeSource.Declared(parameter) is{} declared){return source.Settle(declared);}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
             "System.Decimal"=>throw new NotSupportedException("引数の桁が分かりません。 "+parameter.Name),
@@ -155,9 +160,10 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         if(definition.IsProcedure){
             // 呼び出す手続きを途中で書くことがある。書き終えたら、元の手続きの表へ戻す。
             var enclosing=source.WorkTables;
-            source.WorkTables=definition.ProcedureStatements.IsDefault?[]:[..WorkTables(definition.ProcedureStatements)];
+            source.WorkTables=definition.ProcedureStatements.IsDefault||this.Program(definition.Plpgsql) is not null?[]:[..WorkTables(definition.ProcedureStatements)];
             try{return this.Procedure(definition,select);}finally{source.WorkTables=enclosing;}
         }
+        if(this.Program(definition.Plpgsql) is{} program){return [this.RowFunction(definition,program)];}
         if(!definition.IsView&&!definition.IsInlineTableFunction){throw new NotSupportedException("この定義は、PostgreSQL の形で書けません。");}
         var name=this.Relation(definition.Schema,definition.Name);
         if(definition.IsView){return [this.View(name,definition,select)];}
@@ -168,8 +174,13 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null){throw new NotSupportedException("SQL Server の図の機能があるかを数で返す関数です。PostgreSQL には、図の機能がありません。");}
         if(function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        var type=source.Settle(NativeTypeSource.Parse(function.ReturnSqlType));
         var stability=this.rule==TableRule.Function?" IMMUTABLE":" STABLE";
+        if(this.Program(function.Plpgsql) is{} program){
+            this.WriteFlow(function.Parameters,program,type,[]);
+            // 元の関数と同じく、問い合わせを組み立てるときに先に計算されないようにする。
+            return [Head()+" LANGUAGE plpgsql"+(this.rule==TableRule.Function?" IMMUTABLE":"")+" AS "+this.Body()];
+        }
         if(!function.Statements.IsEmpty){
             this.BeginBody(function.Parameters);
             this.indent=0;
@@ -211,7 +222,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     // 桁や長さを持つ型と、型の決まらない定数にだけ、型を書く。
     private static string Exact(string text,SqlTypeDescriptor type){
         var name=Type(type);
-        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "null"||IsCharacters(type)?Cast(text,name):text;
+        if(type==NativeTypeSource.OpenDecimal){return text;}
+        return type.Name is "decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "time" or "null"||IsCharacters(type)?Cast(text,name):text;
     }
     private static string Cast(string text,string type)=>text.EndsWith("::"+type,StringComparison.Ordinal)?text:text+"::"+type;
 
@@ -265,7 +277,7 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
     private protected override string SetOperation(NativeSetOperation set,string left,string right,string[] columns){
         var row=this.RowTypes(set,columns);
         var other=this.types.After(set.Right);
-        var common=columns.Select((name,index)=>SqlTypeRules.Common(row[index],other.GetValueOrDefault(name)??throw new NotSupportedException("列の型が決まらないため、集合演算を書けません。 "+name))).ToArray();
+        var common=columns.Select((name,index)=>NativeTypeSource.Common(row[index],other.GetValueOrDefault(name)??throw new NotSupportedException("列の型が決まらないため、集合演算を書けません。 "+name))).ToArray();
         left=Widen(left,row);
         right=Widen(right,[..columns.Select(name=>other[name]!)]);
         if(set.Operator=="Concat"){return left+" UNION ALL "+right;}

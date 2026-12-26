@@ -145,12 +145,12 @@ public static partial class ConversionFunctions{
             "dmy"=>new[]{"d/M/yyyy","d-M-yyyy","d.M.yyyy","d/M/yy","d/M/yyyy H:mm","d/M/yyyy H:mm:ss","d/M/yyyy H:mm:ss.FFF"},
             "ymd"=>["yyyy/M/d","yyyy-M-d","yyyy.M.d","yyyy/M/d H:mm:ss"],
             _=>["yyyy-M-d","yyyy/M/d","yyyy.M.d","yyyy-M-d H:mm","yyyy/M/d H:mm","yyyy-M-d H:mm:ss","yyyy/M/d H:mm:ss","yyyy-M-d H:mm:ss.FFF","yyyy/M/d H:mm:ss.FFF",
-                "M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
+                "M/d/yyyy","M-d-yyyy","M.d.yyyy","M/d/yy","M-d-yy","M.d.yy","M/d/yyyy H:mm","M/d/yyyy H:mm:ss","M/d/yyyy H:mm:ss.FFF","M/d/yyyy h:mm tt","M/d/yyyy h:mm:ss tt"]
         };
         if(DateTime.TryParseExact(trimmed,order,CultureInfo.InvariantCulture,DateTimeStyles.AllowWhiteSpaces,out var numeric)){
             return numeric;
         }
-        if(DateTime.TryParseExact(trimmed,["MMM d yyyy","MMM d yyyy h:mmtt","MMM d yyyy h:mm:ss:ffftt","d MMM yyyy","d MMM yyyy HH:mm:ss","MMMM d, yyyy","MMM d, yyyy","MMMM d yyyy"],CultureInfo.GetCultureInfo("en-US"),DateTimeStyles.AllowWhiteSpaces,out var named)){
+        if(DateTime.TryParseExact(trimmed,["MMM d yyyy","MMM d yyyy h:mmtt","MMM d yyyy h:mm:ss:ffftt","d MMM yyyy","d MMM yyyy HH:mm:ss","MMMM d, yyyy","MMM d, yyyy","MMMM d yyyy","yyyy MMM d","yyyy MMMM d","MMM yyyy","MMMM yyyy"],CultureInfo.GetCultureInfo("en-US"),DateTimeStyles.AllowWhiteSpaces,out var named)){
             return named;
         }
         // 時刻だけなら、日付は 1900-01-01 になる。
@@ -168,7 +168,7 @@ public static partial class ConversionFunctions{
     [GeneratedRegex("[0-9]:[0-9]{2}\\.[0-9]{4}",RegexOptions.CultureInvariant)]
     private static partial Regex LongFraction{get;}
     // 数字と区切り、または英語の月名だけでできた日時。
-    [GeneratedRegex("\\A(?:[0-9]{6}|[0-9]{8}|[0-9]{1,4}([-/.])[0-9]{1,2}\\1[0-9]{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2},? [0-9]{4})?(?:(?:\\A|[ T])[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\\.[0-9]{1,3})?(?: ?[AP]M)?)?\\z",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
+    [GeneratedRegex("\\A(?:[0-9]{6}|[0-9]{8}|[0-9]{1,4}([-/.])[0-9]{1,2}\\1[0-9]{1,4}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2},? [0-9]{4}|[0-9]{4} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]* [0-9]{1,2})?(?:(?:\\A|[ T])[0-9]{1,2}(?::[0-9]{2}){1,2}(?:\\.[0-9]{1,3})?(?: ?[AP]M)?)?\\z",RegexOptions.CultureInvariant|RegexOptions.IgnoreCase)]
     private static partial Regex DateShape{get;}
     // ---- 数値 → 文字列 ----
     /// <summary>整数を文字列へ。</summary>

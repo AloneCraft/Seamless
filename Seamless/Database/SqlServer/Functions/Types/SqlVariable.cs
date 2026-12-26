@@ -37,4 +37,6 @@ public static class SqlVariable{
     public static global::System.DateTime? SmallDateTime(global::System.DateTime? value)=>SqlTemporal.ToSmallDateTime(value);
     /// <summary>datetime2(scale)。</summary>
     public static global::System.DateTime? DateTime2(global::System.DateTime? value,byte scale)=>SqlTemporal.ToDateTime2(value,scale);
+    /// <summary>time(scale)。</summary>
+    public static TimeOnly? Time(TimeOnly? value,byte scale)=>SqlTemporal.ToTime(value,scale);
 }

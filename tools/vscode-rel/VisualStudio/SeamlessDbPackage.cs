@@ -2,6 +2,7 @@ using System;
 using System.ComponentModel.Design;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Windows.Threading;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
@@ -29,6 +30,8 @@ public sealed class SeamlessDbPackage:AsyncPackage{
     private const int RunSelectionCommandId=0x0102;
     private const int OpenExplorerViewCommandId=0x0103;
     private string shownRoot;
+    // 新規作成はプロジェクトを1つずつ加える。加え終わってから、内側のソリューションを開き直す。
+    private DispatcherTimer added;
 
     protected override async Task InitializeAsync(CancellationToken cancellationToken,IProgress<ServiceProgressData> progress){
         await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
@@ -40,12 +43,38 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         var run=new OleMenuCommand((_,__)=>this.RunSelection(),new CommandID(CommandSetGuid,RunSelectionCommandId));
         run.BeforeQueryStatus+=(_,__)=>run.Visible=SeamlessDbToolWindow.CurrentSolutionRoot()!=null;
         commandService.AddCommand(run);
-        SolutionEvents.OnAfterOpenSolution+=(_,__)=>this.ShowForSolution();
+        // パッケージは画面と別のスレッドで作られるので、画面のスレッドへ移ってから用意する。
+        this.added=new DispatcherTimer{Interval=TimeSpan.FromSeconds(1)};
+        this.added.Tick+=(_,__)=>this.OpenInnerSolution();
+        SolutionEvents.OnAfterOpenProject+=(_,__)=>this.WaitForProjects();
+        SolutionEvents.OnAfterOpenSolution+=(_,__)=>{this.WaitForProjects();this.ShowForSolution();};
         SolutionEvents.OnAfterOpenFolder+=(_,__)=>this.ShowForSolution();
         SolutionEvents.OnAfterCloseSolution+=(_,__)=>this.shownRoot=null;
         SolutionEvents.OnAfterCloseFolder+=(_,__)=>this.shownRoot=null;
-        // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
+    }
+    // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
+    // 画面を作る処理は InitializeAsync の終わりを待つので、InitializeAsync の中で出すと待ち合って止まる。
+    protected override async Task OnAfterPackageLoadedAsync(CancellationToken cancellationToken){
+        await base.OnAfterPackageLoadedAsync(cancellationToken);
+        await this.JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+        this.WaitForProjects();
         this.ShowForSolution();
+    }
+    private void WaitForProjects(){
+        this.added.Stop();
+        this.added.Start();
+    }
+    private void OpenInnerSolution(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        this.added.Stop();
+        if(SeamlessDbToolWindow.CurrentInnerSolution() is not{} inner||GetGlobalService(typeof(SVsSolution)) is not IVsSolution solution){return;}
+        // 作っている途中のソリューションは、まだファイルに書かれていない。
+        if(GetGlobalService(typeof(EnvDTE.DTE)) is not EnvDTE.DTE dte||!dte.Solution.Saved||!System.IO.File.Exists(dte.Solution.FullName)){
+            this.added.Start();
+            return;
+        }
+        Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(solution.CloseSolutionElement((uint)__VSSLNSAVEOPTIONS.SLNSAVEOPT_SaveIfDirty,null,0));
+        Microsoft.VisualStudio.ErrorHandler.ThrowOnFailure(solution.OpenSolutionFile(0,inner));
     }
     // 1回開くごとに1度だけ出す。利用者が閉じた画面を、開いている間に出し直さない。
     private void ShowForSolution(){

@@ -13,7 +13,7 @@ namespace Database.Verification.Tests;
 /// <summary>実物の PostgreSQL のビューと、C# へ変換したビューの答えを比べる。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlViews{
-    private const string Tables="""
+    internal const string Tables="""
         CREATE SCHEMA app;CREATE SCHEMA "Other";
         CREATE TABLE app.customers(id integer PRIMARY KEY,name varchar(20),kind character(3),active boolean,joined date,score double precision,rate real,big bigint,small smallint,note text,key uuid);
         INSERT INTO app.customers VALUES
@@ -35,7 +35,7 @@ public sealed class PostgreSqlViews{
         INSERT INTO "Other"."Mixed ""Case" VALUES(1,5,'あ'),(2,5,'い'),(3,NULL,'あ');
         """;
     // 名前ごとのビューの中身。実物に作り、pg_get_viewdef が返す形を変換する。
-    private static readonly (string Name,string Query)[] translated=[
+    internal static readonly (string Name,string Query)[] translated=[
         ("plain","SELECT id,name,kind,active,joined,score,rate,big,small,note,key FROM app.customers"),
         ("order_kinds","SELECT * FROM app.orders"),
         ("integers","SELECT id,qty/2 AS half,qty%3 AS rest,qty%id AS free_rest,-qty AS minus,small+small AS s,big/7 AS b,big%7 AS br,small*big AS sb,abs(qty) AS a FROM app.orders o JOIN app.customers c USING(id) UNION ALL SELECT o.id,qty/2,qty%3,qty%o.id,-qty,NULL::smallint,big/7,big%7,small*big,abs(qty) FROM app.orders o LEFT JOIN app.customers c ON c.id=o.customer_id"),
@@ -57,6 +57,44 @@ public sealed class PostgreSqlViews{
         ("right_join","SELECT o.id,c.id AS customer,o.price*2 AS twice FROM app.orders o RIGHT JOIN app.customers c ON c.id=o.customer_id"),
         ("cross_join","SELECT a.id,b.id AS other FROM app.customers a,app.customers b WHERE a.id<b.id AND b.small IS NOT NULL"),
         ("triple_join","SELECT o.id,c.name,m.\"Value\" FROM app.orders o LEFT JOIN app.customers c ON c.id=o.customer_id LEFT JOIN \"Other\".\"Mixed \"\"Case\" m ON m.id=c.id"),
+        ("value_rows","SELECT v.a,v.b,v.c FROM (VALUES(1,'x',1.5),(2,NULL,2),(NULL,'z',NULL)) v(a,b,c)"),
+        ("value_top","VALUES(3,'c'),(1,'a'),(2,'b'),(NULL,'d') ORDER BY 1 LIMIT 3"),
+        ("value_join","SELECT o.id,v.label FROM app.orders o JOIN (VALUES(1,'一'),(2,'二')) v(id,label) ON v.id=o.customer_id"),
+        ("union_top","SELECT id,name FROM app.customers UNION ALL SELECT id,note FROM app.customers ORDER BY id DESC NULLS LAST LIMIT 4"),
+        ("union_top_name","(SELECT id AS n FROM app.customers UNION SELECT customer_id FROM app.orders) ORDER BY n NULLS FIRST LIMIT 3"),
+        ("full_join","SELECT o.id,o.price,c.id AS customer,c.name,o.qty*2 AS twice FROM app.orders o FULL JOIN app.customers c ON c.id=o.customer_id"),
+        ("full_using","SELECT id,o.qty,c.name,o.id AS a,c.id AS b FROM app.orders o FULL JOIN (SELECT id+9 AS id,name FROM app.customers) c USING(id) WHERE o.qty IS NULL OR o.qty>0"),
+        ("full_wide","SELECT c.id,c.key,m.\"ふりがな\" AS f,x.v FROM app.customers c FULL JOIN \"Other\".\"Mixed \"\"Case\" m ON m.\"Value\"=c.id AND c.small>=0 FULL JOIN (VALUES(5,'five'),(77,'many')) x(n,v) ON x.n=m.\"Value\""),
+        ("full_groups","SELECT COALESCE(o.customer_id,c.id) AS k,count(o.id) AS n,count(c.id) AS m FROM app.orders o FULL JOIN app.customers c ON c.id=o.customer_id GROUP BY COALESCE(o.customer_id,c.id)"),
+        ("natural_join","SELECT * FROM (SELECT id,name FROM app.customers) a NATURAL JOIN (SELECT id,qty FROM app.orders) b NATURAL LEFT JOIN (SELECT id,small FROM app.customers) c"),
+        ("natural_match","SELECT * FROM (SELECT id,name FROM app.customers) a NATURAL LEFT JOIN (SELECT id::bigint AS id,small FROM app.customers WHERE small>0) b"),
+        ("join_alias","SELECT j.id,j.k,j.d,j.qty,j.name FROM (app.orders o JOIN (SELECT id+9 AS id,name FROM app.customers) c USING(id)) j(id,k,d)"),
+        ("lateral_plain","SELECT c.id,x.id AS o FROM app.customers c CROSS JOIN LATERAL (SELECT o.id FROM app.orders o WHERE o.customer_id=c.id) x"),
+        ("lateral_left","SELECT c.id,x.o,x.q FROM app.customers c LEFT JOIN LATERAL (SELECT o.id AS o,o.qty AS q FROM app.orders o WHERE o.customer_id=c.id AND o.qty>0) x ON x.q<100"),
+        ("lateral_values","SELECT o.id,v.k,v.v FROM app.orders o CROSS JOIN LATERAL (VALUES('price',o.price),('tax',o.tax),('none',NULL)) v(k,v) WHERE v.v IS NOT NULL"),
+        ("lateral_count","SELECT c.id,x.n,x.total FROM app.customers c,LATERAL (SELECT count(*) AS n,sum(o.qty) AS total FROM app.orders o WHERE o.customer_id=c.id) x"),
+        ("lateral_first","SELECT c.id,x.id AS o,x.price FROM app.customers c LEFT JOIN LATERAL (SELECT o.id,o.price FROM app.orders o WHERE o.customer_id=c.id ORDER BY o.price DESC,o.id LIMIT 1) x ON true"),
+        ("lateral_exists","SELECT c.id,x.id AS o FROM app.customers c JOIN LATERAL (SELECT o.id FROM app.orders o WHERE o.customer_id=c.id ORDER BY o.day NULLS FIRST,o.id DESC LIMIT 1) x ON true"),
+        ("lateral_steps","SELECT o.id,b.half,d.rest FROM app.orders o,LATERAL (SELECT o.qty/2 AS half) b,LATERAL (SELECT o.qty-b.half*2 AS rest) d WHERE d.rest<>0"),
+        ("lateral_free","SELECT c.id,x.n FROM app.customers c,LATERAL (SELECT count(*) AS n FROM app.orders) x"),
+        ("rollup","SELECT customer_id,qty,count(*) AS n,sum(price) AS total,GROUPING(customer_id,qty) AS g FROM app.orders GROUP BY ROLLUP(customer_id,qty)"),
+        ("cube","SELECT customer_id,qty>0 AS plus,count(*) AS n,GROUPING(customer_id) AS a,GROUPING(qty>0) AS b FROM app.orders GROUP BY CUBE(customer_id,(qty>0)) HAVING count(*)>1 OR GROUPING(customer_id)=1"),
+        ("grouping_sets","SELECT customer_id,day,qty,max(price) AS top FROM app.orders GROUP BY GROUPING SETS((customer_id,day),(qty),(),(qty))"),
+        ("grouping_mixed","SELECT customer_id,qty+1 AS q,qty,COALESCE(day,date '2000-01-01') AS d,sum(qty) AS s FROM app.orders GROUP BY customer_id,ROLLUP((qty,day),qty+1)"),
+        ("grouping_distinct","SELECT customer_id,qty,count(*) AS n FROM app.orders GROUP BY DISTINCT ROLLUP(customer_id,qty),ROLLUP(customer_id)"),
+        ("grouping_once","SELECT DISTINCT customer_id IS NULL AS a,count(*)>1 AS b FROM app.orders GROUP BY CUBE(customer_id,qty)"),
+        ("grouping_empty","SELECT id,count(*) AS n FROM app.orders WHERE qty>1000 GROUP BY ROLLUP(id)"),
+        ("grouping_top","SELECT customer_id,sum(qty) AS s FROM app.orders GROUP BY ROLLUP(customer_id) ORDER BY GROUPING(customer_id) DESC,sum(price) NULLS LAST,customer_id LIMIT 3"),
+        ("having_only","SELECT 1 AS one,'x' AS t FROM app.orders HAVING 2>1"),
+        ("having_never","SELECT 1 AS one FROM app.orders HAVING 1>2"),
+        ("having_empty","SELECT 1 AS one WHERE 1=2 HAVING true"),
+        ("limit_value","SELECT id FROM app.orders ORDER BY id LIMIT (SELECT count(*) FROM app.customers WHERE small>0)"),
+        ("limit_none","SELECT id FROM app.orders ORDER BY id LIMIT (SELECT NULL::bigint)"),
+        ("row_compare","SELECT id,(qty,price)=(3,19.99) AS a,(qty,price)<>(3,19.99) AS b,(qty,price)<(2,20) AS c,(qty,price,id)>=(2,19.99,15) AS d,(qty,customer_id) IN ((3,1),(7,2),(2,99)) AS e,(price,tax) IS NULL AS f,(price,tax) IS NOT NULL AS g,(qty,customer_id) NOT IN ((3,1),(7,NULL)) AS h FROM app.orders"),
+        ("series","SELECT n,n*n AS sq FROM generate_series(1,12) n"),
+        ("series_step","SELECT s.v,s.i,c.id FROM generate_series(10,-10,-5) WITH ORDINALITY s(v,i) LEFT JOIN app.customers c ON c.small=s.v+7"),
+        ("series_none","SELECT n FROM generate_series(3,1) n"),
+        ("unnest_list","SELECT u.v,u.n FROM unnest(ARRAY['b',NULL,'a']) WITH ORDINALITY u(v,n)"),
         ("renamed","SELECT x.a,x.b FROM app.customers x(a,b)"),
         ("grouped","SELECT customer_id,count(*) AS n,count(price) AS np,count(DISTINCT price) AS dp,sum(qty) AS q,sum(price) AS p,avg(price) AS ap,avg(qty) AS aq,min(price) AS lo,max(day) AS hi,sum(price*qty) AS total,sum(DISTINCT qty) AS dq FROM app.orders GROUP BY customer_id"),
         ("grouped_hidden","SELECT count(*) AS n FROM app.orders GROUP BY customer_id"),
@@ -98,17 +136,18 @@ public sealed class PostgreSqlViews{
         ("r_text_max","SELECT max(name) AS v FROM app.customers","同じ順"),
         ("r_window","SELECT row_number() OVER(ORDER BY id) AS v FROM app.customers","窓関数"),
         ("r_distinct_on","SELECT DISTINCT ON(customer_id) customer_id,id FROM app.orders ORDER BY customer_id,id","DISTINCT ON"),
-        ("r_full","SELECT o.id FROM app.orders o FULL JOIN app.customers c ON c.id=o.customer_id","FULL JOIN"),
-        ("r_lateral","SELECT c.id,x.id AS o FROM app.customers c CROSS JOIN LATERAL (SELECT o.id FROM app.orders o WHERE o.customer_id=c.id) x","LATERAL"),
         ("r_recursive","WITH RECURSIVE t(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<3) SELECT n FROM t","取り込む物の中にありません"),
-        ("r_series","SELECT n FROM generate_series(1,3) n","FROM の中の関数"),
-        ("r_values","SELECT v.a FROM (VALUES(1),(2)) v(a)","VALUES"),
         ("r_now","SELECT now() AS v","今の日時"),
         ("r_today","SELECT id FROM app.orders WHERE day<CURRENT_DATE","今の日時"),
         ("r_string_agg","SELECT string_agg(name,',') AS v FROM app.customers","string_agg"),
         ("r_limit","SELECT id FROM app.orders LIMIT 2","ORDER BY の無い LIMIT"),
+        ("r_lateral_ties","SELECT c.id,x.id AS o FROM app.customers c LEFT JOIN LATERAL (SELECT o.id FROM app.orders o WHERE o.customer_id=c.id ORDER BY o.day LIMIT 1) x ON true","主キー"),
+        ("r_lateral_group","SELECT c.id,x.n FROM app.customers c,LATERAL (SELECT count(*) AS n FROM app.orders o WHERE o.customer_id=c.id GROUP BY o.day) x","LATERAL"),
+        ("r_lateral_value","SELECT c.id,x.n FROM app.customers c LEFT JOIN LATERAL (SELECT 1 AS n FROM app.orders o WHERE o.customer_id=c.id) x ON true","LATERAL"),
+        ("r_series","SELECT n FROM app.customers c,generate_series(1,c.id) n","整数の定数"),
+        ("r_series_long","SELECT n FROM generate_series(1,100000) n","1000行"),
+        ("r_grouping","SELECT customer_id,(SELECT count(*) FROM app.customers c WHERE c.id=o.customer_id) AS n FROM app.orders o GROUP BY ROLLUP(customer_id)","副問い合わせ"),
         ("r_offset","SELECT id FROM app.orders ORDER BY id LIMIT 2 OFFSET 1","OFFSET"),
-        ("r_rollup","SELECT customer_id,count(*) AS n FROM app.orders GROUP BY ROLLUP(customer_id)","ROLLUP"),
         ("r_date_text","SELECT day::text AS v FROM app.orders","表示の設定"),
         ("r_double_divide","SELECT price/3/7 AS v FROM app.orders","割り算や平均"),
         ("r_except_all","SELECT id FROM app.orders EXCEPT ALL SELECT id FROM app.customers","EXCEPT ALL"),
@@ -118,8 +157,12 @@ public sealed class PostgreSqlViews{
     ];
 
     [PostgreSqlFact]public async Task ViewsReturnTheSameRows()=>await Same(Tables,translated);
-    // 決まった種の乱数で作った多くの値で、桁の決め方、丸め、文字の数え方を確かめる。
     [PostgreSqlFact]public async Task FunctionsReturnTheSameValues(){
+        var (tables,views)=Calculated();
+        await Same(tables,views);
+    }
+    // 決まった種の乱数で作った多くの値で、桁の決め方、丸め、文字の数え方を確かめる。
+    internal static (string Tables,(string Name,string Query)[] Views) Calculated(){
         var random=new Random(20261225);
         string[] pieces=["a","b","あ","😀"," ","x","%","_","é","ab"];
         string Word(int most)=>string.Concat(Enumerable.Range(0,random.Next(most+1)).Select(_=>pieces[random.Next(pieces.Length)]));
@@ -133,7 +176,7 @@ public sealed class PostgreSqlViews{
             if(random.Next(3)==0){real=Math.Round(real)+0.5;}
             return string.Create(CultureInfo.InvariantCulture,$"({id},{Number(16,6)},{(divisor.Trim('-','0','.').Length==0?"1":divisor)},{real:R},{(random.Next(2)==0?-1:1)*random.Next(1,100000)},'{Word(8)}','{Word(3)}',{random.Next(-5,9)},date '0001-01-01'+{random.Next(3650000)},timestamp '2000-01-01'+interval '1 microsecond'*{random.NextInt64(1000000000000000)})");
         });
-        await Same("CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,a numeric(16,6),b numeric(12,8),d double precision,i integer,t text,p text,n integer,day date,at timestamp);INSERT INTO app.v VALUES"+string.Join(",\n",values)+";",[
+        return("CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,a numeric(16,6),b numeric(12,8),d double precision,i integer,t text,p text,n integer,day date,at timestamp);INSERT INTO app.v VALUES"+string.Join(",\n",values)+";",[
             ("numbers","SELECT id,a/b AS q,a/i AS qi,i/a AS iq,1/b AS r,a*b AS m,a+b AS s,a-b AS u,a%b AS o,round(a/b,3) AS r3 FROM app.v WHERE a<>0"),
             ("rounding","SELECT id,round(a) AS a0,round(a,2) AS a2,round(a,-2) AS am,trunc(a,3) AS t3,a::bigint AS i,a::numeric(14,1) AS n1,a::double precision AS d,ceil(b) AS c,floor(b) AS f,b::text AS bt,round(d) AS dr,d::integer AS di,d::real AS dq,i/7 AS i7,i%7 AS m7,i%n AS mn FROM (SELECT id,a,b,d,i,NULLIF(n,0) AS n FROM app.v) v"),
             ("totals","SELECT n,avg(a) AS a,avg(i) AS i,sum(a)/sum(b) AS q,sum((a*b)::numeric(20,6)) AS m FROM (SELECT n,a,abs(b)+1 AS b,i FROM app.v) v GROUP BY n"),
@@ -175,12 +218,13 @@ public sealed class PostgreSqlViews{
             Assert.True(different.Count==0,string.Join("\n",different));
         }
     }
+    internal const string failingTables="CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,i integer,low integer,s smallint,b bigint,lowb bigint,z integer,n numeric(12,2),d double precision,t text);INSERT INTO app.v VALUES(1,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc'),(2,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc');";
+    internal static readonly string[] failing=["i+1","i*2","s+s::smallint*s","-low","abs(low)","low/-1","low-1","b+1","b*b","-lowb","i/z","i%z","n/z","b::integer","i::smallint","(n*1000000)::integer","d::integer","d::bigint","d*d*d*d","1/(d-d)","n::numeric(5,2)",
+        "substring(t,1,z-1)","split_part(t,'a',z)","(SELECT v.i FROM app.v v)","sqrt(-1.0::double precision)","s*s","(s+s)::smallint"];
     /// <summary>元の DB が失敗する計算は、変換した C# も、答えを返さずに失敗すること。</summary>
     [PostgreSqlFact]public async Task CalculationsThatFailAtTheSourceAlsoFail(){
-        string[] calculations=["i+1","i*2","s+s::smallint*s","-low","abs(low)","low/-1","low-1","b+1","b*b","-lowb","i/z","i%z","n/z","b::integer","i::smallint","(n*1000000)::integer","d::integer","d::bigint","d*d*d*d","1/(d-d)","n::numeric(5,2)",
-            "substring(t,1,z-1)","split_part(t,'a',z)","(SELECT v.i FROM app.v v)","sqrt(-1.0::double precision)","s*s","(s+s)::smallint"];
-        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",["CREATE SCHEMA app;CREATE TABLE app.v(id integer PRIMARY KEY,i integer,low integer,s smallint,b bigint,lowb bigint,z integer,n numeric(12,2),d double precision,t text);INSERT INTO app.v VALUES(1,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc'),(2,2147483647,-2147483648,32767,9223372036854775807,-9223372036854775808,0,99999.99,1e100,'abc');"]),
-            ..calculations.Select(static (calculation,index)=>("e"+index,new[]{$"CREATE VIEW app.e{index} AS SELECT {calculation} AS x FROM app.v;"}))]);
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("schema",[failingTables]),
+            ..failing.Select(static (calculation,index)=>("e"+index,new[]{$"CREATE VIEW app.e{index} AS SELECT {calculation} AS x FROM app.v;"}))]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
@@ -193,7 +237,7 @@ public sealed class PostgreSqlViews{
             using var read=(IDisposable)CompiledFixtureCall.Bind(type.GetMethod("BeginRead")!,wrapTargetExceptions:false).Invoke(database,[CancellationToken.None])!;
             var wrong=new List<string>();
             foreach(var view in generated.Views){
-                var name=calculations[int.Parse(view.SourceName[1..],CultureInfo.InvariantCulture)];
+                var name=failing[int.Parse(view.SourceName[1..],CultureInfo.InvariantCulture)];
                 string? expected=null;
                 try{expected=string.Join(" / ",await Expected(origin,view.SourceName));}catch(Npgsql.PostgresException){}
                 try{

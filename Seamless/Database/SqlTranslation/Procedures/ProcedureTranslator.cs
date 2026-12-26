@@ -10,8 +10,8 @@ namespace Seamless.Database.SqlTranslation;
 /// <param name="Body">波かっこで囲んだ本体。</param>
 /// <param name="RunsAsOwner">所有者の権限で動く手続きか。</param>
 internal sealed record TranslatedProcedure(string Parameters,string Body,bool RunsAsOwner){
-    /// <summary>手続きの中だけの表の、1行の型。手続きと同じクラスの中に宣言する。</summary>
-    internal IReadOnlyList<(string Name,string Text)> RowTypes{get;init;}=[];
+    /// <summary>手続きの中だけの表と、表の型の、1行の型。Owner は、宣言を置くクラス。表の型の物は、表の型のスキーマのクラスに置く。</summary>
+    internal IReadOnlyList<(ProcedureClass Owner,string Name,string Text)> RowTypes{get;init;}=[];
 }
 
 /// <summary>C# と SQL Server で、手続きの動きが変わる所。取り込みと書き出しの下見で知らせる。</summary>
@@ -162,7 +162,10 @@ internal sealed partial class ProcedureTranslator{
         if(this.usage.Problem is{} problem){throw Unsupported(problem.At,problem.Message);}
         var owner=this.ReadOptions();
         var parameters=this.DeclareParameters();
+        // 所有者の権限は、変数の宣言よりも先に効かせる。
         if(owner){this.Line($"{Window}.RunAsOwner();");}
+        var start=this.code.ToString();
+        this.code.Clear();
         IList<TSqlStatement> statements=body.Statements;
         while(statements is [BeginEndBlockStatement{StatementList:{} nested} block]&&block is not BeginEndAtomicBlockStatement){statements=nested.Statements;}
         if(statements.FirstOrDefault() is PredicateSetStatement{Options:SetOptions.NoCount,IsOn:true}){
@@ -176,7 +179,8 @@ internal sealed partial class ProcedureTranslator{
             var warning=this.binder.Warnings[0];
             throw new TranslationUnsupportedException(warning.Code,warning.Message,warning.Line,warning.Column);
         }
-        var text=new StringBuilder("{\n").Append(this.hoisted).Append(this.code).Append('}');
+        foreach(var (type,row) in this.typeRows){this.catalog.ProcedureClasses[type.Schema].TypeRows.Add(type.Name,row);}
+        var text=new StringBuilder("{\n").Append(start).Append(this.hoisted).Append(this.code).Append('}');
         return new(parameters.Declaration,text.ToString(),owner){RowTypes=this.rowTypes};
     }
 
@@ -206,11 +210,16 @@ internal sealed partial class ProcedureTranslator{
         for(var index=0;index<declared.Length;index++){
             var parameter=declared[index];
             var source=this.procedure.Parameters[index];
-            if(parameter.IsTableValued){throw Unsupported(source,$"表の形の引数 {parameter.Name} は、まだ変換できません。");}
             if(!source.VariableName.Value.Equals(parameter.Name,StringComparison.OrdinalIgnoreCase)){throw Unsupported(source,"手続きの引数と目録が一致しません。");}
-            var type=this.ParameterType(parameter,source);
             var name=this.parameterNames[parameter.Name];
             if(name.TrimStart('@')!=parameter.Name.TrimStart('@')){throw Unsupported(source,$"引数の名前 {parameter.Name} は C# の名前にできません。");}
+            if(parameter.IsTableValued){
+                var table=this.catalog.TableTypes.FirstOrDefault(item=>parameter.TableType is{} used&&item.Schema==used.Schema&&item.Name==used.Name)
+                    ??throw Unsupported(source,$"表の形の引数 {parameter.Name} の型が、取り込んだ表の型にありません。");
+                declarations[index]=$"global::Seamless.Collections.IUnorderedEnumerable<{this.AddTyped(parameter.Name,table,name,parameter:true,source).Relation.RowType}> {name}";
+                continue;
+            }
+            var type=this.ParameterType(parameter,source);
             var clr=CSharpEmitter.OutputType(type);
             if(!parameter.IsOutput){
                 this.Define(parameter.Name,name,type);
@@ -268,6 +277,7 @@ internal sealed partial class ProcedureTranslator{
             "datetime"=>$"{Variables}.DateTime({value})",
             "smalldatetime"=>$"{Variables}.SmallDateTime({value})",
             "datetime2"=>$"{Variables}.DateTime2({value},{type.Scale??7})",
+            "time" when type.Scale is <7 and var digits=>$"{Variables}.Time({value},{digits})",
             _=>null
         };
     }
@@ -434,6 +444,10 @@ internal sealed partial class ProcedureTranslator{
             case SetIdentityInsertStatement setting:
                 this.ExplicitNumbers(setting,position);
                 return false;
+            case TruncateTableStatement{TableName.BaseIdentifier.Value:['#',..] name,PartitionRanges.Count:0} truncate:
+                // 行数の知らせは出ない。
+                this.Line($"{Window}.Complete({this.FindWork(name,truncate).Local}.Truncate());");
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -508,14 +522,19 @@ internal sealed partial class ProcedureTranslator{
         SetTransactionIsolationLevelStatement=>"取引の分離レベルの指定は、まだ変換できません。",
         ExecuteAsStatement or RevertStatement=>"実行する利用者の切り替えは変換できません。",
         UpdateStatisticsStatement=>"統計情報の更新は SeamlessDB に無い処理です。",
-        TruncateTableStatement=>"TRUNCATE TABLE は、まだ変換できません。",
+        TruncateTableStatement=>"一時表のほかの表の TRUNCATE TABLE と、パーティションを選ぶ TRUNCATE TABLE は、まだ変換できません。",
         _=>$"この文 ({statement.GetType().Name.Replace("Statement","",StringComparison.Ordinal)}) は変換できません。"
     };
 
     private void Declare(DeclareVariableStatement statement,Position position){
         foreach(var variable in statement.Declarations){
             var sqlName=variable.VariableName.Value;
-            if(this.locals.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.locals.ContainsKey(sqlName)||this.works.ContainsKey(sqlName)){throw Unsupported(variable,$"変数 {sqlName} を2度宣言しています。");}
+            if(this.FindTableType(variable.DataType) is{} table){
+                if(position.Reads){throw Unsupported(variable,"表の変数の宣言のすぐ後で、前の文の @@ROWCOUNT か @@ERROR を読む形は変換できません。");}
+                this.PlaceVariable(this.WorkDeclaration(sqlName,this.AddTyped(sqlName,table,this.Identifier(sqlName),parameter:false,variable),[]),position);
+                continue;
+            }
             var type=this.LocalType(variable.DataType);
             var name=this.Identifier(sqlName);
             var declaration=$"{CSharpEmitter.OutputType(type)} {name}={Constrain("null",type)??"null"};";
@@ -851,13 +870,16 @@ internal sealed partial class ProcedureTranslator{
         string rows;
         switch(insert.InsertSource){
             case ValuesInsertSource{IsDefaultValues:true}:
-                throw Unsupported(insert,"DEFAULT VALUES の INSERT は、まだ変換できません。");
+                rows=$"[{CSharpEmitter.RowValue([])}]";
+                break;
             case ValuesInsertSource values:{
                 this.CheckRecursion(values);
                 Unnamed(values.RowValues[0].ColumnValues.Count);
                 // DEFAULT と書いた列は、列を書かないのと同じ。
                 var omitted=Enumerable.Range(0,columns.Length).Where(index=>values.RowValues.All(row=>row.ColumnValues[index] is DefaultLiteral)).ToHashSet();
                 var kept=Enumerable.Range(0,columns.Length).Where(index=>!omitted.Contains(index)).ToArray();
+                // 列を1つも書かない INSERT は、T-SQL では1行ずつしか書けない。
+                if(kept.Length==0&&values.RowValues.Count>1){throw Unsupported(values,"全部の列が DEFAULT の行を、1つの INSERT で2行以上入れる形は変換できません。");}
                 var bound=values.RowValues.Select(row=>{
                     if(row.ColumnValues.Count!=columns.Length){throw Unsupported(row,"INSERT の列と値の数が違います。");}
                     return kept.Select(index=>row.ColumnValues[index] is DefaultLiteral literal?throw Unsupported(literal,"一部の行だけの DEFAULT は変換できません。")
@@ -927,13 +949,16 @@ internal sealed partial class ProcedureTranslator{
     private string RowValue(BoundExpression value,CatalogColumn column)=>CSharpEmitter.Typed(this.ColumnValue(value),CSharpEmitter.OutputType(SqlTypeRules.IsNull(value.Type)?column.Type:value.Type));
     private string ColumnValue(BoundExpression value)=>SqlTypeRules.IsNull(value.Type)?"null":this.emitter.VariableResult(value);
 
+    // 書く表だけの文に書き直すか。FROM があるか、WITH の名前へ書くとき。
+    private bool NeedsRewrite(UpdateDeleteSpecificationBase specification)=>specification.FromClause is not null
+        ||specification.Target is NamedTableReference{SchemaObject:{} name}&&this.binder.NamedQuery(name)>=0;
     private string Update(UpdateStatement statement){
         var update=statement.UpdateSpecification;
         CheckWrite(update);
         if(IsWorkTable(UpdatedTable(update.Target,update.FromClause))){return this.UpdateWork(update);}
         // 相手の行を読む値は、副問い合わせの中で列の型へ変換する。変換した後の値が同じなら、相手の行が2つ以上でもよい。
         var joined=new Dictionary<ScalarExpression,ScalarExpression>(ReferenceEqualityComparer.Instance);
-        if(update.FromClause is not null||update.Target is NamedTableReference{SchemaObject:{} named}&&this.binder.NamedQuery(named)>=0){
+        if(this.NeedsRewrite(update)){
             if(update.OutputIntoClause is{} into){throw Unsupported(into,"FROM や WITH を使う UPDATE の OUTPUT は、まだ変換できません。");}
             var (table,items,where)=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(update);
             update=new(){Target=table,WhereClause=where};
@@ -1057,10 +1082,14 @@ internal sealed partial class ProcedureTranslator{
         var delete=statement.DeleteSpecification;
         CheckWrite(delete);
         if(IsWorkTable(UpdatedTable(delete.Target,delete.FromClause))){return this.DeleteWork(delete);}
-        if(delete.FromClause is{} from){throw Unsupported(from,"FROM を2つ書いた DELETE は、まだ変換できません。");}
-        var (relation,target)=this.WriteTarget(delete.Target);
+        var (written,where)=(delete.Target,delete.WhereClause);
+        if(this.NeedsRewrite(delete)){
+            var rewritten=new UpdateFromRewriter(this.catalog,this.database,this.binder.NamedDefinition,this.WorkKey).Rewrite(delete);
+            (written,where)=(rewritten.Target,rewritten.Where);
+        }
+        var (relation,target)=this.WriteTarget(written);
         this.CheckRecursion(delete);
-        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(delete.Target,delete.WhereClause,[]));
+        var (row,predicate,_)=this.emitter.TargetRow(this.BindTarget(written,where,[]));
         return $"{Window}.DeleteWhere({target},({relation.RowType} {row})=>{predicate})";
     }
     private BoundSelect BindTarget(TableReference target,WhereClause? where,IEnumerable<ScalarExpression> values){
@@ -1090,13 +1119,19 @@ internal sealed partial class ProcedureTranslator{
                 continue;
             }
             var value=argument.ParameterValue is IdentifierLiteral text?new StringLiteral{Value=text.Value}:argument.ParameterValue;
+            if(value is VariableReference{Name:var passed}&&this.works.TryGetValue(passed,out var rows)){
+                if(rows.Type is null){throw Unsupported(argument,$"表の型から作っていない表の変数 {passed} は、手続きへ渡せません。");}
+                arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{rows.Rows})");
+                continue;
+            }
             var position0=(arguments.Count-2).ToString(CultureInfo.InvariantCulture);
             arguments.Add($"({(argument.Variable is null?"null":CSharpNames.String(argument.Variable.Name))},{this.ColumnValue(this.binder.BindScalar(value,this.scope,aggregateAllowed:false))})");
             if(argument.IsOutput){
                 if(value is not VariableReference variable){throw Unsupported(argument,"OUTPUT の引数には変数を書いてください。");}
                 var target=this.Variable(variable.Name,argument);
-                outputs.Append(target.Name).Append('=').Append(Constrain($"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0})",target.Type)
-                    ??$"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0})").Append(';');
+                var output=$"{Window}.Output<{CSharpEmitter.OutputType(target.Type).TrimEnd('?')}{(IsReference(target.Type)?"":"?")}>({position0}";
+                var received=target.Type.Name=="decimal"?string.Create(CultureInfo.InvariantCulture,$"{output},{target.Type.Precision??18},{target.Type.Scale??0})"):Constrain(output+")",target.Type)??output+")";
+                outputs.Append(target.Name).Append('=').Append(received).Append(';');
             }
         }
         var text2=$"{Window}.Execute({string.Join(",",arguments)});";

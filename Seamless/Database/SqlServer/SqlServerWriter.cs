@@ -45,14 +45,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
         distinct&&operand is not null&&OrdinalKey(operand) is not null
             ?throw new NotSupportedException("後ろの空白の違いを区別して重複を除く集約は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
-    // = も後ろの空白の違いを無視する。varchar と nvarchar はバイト数が違うので、型をそろえて長さを比べる。
+    // = も後ろの空白の違いを無視するので、長さも比べる。Ordinal のキーは、先に nvarchar へそろえてある。
     private protected override string KeyEquals(NativeJoinKey key,string left,string right)=>
         OrdinalKey(key.Left) is null&&OrdinalKey(key.Right) is null?base.KeyEquals(key,left,right)
-            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH(CONVERT(nvarchar(max),"+left+"))=DATALENGTH(CONVERT(nvarchar(max),"+right+")))";
+            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
     // Ordinal で比べるキーの、比べ方を付ける前の値。
     private static NativeExpression? OrdinalKey(NativeExpression key)=>
         key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,NativeConstantExpression{Value:"Ordinal"}]}?value:null;
-    // SQL Server での照合順序の名前。
+    // SQL Server での照合順序の名前。varchar のまま BIN2 にすると、文字コードが変わって文字が失われるので、先に nvarchar へ変える。
     private static string Collation(string name){
         if(name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)){throw new NotSupportedException("後ろの空白の違いを区別する照合順序は、SQL Server にありません。 "+name);}
         return name=="Ordinal"?"Latin1_General_100_BIN2":name;
@@ -64,8 +64,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>("TOP ("+count+") "+(percent?"PERCENT ":""),"");
     private protected override string CountFunction(bool big)=>big?"COUNT_BIG":"COUNT";
     private protected override string SystemTime(NativeExpression time)=>allowTemporalRestore?" FOR SYSTEM_TIME AS OF "+this.Expression(time):base.SystemTime(time);
-    private protected override string SameText(string left,string right)=>
-        "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+    // varchar のままでは、COLLATE で文字コードが変わって文字が失われ、長さも nvarchar の半分になる。先に nvarchar へそろえる。
+    private protected override string SameText(string left,string right){
+        left=Unicode(left);
+        right=Unicode(right);
+        return "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+
+        static string Unicode(string text)=>text.StartsWith("N'",StringComparison.Ordinal)?text:"CONVERT(nvarchar(max),"+text+")";
+    }
     internal override string Type(string type,int? capacity=null){
         if(capacity is not null){return "nvarchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+")";}
         switch(type){
@@ -266,7 +272,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
         }
         var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
-        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)){
+        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)&&!TableParameterType.IsMatch(type)){
             throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
         }
         var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
@@ -309,6 +315,8 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             "System.DateTime"=>type is "datetime" or "smalldatetime" or "datetime2"
                 ||Regex.IsMatch(type,@"\Adatetime2\([0-7]\)\z",RegexOptions.CultureInvariant),
             "System.DateOnly"=>type=="date",
+            "System.TimeOnly"=>type=="time"||Regex.IsMatch(type,@"\Atime\([0-7]\)\z",RegexOptions.CultureInvariant),
+            "Seamless.Database.SqlServer.Types.Bit"=>type=="bit",
             "System.Int32"=>type=="int",
             "System.Int64"=>type=="bigint",
             "System.Int16"=>type=="smallint",
@@ -345,9 +353,21 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             (false,true)=>" WITH EXECUTE AS OWNER",
             _=>""
         };
-        return $"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
-            +$"RETURNS {function.ReturnSqlType}{execution} AS BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
+        var head=$"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
+            +$"RETURNS {function.ReturnSqlType}{execution} AS";
+        if(function.Statements.Any(static statement=>statement is NativeProcedureDeclare||HasFlow(statement))){
+            var text=new ProcedureText();
+            text.Add(head);
+            text.Add("BEGIN");
+            this.Block(text,function.Statements.Add(new NativeScalarReturn(function.Result)));
+            text.Add("END;");
+            return text.ToString();
+        }
+        return $"{head} BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
     }
+    // 途中の RETURN か、くり返しを含む文。
+    private static bool HasFlow(NativeScalarStatement statement)=>statement is NativeProcedureWhile or NativeScalarReturn
+        ||statement is NativeScalarIf branch&&branch.WhenTrue.Concat(branch.WhenFalse).Any(HasFlow);
     internal string TableFunction(NativeQueryDefinition definition,NativeTableFunction function){
         if(function.Columns.IsEmpty||function.Columns.Any(static column=>!CompatibleType(column.ClrType,column.SqlType))){
             throw new NotSupportedException("テーブル値関数の戻り表の列型を復元できません。");
@@ -423,7 +443,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 return "("+args[0]+" COLLATE "+name+")";
             case "GroupCollation" when expression.Operands is [_,NativeConstantExpression{Value:string groupCollation}]
                 &&Regex.IsMatch(groupCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
-                return "("+args[0]+" COLLATE "+Collation(groupCollation)+")";
+                return "("+(groupCollation=="Ordinal"?"CONVERT(nvarchar(max),"+args[0]+")":args[0])+" COLLATE "+Collation(groupCollation)+")";
             case "DataLength" when args.Length==1:return "DATALENGTH("+args[0]+")";
             case "HierarchyAncestor" when expression.Operands is [NativeColumnExpression,_]:
                 return args[0]+".GetAncestor("+args[1]+")";

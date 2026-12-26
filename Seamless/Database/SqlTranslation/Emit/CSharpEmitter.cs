@@ -169,7 +169,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private static Context PairContext(BoundSelect select,string row,string? right)=>new Context().With(select.Scope,new(row,[]){Right=right});
     internal string MergeRows(BoundSelect source)=>this.From(source.From,new Context(),source.Scope);
     internal string MergeTest(BoundExpression test,BoundSelect select,string row,string? right)=>this.Test(test,PairContext(select,row,right));
-    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right)=>VariableOutput(this.Expression(value,PairContext(select,row,right)),value.Type);
+    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right,bool internalValue=false)=>
+        this.Expression(value,PairContext(select,row,right)) is var code&&internalValue?code:VariableOutput(code,value.Type);
     /// <summary>照合の条件の中の、両側を = で結ぶ部分。無ければ null。</summary>
     internal (string Row,string Item)? MergeKeys(BoundSelect pair,BoundExpression on,string row,string item){
         var join=(BoundJoinFrom)pair.From;
@@ -716,7 +717,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     var (precision,scale)=SqlTypeRules.Shape(arithmetic.Type);
                     return $"{F}.SqlArithmetic.FitTruncated({code},{precision},{scale})";
                 }
-                return FitDecimal(code,arithmetic.Type);
+                return arithmetic.Keeps?code:FitDecimal(code,arithmetic.Type);
             }
             case BoundConcat concat:
                 return $"{F}.SqlArithmetic.Concat({this.Expression(concat.Left,context)},{this.Expression(concat.Right,context)})";
@@ -1081,7 +1082,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 cast="(float?)";
             }
             if(SqlTypeRules.IsNumeric(source)){
-                return $"{cast}({value})";
+                // 桁の決まった小数の列(FixedDecimal)は、decimal を通さないと double にできない。
+                return $"{cast}{(SqlTypeRules.IsDecimal(source)?"(decimal?)":"")}({value})";
             }
             if(source.Name=="bit"){
                 return $"{cast}{F}.ConversionFunctions.BitToInteger({value})";
@@ -1112,6 +1114,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             }
             if(SqlTypeRules.IsTemporal(source)){
                 return Normalize(value,target);
+            }
+        }
+        if(target.Name=="time"){
+            if(SqlTypeRules.IsString(source)){
+                return $"{F}.ConversionFunctions.StringToTime({value},{target.Scale??7}{(style>0?","+style.ToString(CultureInfo.InvariantCulture):"")})";
+            }
+            if(source.Name=="time"){
+                return (source.Scale??7)<=(target.Scale??7)?value:$"{F}.SqlTemporal.ToTime({value},{target.Scale??7})";
             }
         }
         if(target.Name=="uniqueidentifier"){

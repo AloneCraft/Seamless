@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlTranslation;
+using Shared.Database.Generation;
 
 namespace Seamless.Database.Compilation;
 
@@ -335,20 +336,26 @@ public sealed partial class NativeDatabaseCompiler{
                 &&IsTextRules(rules)){
                 rule=new(rules.Name==TextRuleSource.Name?null:rules.Name);
             }else{throw Unwritable("文字の比較には、DB の比べ方(TextRules.Culture と TextRules.Options)を渡してください。渡さないと、実行する PC の設定で結果が変わります。",invocation);}
-            var (left,trimmedLeft)=Trimmed(arguments[0].Expression);
-            var (right,trimmedRight)=Trimmed(arguments[1].Expression);
-            return(operation,left,right,rule,trimmedLeft&&trimmedRight);
+            var left=Trimmed(arguments[0].Expression);
+            var right=Trimmed(arguments[1].Expression);
+            // 片方だけの TrimEnd は、比べた答えに効くので残す。
+            if(!left.IsTrimmed||!right.IsTrimmed){return(operation,this.Plain(arguments[0].Expression),this.Plain(arguments[1].Expression),rule,false);}
+            foreach(var chained in new[]{left.Chained,right.Chained}.OfType<ExpressionSyntax>()){this.comparedTexts.Add(chained);}
+            return(operation,left.Value,right.Value,rule,true);
 
-            (ExpressionSyntax,bool) Trimmed(ExpressionSyntax value){
+            (ExpressionSyntax Value,bool IsTrimmed,ExpressionSyntax? Chained) Trimmed(ExpressionSyntax value){
                 value=this.Plain(value);
-                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '));}
+                if(this.ConstantOf(value) is string constant){return(value,!constant.EndsWith(' '),null);}
+                // 名前を付けた値は、付けた元の式が TrimEnd なら、後ろに空白が無い。
+                if(value is IdentifierNameSyntax&&this.Symbol(value) is ILocalSymbol local&&this.namedValues.TryGetValue(local,out var named)){return(value,Trimmed(named).IsTrimmed,null);}
                 var trim=value switch{
                     InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} direct=>(direct,access.Expression),
                     ConditionalAccessExpressionSyntax{WhenNotNull:InvocationExpressionSyntax{Expression:MemberBindingExpressionSyntax} optional} access=>(optional,access.Expression),
                     _=>((InvocationExpressionSyntax?)null,value)
                 };
-                return trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
-                    &&this.ConstantOf(space.Expression) is ' '?(trim.Item2,true):this.ChainedTrim(value) is{} chained&&this.comparedTexts.Add(chained)|true&&this.ChainedTrim(value) is not null?(value,true):(value,false);
+                if(trim.Item1 is{ArgumentList.Arguments:[var space]} invoked&&this.Symbol(invoked) is IMethodSymbol{Name:"TrimEnd",ContainingType.SpecialType:SpecialType.System_String}
+                    &&this.ConstantOf(space.Expression) is ' '){return(trim.Item2,true,null);}
+                return this.ChainedTrim(value) is{} chained?(value,true,chained):(value,false,null);
             }
         }
         // x.Item2?.Name.TrimEnd(' ') は、?. の後ろに続けて書いてある。TrimEnd を除いた部分だけを読めるように、式を作り直さずに場所を返す。
@@ -408,7 +415,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.RoundCall(expression) is{} round){return this.RoundedAverage(expression,round)??this.Round(round.Value,round.Digits,round.Truncates);}
                     if(this.Function(expression,"SqlArithmetic") is{Name:"Fit",Arguments:[var fit,var precision,var scale]}&&this.Plain(fit) is BinaryExpressionSyntax fitted&&ArithmeticName(fitted) is not null
                         &&this.ConstantOf(precision) is int p&&this.ConstantOf(scale) is int s){return this.Arithmetic(fitted,SqlTypeRules.Decimal(p,s));}
-                    return this.DateConstant(expression,null);
+                    return this.DateConstant(expression,null)??this.TickConstant(expression);
                 case MemberAccessExpressionSyntax when this.ClockName(expression) is{} clock:{
                     var now=Call(clock.Function);
                     this.naturalTypes[now]=clock.Type;
@@ -581,11 +588,50 @@ public sealed partial class NativeDatabaseCompiler{
         }
         // SQL が計算の結果に付ける型。片方が整数の定数なら、もう片方の型に合わせて桁数を数える。
         private SqlTypeDescriptor? ResultOf(string operation,ExpressionSyntax left,ExpressionSyntax right){
+            if(operation=="Multiply"&&this.IsOpenMultiply(left,right)){return openNumber;}
             if(this.TypeOf(left) is not{} a||this.TypeOf(right) is not{} b||!SqlTypeRules.IsNumeric(a)||!SqlTypeRules.IsNumeric(b)){return null;}
             return SqlTypeRules.Arithmetic(Literal(left,a,b),Literal(right,b,a),ArithmeticSymbol(operation));
 
             SqlTypeDescriptor Literal(ExpressionSyntax value,SqlTypeDescriptor type,SqlTypeDescriptor other)=>type.Name=="int"&&other.Name=="decimal"&&this.ConstantOf(this.Plain(value)) is int number
                 ?SqlTypeRules.Decimal(Math.Abs((long)number).ToString(CultureInfo.InvariantCulture).Length,0):type;
+        }
+        // C# の a*b は小数の桁を減らさない。桁の決まりの無い数では、同じように計算する製品がある。
+        private bool IsOpenMultiply(ExpressionSyntax left,ExpressionSyntax right){
+            return Open(left)&&Width(this.Number(right))!=0||Open(right)&&Width(this.Number(left))!=0;
+
+            // 引数とローカル変数の型は、掛け算を分けるためだけに見る。
+            bool Open(ExpressionSyntax value)=>IsOpen(this.TypeOf(value))||this.Origin(value) switch{
+                ConditionalExpressionSyntax choice=>Open(choice.WhenTrue)||Open(choice.WhenFalse),
+                BinaryExpressionSyntax{RawKind:(int)SyntaxKind.CoalesceExpression} fallback=>Open(fallback.Left)||Open(fallback.Right),
+                PrefixUnaryExpressionSyntax{RawKind:(int)SyntaxKind.UnaryMinusExpression} minus=>Open(minus.Operand),
+                CastExpressionSyntax cast=>Open(cast.Expression),
+                IdentifierNameSyntax name=>this.Symbol(name) switch{
+                    ILocalSymbol local=>this.scalarLocals.GetValueOrDefault(local) is{} held&&this.IsOpen(held),
+                    IParameterSymbol parameter=>this.openParameters.Contains(parameter.Name),
+                    _=>false
+                },
+                _=>false
+            };
+        }
+        private static readonly SqlTypeDescriptor openNumber=SqlTypeRules.Decimal(38,19);
+        private static bool IsOpen(SqlTypeDescriptor? type)=>type is{Name:"decimal",Precision:38,Scale:19};
+        // 読んでいる関数の、桁の決まりの無い数の引数。
+        private readonly HashSet<string> openParameters=new(StringComparer.OrdinalIgnoreCase);
+        internal void DeclareOpenParameters(ImmutableArray<NativeParameter> parameters){
+            this.openParameters.Clear();
+            this.openParameters.UnionWith(parameters.Where(static parameter=>IsOpen(ReadType(parameter.SqlServerType))).Select(static parameter=>parameter.Name));
+        }
+        private bool IsOpen(NativeExpression value)=>value switch{
+            NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
+            NativeSqlConversion conversion=>IsOpen(ReadType(conversion.Type)),
+            NativeParameterExpression parameter=>this.openParameters.Contains(parameter.Name),
+            _=>false
+        };
+        // 桁の決まりの無い数を返す呼び出しの型。
+        private SqlTypeDescriptor? OpenCall(InvocationExpressionSyntax call){
+            if(this.Function(call,"SqlArithmetic") is{Name:"Multiply",Arguments:[var left,var right]}){return this.IsOpenMultiply(left,right)?openNumber:null;}
+            return this.Symbol(call) is IMethodSymbol{ContainingType:{IsExtension:true,ExtensionParameter.Type:{} receiver}} method&&DatabaseSqlNames.ReceiverSchema(receiver) is{} schema&&DatabaseSqlNames.Of(method) is var name
+                &&(this.RoutineSignature(schema,name)??ScalarSignature(method,schema,name))?.ReturnSqlType is{} type&&IsOpen(ReadType(type))?openNumber:null;
         }
         // 広げるだけの変換を外す。SQL は、計算の相手に合わせて自分で広げる。
         private ExpressionSyntax Narrow(ExpressionSyntax value){
@@ -634,6 +680,7 @@ public sealed partial class NativeDatabaseCompiler{
                 return Fit(new NativeSqlOperator(name,[a,this.Expression(right)]));
             }
             var sql=new NativeSqlOperator(name,[this.Operand(left),this.Operand(right)]);
+            if(fitted is null&&name=="Multiply"&&this.IsOpenMultiply(left,right)){return sql with{Operator=NativeSqlOperator.OpenMultiply};}
             if(fitted is null&&result is not null&&this.TypeOf(left) is{} first&&this.TypeOf(right) is{} second){
                 var (s1,s2)=(SqlTypeRules.Shape(first).Scale,SqlTypeRules.Shape(second).Scale);
                 if(SqlTypeRules.Shape(result).Scale<(name=="Multiply"?s1+s2:Math.Max(s1,s2))){
@@ -780,10 +827,12 @@ public sealed partial class NativeDatabaseCompiler{
             var selector=value??second;
             if(selector?.ExpressionBody is not{} operand||value is not null&&second is not null){return null;}
             if(this.IsText(operand)){throw Unwritable("文字の最小・最大は、比べ方を渡す関数で書いてください。渡さないと、実行する PC の設定で結果が変わります。",call);}
+            // まとめた行を読むかは、まとめた行の中へ移る前に決める。
+            var grouped=this.IsGroup(rows);
             return this.Aggregated(rows,()=>this.WithRow(selector,()=>{
                 var aggregate=new NativeGroupedAggregate(name.ToUpperInvariant(),this.AggregateOperand(operand),distinct);
                 // .NET の Sum は、足す値が無いと 0 になる。SQL の SUM は NULL になる。
-                return name!="Sum"||this.IsGroup(rows)&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
+                return name!="Sum"||grouped&&!this.MayBeNull(operand)?(NativeExpression)aggregate:new NativeSqlOperator("Coalesce",[aggregate,new NativeConstantExpression(0)]);
             }));
         }
         // SQL の集約は、型の分からない NULL を受け取れない。重複を除いて数える文字は、比べ方で同じ物をまとめるキーにしてある。
@@ -861,8 +910,9 @@ public sealed partial class NativeDatabaseCompiler{
 
         // ---- 日付の定数 ----
         private NativeSqlConversion? DateConstant(ExpressionSyntax expression,SqlTypeDescriptor? type,bool compared=false){
-            if(expression is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:{Count:3 or 6 or 7} arguments}||this.ClrType(expression) is not{} created
-                ||created.ToDisplayString() is not("System.DateTime" or "System.DateOnly")){return null;}
+            if(expression is not BaseObjectCreationExpressionSyntax{Initializer:null,ArgumentList.Arguments:{Count:2 or 3 or 4 or 6 or 7} arguments}||this.ClrType(expression) is not{} created){return null;}
+            if(created.ToDisplayString()=="System.TimeOnly"){return this.TimeConstant(expression,arguments);}
+            if(arguments.Count is 2 or 4||created.ToDisplayString() is not("System.DateTime" or "System.DateOnly")){return null;}
             var parts=arguments.Select(argument=>this.ConstantOf(argument.Expression)).ToArray();
             if(parts.Any(static part=>part is not int)){return null;}
             var numbers=parts.Cast<int>().ToArray();
@@ -875,6 +925,15 @@ public sealed partial class NativeDatabaseCompiler{
             if(name=="datetime"&&value.Year<1753||name=="smalldatetime"&&value.Year is <1900 or >2078){name="datetime2(3)";}
             return value.TimeOfDay==TimeSpan.Zero?new(name,new NativeConstantExpression(value.ToString("yyyyMMdd",CultureInfo.InvariantCulture)),112)
                 :new(name,new NativeConstantExpression(value.ToString(value.Millisecond==0?"yyyy-MM-ddTHH:mm:ss":"yyyy-MM-ddTHH:mm:ss.fff",CultureInfo.InvariantCulture)),126);
+        }
+        private NativeSqlConversion? TimeConstant(ExpressionSyntax expression,SeparatedSyntaxList<ArgumentSyntax> arguments){
+            var parts=arguments.Select(argument=>this.ConstantOf(argument.Expression)).ToArray();
+            if(parts.Length>4||parts.Any(static part=>part is not int)){return null;}
+            var numbers=parts.Cast<int>().ToArray();
+            TimeOnly value;
+            try{value=new(numbers[0],numbers[1],numbers.ElementAtOrDefault(2),numbers.ElementAtOrDefault(3));}
+            catch(ArgumentOutOfRangeException){throw Unwritable("この時刻はありません。",expression);}
+            return new("time(7)",new NativeConstantExpression(value.ToString(value.Millisecond==0?"HH:mm:ss":"HH:mm:ss.fff",CultureInfo.InvariantCulture)));
         }
 
         // ---- SQL の型 ----
@@ -949,6 +1008,7 @@ public sealed partial class NativeDatabaseCompiler{
                     if(this.Symbol(call) is IMethodSymbol method&&IsVariableFunction(method)){return ReadType(this.VariableType(call,method));}
                     if(this.Function(call,"SqlArithmetic") is{Name:"Fit",Arguments:[_,var precision,var digits]}&&this.ConstantOf(precision) is int p&&this.ConstantOf(digits) is int s){return SqlTypeRules.Decimal(p,s);}
                     if(this.Function(call,"ConversionFunctions") is{Name:"ToMoney",Arguments:[_,var small]}){return new(this.ConstantOf(small) is true?"smallmoney":"money");}
+                    if(this.OpenCall(call) is{} open){return open;}
                     break;
             }
             // C# の型だけで決まるもの。decimal と日付は、いくつかの型があるので決められない。

@@ -75,6 +75,18 @@ public sealed partial class ManagementStore:IDisposable{
             throw new IOException($"管理領域を排他取得できません('{path}')。同じ管理領域を使う別のサーバーか、開発用サーバーの配置処理が動いています。終了してから実行してください。",error.HResult);
         }
     }
+    /// <summary>
+    /// 停止中の DB は、IDE の画面が表の一覧などを読む間だけ錠をつかむ。その間に起動しても落ちないように、放すのを待つ。
+    /// 動いている Server がつかんでいるときは、待っても放さないのですぐに断る。
+    /// </summary>
+    internal static async Task<FileStream> WaitForExclusiveLockAsync(string root,TimeSpan limit,CancellationToken cancellation){
+        var started=Stopwatch.GetTimestamp();
+        for(;;){
+            try{return OpenExclusiveLock(root);}
+            catch(IOException)when(Directory.Exists(root)&&Stopwatch.GetElapsedTime(started)<limit&&LocalManagerConnection.Read(root) is null){}
+            await Task.Delay(50,cancellation).ConfigureAwait(false);
+        }
+    }
     public ManagementStore(string root):this(root,false){}
     internal ManagementStore(string root,FileStream exclusiveOwner):this(root,false,exclusiveOwner){}
     internal ManagementStore(string root,FileStream exclusiveOwner,bool leaveOwnerOpen):this(root,false,exclusiveOwner){this.leaveOwnerOpen=leaveOwnerOpen;}

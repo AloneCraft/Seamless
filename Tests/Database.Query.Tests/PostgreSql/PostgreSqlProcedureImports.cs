@@ -6,7 +6,7 @@ namespace Database.Verification.Tests;
 /// <summary>PL/pgSQL の関数を取り込み、実物の PostgreSQL と同じ引数で呼んで、答えを比べる。手続きを動かす比較は、窓口の部品が要るので Management.Tests の ExternalPostgreSql にある。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class PostgreSqlProcedureImports{
-    private const string tables="""
+    internal const string tables="""
         CREATE SCHEMA app;
         CREATE TABLE app.items(id integer PRIMARY KEY,name varchar(10),price numeric(8,2),day date,active boolean NOT NULL DEFAULT true);
         INSERT INTO app.items VALUES(1,'a',1.50,'2024-02-29',true),(2,'b',NULL,NULL,false),(3,NULL,10.25,'2020-01-01',true),(4,'a',1.50,'2024-02-29',true),(5,'e',99.99,'2023-12-31',false);
@@ -15,7 +15,7 @@ public sealed class PostgreSqlProcedureImports{
         CREATE TABLE app.empty(id integer PRIMARY KEY,v text);
         """;
     private static string Body(string head,string body)=>head+" LANGUAGE plpgsql AS $body$\n"+body+"\n$body$";
-    private static readonly string[] functions=[
+    internal static readonly string[] functions=[
         Body("CREATE FUNCTION app.grade(score integer) RETURNS text","""
             DECLARE result text := 'none';
             BEGIN
@@ -175,14 +175,14 @@ public sealed class PostgreSqlProcedureImports{
         Body("CREATE FUNCTION app.cross_perform() RETURNS integer","DECLARE n integer; BEGIN PERFORM i.id FROM app.items i JOIN app.items p ON i.id < p.id; GET DIAGNOSTICS n = ROW_COUNT; RETURN n; END"),
         Body("CREATE FUNCTION app.cross_for() RETURNS text","DECLARE x integer; y text; s text := ''; BEGIN FOR x, y IN SELECT i.id, p.name FROM app.items i CROSS JOIN app.items p ORDER BY i.id, p.id LOOP s := s || x || coalesce(y, '?'); END LOOP; RETURN s; END"),
         Body("CREATE FUNCTION app.cross_query(a integer) RETURNS TABLE(x integer,y text)","BEGIN RETURN QUERY SELECT i.id, p.name::text FROM app.items i JOIN app.items p ON i.id < p.id WHERE p.id > a; RETURN QUERY SELECT 0, i.name::text FROM app.items i CROSS JOIN app.items p; END")];
-    private static readonly string[] calls=["grade(95)","grade(50)","grade(10)","grade(-1)","grade(NULL)","factorial(0)","factorial(10)","factorial(30)","factorial(NULL)","steps(9,1)","steps(9,3)","steps(9,0)","steps(3,NULL)",
+    internal static readonly string[] calls=["grade(95)","grade(50)","grade(10)","grade(-1)","grade(NULL)","factorial(0)","factorial(10)","factorial(30)","factorial(NULL)","steps(9,1)","steps(9,3)","steps(9,0)","steps(3,NULL)",
         "nested(0)","nested(1)","nested(3)","name_of(1)","name_of(3)","name_of(9)","exact('b')","exact('zz')","exact('a')","record_of(1)","record_of(2)","record_of(9)","sum_loop(0)","sum_loop(1000)","list_names()","no_rows()",
         "kind(1)","kind(3)","kind(4)","kind(NULL)","searched(11)","searched(1)","searched(NULL)","safe_divide(7,2)","safe_divide(1,0)","rescue(0)","rescue(1)","rescue(10)","rethrow(0)","rethrow(1)",
         "small('ab')","small('abc   ')","small('abcd')","small(NULL)","rounding(2.55)","rounding(-2.5)","rounding(99999.94)","rounding(12345678901)","scopes(100)","changes(1,2)","no_return(1)","no_return(0)","while_loop(27)","while_loop(NULL)",
         "next_day('2024-02-28')","next_day(NULL)","flags(true)","flags(false)","flags(NULL)","strictly(1,NULL)","strictly(1,2)","empty_body(1)","message(2)","grouped()","cheap(2)","cheap(0)","series(2)","series(7)","rows_of(1)","rows_of(NULL)","counts()","cross_into(0)","cross_into(9)","cross_strict(3)","cross_strict(4)","cross_strict(0)","cross_perform()","cross_for()","cross_query(0)","cross_query(4)"];
 
-    [PostgreSqlFact]public Task PlpgsqlFunctionsReturnTheSameAnswers()=>PostgreSqlFunctionImports.Compare(tables,
-        [..functions.Select(static function=>function.Replace("CASE_BODY","BEGIN CASE a * 2 WHEN 2, 4 THEN RETURN 'low'; WHEN 6 THEN RETURN 'mid'; END CASE; RETURN 'end'; END",StringComparison.Ordinal))],calls);
+    internal static string[] Definitions()=>[..functions.Select(static function=>function.Replace("CASE_BODY","BEGIN CASE a * 2 WHEN 2, 4 THEN RETURN 'low'; WHEN 6 THEN RETURN 'mid'; END CASE; RETURN 'end'; END",StringComparison.Ordinal))];
+    [PostgreSqlFact]public Task PlpgsqlFunctionsReturnTheSameAnswers()=>PostgreSqlFunctionImports.Compare(tables,Definitions(),calls);
 
     private static readonly (string Name,string Sql,string Reason)[] refused=[
         ("dynamic",Body("CREATE FUNCTION app.dynamic() RETURNS integer","DECLARE n integer; BEGIN EXECUTE 'SELECT 1' INTO n; RETURN n; END"),"EXECUTE"),
@@ -197,7 +197,15 @@ public sealed class PostgreSqlProcedureImports{
         ("watch","CREATE FUNCTION app.watch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'","型"),
         ("owner","CREATE PROCEDURE app.owner() LANGUAGE plpgsql SECURITY DEFINER AS 'BEGIN NULL; END'","SECURITY DEFINER"),
         ("looped",Body("CREATE PROCEDURE app.looped()","BEGIN FOR i IN 1..3 LOOP BEGIN INSERT INTO app.empty VALUES(i); EXCEPTION WHEN OTHERS THEN NULL; END; END LOOP; END"),"繰り返しの中"),
-        ("upsert",Body("CREATE PROCEDURE app.upsert()","BEGIN INSERT INTO app.empty VALUES(1) ON CONFLICT DO NOTHING; END"),"ON CONFLICT"),
+        ("upsert",Body("CREATE PROCEDURE app.upsert()","BEGIN INSERT INTO app.log(note) VALUES('x') ON CONFLICT DO NOTHING; END"),"番号の列"),
+        ("upsert_many",Body("CREATE PROCEDURE app.upsert_many()","BEGIN INSERT INTO app.empty VALUES(1),(2) ON CONFLICT DO NOTHING; END"),"1行の VALUES"),
+        ("upsert_wide",Body("CREATE PROCEDURE app.upsert_wide(a bigint)","BEGIN INSERT INTO app.empty VALUES(a) ON CONFLICT DO NOTHING; END"),"入りきらない"),
+        ("upsert_sum",Body("CREATE PROCEDURE app.upsert_sum(a integer)","BEGIN INSERT INTO app.empty VALUES(1,100/a) ON CONFLICT DO NOTHING; END"),"先に変数へ"),
+        ("upsert_checked",Body("CREATE PROCEDURE app.upsert_checked()","BEGIN INSERT INTO app.checked VALUES(1) ON CONFLICT DO NOTHING; END"),"CHECK"),
+        ("upsert_code",Body("CREATE PROCEDURE app.upsert_code()","BEGIN INSERT INTO app.watched VALUES(1) ON CONFLICT(id) WHERE id>0 DO NOTHING; END"),""),
+        ("upsert_free",Body("CREATE PROCEDURE app.upsert_free()","BEGIN INSERT INTO app.empty VALUES(1,'a') ON CONFLICT(v) DO NOTHING; END"),"一意の決まりがありません"),
+        ("upsert_open",Body("CREATE PROCEDURE app.upsert_open()","BEGIN INSERT INTO app.opened VALUES(1,NULL) ON CONFLICT(v) DO NOTHING; END"),"NULL を許す"),
+        ("two_matches",Body("CREATE PROCEDURE app.two_matches()","BEGIN UPDATE app.empty e SET id=1 FROM app.items i WHERE i.price=e.id; END"),"1行に決まりません"),
         ("guarded",Body("CREATE PROCEDURE app.guarded()","BEGIN INSERT INTO app.log(note) VALUES('x'); EXCEPTION WHEN unique_violation THEN NULL; END"),"そのまま取り込めなかった制約"),
         ("shift",Body("CREATE PROCEDURE app.shift()","BEGIN UPDATE app.empty SET id=id+1; END"),"行の順"),
         ("numbered",Body("CREATE PROCEDURE app.numbered()","BEGIN INSERT INTO app.log OVERRIDING SYSTEM VALUE VALUES(1); END"),"OVERRIDING"),
@@ -209,7 +217,7 @@ public sealed class PostgreSqlProcedureImports{
         ("no_default",Body("CREATE PROCEDURE app.no_default()","BEGIN INSERT INTO app.stamped(id) VALUES(1); END"),"既定値"),
         ("logged",Body("CREATE PROCEDURE app.logged()","BEGIN RAISE LOG 'x'; END"),"LOG")];
     [PostgreSqlFact]public async Task RoutinesThatWouldChangeAreRefused(){
-        await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables,"CREATE TABLE app.watched(id integer PRIMARY KEY);CREATE TABLE app.stamped(id integer PRIMARY KEY,t text DEFAULT current_user);"]),..refused.Select(static item=>(item.Name,new[]{item.Sql+";"})),
+        await using var origin=await PostgreSqlServer.CreateAsync([],[("tables",[tables,"CREATE TABLE app.watched(id integer PRIMARY KEY);CREATE TABLE app.opened(id integer PRIMARY KEY,v integer UNIQUE NULLS NOT DISTINCT);CREATE TABLE app.checked(id integer PRIMARY KEY CHECK(id>0));CREATE TABLE app.stamped(id integer PRIMARY KEY,t text DEFAULT current_user);"]),..refused.Select(static item=>(item.Name,new[]{item.Sql+";"})),
             ("trigger",["CREATE TRIGGER watching BEFORE INSERT ON app.watched FOR EACH ROW EXECUTE FUNCTION app.watch();"])]);
         Assert.Empty(origin.Failures);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));

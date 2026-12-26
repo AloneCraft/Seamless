@@ -117,6 +117,29 @@ public sealed class CSharpDatabaseGenerator{
         foreach(var name in new[]{"Large","Counted","LargeFrom","LargeCount"}){Assert.Contains($"[dbo].[{name}]",exported.SchemaSql,StringComparison.Ordinal);}
     }
 
+    /// <summary>手続きから呼ぶスカラー関数は、ビューの有る無しに関わらず、作った C# の中で見つかること。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProceduresCallImportedScalarFunctions(bool viewed){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var value=new ColumnCatalog(0,"Value",integer,false);
+        var given=new ParameterCatalog(1,"@given",integer with{IsNullable=true},false);
+        var catalog=new DatabaseCatalog("Callers",[new("dbo",[new TableCatalog("Items",[value],new("PK_Items",[new("Value",false)]))],
+            views:viewed?[new("Large",[value],null,"CREATE VIEW dbo.Large AS SELECT Value FROM dbo.Items WHERE Value>10;")]:[],
+            routines:[
+                new("dbo","CountFrom",RoutineKind.ScalarFunction,integer with{IsNullable=true},[given],[],
+                    "CREATE FUNCTION dbo.CountFrom(@given int) RETURNS int AS BEGIN DECLARE @many int; SELECT @many=COUNT(*) FROM dbo.Items WHERE Value>=@given; RETURN @many; END;",false,1,1){SourceObjectType="FN"},
+                new("dbo","ShowCount",RoutineKind.StoredProcedure,null,[given],[],
+                    "CREATE PROCEDURE dbo.ShowCount @given int AS BEGIN SET NOCOUNT ON; DECLARE @many int; SET @many=dbo.CountFrom(@given); DELETE dbo.Items WHERE Value=@many; END;",false,1,1){SourceObjectType="P"}
+            ])],"Latin1_General_100_CI_AS");
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateManagedImport(catalog,
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.Contains(generated.Files,static file=>file.Content.Contains("q.Database.dbo.CountFrom(given)",StringComparison.Ordinal));
+        var snapshot=NativeCompilationSnapshot.Create("callers",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        Assert.Empty(new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName).Diagnostics);
+    }
+
     [Theory]
     [InlineData((byte)1,false,"CLUSTERED","ASC")]
     [InlineData((byte)1,true,"CLUSTERED","DESC")]

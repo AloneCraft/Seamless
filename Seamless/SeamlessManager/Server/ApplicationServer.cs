@@ -56,7 +56,7 @@ public sealed class ApplicationServer<T>:IAsyncDisposable where T:DatabaseContai
         ManagementService? service=null;
         ApplicationServer<T>? result=null;
         try{
-            store=new(root);
+            store=development?new(root,await ManagementStore.WaitForExclusiveLockAsync(root,TimeSpan.FromSeconds(30),cancellation).ConfigureAwait(false)):new(root);
             service=new(store);
             var database=await open(service,cancellation).ConfigureAwait(false);
             result=new(store,service,database,development);

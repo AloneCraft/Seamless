@@ -163,7 +163,7 @@ internal sealed partial class OracleWriter{
         return formulas;
     }
     /// <summary>
-    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の decimal と string は、桁と長さを持たないことがある。
+    /// 計算列の型を、SQL Server と同じく計算式から決めた表。公開した C# の string は、長さを持たないことがある。
     /// 書けない式の表は、そのまま返す。理由は、表を書くときに出る。
     /// </summary>
     internal TableCatalog WithComputedTypes(string schema,TableCatalog table){
@@ -175,12 +175,10 @@ internal sealed partial class OracleWriter{
             return table with{Columns=[..table.Columns.Select(column=>{
                 if(!formulas.TryGetValue(column.Name,out var formula)||source.Column(schema,table.Name,column.Name) is not{} known){return column;}
                 var type=this.types.Get(formula);
-                var sameKind=IsExact(known)&&IsExact(type)||SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type);
-                return sameKind?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
+                return SqlTypeRules.IsString(known)&&SqlTypeRules.IsString(type)
+                    ?column with{Type=column.Type with{SqlTypeName=type.Name,Precision=type.Precision,Scale=type.Scale,MaximumLength=type.Length is>0?type.Length:null,Collation=type.Collation??column.Type.Collation}}:column;
             })]};
         }catch(NotSupportedException){return table;}
-
-        static bool IsExact(SqlTypeDescriptor type)=>type.Name is "decimal" or "money" or "smallmoney";
     }
     private string Computed(string schema,TableCatalog table,ColumnCatalog column,NativeExpression formula,SqlTypeDescriptor type){
         var owner=table.Name+"."+column.Name+" の計算式";
@@ -234,6 +232,7 @@ internal sealed partial class OracleWriter{
             {Operation:SqlConstraintOperation.Greater}=>Both(">"),{Operation:SqlConstraintOperation.GreaterOrEqual}=>Both(">="),
             {Operation:SqlConstraintOperation.IsNull}=>new NativeSqlOperator("IsNull",[Of(expression.Left)]),
             {Operation:SqlConstraintOperation.IsNotNull}=>new NativeUnaryExpression("!",new NativeSqlOperator("IsNull",[Of(expression.Left)])),
+            {Operation:SqlConstraintOperation.Negate,Left:{Operation:SqlConstraintOperation.Int32,Integer:{} number}}=>new NativeConstantExpression(-number),
             {Operation:SqlConstraintOperation.Negate}=>new NativeUnaryExpression("-",Of(expression.Left)),
             {Operation:SqlConstraintOperation.Upper}=>Call("UPPER",Of(expression.Left)),
             {Operation:SqlConstraintOperation.Add}=>new NativeSqlOperator(IsText(expression.Left)&&IsText(expression.Right)?"Concat":"Add",[Of(expression.Left),Of(expression.Right)]),
@@ -249,7 +248,7 @@ internal sealed partial class OracleWriter{
                 new NativeSqlOperator("Keyword",[new NativeConstantExpression(expression.Operation==SqlConstraintOperation.DateAddDay?"day":"year")]),Of(expression.Left),Of(expression.Right)),
             {Operation:SqlConstraintOperation.Like}=>Match(),
             // 逆の条件では、[ ] の書き方の外れる向きが、断るべき行を入れる側になる。
-            {Operation:SqlConstraintOperation.NotLike}=>expression.Right?.Literal?.Contains('[',StringComparison.Ordinal)==true?throw new NotSupportedException("NOT LIKE の [ ] の指定は、Oracle の形で書けません。 "+table.Name):new NativeUnaryExpression("!",Match()),
+            {Operation:SqlConstraintOperation.NotLike}=>expression.Right?.Literal is{} form&&HasSet(form,IsBinary(expression.Left))?throw new NotSupportedException("NOT LIKE の [ ] の指定は、Oracle の形で書けません。 "+table.Name):new NativeUnaryExpression("!",Match()),
             {Operation:SqlConstraintOperation.GetDate}=>Call("GETDATE"),{Operation:SqlConstraintOperation.GetUtcDate}=>Call("GETUTCDATE"),
             {Operation:SqlConstraintOperation.SysDateTime}=>Call("SYSDATETIME"),{Operation:SqlConstraintOperation.SysUtcDateTime}=>Call("SYSUTCDATETIME"),
             _=>throw new NotSupportedException("制約か既定値か計算列のこの式は、まだ Oracle の形で書けません。 "+expression.Operation)
@@ -264,6 +263,12 @@ internal sealed partial class OracleWriter{
             {Operation:SqlConstraintOperation.Column,Column:{} name}=>source.Column(schema,table.Name,name) is{} type&&SqlTypeRules.IsUnicode(type),
             {Operation:SqlConstraintOperation.Upper or SqlConstraintOperation.Replicate}=>IsUnicode(part.Left),
             _=>throw new NotSupportedException("LIKE で比べる式が varchar か nvarchar かが分からないため、書けません。 "+table.Name)
+        };
+        // 文字の番号で比べる列か。
+        bool IsBinary(SqlServerConstraintExpression? part)=>part?.Operation switch{
+            SqlConstraintOperation.Column=>source.Column(schema,table.Name,part.Column!) is{Collation:{} collation}&&SqlCollation.Get(collation).IsBinary,
+            SqlConstraintOperation.Upper=>IsBinary(part.Left),
+            _=>false
         };
         // 「+」は、両側が文字のときだけ、つなぐ。
         bool IsText(SqlServerConstraintExpression? part)=>part?.Operation switch{

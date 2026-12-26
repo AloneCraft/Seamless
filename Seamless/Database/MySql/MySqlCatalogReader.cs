@@ -38,7 +38,7 @@ internal static partial class MySqlCatalogReader{
     private static readonly string TablesQuery=List("t.TABLE_NAME Name,t.ENGINE Engine,t.AUTO_INCREMENT Next,t.CREATE_OPTIONS Options",
         "information_schema.TABLES t WHERE t.TABLE_SCHEMA=DATABASE() AND t.TABLE_TYPE='BASE TABLE'");
     private static readonly string ColumnsQuery=List("c.TABLE_NAME Table,c.ORDINAL_POSITION Number,c.COLUMN_NAME Name,c.DATA_TYPE Type,c.COLUMN_TYPE Declared,c.IS_NULLABLE Nullable,c.COLUMN_DEFAULT Default,"
-        +"c.CHARACTER_MAXIMUM_LENGTH Length,c.NUMERIC_PRECISION Precision,c.NUMERIC_SCALE Scale,c.DATETIME_PRECISION Digits,c.CHARACTER_SET_NAME CharacterSet,c.COLLATION_NAME Collation,c.EXTRA Extra",
+        +"c.CHARACTER_MAXIMUM_LENGTH Length,c.NUMERIC_PRECISION Precision,c.NUMERIC_SCALE Scale,c.DATETIME_PRECISION Digits,c.CHARACTER_SET_NAME CharacterSet,c.COLLATION_NAME Collation,c.EXTRA Extra,c.GENERATION_EXPRESSION Formula",
         "information_schema.COLUMNS c WHERE c.TABLE_SCHEMA=DATABASE()");
     private static readonly string IndexesQuery=List("s.TABLE_NAME Table,s.INDEX_NAME Name,s.NON_UNIQUE NonUnique,s.SEQ_IN_INDEX Position,s.COLUMN_NAME Column,s.COLLATION Direction,s.SUB_PART Prefix,s.INDEX_TYPE Method",
         "information_schema.STATISTICS s WHERE s.TABLE_SCHEMA=DATABASE()");
@@ -66,8 +66,9 @@ internal static partial class MySqlCatalogReader{
     }
     private sealed record Listed<T>(int Count,T[]? Rows);
     private sealed record TableRow(string Name,string? Engine,decimal? Next,string? Options);
-    private sealed record ColumnRow(string Table,int Number,string Name,string Type,string Declared,string Nullable,string? Default,long? Length,int? Precision,int? Scale,int? Digits,string? CharacterSet,string? Collation,string Extra){
+    private sealed record ColumnRow(string Table,int Number,string Name,string Type,string Declared,string Nullable,string? Default,long? Length,int? Precision,int? Scale,int? Digits,string? CharacterSet,string? Collation,string Extra,string? Formula){
         internal MySqlColumnType ColumnType=>new(this.Type,this.Declared,this.Length,this.Precision,this.Scale,this.Digits,this.Collation);
+        internal bool IsComputed=>this.Has("VIRTUAL GENERATED")||this.Has("STORED GENERATED");
         internal bool Has(string word)=>this.Extra.Contains(word,StringComparison.OrdinalIgnoreCase);
     }
     private sealed record IndexRow(string Table,string Name,int NonUnique,int Position,string? Column,string? Direction,long? Prefix,string Method);
@@ -175,7 +176,9 @@ internal static partial class MySqlCatalogReader{
             return new(table.Name,[..source.Select(static column=>(column.Name,column.ColumnType))],[..(table.PrimaryKey?.Columns??[]).Select(static column=>column.Name)],new HashSet<string>()){
                 Identity=table.Columns.FirstOrDefault(static column=>column.IsIdentity)?.Name,
                 Unfilled=table.Columns.Zip(source).Where(static pair=>pair.Second.Has("DEFAULT_GENERATED")||pair.Second.Default is not null&&pair.First.DefaultDefinition is null).Select(static pair=>pair.First.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
-                Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
+                Touched=source.Where(static column=>column.Has("on update")).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Computed=table.Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                Incoming=[..rows.Tables.SelectMany(child=>rows.ForeignKeys[child.Name].Where(key=>key.ReferencedTable==table.Name).GroupBy(static key=>key.Name).Select(group=>(child.Name,group.Select(static key=>key.ReferencedColumn).ToArray())))]
             };
         }
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text,CompatibilityWorkaround? workaround=null)=>
@@ -211,7 +214,6 @@ internal static partial class MySqlCatalogReader{
                 else if(column.Collation is{} collation&&reason==MySqlTypes.Unmatched(collation)){unmatched.Add(column);}
                 else{reasons.Add($"列 {column.Name} ({column.Declared}): {reason}");}
                 if(wider){wide.Add(column);}
-                if(column.Has("VIRTUAL GENERATED")||column.Has("STORED GENERATED")){reasons.Add($"列 {column.Name}: 計算列です。元の DB と同じ型で計算する決まりを、まだ作れません。");}
             }
             // 1つでも読めない列があれば、列だけを落とさず、表ごと外す。
             if(reasons.Count+unmatched.Count>0){
@@ -221,6 +223,27 @@ internal static partial class MySqlCatalogReader{
                 this.Refuse(table,string.Join(" ",reasons),workaround);
                 return null;
             }
+            // 計算列の式が読めないときも、表ごと外す。値だけを普通の列へ入れると、後の変更で式と合わなくなる。
+            var computed=new Dictionary<string,ColumnCatalog>(StringComparer.Ordinal);
+            var (overflowing,missing)=(new List<ColumnRow>(),new List<ColumnRow>());
+            if(source.Any(static column=>column.IsComputed)){
+                var rules=new MySqlRules([..source.Select((column,index)=>(new ColumnCatalog(column.Number-1,column.Name,types[index],false,ComputedDefinition:column.IsComputed?"":null),column.ColumnType))]);
+                foreach(var (column,type) in source.Zip(types).Where(static pair=>pair.First.IsComputed)){
+                    var formula=MySqlDefinitionReader.Shown(column.Formula!);
+                    try{
+                        if(rows.Indexes[table.Name].Any(index=>index.Name=="PRIMARY"&&index.Column==column.Name)){throw new NotSupportedException("主キーの列です。取り込んだ後は、計算列を主キーにできません。");}
+                        computed.Add(column.Name,rules.Computed(new(column.Number-1,column.Name,type,false),column.ColumnType,MySqlDefinitionReader.Written(column.Formula!),column.Has("STORED GENERATED"),out var mayOverflow));
+                        if(mayOverflow){overflowing.Add(column);}
+                        if(computed[column.Name].Type.IsNullable&&!type.IsNullable){missing.Add(column);}
+                    }catch(NotSupportedException error){reasons.Add($"計算列 {column.Name} の式を変換できません。{error.Message} 元の式: {formula}");}
+                }
+                if(reasons.Count>0){
+                    this.Refuse(table,string.Join(" ",reasons));
+                    return null;
+                }
+            }
+            this.Explain(table,overflowing,"COMPUTED_RANGE","計算列です。答えが列の型に入らない大きさになる行を、元の DB は断ります。取り込んだ後は、断らずに書き込めることがあります。今ある行の答えは同じです。");
+            this.Explain(table,missing,"COMPUTED_NULL","NOT NULL と書いた計算列です。答えが NULL になる行を、元の DB は断ります。取り込んだ後は、断らずに書き込めます。今ある行の答えは同じです。");
             this.Explain(table,wide,"WIDER","取り込んだ後は、元の DB が断る値も入ります(負の数、範囲の外の数、長い文字など)。今ある値は変わりません。");
             this.Explain(table,source.Where(static column=>column.Type=="char"),"CHAR_SPACES","書き込んだ文字の後ろの空白を、元の DB では消します。取り込んだ後は、そのまま残します。今ある値は変わりません。");
             this.Explain(table,source.Where(static column=>column.Collation is "utf8mb4_0900_ai_ci" or "utf8mb4_0900_as_ci" or "utf8mb4_0900_as_cs"),"TEXT_ORDER",
@@ -231,6 +254,7 @@ internal static partial class MySqlCatalogReader{
             this.Explain(table,source.Where(static column=>column.Has("on update")),"ON_UPDATE","行を書き換えると、元の DB では今の時刻に変わります。取り込んだ後は、変わりません。");
             this.Explain(table,source.Where(static column=>column.Has("INVISIBLE")),"INVISIBLE","元の DB では SELECT * に出ません。取り込んだ後は出ます。");
             return [..source.Select((column,index)=>{
+                if(computed.TryGetValue(column.Name,out var formula)){return formula;}
                 var result=new ColumnCatalog(column.Number-1,column.Name,types[index],false);
                 if(column.Has("auto_increment")){return this.Identity(table,result);}
                 if(column.Default is not{} text){return result;}

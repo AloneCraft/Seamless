@@ -28,7 +28,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
     private static readonly Dictionary<string,string> refused=new(StringComparer.Ordinal){
         ["BytesOfText"]="varchar か nvarchar かが分からない",["LikeSet"]="LIKE の [ ]",["LikeNotSet"]="LIKE の [ ]",["LikeSignSet"]="LIKE の [ ]",["LikeSignSetSc"]="LIKE の [ ]",
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",
-        ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",
+        ["CatchFailure"]="ErrorNumber",["UndoAll"]="返す行の計算が失敗しうる",["CallFunctions"]="返す行の計算が失敗しうる",["FunctionSeesWrites"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
@@ -38,6 +38,8 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 番号の付く一時表と、MERGE。
         ["ExplicitNumber"]="ProcedureNumberedWorkTable",["InsertDefaults"]="ProcedureNumberedWorkTable",["InsertTop"]="ProcedureNumberedWorkTable",["NumberLost"]="ProcedureNumberedWorkTable",["NumberOrder"]="ProcedureNumberedWorkTable",["NumberWrong"]="ProcedureNumberedWorkTable",["TempNumbered"]="ProcedureNumberedWorkTable",
         ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
+        // 表の形の引数。
+        ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith",
         // 製品に依らない読み取りの側で断る形。
         ["dbo.SafeQuotient"]="末尾の戻り値",["dbo.SumTo"]="末尾の戻り値"

@@ -126,6 +126,11 @@ internal sealed partial class SqlBinder{
             type=SqlTypeRules.DateTime2;
             return (SqlTypeRules.IsTemporal(left.Type)?left:this.Convert(left,type,at),SqlTypeRules.IsTemporal(right.Type)?right:this.Convert(right,type,at));
         }
+        if(type.Name=="time"){
+            // 時刻も、桁をそろえずに比べる。
+            type=type with{Scale=7};
+            return (left.Type.Name=="time"?left:this.Convert(left,type,at),right.Type.Name=="time"?right:this.Convert(right,type,at));
+        }
         return (this.Convert(left,type,at),this.Convert(right,type,at));
 
         static bool IsExact(SqlTypeDescriptor type)=>SqlTypeRules.IsExactNumeric(type)||type.Name=="bit";
@@ -369,12 +374,17 @@ internal sealed partial class SqlBinder{
         if(result.Name=="bit"){
             result=SqlTypeRules.Int;
         }
+        // 桁の決まりの無い数の掛け算は、小数の桁を減らさない。
+        var keeps=catalog.KeepsDecimals&&operation=='*'&&(IsOpen(left.Type)||IsOpen(right.Type));
+        if(keeps){result=SqlTypeRules.Decimal(38,19);}
         // 計算は結果の C# の型で行う(decimal の桁は出力時に結果の型へ合わせる)。
         var operandType=result;
         if(SqlTypeRules.IsDecimal(result)){
             operandType=new("decimal",null,38,result.Scale);
         }
-        return new BoundArithmetic(operation,this.ConvertOperand(left,operandType,binary),this.ConvertOperand(right,operandType,binary),result);
+        return new BoundArithmetic(operation,this.ConvertOperand(left,operandType,binary),this.ConvertOperand(right,operandType,binary),result){Keeps=keeps};
+
+        static bool IsOpen(SqlTypeDescriptor type)=>type is{Name:"decimal",Precision:38,Scale:19};
     }
     /// <summary>
     /// 符号の - と + は、* / % より後に計算する(10 * -3 / 2 は 10 * -(3 / 2) で -10)。構文木は左から順に組まれているので、組み直す。
@@ -525,6 +535,12 @@ internal sealed partial class SqlBinder{
                 parameters.AddRange(sql.Parameters.Select(static parameter=>parameter.Value));
                 break;
             case UserDataTypeReference user:
+                if(this.catalog.AliasType(user,out var ambiguous) is{BaseType:var original}){
+                    using var text=new StringReader(SqlServer.SqlServerSchemaScript.TypeText(original));
+                    if(new TSql180Parser(true).ParseScalarDataType(text,out var errors) is not{} written||errors.Count!=0){throw Unsupported(reference,"SQLT080",user.Name.BaseIdentifier.Value);}
+                    return this.DataType(written,defaultLength);
+                }
+                if(ambiguous){throw Unsupported(reference,"SQLT080",$"{user.Name.BaseIdentifier.Value} (同じ名前の型が2つ以上あり、スキーマの名前が書いてないため、どれか分かりません)");}
                 name=user.Name.BaseIdentifier.Value.ToLowerInvariant();
                 if(name=="sysname"&&user.Name.Identifiers.Count==1){return SqlTypeRules.NVarChar(128,catalog.DatabaseCollation);}
                 break;

@@ -105,6 +105,21 @@ public static class SqlTemporal{
         var quantum=Quantum(scale);
         return new DateTimeOffset((offset.Ticks+quantum/2)/quantum*quantum,offset.Offset);
     }
+    /// <summary>time(scale) の精度へ四捨五入する。1日の終わりを越えるときは切り捨てる。</summary>
+    public static TimeOnly? ToTime(TimeOnly? value,byte scale){
+        if(value is not{} time){
+            return null;
+        }
+        return new TimeOnly(RoundInDay(time.Ticks,Quantum(scale),TimeSpan.TicksPerDay));
+    }
+    /// <summary>1日の中の時刻 value を、刻み quantum へ四捨五入する。1日の長さ day に届くときは切り捨てる。</summary>
+    internal static long RoundInDay(long value,long quantum,long day){
+        var rounded=(value+quantum/2)/quantum*quantum;
+        if(rounded>=day){
+            rounded=value/quantum*quantum;
+        }
+        return rounded;
+    }
     /// <summary>date の列(DateOnly)を、関数が受け取る DateTime へ。</summary>
     public static DateTime? FromDateOnly(DateOnly? value){
         if(value is not{} date){

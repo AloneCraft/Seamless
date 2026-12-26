@@ -24,7 +24,8 @@ internal static partial class OracleCatalogReader{
     private sealed record ConstraintRow(string Table,string Name,string Kind,bool Generated,bool Enabled,bool Validated,bool Deferrable,string? Index,string? Column,
         string? ReferencedOwner,string? ReferencedTable,string? ReferencedColumn,string? DeleteRule,string? Condition);
     private sealed record OtherRow(string Kind,string Name);
-    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,IdentityRow[] Identities,ILookup<string,IndexRow> Indexes,ILookup<string,ConstraintRow> Constraints,OracleViewRow[] Views,OtherRow[] Others,bool SeesAll);
+    private sealed record ArgumentRow(string Routine,int Position,string? Name,OracleColumnType Type);
+    private sealed record CatalogRows(TableRow[] Tables,ILookup<string,ColumnRow> Columns,IdentityRow[] Identities,ILookup<string,IndexRow> Indexes,ILookup<string,ConstraintRow> Constraints,OracleViewRow[] Views,OracleRoutineRow[] Routines,OtherRow[] Others,bool SeesAll);
 
     private const string TablesQuery="""
         SELECT t.table_name,t.temporary,t.partitioned,t.external,t.nested,(SELECT COUNT(*) FROM all_object_tables o WHERE o.owner=t.owner AND o.table_name=t.table_name),
@@ -57,9 +58,18 @@ internal static partial class OracleCatalogReader{
     private const string ViewsQuery="""
         SELECT v.view_name,v.view_type_owner,CASE WHEN v.view_name IN(SELECT p.object_name FROM all_policies p WHERE p.object_owner=:owner AND p.enable='YES') THEN 1 ELSE 0 END,v.text FROM all_views v WHERE v.owner=:owner ORDER BY v.view_name
         """;
+    private const string RoutinesQuery="""
+        SELECT s.name,s.type,(SELECT MAX(p.nls_length_semantics) FROM all_plsql_object_settings p WHERE p.owner=s.owner AND p.name=s.name AND p.type=s.type),s.text
+        FROM all_source s WHERE s.owner=:owner AND s.type IN('FUNCTION','PROCEDURE') ORDER BY s.name,s.type,s.line
+        """;
+    // 位置 0 が、戻り値である。
+    private const string ArgumentsQuery="""
+        SELECT a.object_name,a.position,a.argument_name,a.data_type,a.pls_type,a.data_length,a.data_precision,a.data_scale,a.char_length,a.char_used
+        FROM all_arguments a WHERE a.owner=:owner AND a.package_name IS NULL AND a.data_level=0 AND a.data_type IS NOT NULL ORDER BY a.object_name,a.position
+        """;
     private const string OthersQuery="""
         SELECT o.object_type,o.object_name FROM all_objects o WHERE o.owner=:owner AND o.generated='N' AND o.secondary='N'
-            AND o.object_type IN('MATERIALIZED VIEW','PROCEDURE','FUNCTION','PACKAGE','TRIGGER','SEQUENCE','SYNONYM','TYPE') ORDER BY o.object_type,o.object_name
+            AND o.object_type IN('MATERIALIZED VIEW','PACKAGE','TRIGGER','SEQUENCE','SYNONYM','TYPE') ORDER BY o.object_type,o.object_name
         """;
     // ほかの利用者の物は、権限のある物だけが目録に見える。
     private const string SeesAllQuery="SELECT CASE WHEN USER=:owner THEN 1 ELSE (SELECT COUNT(*) FROM session_privs WHERE privilege IN('SELECT ANY TABLE','READ ANY TABLE')) END FROM dual";
@@ -88,9 +98,13 @@ internal static partial class OracleCatalogReader{
         var constraints=await Rows(ConstraintsQuery,static row=>new ConstraintRow(row.GetString(0),row.GetString(1),row.GetString(2),row.GetString(3)=="GENERATED NAME",row.GetString(4)=="ENABLED",Text(row,5)=="VALIDATED",Text(row,6)=="DEFERRABLE",
             Text(row,7),Text(row,8),Text(row,9),Text(row,10),Text(row,11),Text(row,12),Text(row,13))).ConfigureAwait(false);
         var views=await Rows(ViewsQuery,static row=>new OracleViewRow(row.GetString(0),Text(row,3),!row.IsDBNull(1),row.GetDecimal(2)>0)).ConfigureAwait(false);
+        var arguments=(await Rows(ArgumentsQuery,static row=>new ArgumentRow(row.GetString(0),(int)row.GetDecimal(1),Text(row,2),ArgumentType(row))).ConfigureAwait(false)).ToLookup(static argument=>argument.Routine);
+        var routines=(await Rows(RoutinesQuery,static row=>(Name:row.GetString(0),IsProcedure:row.GetString(1)=="PROCEDURE",Bytes:Text(row,2)!="CHAR",Text:Text(row,3))).ConfigureAwait(false)).GroupBy(static line=>line.Name)
+            .Select(group=>new OracleRoutineRow(group.Key,group.First().IsProcedure,string.Concat(group.Select(static line=>line.Text)),group.First().Bytes,[..arguments[group.Key].Where(static argument=>argument.Position>0).Select(static argument=>new OracleArgument(argument.Name!,argument.Type))],
+                arguments[group.Key].Where(static argument=>argument.Position==0).Select(static argument=>(OracleColumnType?)argument.Type).FirstOrDefault())).ToArray();
         var others=await Rows(OthersQuery,static row=>new OtherRow(row.GetString(0),row.GetString(1))).ConfigureAwait(false);
         var seesAll=(await Rows(SeesAllQuery,static row=>row.GetDecimal(0)>0).ConfigureAwait(false))[0];
-        return new Builder(owner,new(tables,columns.ToLookup(static column=>column.Table),identities,indexes.ToLookup(static index=>index.Table),constraints.ToLookup(static constraint=>constraint.Table),views,others,seesAll)).Build();
+        return new Builder(owner,new(tables,columns.ToLookup(static column=>column.Table),identities,indexes.ToLookup(static index=>index.Table),constraints.ToLookup(static constraint=>constraint.Table),views,routines,others,seesAll)).Build();
 
         async Task<T[]> Rows<T>(string sql,Func<DbDataReader,T> read){
             await using var command=create(connection);
@@ -102,6 +116,14 @@ internal static partial class OracleCatalogReader{
             while(await reader.ReadAsync(token).ConfigureAwait(false)){rows.Add(read(reader));}
             return [..rows];
         }
+        // PL/SQL だけの型と、桁を書かない整数の型は、宣言に書いた名前から決める。
+        static OracleColumnType ArgumentType(DbDataReader row)=>(Text(row,3),Text(row,4)) switch{
+            ("BINARY_INTEGER",var name)=>new(name is "PLS_INTEGER" or "BINARY_INTEGER"?"PLS_INTEGER":name??"BINARY_INTEGER"),
+            ("NUMBER",not(null or "NUMBER")) when row.IsDBNull(7)=>new("NUMBER",22,Scale:0),
+            ("PL/SQL BOOLEAN",_)=>new("BOOLEAN"),
+            ("TIMESTAMP",_)=>new($"TIMESTAMP({(Number(row,7)??6).ToString(CultureInfo.InvariantCulture)})"),
+            (var type,_)=>new(type!,Number(row,5)??0,Number(row,6),Number(row,7),Number(row,8)??0,Text(row,9)=="B")
+        };
         static string? Text(DbDataReader row,int index)=>row.IsDBNull(index)?null:row.GetString(index);
         static int? Number(DbDataReader row,int index)=>row.IsDBNull(index)?null:(int)row.GetDecimal(index);
         static bool Yes(DbDataReader row,int index)=>Text(row,index)?.Trim() is "Y" or "YES";
@@ -139,13 +161,24 @@ internal static partial class OracleCatalogReader{
             }
             // 外部キーは、参照先に残った一意の決まりを見てから決める。
             var tables=this.built.Values.Select(table=>table with{ForeignKeys=this.ForeignKeys(table)}).ToArray();
-            var views=new OracleDefinitionReader(owner,this.Relation,this.ViewColumns,rows.Views,rows.Tables.Where(static table=>!table.Nested).Select(static table=>table.Name).Concat(rows.Views.Select(static view=>view.Name)),
-                (kind,name,code,text)=>this.Issue(kind,name,null,code,text)).Views();
+            var definitions=new OracleDefinitionReader(owner,this.Relation,this.ViewColumns,rows.Views,rows.Routines,rows.Tables.Where(static table=>!table.Nested).Select(static table=>table.Name).Concat(rows.Views.Select(static view=>view.Name)),
+                (kind,name,code,text)=>this.Issue(kind,name,null,code,text));
+            var (views,routines)=(definitions.Views(),definitions.Routines());
             this.OtherIssues();
-            return new(owner,tables.Length+views.Length==0?[]:[new SchemaCatalog(Schema,tables,views,[])],"Ordinal"){SqlOrigin=new(owner,SqlDialect.Oracle),ImportIssues=this.issues};
+            return new(owner,tables.Length+views.Length+routines.Length==0?[]:[new SchemaCatalog(Schema,tables,views,routines)],"Ordinal"){SqlOrigin=new(owner,SqlDialect.Oracle),ImportIssues=this.issues};
         }
         // ビューが読む表。
-        private OracleRelation? Relation(string name)=>this.built.ContainsKey(name)?new(name,[..rows.Columns[name].Select(static column=>new OracleColumn(column.Name,column.Type,column.Nullable,column.Marked))],false):null;
+        private OracleRelation? Relation(string name)=>this.built.GetValueOrDefault(name) is{} table?new(name,this.Source(name),false){
+            Keys=[..table.AdditionalIndexes?.Where(static index=>index.Definition is{IsUnique:true}).Select(static index=>index.Definition!.Keys.Select(static key=>key.Name).ToArray())??[],..table.PrimaryKey is{} primary?(string[][])[[..primary.Columns.Select(static key=>key.Name)]]:[]]
+        }:null;
+        private OracleColumn[] Source(string table)=>[..rows.Columns[table].Select((column,index)=>{
+            var source=new OracleColumn(column.Name,column.Type,column.Nullable,column.Marked){Hidden=column.Hidden};
+            // 検査の制約は、表を作っている途中で読む。
+            if(!this.built.TryGetValue(table,out var catalog)){return source;}
+            var made=catalog.Columns[index];
+            var filled=made.DefaultExpression is not null;
+            return source with{Automatic=made.IsIdentity,Filled=filled,Unfilled=!made.IsIdentity&&(column.Identity||!filled&&OracleTypes.HasDefault(column.Default))};
+        })];
         private (string Name,OracleColumnType Type)[]? ViewColumns(string name)=>rows.Columns[name].Any(static column=>column.OwnType)?null:[..rows.Columns[name].Select(static column=>(column.Name,column.Type))];
         private void Issue(CompatibilityObjectKind kind,string name,string? column,string code,string text)=>this.issues.Add(new(kind,Schema,name,column,"ORACLE_"+code,text,[]));
         private void Refuse(string table,string reason)=>this.Issue(CompatibilityObjectKind.Table,table,null,"TABLE","この表は取り込みません。"+reason);
@@ -207,6 +240,7 @@ internal static partial class OracleCatalogReader{
             var secondary=new List<SecondaryIndexCatalog>();
             var additional=new List<SqlAdditionalIndex>();
             if(table.Partitioned){this.Issue(CompatibilityObjectKind.Table,table.Name,null,"PARTITIONS","分割した表は、1つの表として取り込みます。行は全部入ります。");}
+            var checks=new List<CheckConstraintCatalog>();
             var used=new HashSet<string>(StringComparer.Ordinal);
             foreach(var group in rows.Constraints[table.Name].Where(static constraint=>constraint.Kind is "P" or "U").GroupBy(static constraint=>constraint.Name)){
                 var parts=group.ToArray();
@@ -246,9 +280,16 @@ internal static partial class OracleCatalogReader{
                     if(column.Type.IsNullable){this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の、列 {column.Name} に NULL を許さない決まりを取り込みません。元の DB で止めてあるか、今ある行を確かめていないためです。");}
                     continue;
                 }
-                this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の検査の制約は、まだ取り込みません。取り込んだ後は、この決まりに合わない行も入ります。元の条件: {constraint.Condition}");
+                try{
+                    if(constraint is not{Kind:"C",Condition:{} condition}){throw new NotSupportedException("条件の分からない決まりです。");}
+                    if(new OracleRules(columns,this.Source(table.Name)).Check(condition) is not{} rule){continue;}
+                    this.Deferred(table.Name,constraint);
+                    checks.Add(new(constraint.Name,rule.ToSql(),!constraint.Enabled){IsSystemNamed=constraint.Generated,IsNotTrusted=!constraint.Validated,Expression=rule});
+                }catch(NotSupportedException error){
+                    this.Issue(CompatibilityObjectKind.Constraint,constraint.Name,null,"CONSTRAINT",$"{table.Name} の検査の制約を取り込みません。{error.Message} 取り込んだ後は、この決まりに合わない行も入ります。元の条件: {constraint.Condition}");
+                }
             }
-            return new(table.Name,columns,primary){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
+            return new(table.Name,columns,primary,checkConstraints:checks){SecondaryIndexes=secondary,AdditionalIndexes=additional.Count==0?null:[..additional]};
 
             static SqlAdditionalIndex Unique(string name,bool unique,KeyColumnCatalog[] keys)=>new(name,null,new(SqlAdditionalIndexKind.Nonclustered,unique,keys,[],new(0,false,false,true,true)));
             // 全部の列が NULL の行は、Oracle では何行でも入る。1つでも NULL でない列があれば、NULL も同じ値として重なりを調べる。
@@ -285,11 +326,10 @@ internal static partial class OracleCatalogReader{
                 var (kind,text)=item.Kind switch{
                     "MATERIALIZED VIEW"=>(CompatibilityObjectKind.View,"問い合わせの結果をためておく表(マテリアライズドビュー)は、取り込みません。"),
                     "TRIGGER"=>(CompatibilityObjectKind.Trigger,"トリガーは、まだ取り込みません。"),
-                    "FUNCTION"=>(CompatibilityObjectKind.ScalarFunction,"関数は、まだ取り込みません。"),
                     "SEQUENCE"=>(CompatibilityObjectKind.StoredProcedure,"表とは別に作った番号(SEQUENCE)は、まだ取り込みません。"),
                     "SYNONYM"=>(CompatibilityObjectKind.StoredProcedure,"別の名前(SYNONYM)は、取り込みません。"),
                     "TYPE"=>(CompatibilityObjectKind.StoredProcedure,"利用者が作った型は、取り込みません。"),
-                    _=>(CompatibilityObjectKind.StoredProcedure,"手続きとパッケージは、まだ取り込みません。")
+                    _=>(CompatibilityObjectKind.StoredProcedure,"パッケージは、まだ取り込みません。")
                 };
                 this.Issue(kind,item.Name,null,"OBJECT",text);
             }

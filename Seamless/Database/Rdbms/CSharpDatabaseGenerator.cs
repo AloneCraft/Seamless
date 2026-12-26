@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Seamless.Database.Compilation;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
+using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.Rdbms;
 
@@ -55,7 +57,7 @@ public static partial class CSharpDatabaseGenerator {
         if(runtimeSql){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|RuntimeSqlV1")));}
         if(collectible){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|CollectibleV1")));}
         // [生成物の形] 行を Tables と [Key] で宣言する形(旧方式の Keys と Records の二重書きは廃止)。前の形の生成物を同じ指紋で使わない。
-        var declarationVersion="|DeclaredTablesV7|OrderedPrimaryKeyAndMoneyV1|TypedForeignKeysV1";
+        var declarationVersion="|DeclaredTablesV8|OrderedPrimaryKeyAndMoneyV1|TypedForeignKeysV1";
         if(managedImport){declarationVersion+="|ManagedClrViewResultsV2|DeriveSecondaryIndexesV1|DeriveConventionalPrimaryKeysV1|ComputeByGetterV1|TypedSmallMoneyV1|DeriveScalarTypesV2|InlineUnreferencedScalarBodiesV1|DiagramTableRulesV1|FixedDecimalV1";}
         if(catalog.Schemas.Any(schema=>schema.Tables.Any(static table=>table.TemporalPeriod is not null))){
             declarationVersion+="|TypedTemporalPeriodV1";
@@ -111,7 +113,7 @@ public static partial class CSharpDatabaseGenerator {
         if(translator is not null){
             TranslateReaderRoutines(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName);
             if(viewImport is not null&&catalog.DefaultCollation is{} collation){
-                TranslateStaticScalars(translator,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
+                TranslateStaticScalars(translator,catalog,schemas,typeNamespace,GeneratedDatabase.ContainerClassName,collation);
                 var staticBodies=schemas.SelectMany(schema=>schema.Routines.Select(routine=>routine.StaticScalar is{} scalar
                     ?$"{schema.Name}.{scalar.Name}|{scalar.Body}":null)).OfType<string>().ToArray();
                 if(staticBodies.Length>0){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|StaticScalarsV1|"+string.Join("\n",staticBodies))));}
@@ -367,7 +369,7 @@ public static partial class CSharpDatabaseGenerator {
                     if(expression?.CanApply(columns,check:false)==true){
                         if(!SqlServerImportedDefaults.CanApply(column)){
                             yield return new(CompatibilityObjectKind.Column,schema.Name,table.Name,column.Name,"SQL_DEFAULT_WRITE_PATH",
-                                $"既定値 {column.DefaultConstraintName??column.Name} は SQL Server へ書き戻せます。SeamlessDB の C# 挿入で列を省略したときの適用は未対応です。",[]);
+                                $"既定値 {column.DefaultConstraintName??column.Name} は 元と同じ製品の DB へは書き戻せます。SeamlessDB の C# 挿入で列を省略したときの適用は未対応です。",[]);
                         }
                         continue;
                     }
@@ -379,7 +381,7 @@ public static partial class CSharpDatabaseGenerator {
                     if(expression?.CanApply(columns,check:true)==true){
                         if(!check.IsDisabled&&!SqlServerImportedTableChecks.CanApply(expression,table.Columns)){
                             yield return new(CompatibilityObjectKind.Constraint,schema.Name,check.Name,null,"SQL_CHECK_WRITE_PATH",
-                                $"{table.Name} の CHECK は SQL Server へ書き戻せます。SeamlessDB の C# 挿入・更新での検証は未対応です。",[]);
+                                $"{table.Name} の CHECK は 元と同じ製品の DB へは書き戻せます。SeamlessDB の C# 挿入・更新での検証は未対応です。",[]);
                         }
                         continue;
                     }
@@ -460,7 +462,7 @@ public static partial class CSharpDatabaseGenerator {
                 var typeName=typeScope.Get(view.Name,$"{schema.Name}.{view.Name}");
                 var columnScope=new CSharpIdentifierScope();
                 columnScope.Reserve(viewName);
-                ReserveDeclaredMembers(columnScope);
+                foreach(var member in SqlTranslation.ViewWriter.RowMembers){columnScope.Reserve(member);}
                 var columns=view.Columns
                     .OrderBy(static value=>value.Ordinal)
                     .Select(column=>new ColumnName(column,columnScope.Get(column.Name)))
@@ -706,6 +708,12 @@ public static partial class CSharpDatabaseGenerator {
             managedImport,authoredTriggers);
     }
 
+    private static bool IsExactDecimal(DatabaseType type)=>type is{RuntimeType:null,SqlTypeName:"decimal" or "numeric",Precision:not null};
+    // 計算列の宣言の型が、SQL Server の決まりで式から決まる型と同じか。桁の宣言が無い小数は、式から決まる。
+    private static bool DeclaresFormulaType(ColumnCatalog column,SqlServerConstraintExpression formula,Func<string,SqlTypeDescriptor?> columnType)=>
+        SqlComputedTypes.Of(formula,columnType) is{} type&&(IsExactDecimal(column.Type)
+            ?type.Name=="decimal"&&SqlTypeRules.Shape(type)==(column.Type.Precision!.Value,column.Type.Scale??0)
+            :type.Name==(column.Type.SqlTypeName=="numeric"?"decimal":column.Type.SqlTypeName));
     private static Dictionary<ColumnName,string> ComputedGetters(TableName table,IReadOnlyList<SchemaName> schemas,string typeNamespace){
         const string functions="global::Seamless.Database.SqlServer.Functions.";
         var getters=new Dictionary<ColumnName,string>();
@@ -713,11 +721,16 @@ public static partial class CSharpDatabaseGenerator {
             if(column.Source.ComputedDefinition is not{} sql
                 ||table.Source.PrimaryKey?.Columns.Any(key=>key.Name==column.Source.Name)==true
                 ||(column.Source.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is not{} formula){continue;}
-            if(IsNumeric(column.Source.Type)&&Render(formula,TypeName(column.Source.Type with{IsNullable=false}),0) is{} expression){
+            // 元の式の途中で削られる小数の桁は、C# でも同じ桁に丸める。桁を削らない製品の列は、宣言の桁が式の桁と違うので、丸めない。
+            var follows=DeclaresFormulaType(column.Source,formula,ColumnType);
+            var rounds=Parts(formula).Any(part=>SqlComputedTypes.Rounds(part,ColumnType));
+            if(rounds&&!follows&&!(column.Source.Type.Scale>=SqlComputedTypes.ExactScale(formula,ColumnType))){continue;}
+            if(IsNumeric(column.Source.Type)&&Render(formula,TypeName(column.Source.Type with{IsNullable=false}),0,rounds&&follows) is{} expression){
                 getters.Add(column,formula.Operation==SqlConstraintOperation.HierarchyLevel?expression:$"checked({expression})");
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.String,RuntimeType:null}&&RenderText(formula) is{} text){
                 getters.Add(column,text);
-            }else if(column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)&&RenderBit(formula) is{} bit){
+            }else if((column.Source.Type.RuntimeType==typeof(SqlServer.Types.Bit)||column.Source.Type is{Kind:DatabaseTypeKind.Boolean,RuntimeType:null})
+                &&RenderBit(formula,column.Source.Type.RuntimeType is null) is{} bit){
                 getters.Add(column,bit);
             }else if(column.Source.Type is {Kind:DatabaseTypeKind.DateTime,SqlTypeName:"datetime2",IsNullable:true}
                 &&formula is {Operation:SqlConstraintOperation.TryConvertDateTime2,
@@ -728,6 +741,12 @@ public static partial class CSharpDatabaseGenerator {
         }
         return getters;
 
+        SqlTypeDescriptor? ColumnType(string name)=>table.Columns.FirstOrDefault(item=>item.Source.Name==name)?.Source.Type is{} type?NativeTypeSource.Describe(type,""):null;
+        static IEnumerable<SqlServerConstraintExpression> Parts(SqlServerConstraintExpression expression)=>
+            new[]{expression.Left,expression.Right}.OfType<SqlServerConstraintExpression>().SelectMany(Parts).Append(expression);
+        bool MayBeNull(SqlServerConstraintExpression expression)=>expression.Operation!=SqlConstraintOperation.ReplaceNull&&(expression.Operation==SqlConstraintOperation.Column
+            ?table.Columns.First(item=>item.Source.Name==expression.Column).Source.Type.IsNullable
+            :new[]{expression.Left,expression.Right}.OfType<SqlServerConstraintExpression>().Any(MayBeNull));
         static bool IsNumeric(DatabaseType type)=>type.RuntimeType is null&&type.Kind is
             DatabaseTypeKind.Byte or DatabaseTypeKind.Int16 or DatabaseTypeKind.Int32 or DatabaseTypeKind.Int64 or DatabaseTypeKind.Decimal;
 
@@ -789,19 +808,20 @@ public static partial class CSharpDatabaseGenerator {
             return $"{functions}JsonFunctions.{method}(this.{column.Name},{Literal(property)})";
         }
 
-        string? RenderBit(SqlServerConstraintExpression expression){
+        string? RenderBit(SqlServerConstraintExpression expression,bool plain){
             if(expression is not {Operation:SqlConstraintOperation.Conditional,
                     Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column,Column:{} name}},
                     Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},
                     Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
                 ||table.Columns.FirstOrDefault(item=>item.Source.Name==name) is not
                     {Source:{ComputedDefinition:null,Type:{IsNullable:true}}} input){return null;}
+            if(plain){return $"this.{input.Name} is not null";}
             const string bit="global::Seamless.Database.SqlServer.Types.Bit.";
             return $"this.{input.Name} is null?{bit}Zero:{bit}One";
         }
 
         // level は、括弧を付けずに書ける演算子の強さ(0 は ??、1 は + と -、2 は *、3 は値)。
-        string? Render(SqlServerConstraintExpression expression,string resultType,int level){
+        string? Render(SqlServerConstraintExpression expression,string resultType,int level,bool fits){
             if(expression is { Operation:SqlConstraintOperation.HierarchyLevel,Column:{} hierarchy }){
                 var input=table.Columns.FirstOrDefault(item=>item.Source.Name==hierarchy);
                 if(input?.Source.Type is not{} type||type.RuntimeType!=typeof(Microsoft.SqlServer.Types.SqlHierarchyId)){return null;}
@@ -818,7 +838,10 @@ public static partial class CSharpDatabaseGenerator {
                 return number.ToString(CultureInfo.InvariantCulture)+"m";
             }
             if(expression is {Operation:SqlConstraintOperation.ReplaceNull,Left:{} nullableInput,Right:{} replacement}&&
-               replacement.TryExactDecimal(out _)&&Render(nullableInput,resultType,3) is{} nullable&&Render(replacement,resultType,3) is{} fallback){
+               replacement.TryExactDecimal(out var filler)&&Render(nullableInput,resultType,3,fits) is{} nullable){
+                var kept=fits&&SqlComputedTypes.Rounds(expression,ColumnType)
+                    ?decimal.Round(filler,SqlTypeRules.Shape(SqlComputedTypes.Of(expression,ColumnType)!).Scale,MidpointRounding.AwayFromZero).ToString(CultureInfo.InvariantCulture)+"m":null;
+                if((kept??Render(replacement,resultType,3,fits)) is not{} fallback){return null;}
                 return Enclose($"({resultType}?){nullable}??({resultType}){fallback}",0);
             }
             var (symbol,strength)=expression.Operation switch{
@@ -827,8 +850,12 @@ public static partial class CSharpDatabaseGenerator {
                 SqlConstraintOperation.Multiply=>("*",2),
                 _=>("",0)
             };
-            return strength>0&&expression.Left is{} left&&expression.Right is{} right
-                &&Render(left,resultType,strength) is{} a&&Render(right,resultType,strength+1) is{} b?Enclose($"{a}{symbol}{b}",strength):null;
+            if(strength==0||expression.Left is not{} left||expression.Right is not{} right
+                ||Render(left,resultType,strength,fits) is not{} a||Render(right,resultType,strength+1,fits) is not{} b){return null;}
+            if(SqlComputedTypes.Narrow(expression,ColumnType) is{} narrow){return $"({narrow}{(MayBeNull(expression)?"?":"")})({a}{symbol}{b})";}
+            if(!fits||!SqlComputedTypes.Rounds(expression,ColumnType)){return Enclose($"{a}{symbol}{b}",strength);}
+            var (precision,scale)=SqlTypeRules.Shape(SqlComputedTypes.Of(expression,ColumnType)!);
+            return $"{functions}SqlArithmetic.Fit({a}{symbol}{b},{precision},{scale}){(MayBeNull(expression)?"":"!.Value")}";
 
             string Enclose(string code,int own)=>own<level?$"({code})":code;
         }
@@ -1257,8 +1284,12 @@ public static partial class CSharpDatabaseGenerator {
             }
             if(column.Source.Type is{DeclaresLength:true} text){builder.AppendLine($"    [{MaxLength(text)}]");}
             if(isGetter){
-                if(column.Source.IsComputedPersisted&&!managedImport){
-                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){IsComputedPersisted=true},"        ");
+                // 式から決まる桁と違う桁は、式だけでは戻せない。
+                var formula=column.Source.ComputedExpression??SqlServerConstraintExpression.ParseComputed(column.Source.ComputedDefinition!);
+                var digits=IsExactDecimal(column.Source.Type)&&!(formula is not null&&DeclaresFormulaType(column.Source,formula,name=>columns.FirstOrDefault(item=>item.Source.Name==name)?.Source.Type is{} type?NativeTypeSource.Describe(type,""):null));
+                if(digits||column.Source.IsComputedPersisted&&!managedImport){
+                    SqlColumnDeclarations.Append(columnDefinitions,column.Name,new(){IsComputedPersisted=column.Source.IsComputedPersisted&&!managedImport,
+                        Precision=digits?column.Source.Type.Precision!.Value:-1,Scale=digits?column.Source.Type.Scale??0:-1},"        ");
                 }
                 if(getters!.TryGetValue(column,out var getter)){
                     builder.AppendLine($"    public {TypeName(column.Source.Type)} {column.Name} => {getter};");
@@ -1531,6 +1562,12 @@ public static partial class CSharpDatabaseGenerator {
                         MaximumLength:>0 and <=4000} text&&
                        !column.IsSynthetic&&column.ComputedDefinition is null&&NeedsBoundedText(column.Name,table)){
                         return column with{Type=text with{DeclaresLength=true}};
+                    }
+                    // 計算列の長さが式から決まる長さと違うときは、長さを残す。
+                    if(column is{ComputedDefinition:{} sql,Type:{Kind:DatabaseTypeKind.String,RuntimeType:null,SqlTypeName:"nvarchar",MaximumLength:>0 and <=4000} answer}
+                        &&(column.ComputedExpression??SqlServerConstraintExpression.ParseComputed(sql)) is{} formula
+                        &&SqlComputedTypes.Of(formula,name=>table.Columns.FirstOrDefault(item=>item.Name==name)?.Type is{} type?NativeTypeSource.Describe(type,""):null)?.Length!=answer.MaximumLength){
+                        return column with{Type=answer with{DeclaresLength=true}};
                     }
                     return column;
                 }).ToArray()

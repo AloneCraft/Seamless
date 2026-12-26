@@ -16,16 +16,19 @@ internal sealed class PostgreSqlExportRows{
     private readonly SqlTypeDescriptor[] types;
     // 型だけでは、入るかどうかが決まらない列。
     private readonly bool[] uncertain;
+    private readonly ComputedDecimalCheck computed;
     private string Name=>this.table.Schema+"."+this.table.Name;
     /// <summary>行を受け取る文。</summary>
     internal string Copy{get;}
 
     internal PostgreSqlExportRows(DatabaseCatalog catalog,ExportTable table){
         this.table=table;
-        var source=catalog.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name).Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
+        var collation=catalog.DefaultCollation??NativeTypeSource.BaseCollation;
+        var definition=catalog.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);
+        var source=definition.Columns.ToDictionary(static column=>column.Name,StringComparer.Ordinal);
+        this.computed=new(definition,collation);
         // 計算列の値は、PostgreSQL が作る。
         this.columns=[..table.Columns.Where(column=>source[column.Name].ComputedDefinition is null)];
-        var collation=catalog.DefaultCollation??NativeTypeSource.BaseCollation;
         this.types=[..this.columns.Select(column=>NativeTypeSource.Describe(source[column.Name].Type,collation)??throw new NotSupportedException($"{this.Name} — 列 {column.Name}: 型が決まりません。"))];
         this.uncertain=[..this.columns.Select((column,index)=>this.types[index] is{Name:"xml"} or{Name:"datetime2" or "time",Scale:null or>6}
             ||this.types[index].Name is "decimal" or "money" or "smallmoney"&&source[column.Name].Type.RuntimeType is null)];
@@ -44,6 +47,8 @@ internal sealed class PostgreSqlExportRows{
                 if(index>0){text.Append('\t');}
                 if(Append(text,rows.GetValue(index),this.types[index]) is{} reason){throw new InvalidDataException($"{this.Name} — 列 {this.columns[index].Name}: {reason}(先頭から {rows.Count} 行目)");}
             }
+            // 下見の後に足された行もあるので、計算列の答えは書くときにも調べる。
+            if(this.computed.Problems(rows).FirstOrDefault() is{} changed){throw new InvalidDataException($"{this.Name} — 列 {changed}: {ComputedDecimalCheck.Reason}(先頭から {rows.Count} 行目)");}
             text.Append('\n');
             if(text.Length>=blockLength){await Flush().ConfigureAwait(false);}
         }
@@ -60,12 +65,14 @@ internal sealed class PostgreSqlExportRows{
     /// <param name="keys">型の上で、索引に入りきらないことのあるキー。</param>
     internal IEnumerable<string> Problems(IDisposable read,IReadOnlyList<(string Name,string[] Columns)> keys,CancellationToken token){
         var checks=Enumerable.Range(0,this.columns.Length).Where(index=>this.uncertain[index]).ToArray();
-        if(checks.Length==0&&keys.Count==0){yield break;}
+        if(checks.Length==0&&keys.Count==0&&this.computed.Inputs.Length==0){yield break;}
         var found=new Dictionary<(int Column,string Reason),long>();
+        var changed=new Dictionary<string,long>(StringComparer.Ordinal);
+        var inputs=this.computed.Inputs.Select(name=>this.table.Columns.Single(column=>column.Name==name)).ToArray();
         var measured=keys.SelectMany(static key=>key.Columns).Distinct(StringComparer.Ordinal).Select(name=>this.table.Columns.Single(column=>column.Name==name)).ToArray();
         var places=keys.Select(key=>key.Columns.Select(name=>checks.Length+Array.FindIndex(measured,column=>column.Name==name)).ToArray()).ToArray();
         var large=new long[keys.Count];
-        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index]),..measured],null,this.Name)){
+        using(var rows=new ExportRowReader(ExportRowReader.Rows(read,this.table.ObjectName),[..checks.Select(index=>this.columns[index]),..measured,..inputs],null,this.Name)){
             var text=new StringBuilder();
             while(rows.Read()){
                 token.ThrowIfCancellationRequested();
@@ -73,12 +80,14 @@ internal sealed class PostgreSqlExportRows{
                     text.Clear();
                     if(Append(text,rows.GetValue(index),this.types[checks[index]]) is{} reason){found[(checks[index],reason)]=found.GetValueOrDefault((checks[index],reason))+1;}
                 }
+                foreach(var name in this.computed.Problems(rows)){changed[name]=changed.GetValueOrDefault(name)+1;}
                 for(var index=0;index<places.Length;index++){
                     if(PostgreSqlSchemaScript.EntryHeader+places[index].Sum(place=>(long)EntrySize(rows.GetValue(place)))>PostgreSqlSchemaScript.EntryLimit){large[index]++;}
                 }
             }
         }
         foreach(var ((column,reason),count) in found.OrderBy(static item=>item.Key.Column)){yield return $"列 {this.columns[column].Name}: {reason}({count} 行)";}
+        foreach(var (name,count) in changed){yield return $"列 {name}: {ComputedDecimalCheck.Reason}({count} 行)";}
         for(var index=0;index<large.Length;index++){
             if(large[index]>0){yield return $"{keys[index].Name}: 値が長すぎて、PostgreSQL の索引に入らないことがあります。索引の1件は {PostgreSqlSchemaScript.EntryLimit} バイトまでです({large[index]} 行)。";}
         }

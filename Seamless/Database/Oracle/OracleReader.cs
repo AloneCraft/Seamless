@@ -42,6 +42,15 @@ internal sealed record OracleValue(string Sql,OracleKind Kind,string SqlType){
     internal string? Word{get;init;}
     /// <summary>決まった数。</summary>
     internal decimal? Constant{get;init;}
+    /// <summary>桁を書かない数。値の桁が分からないので、C# の decimal の28桁で計算する。</summary>
+    internal bool IsUnsized{get;init;}
+    /// <summary>桁を書かない数から作った値。28桁を超える計算も断らず、C# の decimal に任せる。</summary>
+    internal bool FromUnsized{get;init;}
+    internal bool IsRough=>this.IsUnsized||this.FromUnsized;
+    /// <summary>PL/SQL の PLS_INTEGER。PLS_INTEGER どうしは、32ビットの整数で計算する。</summary>
+    internal bool IsBinary{get;init;}
+    /// <summary>列か変数の文字を AL32UTF8 で書いたときの、一番長いバイト数。</summary>
+    internal int? Bytes{get;init;}
     internal int Whole=>this.Precision-this.Scale;
     internal string TypeText=>this.SqlType switch{
         "decimal"=>string.Create(CultureInfo.InvariantCulture,$"decimal({this.Precision},{this.Scale})"),
@@ -56,11 +65,30 @@ internal sealed record OracleValue(string Sql,OracleKind Kind,string SqlType){
 /// <param name="Average">AVG の式。同じ値を、T-SQL の関数で書いた物。</param>
 /// <param name="AverageScale">AVG の式の、小数の桁。</param>
 internal sealed record OracleRatio(OracleValue Left,OracleValue Right,int Whole,string? Average=null,int AverageScale=0);
-internal sealed record OracleColumn(string Name,OracleColumnType Type,bool Nullable,bool Marked);
+internal sealed record OracleColumn(string Name,OracleColumnType Type,bool Nullable,bool Marked){
+    /// <summary>番号を自動で付ける列。</summary>
+    internal bool Automatic{get;init;}
+    /// <summary>取り込んだ既定値があるか。</summary>
+    internal bool Filled{get;init;}
+    /// <summary>取り込めなかった既定値か、番号の決まりがあるか。</summary>
+    internal bool Unfilled{get;init;}
+    /// <summary>SELECT * に出ない列。</summary>
+    internal bool Hidden{get;init;}
+}
 /// <summary>読める表やビュー。</summary>
-internal sealed record OracleRelation(string Name,IReadOnlyList<OracleColumn> Columns,bool IsView);
+internal sealed record OracleRelation(string Name,IReadOnlyList<OracleColumn> Columns,bool IsView){
+    /// <summary>主キーと一意の決まりの、列の名前。</summary>
+    internal IReadOnlyList<string[]> Keys{get;init;}=[];
+}
 /// <summary>訳すときに見る、DB の全体。</summary>
-internal sealed record OracleContext(string Owner,Func<string,OracleRelation?> Relation);
+internal sealed record OracleContext(string Owner,Func<string,OracleRelation?> Relation){
+    /// <summary>取り込む関数。無ければ null。</summary>
+    internal Func<string,OracleSignature?> Function{get;init;}=static _=>null;
+    /// <summary>取り込む手続き。無ければ null。</summary>
+    internal Func<string,OracleSignature?> Procedure{get;init;}=static _=>null;
+    /// <summary>PL/SQL の宣言で、VARCHAR2 の長さをバイトで数えるか。</summary>
+    internal bool CountsBytes{get;init;}
+}
 
 /// <summary>
 /// Oracle の式と問い合わせを、同じ値になる T-SQL へ直す。直した T-SQL は、SQL Server から取り込むときと同じ部品が C# へ訳す。
@@ -69,9 +97,6 @@ internal sealed record OracleContext(string Owner,Func<string,OracleRelation?> R
 internal sealed partial class OracleReader(OracleContext context){
     // C# の decimal が、どの値も丸めずに持てる桁。
     private const int digits=28;
-    // 共通の部品は、ビューのこの名前の列を、行の型と読む側で違う名前にする。
-    private static readonly global::System.Collections.Frozen.FrozenSet<string> misnamed=global::System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-        "Key","_Key","_C","_S","C","S","Create","Strategy","Equals","GetHashCode","IdentityColumns","ForeignKeyRules","PrimaryKeyRule","UniqueKeyRules","IndexRules","DefaultRules","CheckRules","AfterTriggerRules","TriggerRules");
     /// <summary>訳せても、元の DB と違う所。</summary>
     internal SortedDictionary<string,string> Notes{get;}=new(StringComparer.Ordinal);
     private Scope? scope;
@@ -101,7 +126,7 @@ internal sealed partial class OracleReader(OracleContext context){
             case "CHAR" or "NCHAR" or "VARCHAR2" or "NVARCHAR2" or "CLOB" or "NCLOB":{
                 var padded=type.Name is "CHAR" or "NCHAR";
                 // CLOB は UTF-16 で数える。
-                return new("",OracleKind.Text,name){Length=mapped.MaximumLength,Padded=padded,IsChar=padded,National=type.Name is "NCHAR" or "NVARCHAR2",IsWide=type.Name is "CHAR" or "VARCHAR2"};
+                return new("",OracleKind.Text,name){Length=mapped.MaximumLength,Padded=padded,IsChar=padded,National=type.Name is "NCHAR" or "NVARCHAR2",IsWide=type.Name is "CHAR" or "VARCHAR2",Bytes=type is{Bytes:>0,Name:"CHAR" or "VARCHAR2"}?type.Bytes:null};
             }
         }
         return new("",mapped.SqlTypeName=="datetimeoffset"?OracleKind.Zoned:OracleKind.Timestamp,name){Scale=mapped.Scale??0};
@@ -153,7 +178,6 @@ internal sealed partial class OracleReader(OracleContext context){
             var found=rows.SelectMany(row=>row.Columns.Where(item=>item.Name==column).Select(item=>(row,item))).Take(2).ToArray();
             if(found.Length>1){throw Refuse($"列 {name} が、どの表の物か決まりません。");}
             if(found is [var only]){
-                if(only.row.Table is{IsView:true}&&misnamed.Contains(column)){throw Refuse($"ビュー {only.row.Table.Name} の列 {column} は、作る C# の部品と名前が重なるため、ほかのビューから読めません。");}
                 if(at.Keys is not null&&at.Aggregates==0){at.Uses.Add((column,only.item.Value.Sql));}
                 return only.item.Value;
             }
@@ -179,7 +203,7 @@ internal sealed partial class OracleReader(OracleContext context){
     private OracleValue Expression(OracleExpression expression)=>expression switch{
         OracleLiteral literal=>LiteralOf(literal),
         OracleName{Optional:true} when !this.joining=>throw Refuse("(+) のこの使い方は、変換できません。"),
-        OracleName name=>this.Find(name)??this.Nameless(name),
+        OracleName name=>this.Find(name)??this.Local(name)??this.Nameless(name),
         OracleNot not=>Negated(AsCondition(this.Translate(not.Operand))),
         OracleMinus minus=>Negative(this.Value(minus.Operand)),
         OracleBinary{Operator:"AND" or "OR"} logical=>Truth($"({this.Condition(logical.Left)} {logical.Operator} {this.Condition(logical.Right)})"),
@@ -296,31 +320,39 @@ internal sealed partial class OracleReader(OracleContext context){
     private OracleValue Like(OracleLike like){
         var (value,pattern)=(this.AsText(this.Value(like.Operand)),this.AsText(this.Value(like.Pattern)));
         if(value.Kind==OracleKind.Null||pattern.Kind==OracleKind.Null){return Truth("1=NULL");}
-        char? escape=null;
-        if(like.Escape is not null){escape=like.Escape is OracleLiteral{Kind:OracleLiteralKind.Text,Text:[var mark]}?mark:throw Refuse("LIKE の ESCAPE は、決まった1文字だけを変換できます。");}
         string sql;
-        if(pattern.Word is{} word){
-            var text=new global::System.Text.StringBuilder();
-            for(var index=0;index<word.Length;index++){
-                var character=word[index];
-                if(character==escape){
-                    if(index+1==word.Length||word[index+1] is not('%' or '_')&&word[index+1]!=escape){throw Refuse("LIKE の ESCAPE の文字の後ろに、% と _ と ESCAPE の文字のほかの文字があります。元の DB ではエラーになります。");}
-                    character=word[++index];
-                    text.Append(character is '%' or '_' or '['?"["+character+"]":character);
-                    continue;
-                }
-                if(character=='_'){this.NoteWide(value);}
-                text.Append(character=='['?"[[]":character);
-            }
-            sql=Literal(text.ToString());
-        }else{
-            if(escape is not null){throw Refuse("LIKE の ESCAPE は、決まった文字の並びと一緒のときだけ変換できます。");}
+        if(pattern.Word is{} word){sql=Literal(Pattern(word,like.Escape,()=>this.NoteHalves(value)));}
+        else{
+            if(like.Escape is not null){throw Refuse("LIKE の ESCAPE は、決まった文字の並びと一緒のときだけ変換できます。");}
             // T-SQL では [ に特別な意味がある。文字の [ にする。
             sql=$"REPLACE({pattern.Sql},N'[',N'[[]')";
-            this.NoteWide(value);
+            this.NoteHalves(value);
         }
         var result=Truth($"{value.Sql} LIKE {sql}");
         return like.Not?Negated(result):result;
+    }
+
+    // NVARCHAR2 と CLOB の _ は、絵文字の半分に合う。VARCHAR2 の _ は、取り込んだ後と同じで、全体に合う。
+    private void NoteHalves(OracleValue value){
+        if(value.National||!value.IsWide||value.Length is null){this.Notes["LIKE_LETTER"]="NVARCHAR2 と CLOB の LIKE の _ を、元の DB は絵文字の半分に、取り込んだ後は絵文字の全体に合わせます。ほかの文字だけなら同じです。";}
+    }
+    /// <summary>LIKE の決まった型を、T-SQL の書き方にする。T-SQL では [ に特別な意味がある。</summary>
+    /// <param name="counted">どれか1文字に合う _ があったときに呼ぶ。</param>
+    internal static string Pattern(string word,OracleExpression? mark,Action counted){
+        char? escape=mark is null?null:mark is OracleLiteral{Kind:OracleLiteralKind.Text,Text:[var written]}?written:throw Refuse("LIKE の ESCAPE は、決まった1文字だけを変換できます。");
+        var text=new global::System.Text.StringBuilder();
+        for(var index=0;index<word.Length;index++){
+            var character=word[index];
+            if(character==escape){
+                if(index+1==word.Length||word[index+1] is not('%' or '_')&&word[index+1]!=escape){throw Refuse("LIKE の ESCAPE の文字の後ろに、% と _ と ESCAPE の文字のほかの文字があります。元の DB ではエラーになります。");}
+                character=word[++index];
+                text.Append(character is '%' or '_' or '['?"["+character+"]":character);
+                continue;
+            }
+            if(character=='_'){counted();}
+            text.Append(character=='['?"[[]":character);
+        }
+        return text.ToString();
     }
 
     // ---- 計算 ----
@@ -344,11 +376,13 @@ internal sealed partial class OracleReader(OracleContext context){
         if(left.Kind==OracleKind.Date||right.Kind==OracleKind.Date){return this.Move(operation,left,right);}
         if(left.Kind!=OracleKind.Number||right.Kind!=OracleKind.Number){throw Mixed(left,right);}
         if(left.Constant is{} first&&right.Constant is{} second&&operation!="/"&&Folded(operation,first,second) is{} folded){return Fixed(folded);}
-        if(operation=="/"){return Divide(left,right);}
+        if(operation=="/"){return this.Divide(left,right);}
+        if(this.procedural&&this.scope is null&&IsBinary(left)&&IsBinary(right)){return Binary(operation,left,right);}
         if(left.Ratio is not null||right.Ratio is not null){return Spread(operation,left,right);}
         var scale=operation=="*"?left.Scale+right.Scale:Math.Max(left.Scale,right.Scale);
         // 決まった数を足すか引くときは、桁が増える所まで正しく数える。
         var whole=operation=="*"?left.Whole+right.Whole:Math.Max(left.Whole,right.Whole)+1;
+        if(left.IsUnsized||right.IsUnsized||(left.FromUnsized||right.FromUnsized)&&whole+scale>digits){return this.Rough(operation,left,right);}
         var result=Number("",whole+scale,scale);
         var type=new[]{left.SqlType,right.SqlType,result.SqlType}.MaxBy(Rank)!;
         // 整数どうしは、結果の型で計算する。小数があれば、T-SQL が小数で計算する。
@@ -362,7 +396,7 @@ internal sealed partial class OracleReader(OracleContext context){
             written=Written(operation,left,right);
         }
         return result with{
-            Sql=$"({left.Sql}{operation}{right.Sql})",SqlType=type,Written=type=="decimal"?written:type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,
+            Sql=$"({left.Sql}{operation}{right.Sql})",SqlType=type,Written=type=="decimal"?written:type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,FromUnsized=left.FromUnsized||right.FromUnsized,
             Least=scale!=0||left.Least is not{} low?null:operation=="+"&&right.Least is{} other&&Math.Abs(low)<int.MaxValue&&Math.Abs(other)<int.MaxValue?low+other:operation=="-"&&right.Constant is{} less&&Math.Abs(low)<int.MaxValue&&Math.Abs(less)<int.MaxValue?low-(long)less:null
         };
 
@@ -371,6 +405,45 @@ internal sealed partial class OracleReader(OracleContext context){
             if(new[]{left,right}.Any(static number=>Math.Abs(number)>=1_000_000_000m||number.Scale>9)){return null;}
             return operation switch{"+"=>left+right,"-"=>left-right,_=>left*right};
         }
+    }
+    // 桁を書かない数を持つ型 decimal(38,19) の、整数の桁と小数の桁。bigint と足しても、小数の桁が減らない。
+    private const int half=19;
+    /// <summary>桁を書かない数との計算。T-SQL が小数の桁を減らさない型にそろえ、C# の decimal でそのまま計算する。</summary>
+    private OracleValue Rough(string operation,OracleValue left,OracleValue right){
+        this.Notes["NUMBER_CALCULATION"]="桁を書かない NUMBER の計算は、C# の decimal(28桁)で行います。元の DB は約38桁まで計算するので、28桁を超える値では、端の桁が変わるか、エラーになります。";
+        var whole=left.Scale==0&&right.Scale==0;
+        var notNull=left.NotNull&&right.NotNull;
+        if(operation=="*"&&!whole){
+            (left,right)=(Halved(left),Halved(right));
+            var (places,scale)=(left.Whole+right.Whole,left.Scale+right.Scale);
+            if(left.IsUnsized||right.IsUnsized||places+scale>=38||scale>half){throw Refuse("桁を書かない数(NUMBER)を掛けています。途中の小数の桁が減って、答えが変わることがあります。ROUND で桁を決めるか、桁を書いた変数(NUMBER(9,2) など)に入れるか、引数の型を 表.列%TYPE にしてください。");}
+            if(left.SqlType!="decimal"&&right.SqlType!="decimal"){left=Typed(left,"decimal");}
+            return Unsized(false) with{Sql=$"CAST(({left.Sql}*{right.Sql}) AS decimal(38,19))",NotNull=notNull};
+        }
+        if(!whole){(left,right)=(Halved(left),Halved(right));}
+        // 片方を広い型にすると、結果も広い型になる。
+        if(!left.IsUnsized&&!right.IsUnsized){left=Widened(left,whole);}
+        return Unsized(whole) with{Sql=$"({left.Sql}{operation}{right.Sql})",NotNull=notNull};
+    }
+    private static OracleValue Widened(OracleValue value,bool whole)=>value.IsUnsized&&(whole||value.Scale!=0)?value:Unsized(whole) with{Sql=$"CAST({value.Sql} AS decimal(38,{(whole?"0":"19")}))",NotNull=value.NotNull};
+    /// <summary>小数のある数との計算で、小数の桁が減らない型にする。</summary>
+    private static OracleValue Halved(OracleValue value){
+        if(value.IsUnsized){return value.Scale!=0?value:Number($"CAST({value.Sql} AS decimal(19,0))",half,0) with{SqlType="decimal",Written=half,NotNull=value.NotNull,FromUnsized=true};}
+        if(value.FromUnsized&&value.Whole>half){return Widened(value,false);}
+        if(value.Whole>half||value.Scale>half){throw Refuse("整数か小数が19桁を超える数と、桁を書かない数(NUMBER)を計算しています。CAST で桁を決めてください。");}
+        return value.SqlType=="decimal"&&value.Written-value.Scale>half?Typed(value with{SqlType=""},"decimal"):value;
+    }
+    // PL/SQL の文の中の PLS_INTEGER と、その範囲の整数の定数。
+    private static bool IsBinary(OracleValue value)=>value.IsBinary||value is{Constant:{} number,Scale:0}&&Math.Abs(number)<=int.MaxValue;
+    /// <summary>PLS_INTEGER の計算。32ビットの範囲を超えると、どちらの DB でもエラーになる。</summary>
+    private static OracleValue Binary(string operation,OracleValue left,OracleValue right){
+        if(left.Constant is{} first&&right.Constant is{} second){
+            var value=operation switch{"+"=>first+second,"-"=>first-second,_=>first*second};
+            return value is >=int.MinValue and <=int.MaxValue?Fixed(value):throw Refuse("整数の定数の計算が、2147483647 を超えます。元の DB ではエラーになります。");
+        }
+        return new($"({Written(left)}{operation}{Written(right)})",OracleKind.Number,"int"){Precision=10,Written=10,IsBinary=true,NotNull=left.NotNull&&right.NotNull,Least=operation=="+"&&left.Least+right.Least is{} least?least:null};
+
+        static string Written(OracleValue value)=>value.Constant is{} number?number<0?"("+number.ToString(CultureInfo.InvariantCulture)+")":number.ToString(CultureInfo.InvariantCulture):value.Sql;
     }
     /// <summary>2と5だけを掛けた数か。この数で割ると、必ず割り切れる。</summary>
     private static decimal? Inverse(decimal? number){
@@ -381,17 +454,18 @@ internal sealed partial class OracleReader(OracleContext context){
         while(rest%5==0){rest/=5;}
         return rest==1?1/value:null;
     }
-    private static OracleValue Divide(OracleValue left,OracleValue right){
+    private OracleValue Divide(OracleValue left,OracleValue right){
         if(right.Ratio is not null){throw Unrounded();}
         if(right.Constant==0){throw Refuse("0 で割っています。");}
-        if(Inverse(right.Constant) is{} inverse){return left.Constant is{} number&&number.Scale<=9&&Math.Abs(number)<1_000_000_000m?Fixed(number*inverse):Simple(left,Fixed(inverse));}
+        // 割り切れる整数で割った値は、小数19桁までなら変わらない。
+        if(left.IsUnsized&&right is{Constant:not null,Scale:0}&&Inverse(right.Constant) is not null){return this.Rough("/",Widened(left,false),right);}
+        if(Inverse(right.Constant) is{} inverse){return left.Constant is{} number&&number.Scale<=9&&Math.Abs(number)<1_000_000_000m?Fixed(number*inverse):this.Arithmetic("*",left,Fixed(inverse));}
         if(left.Ratio is{} ratio){
             // 整数でもう1度割るときは、割る数を先に掛けても、ちょうど半分になる所が変わらない。
-            return right.Constant is{} divisor&&divisor==decimal.Truncate(divisor)?left with{Ratio=ratio with{Right=Simple(ratio.Right,right),Average=null}}:throw Unrounded();
+            return right.Constant is{} divisor&&divisor==decimal.Truncate(divisor)?left with{Ratio=ratio with{Right=this.Arithmetic("*",ratio.Right,right),Average=null}}:throw Unrounded();
         }
         return new("",OracleKind.Number,"decimal"){NotNull=left.NotNull&&right.NotNull,Ratio=new(left,right,left.Whole+right.Scale)};
     }
-    private static OracleValue Simple(OracleValue value,OracleValue factor)=>new OracleReader(new("",static _=>null)).Arithmetic("*",value,factor);
     /// <summary>割り算の結果との計算を、割られる数との計算に直す。ちょうど半分の値の丸め方が変わらない形だけを通す。</summary>
     private OracleValue Spread(string operation,OracleValue left,OracleValue right){
         if(left.Ratio is not null&&right.Ratio is not null){throw Unrounded();}
@@ -414,7 +488,9 @@ internal sealed partial class OracleReader(OracleContext context){
         if(value.Ratio is not{} ratio){
             if(value.Scale<=scale&&scale>=0){return value;}
             if(value.Constant is{} number&&scale>=0){return Fixed(truncate?decimal.Truncate(number*Power(scale))/Power(scale):decimal.Round(number,scale,MidpointRounding.AwayFromZero));}
-            var whole=Math.Max(value.Whole+(truncate?0:1),1);
+            // 桁を書かない数は、持てる桁のまま丸める。
+            if(value.IsUnsized&&(scale<0||half+scale>digits)){return value with{Sql=$"ROUND({value.Sql},{Text(scale)}{(truncate?",1":"")})"};}
+            var whole=value.IsUnsized?half:Math.Max(value.Whole+(truncate?0:1),1);
             if(scale<0){
                 var wide=Typed(Number(value.Sql,whole+value.Scale,value.Scale) with{SqlType="",NotNull=value.NotNull},"decimal");
                 var rounded=wide with{Sql=$"ROUND({wide.Sql},{Text(scale)}{(truncate?",1":"")})"};
@@ -422,11 +498,25 @@ internal sealed partial class OracleReader(OracleContext context){
             }
             var fixedType=$"decimal({Text(whole+scale)},{Text(scale)})";
             // T-SQL の CAST は、小数の桁を四捨五入で減らす。
-            var result=Number(truncate?$"CAST(ROUND({value.Sql},{Text(scale)},1) AS {fixedType})":$"CAST({value.Sql} AS {fixedType})",whole+scale,scale) with{SqlType="decimal",Written=whole+scale,NotNull=value.NotNull};
+            var result=Number(truncate?$"CAST(ROUND({value.Sql},{Text(scale)},1) AS {fixedType})":$"CAST({value.Sql} AS {fixedType})",whole+scale,scale) with{SqlType="decimal",Written=whole+scale,NotNull=value.NotNull,FromUnsized=value.IsRough};
             return scale==0?Integral(result):result;
         }
         if(scale<0){throw Refuse("割り算の結果を、整数の桁で丸める形は、まだ変換できません。");}
         var (left,right)=(ratio.Left,ratio.Right);
+        if(left.IsRough||right.IsRough){
+            (left,right)=(Halved(left),Halved(right));
+            if(left.SqlType!="decimal"&&right.SqlType!="decimal"){left=Typed(left,"decimal");}
+            if(left.Constant is not null){left=Typed(left with{SqlType=""},"decimal");}
+            if(right.Constant is not null){right=Typed(right with{SqlType=""},"decimal");}
+            // 途中の桁は切り捨てるので、丸める桁より多く残れば、丸めた答えは変わらない。
+            var averaged=ratio.Average is not null&&ratio.AverageScale>scale;
+            if(!averaged&&Kept(left,right)<=scale){left=Widened(left,false);}
+            if(!averaged&&Kept(left,right)<=scale){throw Refuse($"桁を書かない数(NUMBER)の割り算は、小数 {Text(Math.Max(Kept(left,right)-1,0))} 桁までに丸める形だけを変換できます。");}
+            var divided=$"ROUND({(averaged?ratio.Average:$"{left.Sql}/{right.Sql}")},{Text(scale)}{(truncate?",1":"")})";
+            if(half+scale>digits){return Unsized(false) with{Sql=$"CAST({divided} AS decimal(38,19))",NotNull=value.NotNull};}
+            var fixedResult=Number($"CAST({divided} AS decimal({Text(half+scale)},{Text(scale)}))",half+scale,scale) with{SqlType="decimal",Written=half+scale,NotNull=value.NotNull,FromUnsized=true};
+            return fixedResult;
+        }
         // C# の割り算は28桁である。ちょうど半分でない値が、半分に丸められない桁までにする。
         // 半分との差は、整数にした割る数の2倍分の1より小さくならない。商の誤差は、上から28桁目と、小数の28桁目の、大きい方までである。
         if(left.Precision+Math.Max(scale+right.Scale-left.Scale,0)>27||right.Precision+Math.Max(scale,left.Scale-right.Scale)>27){throw Refuse("割り算の結果の桁が多すぎて、丸めた値が元の DB と同じになるかを確かめられません。割る前に CAST で桁を減らしてください。");}
@@ -461,7 +551,7 @@ internal sealed partial class OracleReader(OracleContext context){
         }
     }
     /// <summary>小数の無い decimal を、桁に合う整数の型にする。</summary>
-    private static OracleValue Integral(OracleValue value)=>Number("",value.Precision,0) is{SqlType:not "decimal"} fits&&value.SqlType=="decimal"?fits with{Sql=$"CAST({value.Sql} AS {fits.SqlType})",NotNull=value.NotNull,Least=value.Least}:value;
+    private static OracleValue Integral(OracleValue value)=>Number("",value.Precision,0) is{SqlType:not "decimal"} fits&&value.SqlType=="decimal"?fits with{Sql=$"CAST({value.Sql} AS {fits.SqlType})",NotNull=value.NotNull,Least=value.Least,FromUnsized=value.FromUnsized}:value;
 
     // ---- 選ぶ式 ----
     private OracleValue Case(OracleCase choice){
@@ -487,10 +577,14 @@ internal sealed partial class OracleReader(OracleContext context){
         OracleValue[] present=[..values.Where(static value=>value.Kind!=OracleKind.Null).Select(Whole)];
         if(present.Length==0){return Null;}
         if(present.All(static value=>value.Kind==OracleKind.Number)){
+            if(present.Any(static value=>value.IsUnsized)){
+                var unsized=Unsized(present.All(static value=>value.Scale==0));
+                return present.All(value=>value.IsUnsized||value.Whole<=unsized.Whole&&value.Scale<=unsized.Scale)?unsized:throw Refuse("桁の多い数と、桁を書かない数を、1つの値に混ぜています。CAST で桁を決めてください。");
+            }
             var scale=present.Max(static value=>value.Scale);
             var result=Number("",present.Max(static value=>value.Whole)+scale,scale);
             var type=present.Select(static value=>value.SqlType).Append(scale==0?"int":"decimal").MaxBy(Rank)!;
-            return result with{SqlType=type,Written=type=="decimal"?Math.Min(38,present.Max(static value=>value.Written-value.Scale)+scale):type=="bigint"?19:10,Least=present.All(static value=>value.Least is not null)?present.Min(static value=>value.Least):null};
+            return result with{FromUnsized=present.Any(static value=>value.FromUnsized),SqlType=type,Written=type=="decimal"?Math.Min(38,present.Max(static value=>value.Written-value.Scale)+scale):type=="bigint"?19:10,Least=present.All(static value=>value.Least is not null)?present.Min(static value=>value.Least):null};
         }
         if(present.All(static value=>value.Kind is OracleKind.Date or OracleKind.Timestamp)){
             return new("",present.Any(static value=>value.Kind==OracleKind.Timestamp)?OracleKind.Timestamp:OracleKind.Date,"datetime2"){Scale=present.Max(static value=>value.Scale),WholeDay=present.All(static value=>value.WholeDay)};

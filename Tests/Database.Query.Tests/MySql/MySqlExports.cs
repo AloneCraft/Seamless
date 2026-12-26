@@ -70,7 +70,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         ["負の番号"]=(new("T",[Number("a",-5)],new("PK",Keys("a"))),"0 以下"),
         ["番号の CHECK"]=(new("T",[Number("a")],new("PK",Keys("a")),null,null,[Check("CK","([a]>(0))")]),"番号の列を使う式"),
         ["今の時刻の CHECK"]=(new("T",[Column("a","datetime",8,23,3)],null,null,null,[Check("CK","([a]<getdate())")]),"読むたびに変わる"),
-        ["関数の要る計算列"]=(new("T",[Column("a","int",4,10),Column("b","int",4,10,computed:"([a]+[a])")],null),"作った関数を呼べません"),
+        ["長い式の計算列"]=(new("T",[Column("a","decimal",17,38,10),Column("b","decimal",17,38,6,computed:"("+string.Join("*",Enumerable.Repeat("[a]",12))+")")],null),"長くなりすぎます"),
         ["長いキー"]=(new("T",[Column("a","nvarchar",1600)],new("PK",Keys("a"))),"キーの長さ"),
         ["長さの無いキー"]=(new("T",[Column("a","nvarchar",-1)],new("PK",Keys("a"))),"長さの決まっていない列"),
         ["長い行"]=(new("T",[..Enumerable.Range(0,5).Select(static index=>Column("a"+index,"nvarchar",8000))],null),"1行の列の長さ"),
@@ -89,6 +89,119 @@ public sealed class MySqlExports(ITestOutputHelper output){
         var (script,failures)=Script(Catalog(refused[name].Table));
         Assert.Contains(reason,Assert.Single(failures).Reason);
         Assert.Empty(script.Tables);
+    }
+
+    // ---- トリガー ----
+    private static TriggerCatalog Trigger(string table,string name,string text,bool disabled=false){
+        var instead=text.StartsWith("INSTEAD",StringComparison.Ordinal);
+        var sql="CREATE TRIGGER [dbo].["+name+"] ON [dbo].["+table+"] "+text;
+        return new(name,sql,instead,disabled){Program=disabled?null:SqlServerTriggerProgram.Parse("dbo",table,name,instead,sql)??throw new InvalidDataException("読めないトリガー "+text)};
+    }
+    // 書き換える表 Source、書き込み先の Log(番号あり)・Kept(1行ずつ対応)・Head(合計を持つ親)。
+    private static DatabaseCatalog Watched(string[] own,Func<TableCatalog,TableCatalog>? change=null){
+        var source=new TableCatalog("Source",[Column("Id","int",4,10),Column("Parent","int",4,10),Column("Amount","int",4,10),Column("Note","nvarchar",20,nullable:true),Column("Must","int",4,10),Column("Ruled","int",4,10,nullable:true),Column("Changed","datetime",8,23,3,nullable:true)],
+            new("PK_Source",Keys("Id")),checkConstraints:[Check("CK_Ruled","([Ruled]>(0))")]){Triggers=[..own.Select(static (text,index)=>Trigger("Source","T"+index,text,text.Length==0))]};
+        var log=new TableCatalog("Log",[Number("No"),Column("Source","int",4,10),Column("Note","nvarchar",20,nullable:true)],new("PK_Log",Keys("No")));
+        var kept=new TableCatalog("Kept",[Column("Id","int",4,10),Column("N","int",4,10),Column("Copy","int",4,10)],new("PK_Kept",Keys("Id")));
+        var head=new TableCatalog("Head",[Column("Id","int",4,10),Column("Total","int",4,10,nullable:true)],new("PK_Head",Keys("Id")));
+        return Catalog([..new[]{source,log,kept,head}.Select(table=>change?.Invoke(table)??table)]);
+    }
+    private static (MySqlExportTriggers Triggers,List<ExportFailure> Failures) Triggers(string[] own,Func<TableCatalog,TableCatalog>? change=null){
+        var catalog=Watched(own,change);
+        var failures=new List<ExportFailure>();
+        return(new(catalog,new(catalog,new("","",[],[])),catalog.Schemas.Single().Tables.Select(static table=>("dbo",table.Name)).ToHashSet(),new global::System.Collections.Generic.HashSet<(string,string)>(),failures),failures);
+    }
+    private const string note="INSERT INTO [dbo].[Log]([Source],[Note]) SELECT inserted.[Id],inserted.[Note] FROM inserted; ";
+    private const string total="UPDATE [dbo].[Head] SET [Total]=(SELECT SUM(s.[Amount]) FROM [dbo].[Source] s WHERE s.[Parent]=[dbo].[Head].[Id]) WHERE [dbo].[Head].[Id] IN (SELECT inserted.[Parent] FROM inserted); ";
+    private static readonly Dictionary<string,(string Reason,string[] Triggers)> refusedTriggers=new(){
+        ["更新した列を調べる"]=("元と同じ値を書く UPDATE",["AFTER UPDATE AS BEGIN IF UPDATE([Amount]) BEGIN "+note+"END; END"]),
+        ["代わりに動く"]=("INSTEAD OF",["INSTEAD OF INSERT AS BEGIN "+note+"END"]),
+        ["ほかの行を読む"]=("ほかの行を読んでいます",["AFTER UPDATE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT s.[Id] FROM inserted INNER JOIN [dbo].[Source] s ON s.[Parent]=inserted.[Parent]; END"]),
+        ["条件で絞った合計"]=("ほかの行を読んでいます",["AFTER INSERT AS BEGIN "+total.Replace("FROM inserted)","FROM inserted WHERE inserted.[Amount]>0)",StringComparison.Ordinal)+"END"]),
+        ["自分の表へ足す"]=("エラー 1442",["AFTER DELETE AS BEGIN INSERT INTO [dbo].[Source]([Id],[Parent],[Amount],[Must]) SELECT deleted.[Id]+1000,1,1,1 FROM deleted; END"]),
+        ["自分の表のほかの行"]=("ほかの行も書き換える",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Note]=N'x' FROM inserted WHERE [dbo].[Source].[Parent]=inserted.[Parent]; END"]),
+        ["何度も足す"]=("変わった行の数だけ足します",["AFTER INSERT AS BEGIN UPDATE [dbo].[Head] SET [Total]=[dbo].[Head].[Total]+1 WHERE [dbo].[Head].[Id] IN (SELECT inserted.[Parent] FROM inserted); END"]),
+        ["どの行の値か"]=("どの行の値になるか",["AFTER INSERT AS BEGIN UPDATE [dbo].[Head] SET [Total]=inserted.[Amount] FROM inserted WHERE [dbo].[Head].[Id]=inserted.[Parent]; END"]),
+        ["キーを書き換える"]=("キーの列",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [Id]=[dbo].[Kept].[Id]+1 WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["FROM の中の同じ表"]=("FROM でもう一度",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1 FROM inserted INNER JOIN [dbo].[Kept] k ON k.[Id]=inserted.[Id] WHERE k.[N]=0; END"]),
+        ["代入どうし"]=("左から順に",["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1,[Copy]=[dbo].[Kept].[N] WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["番号の順"]=("付く番号が変わります",["AFTER INSERT AS BEGIN "+note+"END","AFTER INSERT AS BEGIN "+note+"END"]),
+        ["読む前の書き込み"]=("読む値が変わります",["AFTER INSERT AS BEGIN "+note+"UPDATE [dbo].[Kept] SET [N]=(SELECT COUNT(*) FROM [dbo].[Log]) WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["CHECK のある列"]=("決まりに合うか",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Ruled]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["書き忘れの通る列"]=("値を書き忘れた INSERT",["AFTER INSERT AS BEGIN UPDATE [dbo].[Source] SET [Must]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+        ["もう一度動く"]=("もう一度動きます",["AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Changed]=GETDATE() WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END","AFTER UPDATE AS BEGIN "+note+"END"]),
+        ["直した後を読む"]=("直した後の値",["AFTER UPDATE AS BEGIN "+note+"UPDATE [dbo].[Source] SET [Note]=N'x' WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),
+    };
+    public static TheoryData<string> RefusedTriggers(){
+        var data=new TheoryData<string>();
+        foreach(var name in refusedTriggers.Keys){data.Add(name);}
+        return data;
+    }
+    /// <summary>1行ずつ動かすと結果が変わるトリガーは、理由を付けて断る。</summary>
+    [Theory,MemberData(nameof(RefusedTriggers)),Trait("Category","Unit")]public void TriggersWithoutTheSameBehaviourAreRefused(string name){
+        var (reason,own)=refusedTriggers[name];
+        var (triggers,failures)=Triggers(own);
+        output.WriteLine(string.Join("\n",failures.Select(static failure=>failure.ToString()).Concat(triggers.Statements)));
+        Assert.All(failures,static failure=>Assert.Equal("dbo.Source",failure.Object));
+        Assert.Contains(failures,failure=>failure.Reason.Contains(reason,StringComparison.Ordinal));
+        Assert.Empty(triggers.Statements);
+    }
+    [Fact,Trait("Category","Unit")]public void TriggersBecomeRowByRow(){
+        var (triggers,failures)=Triggers(["AFTER INSERT, UPDATE AS BEGIN "+note+total+"UPDATE [dbo].[Source] SET [Changed]=GETDATE() WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END",""]);
+        output.WriteLine(string.Join("\n",failures.Select(static failure=>failure.ToString()).Concat(triggers.Statements).Concat(triggers.Differences.Select(static item=>item.Code+" "+item.Difference))));
+        Assert.Empty(failures);
+        Assert.Equal(["CREATE TRIGGER `T0_insert_before` BEFORE INSERT","CREATE TRIGGER `T0_insert` AFTER INSERT","CREATE TRIGGER `T0_update_before` BEFORE UPDATE","CREATE TRIGGER `T0_update` AFTER UPDATE"],triggers.Statements.Select(static text=>text[..text.IndexOf(" ON ",StringComparison.Ordinal)]));
+        Assert.Equal(["MYSQL_DISABLED_TRIGGER","MYSQL_TRIGGER_KEPT_COLUMN","MYSQL_TRIGGER_ROLLBACK","MYSQL_TRIGGER_USED_TABLE"],triggers.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+        // 親と一緒に消える行では、MySQL のトリガーが動かない。
+        var (_,cascade)=Triggers(["AFTER DELETE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT deleted.[Id] FROM deleted; END"],static table=>table.Name!="Source"?table:
+            table with{ForeignKeys=[new("FK_Head","dbo","Head",[("Parent","Id")],"CASCADE","NO_ACTION")]});
+        Assert.Contains("FK_Head",Assert.Single(cascade).Reason,StringComparison.Ordinal);
+        // 書き込み先のトリガーが、元の表へ戻る。
+        var (_,back)=Triggers(["AFTER INSERT AS BEGIN UPDATE [dbo].[Kept] SET [N]=1 WHERE [dbo].[Kept].[Id] IN (SELECT inserted.[Id] FROM inserted); END"],static table=>table.Name!="Kept"?table:
+            table with{Triggers=[Trigger("Kept","Back","AFTER UPDATE AS BEGIN UPDATE [dbo].[Source] SET [Amount]=1 WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END")]});
+        Assert.Contains(back,static failure=>failure.Reason.Contains("元の文が書いている",StringComparison.Ordinal));
+    }
+
+    /// <summary>行を入れ終わってからトリガーを作ること。作れなかったときは、DB を残さないこと。SQL のファイルから作っても同じこと。</summary>
+    [MySqlFact]public async Task TriggersAreCreatedAfterTheRows(){
+        var rows=new Dictionary<string,Dictionary<string,object?>[]>{["Source"]=[..Enumerable.Range(1,3).Select(static id=>Row(("Id",id),("Parent",1),("Amount",id),("Note",null),("Must",0),("Ruled",null),("Changed",null)))],["Head"]=[Row(("Id",1),("Total",null))]};
+        using var sample=new Sample(Watched(["AFTER INSERT, UPDATE AS BEGIN INSERT INTO [dbo].[Log]([Source]) SELECT inserted.[Id] FROM inserted; "+total+"UPDATE [dbo].[Source] SET [Note]=N'x' WHERE [dbo].[Source].[Id] IN (SELECT inserted.[Id] FROM inserted); END"]),tables=>new Rows(tables,rows));
+        var before=await Databases();
+        // 先に同じ名前のトリガーを作っておくと、書き出しの最後で失敗する。
+        var failing=NewName();
+        // 作りかけの DB は書き出しが消すので、ここでは片付けない。
+        var other=new MySqlServer(failing);
+        var refused=await Fails<InvalidDataException>(Export(exporter,sample.Database,sample.Catalog,Options(failing),null,()=>Run(other,"CREATE TRIGGER T0_update AFTER DELETE ON Head FOR EACH ROW SET @x=1").GetAwaiter().GetResult(),default));
+        output.WriteLine(refused.Message+" "+refused.InnerException?.Message);
+        Assert.Contains("Trigger already exists",refused.InnerException!.Message);
+        using(var stop=new CancellationTokenSource()){await Fails<OperationCanceledException>(Export(exporter,sample.Database,sample.Catalog,Options(NewName()),null,stop.Cancel,stop.Token));}
+        Assert.Equal(before,await Databases());
+
+        var (direct,scripted)=(NewName(),NewName());
+        await using var first=new MySqlServer(direct);
+        await using var second=new MySqlServer(scripted);
+        await Export(exporter,sample.Database,sample.Catalog,Options(direct),null,null,default);
+        var file=Path.Combine(Path.GetTempPath(),scripted+".sql");
+        try{
+            await WriteScript(sample.Database,sample.Catalog,file,Options(scripted),null,null,default);
+            await MySqlServer.RunFile(file);
+        }finally{File.Delete(file);}
+        foreach(var server in new[]{first,second}){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            Assert.Equal(["T0_insert","T0_insert_before","T0_update","T0_update_before"],await Texts(connection,"SELECT TRIGGER_NAME AS n FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE() ORDER BY n"));
+            Assert.Equal(["0|NULL|0"],await Texts(connection,"SELECT (SELECT COUNT(*) FROM Log) AS a,(SELECT Total FROM Head) AS b,(SELECT COUNT(Note) FROM Source) AS c"));
+            await Run(server,"UPDATE Source SET Amount=Amount*10 WHERE Id<3");
+            Assert.Equal(["2|33|2"],await Texts(connection,"SELECT (SELECT COUNT(*) FROM Log) AS a,(SELECT Total FROM Head) AS b,(SELECT COUNT(Note) FROM Source) AS c"));
+        }
+
+        static async Task Run(MySqlServer server,string sql){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
     }
 
     // ---- 書き出しの全体 ----
@@ -120,8 +233,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
     private sealed class Rows(IReadOnlyList<GeneratedTableBinding> tables,Dictionary<string,Dictionary<string,object?>[]> values):IDatabaseImportSource{
         public IEnumerable<TRecord> ReadTable<TRecord>(global::Seamless.Database.System.Keys.DatabaseObject key){
             var shape=GeneratedRecordShape.TryCreate(typeof(TRecord))!;
-            foreach(var row in values.GetValueOrDefault(tables.Single(table=>table.ObjectName==key.Name).SourceTable)??[]){
-                yield return (TRecord)shape.Create(name=>row.GetValueOrDefault(name) is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
+            var table=tables.Single(table=>table.ObjectName==key.Name);
+            // C# の名前は、列の名前と違うことがある。
+            var names=table.Columns.ToDictionary(static column=>column.PropertyName,static column=>column.SourceName);
+            foreach(var row in values.GetValueOrDefault(table.SourceTable)??[]){
+                Assert.Empty(row.Keys.Except(names.Values));
+                yield return (TRecord)shape.Create(name=>row.GetValueOrDefault(names[name]) is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
             }
         }
     }
@@ -282,6 +399,126 @@ public sealed class MySqlExports(ITestOutputHelper output){
             var rows=await Texts(connection,"SELECT "+string.Join(",",columns.Select(static (column,index)=>"SHA2(CONCAT(IF("+column+" IS NULL,'-','+'),IFNULL(CONVERT("+column+",CHAR),'')),256) AS c"+index))+" FROM `"+table+"` ORDER BY "+string.Join(",",Enumerable.Range(1,columns.Length))+" LIMIT 99999");
             return [..rows.SelectMany((row,number)=>row.Split('|').Select((value,index)=>number+" "+columns[index].Split('+')[0]+" "+value))];
         }
+    }
+    /// <summary>decimal の計算列が、SQL Server と同じ桁の列になり、同じ値を返すこと。</summary>
+    [MySqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
+        // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
+        (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"]),
+            ("[P]*[P]",38,6,["1.524158","1.524158"]),("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.718830","90387.441830"])];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","decimal",9,8,2),Column("B","decimal",9,8,2),Column("I","int",4,10),Column("S","smallint",2,5),Column("P","decimal",17,30,10),Column("M","money",8,19,4),
+            ..items.Select(static (item,index)=>Column("C"+index,"decimal",9,item.Precision,item.Scale,computed:"("+item.Formula+")"))],new("PK_Line",Keys("Id")));
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["Line"]=[Row(("Id",1),("A",999999.99m),("B",-0.99m),("I",int.MaxValue),("S",(short)32767),("P",1.2345678901m),("M",1.2345m)),Row(("Id",2),("A",-999999.99m),("B",0.99m),("I",-int.MaxValue),("S",(short)-32767),("P",1.2345678901m),("M",-1.2345m))]};
+        const string shape="SELECT column_type AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY table_name,ordinal_position LIMIT 999";
+        using var sample=new Sample(Catalog(table),tables=>new Rows(tables,rows));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        Assert.Equal(items.Select(static item=>$"decimal({item.Precision},{item.Scale})"),await Texts(connection,shape));
+        var answers=await Texts(connection,"SELECT "+string.Join(",",items.Select(static (_,index)=>"`C"+index+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99");
+        Assert.Equal(Enumerable.Range(0,2).Select(row=>string.Join("|",items.Select(item=>item.Answers[row]))),answers);
+    }
+    /// <summary>計算列と CHECK の中の計算が、型の範囲を出る答えの行を、設定に関わらず断ること。</summary>
+    [MySqlFact]public async Task RangesAreCheckedInsideTheTable(){
+        (string Name,string Type,string Formula)[] items=[("Sum","int","[A]+[B]"),("Part","int","([A]+[B])-[B]"),("Product","int","[A]*(1)"),("Cash","money","[M]+[M]"),("Fine","decimal","[P]*[P]")];
+        // C# の計算列に書けない計算は、CHECK の中で確かめる。
+        (string Name,string Formula)[] checks=[("Whole","[A]+[B]<>(-7)"),("Small","[S]+[S]<>(7)"),("Tiny","[T]-[U]<>(7)")];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("A","int",4,10,nullable:true),Column("B","int",4,10),Column("S","smallint",2,5),Column("T","tinyint",1,3),Column("U","tinyint",1,3),Column("M","money",8,19,4),Column("P","decimal",17,30,10),
+            ..items.Select(static item=>Column(item.Name,item.Type,item.Type switch{"int"=>4,"money"=>8,_=>17},item.Type switch{"int"=>10,"money"=>19,_=>38},item.Type switch{"int"=>0,"money"=>4,_=>6},nullable:true,computed:"("+item.Formula+")"))],
+            new("PK_Line",Keys("Id")),checkConstraints:[..checks.Select(static item=>Check(item.Name,item.Formula))]);
+        using var sample=new Sample(Catalog(table),static tables=>new Rows(tables,[]));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        const string into="INTO `Line`(`Id`,`A`,`B`,`S`,`T`,`U`,`M`,`P`) VALUES";
+        foreach(var mode in new[]{"","TRADITIONAL"}){
+            await Run($"SET sql_mode='{mode}'");
+            await Run("DELETE FROM `Line`");
+            await Run("INSERT "+into+"(1,2147483640,7,16383,255,0,461168601842738.7903,1.2345678901),(2,-2147483647,-1,-16384,5,5,-461168601842738.7904,-9999999999999.5),(3,NULL,3,0,0,0,0,0)");
+            // C# の decimal は28桁までなので、長い数は、後ろの 0 を落として読む。
+            Assert.Equal(string.Join("\n",["2147483647|2147483640|2147483640|922337203685477.5806|1.524158","-2147483648|-2147483647|-2147483647|-922337203685477.5808|99999999999990000000000000.25","NULL|NULL|NULL|0.0000|0.000000"]),
+                string.Join("\n",await Texts(connection,"SELECT "+string.Join(",",items.Select(static item=>"`"+item.Name+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99")));
+            foreach(var (row,errors) in new[]{("(9,2147483647,1,0,0,0,0,0)","1690"),("(9,1,1,16384,0,0,0,0)","Small"),("(9,1,1,-16385,0,0,0,0)","Small"),("(9,1,1,0,0,1,0,0)","Tiny"),("(9,-2147483648,-1,0,0,0,0,0)","1690"),
+                ("(9,1,1,0,0,0,461168601842738.7904,0)","1690"),("(9,1,1,0,0,0,0,99999999999999999999.5)","1690"),("(9,-8,1,0,0,0,0,0)","Whole"),("(9,1,1,0,9,2,0,0)","Tiny")}){
+                var error=await Record.ExceptionAsync(()=>Run("INSERT "+into+row));
+                Assert.True(error is global::System.Data.Common.DbException,mode+" "+row+" が入りました。");
+                Assert.True(error!.Message.Contains(errors=="1690"?"out of range":"'"+errors+"'",StringComparison.Ordinal),mode+" "+row+": "+error.Message);
+                // CHECK の中のエラーは、CHECK に合わないことになる。IGNORE は、それを警告にして、その行を入れない。計算列のエラーは、そのまま出る。
+                try{await Run("INSERT IGNORE "+into+row);}catch(global::System.Data.Common.DbException){}
+                Assert.Equal(["3"],await Texts(connection,"SELECT COUNT(*) FROM `Line`"));
+            }
+        }
+
+        async Task Run(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+    /// <summary>smallint や tinyint どうしの計算は、途中の答えが同じ型を出たら、最後の答えが列に入っても断ること。SQL Server では 8115 になる。</summary>
+    [MySqlFact]public async Task SmallIntegersStopInsideTheTable(){
+        (string Name,string Type,string Formula)[] items=[("Square","int","([S]*[S])*[K]"),("Bytes","int","([T]*[T])*[K]"),("Less","int","([T]-[U])*[K]"),("Mixed","int","([S]-[T])*[K]"),("Kept","int","([S]*(1))*[S]"),("Sum","smallint","[S]+[S]"),("Filled","smallint","isnull([S]+[T],(0))")];
+        var table=new TableCatalog("Line",[Column("Id","int",4,10),Column("S","smallint",2,5),Column("T","tinyint",1,3),Column("U","tinyint",1,3),Column("K","int",4,10),
+            ..items.Select(static item=>Column(item.Name,item.Type,item.Type=="int"?(short)4:(short)2,item.Type=="int"?(byte)10:(byte)5,computed:"("+item.Formula+")"))],new("PK_Line",Keys("Id")));
+        using var sample=new Sample(Catalog(table),static tables=>new Rows(tables,[]));
+        var name=NewName();
+        var failures=new List<ExportFailure>();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        const string into="INSERT INTO `Line`(`Id`,`S`,`T`,`U`,`K`) VALUES";
+        foreach(var mode in new[]{"","TRADITIONAL"}){
+            await Run($"SET sql_mode='{mode}'");
+            await Run("DELETE FROM `Line`");
+            await Run(into+"(1,181,15,15,1000),(2,-181,0,0,-7)");
+            Assert.Equal(["32761000|225000|0|166000|32761|362|196","-229327|0|0|1267|32761|-362|-181"],await Texts(connection,"SELECT "+string.Join(",",items.Select(static item=>"`"+item.Name+"`"))+" FROM `Line` ORDER BY `Id` LIMIT 99"));
+            // 300*300、16*16、1-2、182*182 は、途中の答えだけが型を出る。
+            foreach(var row in new[]{"(9,300,0,0,1)","(9,1,16,0,1)","(9,1,1,2,1)","(9,182,0,0,0)"}){
+                var error=await Record.ExceptionAsync(()=>Run(into+row));
+                Assert.True(error is global::System.Data.Common.DbException&&error.Message.Contains("out of range",StringComparison.Ordinal),mode+" "+row+": "+error?.Message);
+            }
+        }
+
+        async Task Run(string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+    /// <summary>取り込んだ計算列を書き戻しても、元の桁と値のままで、もう一度取り込めること。</summary>
+    [MySqlFact]public async Task ImportedComputedColumnsGoBack(){
+        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED)"])]);
+        Assert.Empty(server.Failures);
+        var catalog=await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql));
+        foreach(var issue in catalog.ImportIssues){output.WriteLine(issue.Code+" "+issue.Name+" "+issue.Difference);}
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["line"]=[Row(("id",1),("a",1.25m),("i",5),("w","日本"),("same",2.25m),("wide",2.25m),("joined","日本-日本"),("n",6),("m",7)),Row(("id",2),("a",null),("i",null),("w",""),("same",null),("wide",null),("joined","-"),("n",null),("m",null))]};
+        using var sample=new Sample(catalog,tables=>new Rows(tables,rows));
+        var failures=new List<ExportFailure>();
+        var name=NewName();
+        _=Prepare(sample.Catalog,Options(name),sample.Database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await using var target=new MySqlServer(name);
+        await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        // 文字の計算列の長さは、C# の DB に残らない。
+        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined longtext","n int","m int"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
+        Assert.Equal(["2.25|2.2500|日本-日本|6|7","NULL|NULL|-|NULL|NULL"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m` FROM `line` ORDER BY `id` LIMIT 99"));
+        var again=await MySqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
+        Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);

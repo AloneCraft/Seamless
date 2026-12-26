@@ -121,6 +121,10 @@ internal static partial class OracleTypes{
             ||!decimal.TryParse(string.Concat(written.Value.Where(static character=>!char.IsWhiteSpace(character))),NumberStyles.AllowLeadingSign|NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var number)){return null;}
         // 桁の多い既定値は、元の DB では四捨五入してから入る。
         number=decimal.Round(number,type.Scale??0,MidpointRounding.AwayFromZero);
+        return Number(number);
+    }
+    /// <summary>決まった数の式。</summary>
+    internal static SqlServerConstraintExpression Number(decimal number){
         var digits=Math.Abs(number).ToString("0.############################",CultureInfo.InvariantCulture);
         var value=int.TryParse(digits,NumberStyles.None,CultureInfo.InvariantCulture,out var small)?new SqlServerConstraintExpression(SqlConstraintOperation.Int32,Integer:small):new(SqlConstraintOperation.Number,Literal:digits);
         return number<0?new(SqlConstraintOperation.Negate,Left:value):value;

@@ -316,12 +316,15 @@ public static partial class Program{
             production=current is{} number?ReadStoreStatus(generations.StoreOf(number),number):null};
     }
     // 取り込めるのは、テンプレートの空の構成 (EmptyDatabase.cs と Schema.cs だけ) のまま変えていないソリューションだけ。
-    private static bool IsEmptySchema(DevelopmentProjects projects){
+    internal static bool IsEmptySchema(DevelopmentProjects projects){
         var schema=projects.SchemaDirectory;
         var path=Path.Combine(schema,"EmptyDatabase.cs");
-        var expected="namespace "+projects.Name+".Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
-        return Directory.GetFiles(schema,"*.cs").Length==2&&File.Exists(path)&&File.Exists(Path.Combine(schema,"Schema.cs"))
-            &&File.ReadAllText(path).ReplaceLineEndings("\n").Trim()==expected;
+        if(Directory.GetFiles(schema,"*.cs").Length!=2||!File.Exists(path)||!File.Exists(Path.Combine(schema,"Schema.cs"))){return false;}
+        // Visual Studio は、テンプレートから作ったファイルの空白と名前空間の書き方を、利用者の設定に整え直す。
+        var text=string.Concat(File.ReadAllText(path).Where(letter=>!char.IsWhiteSpace(letter)));
+        var scope="namespace"+projects.Name+".Schema";
+        const string type="publicsealedpartialclassApplicationDatabase(Seamless.Database.DatabaseContainerOptionsoptions):Seamless.Database.DatabaseContainer(options);";
+        return text==scope+";"+type||text==scope+"{"+type+"}";
     }
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){
         var connection=request.Read<ExternalConnectionRequest>();

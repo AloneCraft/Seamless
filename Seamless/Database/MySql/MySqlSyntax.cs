@@ -42,7 +42,9 @@ internal abstract record MySqlQuery{
 internal sealed record MySqlSelect(bool Distinct,MySqlItem[] Items,MySqlSource? From,MySqlExpression? Where,MySqlExpression[] GroupBy,MySqlExpression? Having):MySqlQuery;
 /// <param name="Operator">UNION、INTERSECT、EXCEPT のどれか。</param>
 internal sealed record MySqlSetQuery(string Operator,bool All,MySqlQuery Left,MySqlQuery Right):MySqlQuery;
-internal sealed record MySqlCommonTable(string Name,string[] Columns,MySqlQuery Query);
+/// <param name="IsRecursive">RECURSIVE と書いてあるか。</param>
+/// <param name="Depth">書いてある、再帰の回数の上限。</param>
+internal sealed record MySqlCommonTable(string Name,string[] Columns,MySqlQuery Query,bool IsRecursive=false,long? Depth=null);
 /// <param name="Expression">null なら * である。</param>
 /// <param name="Name">別名。無ければ、MySQL と同じく、書いた文字のまま。</param>
 internal sealed record MySqlItem(MySqlExpression? Expression,string? Qualifier,string? Name,string Text);
@@ -66,10 +68,16 @@ internal sealed record MySqlLoop(string Kind,string? Label,MySqlExpression? Cond
 internal sealed record MySqlJump(bool Again,string Label):MySqlStatement;
 internal sealed record MySqlReturn(MySqlExpression Value):MySqlStatement;
 internal sealed record MySqlQueryStatement(MySqlQuery Query):MySqlStatement;
-internal sealed record MySqlInsert(string? Schema,string Table,string[] Columns,MySqlExpression?[][] Rows,MySqlQuery? Query):MySqlStatement;
-internal sealed record MySqlUpdate(string? Schema,string Table,string Alias,(string Column,MySqlExpression Value)[] Assignments,MySqlExpression? Where):MySqlStatement;
+internal sealed record MySqlInsert(string? Schema,string Table,string[] Columns,MySqlExpression?[][] Rows,MySqlQuery? Query):MySqlStatement{
+    /// <summary>足した後に、最後の番号を覚えているか。番号の列が無いので無くしているなら false、どちらも書いていなければ null。</summary>
+    internal bool? Numbers{get;init;}
+}
+internal sealed record MySqlUpdate(string? Schema,string Table,string Alias,(string Column,MySqlExpression Value)[] Assignments,MySqlExpression? Where):MySqlStatement{
+    /// <summary>次の ROW_COUNT() が、値の変わらない行も数えるか。</summary>
+    internal bool CountsMatched{get;init;}
+}
 internal sealed record MySqlDelete(string? Schema,string Table,string Alias,MySqlExpression? Where):MySqlStatement;
-/// <param name="Kind">START、COMMIT、ROLLBACK、SAVEPOINT、ROLLBACK TO のどれか。</param>
+/// <param name="Kind">START、COMMIT、ROLLBACK、SAVEPOINT、ROLLBACK TO のどれか。Seamless が書いた、開いている取引の中かの調べは PROBE、調べた後の始まりは BEGIN。</param>
 internal sealed record MySqlTransaction(string Kind,string? Name=null):MySqlStatement;
 internal sealed record MySqlSignal(string? State,MySqlExpression? Message,MySqlExpression? Number):MySqlStatement;
 internal sealed record MySqlCallStatement(string? Schema,string Name,MySqlExpression[] Arguments):MySqlStatement;
@@ -87,7 +95,7 @@ internal readonly record struct MySqlMode(bool AnsiQuotes,bool PipesAreConcat,bo
 /// MySQL の問い合わせと、手続きや関数の本体を読む。読めない形は、理由を付けて <see cref="NotSupportedException"/> にする。
 /// 公開の文法は使用条件が合わないため、MySQL の説明書の決まりから手で書き、実物が付ける括弧と比べて確かめた。
 /// </summary>
-internal sealed class MySqlSyntax{
+internal sealed partial class MySqlSyntax{
     private enum TokenKind{Word,Quoted,Text,Integer,Decimal,Double,Hex,Bits,Symbol,End}
     private readonly record struct Token(TokenKind Kind,string Text,int Start,int End);
     // AS の無い別名と見なさない語。
@@ -99,6 +107,9 @@ internal sealed class MySqlSyntax{
     private readonly MySqlMode mode;
     private readonly List<Token> tokens=[];
     private int position;
+    // 再帰の回数の上限の指定。すぐ後ろの字句の番号ごとに持つ。
+    private readonly Dictionary<int,long> depths=[];
+    private long? depth;
     private MySqlSyntax(string source,MySqlMode mode){
         (this.source,this.mode)=(source,mode);
         this.Scan();
@@ -106,6 +117,8 @@ internal sealed class MySqlSyntax{
     internal static MySqlQuery Query(string source,MySqlMode mode)=>new MySqlSyntax(source,mode).Whole(static syntax=>syntax.QueryExpression());
     internal static MySqlExpression Expression(string source,MySqlMode mode)=>new MySqlSyntax(source,mode).Whole(static syntax=>syntax.Value());
     internal static MySqlStatement Statement(string source,MySqlMode mode)=>new MySqlSyntax(source,mode).Whole(static syntax=>syntax.Statement());
+    /// <summary>名前か語が、いくつ書いてあるか。</summary>
+    internal static int Count(string source,MySqlMode mode,string name)=>new MySqlSyntax(source,mode).tokens.Count(token=>token.Kind is TokenKind.Word or TokenKind.Quoted&&token.Text.Equals(name,StringComparison.OrdinalIgnoreCase));
     private T Whole<T>(Func<MySqlSyntax,T> read){
         var result=read(this);
         this.TakeSymbol(";");
@@ -126,6 +139,11 @@ internal sealed class MySqlSyntax{
                 if(at+2<this.source.Length&&this.source[at+2]=='!'){throw new NotSupportedException("版によって働きの変わる注釈(/*! … */)は読めません。");}
                 var end=this.source.IndexOf("*/",at+2,StringComparison.Ordinal);
                 at=end<0?throw new NotSupportedException("閉じていない注釈があります。"):end+2;
+                const string depth="/*+ SET_VAR(cte_max_recursion_depth=";
+                if(this.source.AsSpan(start,at-start) is var hint&&hint.StartsWith("/*+",StringComparison.Ordinal)&&hint.Contains("SET_VAR",StringComparison.OrdinalIgnoreCase)){
+                    if(!hint.StartsWith(depth,StringComparison.Ordinal)||!hint.EndsWith(") */",StringComparison.Ordinal)||!long.TryParse(hint[depth.Length..^") */".Length],NumberStyles.None,CultureInfo.InvariantCulture,out var limit)){throw new NotSupportedException("文の間だけ設定を変える指定(SET_VAR)は、読めません。");}
+                    this.depths[this.tokens.Count]=limit;
+                }
             }else if(character is '\'' or '"' or '`'){
                 var text=this.Quoted(ref at);
                 var kind=character=='`'||character=='"'&&this.mode.AnsiQuotes?TokenKind.Quoted:TokenKind.Text;
@@ -219,7 +237,8 @@ internal sealed class MySqlSyntax{
     }
     private void Need(params ReadOnlySpan<string> words){if(!this.Take(words)){throw this.Unread();}}
     private void NeedSymbol(string symbol){if(!this.TakeSymbol(symbol)){throw this.Unread();}}
-    private NotSupportedException Unread()=>new("この書き方は読めません: "+(this.Current.Kind==TokenKind.End?"(定義の終わり)":this.source.Substring(this.Current.Start,Math.Min(40,this.source.Length-this.Current.Start)).ReplaceLineEndings(" ")));
+    private NotSupportedException Unread()=>new("この書き方は読めません: "+this.Shown());
+    private string Shown()=>(this.Current.Kind==TokenKind.End?"(定義の終わり)":this.source.Substring(this.Current.Start,Math.Min(40,this.source.Length-this.Current.Start)).ReplaceLineEndings(" "));
     private string Name(){
         var token=this.Current;
         if(token.Kind is not(TokenKind.Word or TokenKind.Quoted)){throw this.Unread();}
@@ -593,7 +612,7 @@ internal sealed class MySqlSyntax{
     private MySqlQuery QueryExpression(){
         var tables=new List<MySqlCommonTable>();
         if(this.Take("WITH")){
-            if(this.At("RECURSIVE")){throw new NotSupportedException("再帰する WITH は、まだ変換できません。");}
+            var recursive=this.Take("RECURSIVE");
             tables.AddRange(this.List(()=>{
                 var name=this.Name();
                 var columns=IsSymbol(this.Current,"(")?this.Names():[];
@@ -601,7 +620,7 @@ internal sealed class MySqlSyntax{
                 this.NeedSymbol("(");
                 var query=this.QueryExpression();
                 this.NeedSymbol(")");
-                return new MySqlCommonTable(name,columns,query);
+                return new MySqlCommonTable(name,columns,query,recursive);
             }));
         }
         var result=this.Combined();
@@ -610,7 +629,7 @@ internal sealed class MySqlSyntax{
             if(!this.Take("NOWAIT")&&this.At("SKIP")){throw new NotSupportedException("SKIP LOCKED は、ほかの接続の動きで結果が変わります。");}
         }else{this.Take("LOCK","IN","SHARE","MODE");}
         if(this.At("INTO")){result=result with{Into=this.Into()};}
-        return tables.Count==0?result:result with{Tables=[..tables]};
+        return tables.Count==0?result:result with{Tables=[..tables.Select(table=>table with{Depth=this.depth})]};
     }
     private MySqlQuery Combined(){
         var left=this.Intersected();
@@ -637,10 +656,12 @@ internal sealed class MySqlSyntax{
             return query;
         }
         this.Need("SELECT");
+        if(this.depths.TryGetValue(this.position,out var depth)){this.depth=depth;}
         var distinct=false;
         while(this.Current.Kind==TokenKind.Word&&this.Current.Text.ToUpperInvariant() is "ALL" or "DISTINCT" or "DISTINCTROW" or "STRAIGHT_JOIN" or "SQL_NO_CACHE" or "SQL_SMALL_RESULT" or "SQL_BIG_RESULT" or "SQL_BUFFER_RESULT" or "HIGH_PRIORITY"){
             distinct|=this.Name().StartsWith("DISTINCT",StringComparison.OrdinalIgnoreCase);
         }
+        this.Numbering();
         var items=this.List(this.Item);
         var into=this.At("INTO")?this.Into():[];
         var from=this.Take("FROM")?this.Take("DUAL")?null:this.Sources():null;
@@ -773,12 +794,15 @@ internal sealed class MySqlSyntax{
     private MySqlStatement[] Statements(params string[] ends){
         var statements=new List<MySqlStatement>();
         while(!ends.Any(end=>this.At(end))){
-            statements.Add(this.Statement());
+            if(this.Statement() is var statement&&statement is MySqlGroup group){statements.AddRange(group.Statements);}
+            else{statements.Add(statement);}
             this.NeedSymbol(";");
         }
         return [..statements];
     }
     private MySqlStatement Statement(){
+        this.depth=null;
+        if(this.Written() is{} written){return written;}
         string? label=null;
         if(this.Current.Kind is TokenKind.Word or TokenKind.Quoted&&IsSymbol(this.Ahead(),":")){
             label=this.Name();
@@ -903,8 +927,6 @@ internal sealed class MySqlSyntax{
                 }
                 return new MySqlCallStatement(schema,name,arguments);
             }
-            case "OPEN" or "FETCH" or "CLOSE":
-                throw new NotSupportedException("カーソルは、まだ変換できません。");
             case "PREPARE" or "EXECUTE" or "DEALLOCATE":
                 throw new NotSupportedException("文字列で組み立てた SQL の実行は、変換できません。");
             case "REPLACE":
@@ -937,13 +959,18 @@ internal sealed class MySqlSyntax{
             });
             return new MySqlHandler(action,conditions,this.Statement());
         }
-        if(Is(this.Ahead(),"CURSOR")){throw new NotSupportedException("カーソルは、まだ変換できません。");}
+        if(Is(this.Ahead(),"CURSOR")){
+            var cursor=this.Name();
+            this.Need("CURSOR","FOR");
+            return new MySqlCursor(cursor,this.QueryExpression());
+        }
         if(Is(this.Ahead(),"CONDITION")){throw new NotSupportedException("名前を付けた条件(DECLARE … CONDITION)は、変換できません。");}
         var names=this.List(this.Name);
         var type=this.Type();
         return new MySqlDeclare(names,type,this.Take("DEFAULT")?this.Value():null);
     }
     private MySqlInsert Insert(){
+        if(this.depths.TryGetValue(this.position,out var depth)){this.depth=depth;}
         if(this.At("IGNORE")){throw new NotSupportedException("INSERT IGNORE は、エラーになる行や値を黙って変えます。対応する文がありません。");}
         this.Take("INTO");
         var (schema,table)=this.Qualified();
@@ -956,11 +983,14 @@ internal sealed class MySqlSyntax{
             });
             return this.Inserted(new(schema,table,[..pairs.Select(static pair=>pair.Column)],[[..pairs.Select(static pair=>pair.Value)]],null));
         }
-        var columns=IsSymbol(this.Current,"(")&&!this.StartsQuery()?this.Names():[];
+        string[] columns=[];
+        if(IsSymbol(this.Current,"(")&&IsSymbol(this.Ahead(),")")){this.position+=2;}
+        else if(IsSymbol(this.Current,"(")&&!this.StartsQuery()){columns=this.Names();}
         if(!this.Take("VALUES")&&!this.Take("VALUE")){return this.Inserted(new(schema,table,columns,[],this.QueryExpression()));}
         var rows=this.List(()=>{
             this.NeedSymbol("(");
-            var values=this.List(this.Stored);
+            // 何も書かない () は、どの列も既定値にする。
+            var values=IsSymbol(this.Current,")")?[]:this.List(this.Stored);
             this.NeedSymbol(")");
             return values;
         });
@@ -979,7 +1009,7 @@ internal sealed class MySqlSyntax{
             var column=this.Name();
             while(this.TakeSymbol(".")){column=this.Name();}
             this.NeedSymbol("=");
-            return (column,this.Stored()??throw new NotSupportedException("DEFAULT を代入する UPDATE は、まだ変換できません。"));
+            return (column,this.CountedValue()??this.Stored()??throw new NotSupportedException("DEFAULT を代入する UPDATE は、まだ変換できません。"));
         });
         var where=this.Take("WHERE")?this.Value():null;
         this.RefuseLimit("UPDATE");

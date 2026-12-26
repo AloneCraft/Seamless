@@ -22,11 +22,11 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     // ---- 書き出しの入口 ----
     // SDB010 は利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は DB を受け取る製品の口なので、ここだけ止める。
 #pragma warning disable SDB010
-    private static DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token)=>
+    internal static DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token)=>
         exporter.Prepare(catalog,options,database,failures,token);
-    private static Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
+    internal static Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
         exporter.ExportAsync(database,catalog,options,progress,finalizing,token);
-    private static Task WriteScriptAsync(DatabaseContainer database,SeamlessCatalog catalog,string destination,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
+    internal static Task WriteScriptAsync(DatabaseContainer database,SeamlessCatalog catalog,string destination,DatabaseExportOptions options,IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
         exporter.WriteScriptAsync(database,catalog,destination,options,progress,finalizing,token);
     private static IDisposable BeginRead(DatabaseContainer database)=>ExportRowReader.BeginRead(database,default);
 #pragma warning restore SDB010
@@ -34,7 +34,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
     private static Task<TError> Stops<TError>(Func<Task> export) where TError:Exception=>Assert.ThrowsAnyAsync<TError>(export);
 
     // ---- 公開した DB を作る ----
-    private sealed class Published(DatabaseContainer database,AssemblyLoadContext context,GeneratedDatabase generated):IDisposable{
+    internal sealed class Published(DatabaseContainer database,AssemblyLoadContext context,GeneratedDatabase generated):IDisposable{
         internal DatabaseContainer Database=>database;
         internal Assembly Assembly=>database.GetType().Assembly;
         internal GeneratedDatabase Generated=>generated;
@@ -44,9 +44,10 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
             context.Unload();
         }
     }
-    private static Published Publish(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source,bool managed=false,bool keepRows=false){
+    internal static Published Publish(DatabaseCatalog catalog,Func<IReadOnlyList<GeneratedTableBinding>,IDatabaseImportSource>? source,bool managed=false,bool keepRows=false,Func<string,string>? edit=null){
         var options=new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=keepRows};
         var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
+        if(edit is not null){generated=generated with{Files=[..generated.Files.Select(file=>file with{Content=edit(file.Content)})]};}
         var context=new AssemblyLoadContext(nameof(PostgreSqlExports),isCollectible:true);
         var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
         var database=(DatabaseContainer)Activator.CreateInstance(type,[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
@@ -93,31 +94,33 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         using var source=Publish(catalog,tables=>new PostgreSqlImportSource(origin.Connect(),tables,false,default),managed:true);
         await using var target=PostgreSqlServer.Open(NewName());
         var failures=new List<ExportFailure>();
-        // 書けない物を先に調べ、残りを書き出す。
+        // 書けない物を先に調べ、全部を書き出す。
         Prepare(source.Catalog,To(target.Name),source.Database,failures,default);
-        // PostgreSQL と同じ答えを返すための C# の関数は、まだ SQL へ戻せない。
-        Assert.Equal("app.rounded",Assert.Single(failures).Object);
-        await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=["app.rounded"]},null,null,default);
+        Assert.Empty(failures);
+        await ExportAsync(source.Database,source.Catalog,To(target.Name),null,null,default);
+        // 今日の日付は、DB の時間帯で決まる。元の DB とそろえる。
+        await target.Run($"ALTER DATABASE \"{target.Name}\" SET TimeZone='Asia/Tokyo'",administrator:true);
         const string read="COPY (SELECT id,a,t,price,d,made,twice,has FROM app.items ORDER BY id) TO STDOUT;";
         Assert.Equal(await origin.Run(read),await target.Run(read));
         // 式は、計算列と CHECK と同じ答えを返す。
         await target.Run("INSERT INTO app.items(id,a,t) VALUES(4,5,'x');");
         foreach(var wrong in new[]{"5,0,'x'","5,7,'x'","5,1,'y'"}){await Assert.ThrowsAnyAsync<Exception>(()=>target.Run($"INSERT INTO app.items(id,a,t) VALUES({wrong});"));}
         await origin.Run("INSERT INTO app.items(id,a,t) VALUES(4,5,'x');");
-        const string answers="COPY (SELECT * FROM app.plain ORDER BY id) TO STDOUT;COPY (SELECT * FROM app.sums) TO STDOUT;COPY (SELECT id,twice,has,d,made IS NOT NULL FROM app.items ORDER BY id) TO STDOUT;COPY (SELECT app.twice_of(4),app.twice_of(NULL)) TO STDOUT;";
+        const string answers="COPY (SELECT * FROM app.plain ORDER BY id) TO STDOUT;COPY (SELECT * FROM app.rounded ORDER BY id) TO STDOUT;COPY (SELECT * FROM app.sums) TO STDOUT;COPY (SELECT id,twice,has,d,made IS NOT NULL FROM app.items ORDER BY id) TO STDOUT;COPY (SELECT app.twice_of(4),app.twice_of(NULL)) TO STDOUT;";
         Assert.Equal(await origin.Run(answers),await target.Run(answers));
     }
-    private static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
-    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。小数の桁が削られて値が変わる形は、理由を出して断ること。</summary>
+    internal static string NewName()=>"seamless_export_"+Guid.NewGuid().ToString("N");
+    /// <summary>decimal の計算列が、PostgreSQL でも SQL Server と同じ桁の列になり、同じ値を返すこと。SQL Server が小数の桁を削る計算も、同じ桁に丸めること。PostgreSQL で宣言した桁は、書き戻しても残ること。</summary>
     [PostgreSqlFact]public async Task ComputedDecimalsKeepTheirDigits(){
         // 型は、同じ計算列を SQL Server 2025 で作り、sys.columns を読んだ値。SqlServerExportRoundTrip と同じ。
         (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
-            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"])];
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.50","-5368709117.50"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.330","32766999672.330"]),
+            ("[P]*[P]",38,6,["1.524158","1.524158"]),("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.718830","90387.441830"])];
         var number=Kind("decimal",false,9,8,2);
-        var table=new TableCatalog("Line",[new(0,"Id",integer,false),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",integer,false),new(4,"S",Kind("smallint",false),false),
-            ..items.Select((item,index)=>new ColumnCatalog(5+index,"C"+index,Kind("decimal",false,9,item.Precision,item.Scale),false,ComputedDefinition:"("+item.Formula+")"))],new("PK_Line",[new("Id",false)]));
+        var table=new TableCatalog("Line",[new(0,"Id",integer,false),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",integer,false),new(4,"S",Kind("smallint",false),false),new(5,"P",Kind("decimal",false,17,30,10),false),new(6,"M",Kind("money",false,8,19,4),false),
+            ..items.Select((item,index)=>new ColumnCatalog(7+index,"C"+index,Kind("decimal",false,9,item.Precision,item.Scale),false,ComputedDefinition:"("+item.Formula+")"))],new("PK_Line",[new("Id",false)]));
         object?[] nothing=new object?[items.Length];
-        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,..nothing]];
+        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,1.2345678901m,1.2345m,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,-1.2345678901m,-1.2345m,..nothing]];
         const string types="COPY (SELECT format_type(atttypid,atttypmod) FROM pg_attribute WHERE attrelid='{0}'::regclass AND attgenerated<>'' ORDER BY attnum) TO STDOUT;";
         foreach(var managed in new[]{false,true}){
             using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Line"]=rows}),managed);
@@ -129,7 +132,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }
         await using var origin=await PostgreSqlServer.CreateAsync([],[("all",["""
             CREATE SCHEMA app;
-            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,p numeric(20,10));
+            CREATE TABLE app.lines(id integer PRIMARY KEY,a numeric(8,2),b integer,times numeric(19,2) GENERATED ALWAYS AS(a*b) STORED,p numeric(20,10),
+                wide numeric(20,4) GENERATED ALWAYS AS(a+1) STORED,narrow numeric(9,2) GENERATED ALWAYS AS(a*b) STORED,minus numeric(10,2) GENERATED ALWAYS AS(a-b) STORED,whole numeric(12,3) GENERATED ALWAYS AS(b*2) STORED);
             CREATE TABLE app.deep(id integer PRIMARY KEY,p numeric(20,10),q numeric(20,10),product numeric(28,20) GENERATED ALWAYS AS(p*q) STORED);
             INSERT INTO app.lines(id,a,b) VALUES(1,12.34,3),(2,NULL,1),(3,-999999.99,1);
             INSERT INTO app.deep VALUES(1,1.0000000001,1.0000000001);
@@ -145,10 +149,54 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         await ExportAsync(imported.Database,imported.Catalog,To(returned.Name) with{ExcludedTables=["app.deep"]},null,null,default);
         var read=types.Replace("{0}","app.lines",StringComparison.Ordinal)+"COPY (SELECT * FROM app.lines ORDER BY id) TO STDOUT;";
         Assert.Equal(await origin.Run(read),await returned.Run(read));
+        // 書いた桁を超える行は、書き戻した DB も断る。
+        const string over="INSERT INTO app.lines(id,a,b) VALUES(9,999999.99,1000);";
+        await Assert.ThrowsAnyAsync<Exception>(()=>origin.Run(over));
+        await Assert.ThrowsAnyAsync<Exception>(()=>returned.Run(over));
     }
-    private static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
+    /// <summary>38桁を超えて小数の桁が削られる計算列は、SQL Server と同じ値で書き出し、C# の decimal に収まらない行があるときだけ断る。C1 は AdventureWorks の LineTotal の形。</summary>
+    [PostgreSqlFact]public async Task ReducedComputedColumnsAreRefusedOnlyWhenAnAnswerDoesNotFit(){
+        var money=Kind("money",false,8,19,4) with{IsNullable=true};
+        var table=new TableCatalog("Reduced",[new(0,"Id",integer,false),new(1,"D",Kind("decimal",false,13,20,10),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",Kind("smallint",false),false),
+            new(5,"C0",Kind("decimal",false,17,38,17),false,ComputedDefinition:"([D]*[D])"),new(6,"C1",Kind("numeric",false,17,38,6),false,ComputedDefinition:"(isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0)))")],new("PK_Reduced",[new("Id",false)]));
+        object?[][] same=[[1,1.5m,2024.9940m,0.02m,(short)3,null,null],[2,-0.00000001m,null,0.1234m,(short)1,null,null],[3,0m,1.2345m,0.1234m,(short)0,null,null],[4,99999.99999999m,922337203685477.5807m,0m,(short)-32768,null,null],
+            [5,1.0000000001m,1.2345m,0.1234m,(short)1,null,null],[6,1m,-1.2345m,0.1234m,(short)1,null,null]];
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Reduced"]=same}),managed);
+            await Both(source,async target=>Assert.Equal("""
+                1\t2.25000000000000000\t5953.482360
+                2\t0.00000000000000010\t0.000000
+                3\t0.00000000000000000\t0.000000
+                4\t9999999999.99800000000000010\t-30223145490365729364.377600
+                5\t1.00000000020000000\t1.082163
+                6\t1.00000000000000000\t-1.082163
+
+                """.ReplaceLineEndings("\n").Replace("\\t","\t",StringComparison.Ordinal),await target.Run("COPY (SELECT \"Id\",\"C0\",\"C1\" FROM dbo.\"Reduced\" ORDER BY \"Id\") TO STDOUT;")));
+            // C# の答えも、同じ値。
+            using(var read=BeginRead(source.Database))
+            using(var csharp=new ExportRowReader(ExportRowReader.Rows(read,source.Catalog.Tables.Single().ObjectName),source.Catalog.Tables.Single().Columns,null,"Reduced")){
+                var answers=new Dictionary<int,(decimal,decimal)>();
+                while(csharp.Read()){answers.Add((int)csharp["Id"],((decimal)csharp["C0"],(decimal)csharp["C1"]));}
+                Assert.Equal((2.25m,5953.48236m),answers[1]);
+                Assert.Equal((0.0000000000000001m,0m),answers[2]);
+                Assert.Equal((0m,0m),answers[3]);
+                Assert.Equal((9999999999.9980000000000001m,-30223145490365729364.3776m),answers[4]);
+                Assert.Equal((1.0000000002m,1.082163m),answers[5]);
+                Assert.Equal((1m,-1.082163m),answers[6]);
+            }
+            using var other=Publish(Catalog(table),tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Reduced"]=[..same,[7,9999999999.99999999m,1m,0m,(short)1,null,null]]}),managed);
+            Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason+"(1 行)",Assert.Single(Refusals(other)).Reason,StringComparison.Ordinal);
+            Assert.Empty(Refusals(other,schemaOnly:true));
+            // 下見の後に足された行も、書くときに見つける。
+            using(var read=BeginRead(other.Database)){
+                var error=await Assert.ThrowsAsync<InvalidDataException>(()=>new PostgreSqlExportRows(other.Catalog.Catalog,other.Catalog.Tables.Single()).WriteAsync(read,static _=>Task.CompletedTask,null,default));
+                Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason,error.Message,StringComparison.Ordinal);
+            }
+        }
+    }
+    internal static DatabaseExportOptions To(string name)=>new(PostgreSqlServer.Administrator,name);
     /// <summary>DB への書き出しと、SQL ファイルを psql で流した DB の両方を確かめる。</summary>
-    private static async Task Both(Published source,Func<PostgreSqlServer,Task> verify,params string[] excluded){
+    internal static async Task Both(Published source,Func<PostgreSqlServer,Task> verify,params string[] excluded){
         await using(var target=PostgreSqlServer.Open(NewName())){
             var counts=await ExportAsync(source.Database,source.Catalog,To(target.Name) with{ExcludedViews=excluded},null,null,default);
             Assert.Equal(source.Catalog.Tables.Count,counts.Count);
@@ -163,7 +211,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         }finally{File.Delete(file);}
         await verify(restored);
     }
-    private static List<ExportFailure> Refusals(Published source,bool schemaOnly=false){
+    internal static List<ExportFailure> Refusals(Published source,bool schemaOnly=false){
         var failures=new List<ExportFailure>();
         Prepare(source.Catalog,new("","any"){SchemaOnly=schemaOnly},source.Database,failures,default);
         return failures;

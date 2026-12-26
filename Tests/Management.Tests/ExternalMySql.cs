@@ -76,10 +76,10 @@ public sealed class ExternalMySql{
                 if(Convert.ToInt32(await command.ExecuteScalarAsync())==1){
                     command.CommandText="CREATE FUNCTION one() RETURNS int DETERMINISTIC NO SQL RETURN 1";
                     var refused=await Assert.ThrowsAsync<MySqlException>(()=>command.ExecuteNonQueryAsync());
-                    Assert.StartsWith("この利用者は、MySQL に関数を作れません。",vendor.Reason(refused),StringComparison.Ordinal);
+                    Assert.StartsWith("この利用者は、MySQL に関数とトリガーを作れません。",vendor.Reason(refused),StringComparison.Ordinal);
                     // 書き出しの失敗では、どの定義かと、作りかけの DB が残ったことも消さずに見せる。
                     var named=new InvalidDataException("`one` を書き出せません。",refused);
-                    Assert.StartsWith("`one` を書き出せません。 この利用者は、MySQL に関数を作れません。",vendor.Reason(named),StringComparison.Ordinal);
+                    Assert.StartsWith("`one` を書き出せません。 この利用者は、MySQL に関数とトリガーを作れません。",vendor.Reason(named),StringComparison.Ordinal);
                     Assert.StartsWith("手で消してください。 `one` を書き出せません。 この利用者は、",vendor.Reason(new InvalidDataException("手で消してください。",named)),StringComparison.Ordinal);
                 }
             }
@@ -258,6 +258,10 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("dependent_joined","SELECT o.id,c.name,SUM(o.qty) n FROM orders o LEFT JOIN customers c ON c.id=o.customer GROUP BY o.id"),
         ("joined","SELECT o.id,c.name,p.name parent FROM orders o LEFT JOIN customers c ON c.id=o.customer LEFT JOIN customers p ON p.id=c.parent"),
         ("joined_right","SELECT o.id,c.id c FROM orders o RIGHT JOIN customers c ON c.id=o.customer AND o.qty>0"),
+        ("trimmed_equal","SELECT a.id,b.id other,a.n=b.n exact,RTRIM(a.n)=RTRIM(b.n) same,RTRIM(a.n)<>RTRIM(b.n) differ,RTRIM(a.n)<=>RTRIM(b.n) safe FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) a JOIN (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) b ON a.id<=b.id"),
+        ("trimmed_joined","SELECT a.id,b.id other FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) a JOIN (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) b ON RTRIM(a.n)=RTRIM(b.n)"),
+        ("trimmed_grouped","SELECT COUNT(*) c,MIN(x.id) f FROM (SELECT id,CONCAT(name,IF(id>2,' ','')) n FROM customers) x GROUP BY RTRIM(x.n)"),
+        ("trimmed_shown","SELECT RTRIM(x.n) n,COUNT(*) c FROM (SELECT CONCAT('x',IF(id>2,' ','')) n FROM customers) x GROUP BY RTRIM(x.n)"),
         ("joined_using","SELECT id,a.name,b.city FROM customers a JOIN customers b USING(id)"),
         ("joined_nested","SELECT a.id,b.id b,c.id c FROM customers a LEFT JOIN (orders b JOIN customers c ON c.id=b.customer) ON b.customer=a.parent"),
         ("crossed","SELECT a.id,b.id b FROM customers a,customers b WHERE a.id<b.id"),
@@ -270,6 +274,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("queries","SELECT c.id,(SELECT COUNT(*) FROM orders o WHERE o.customer=c.id) n,(SELECT MAX(total) FROM orders o WHERE o.customer=c.id) m,EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty>2) e,c.id IN(SELECT customer FROM orders WHERE customer IS NOT NULL) i FROM customers c WHERE NOT EXISTS(SELECT 1 FROM orders o WHERE o.customer=c.id AND o.qty=1)"),
         ("distincts","SELECT DISTINCT city,parent IS NULL p FROM customers"),
         ("constants","SELECT 1 a,'x''y\\\\z' b,1.50 c,1e2 d,NULL e,TRUE f,DATE'2024-01-02' g,TIMESTAMP'2024-01-02 03:04:05' h,'' i,-(-1) j,1+1 k,'日本😀' l,X'4D' m,CEIL(PI()*100) n"),
+        ("member_names","SELECT s FROM grouped"),
         ("on_views","SELECT n.customer,n.k+1 s,g.city FROM grouped n LEFT JOIN having_groups g ON g.n=n.n"),
         ("star","SELECT * FROM customers"),
         ("calls","SELECT id,add_tax(total) a,kind(qty) b,orders_of(customer) c,name_of(customer) d,divide(id,qty) e,total_of(customer) f,quoted() g,add_tax(add_tax(qty)) h,divide(NULL,qty) i FROM orders WHERE qty<>0 AND id<>4"),
@@ -292,6 +297,21 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("calls_grouped_from","SELECT city,COUNT(*) n FROM (SELECT city FROM customers WHERE orders_of(id)>0) t GROUP BY city"),
         ("calls_union_where","SELECT id FROM customers WHERE orders_of(id)>0 UNION SELECT id FROM orders WHERE name_of(customer)='bob'"),
         ("calls_distinct_where","SELECT DISTINCT city FROM customers WHERE orders_of(id)>0"),
+        ("calls_aggregate","SELECT MAX(orders_of(id)) m FROM customers"),
+        ("calls_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city"),
+        ("calls_group","SELECT id,orders_of(id) m FROM customers GROUP BY id"),
+        ("calls_distinct","SELECT DISTINCT orders_of(id) n FROM customers"),
+        ("calls_join","SELECT c.id,o.id o FROM customers c JOIN orders o ON orders_of(c.id)=o.qty"),
+        ("calls_union","SELECT orders_of(id) n FROM customers UNION SELECT orders_of(customer) FROM orders"),
+        ("calls_correlated","SELECT id,(SELECT MAX(orders_of(o.customer)) FROM orders o WHERE o.customer=c.id) n FROM customers c"),
+        ("calls_nested","SELECT kind(orders_of(id)) k,add_tax(SUM(1)) n FROM customers GROUP BY id"),
+        ("calls_from_group","SELECT u.n,COUNT(*) c FROM (SELECT orders_of(id) n FROM customers) u GROUP BY u.n"),
+        ("calls_from_join","SELECT u.id,o.id o FROM (SELECT id,orders_of(id) n FROM customers) u JOIN orders o ON o.qty=u.n"),
+        ("calls_from_outer","SELECT o.id,u.n FROM orders o LEFT JOIN (SELECT id,orders_of(id) n FROM customers) u ON o.customer=u.id"),
+        ("calls_with","WITH x AS(SELECT id,orders_of(id) n FROM customers) SELECT a.id,b.n FROM x a JOIN x b ON a.n=b.id"),
+        ("calls_having_only","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0"),
+        ("calls_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1"),
+        ("calls_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1"),
         ("on_calls","SELECT id,a+1 a,viewed_total(id) v FROM calls"),
         ("inner_first","SELECT t.id,o.id o,(SELECT MAX(id) FROM orders)+1 m,((SELECT MIN(id) FROM orders)-1)*2 k FROM (SELECT id FROM customers) t JOIN orders o ON o.customer=t.id LEFT JOIN (SELECT id FROM orders) u ON u.id=o.qty WHERE (SELECT COUNT(*) FROM orders)>t.id"),
     ];
@@ -312,23 +332,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_user","SELECT CURRENT_USER() u",""),
         ("bad_pi","SELECT PI() p","桁"),
         ("bad_reverse","SELECT REVERSE(name) r FROM customers","REVERSE"),
-        ("bad_call_aggregate","SELECT MAX(orders_of(id)) m FROM customers","表を読む関数"),
-        ("bad_call_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city","表を読む関数"),
-        ("bad_call_group","SELECT id,orders_of(id) m FROM customers GROUP BY id","表を読む関数"),
-        ("bad_call_distinct","SELECT DISTINCT orders_of(id) n FROM customers","表を読む関数"),
-        ("bad_call_join","SELECT c.id,o.id o FROM customers c JOIN orders o ON orders_of(c.id)=o.qty","表を読む関数"),
-        ("bad_call_union","SELECT orders_of(id) n FROM customers UNION SELECT orders_of(customer) FROM orders","表を読む関数"),
-        ("bad_call_correlated","SELECT id,(SELECT MAX(orders_of(o.customer)) FROM orders o WHERE o.customer=c.id) n FROM customers c","表を読む関数"),
-        ("bad_call_nested","SELECT kind(orders_of(id)) k,add_tax(SUM(1)) n FROM customers GROUP BY id","表を読む関数"),
         ("bad_date_call","SELECT months(born,1) m FROM customers","date"),
-        ("bad_call_from_group","SELECT u.n,COUNT(*) c FROM (SELECT orders_of(id) n FROM customers) u GROUP BY u.n","表を読む関数"),
-        ("bad_call_from_join","SELECT u.id,o.id o FROM (SELECT id,orders_of(id) n FROM customers) u JOIN orders o ON o.qty=u.n","表を読む関数"),
-        ("bad_call_from_outer","SELECT o.id,u.n FROM orders o LEFT JOIN (SELECT id,orders_of(id) n FROM customers) u ON o.customer=u.id","表を読む関数"),
-        ("bad_call_with","WITH x AS(SELECT id,orders_of(id) n FROM customers) SELECT a.id,b.n FROM x a JOIN x b ON a.n=b.id","表を読む関数"),
-        ("bad_call_having","SELECT city FROM customers GROUP BY city HAVING orders_of(MIN(id))>0","表を読む関数"),
-        ("bad_call_outer","SELECT c.id,o.id o FROM customers c LEFT JOIN orders o ON o.customer=c.id AND orders_of(c.id)>1","表を読む関数"),
-        ("bad_call_right","SELECT c.id,o.id o FROM customers c RIGHT JOIN orders o ON o.customer=c.id AND orders_of(o.id)>1","表を読む関数"),
-        ("bad_misnamed","SELECT s FROM grouped","名前が重なる"),
     ];
     private static readonly string[] functions=[
         "CREATE FUNCTION add_tax(price decimal(9,2)) RETURNS decimal(9,2) DETERMINISTIC RETURN ROUND(price*1.1,2)",
@@ -385,21 +389,37 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("duplicate","(who int) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN SELECT 'だめでした' m; END; INSERT INTO customers(id,name) VALUES(who,'new'); SELECT 'できました' m; END",["1","50"]),
         ("raw_errors","(kind int) BEGIN IF kind=1 THEN INSERT INTO customers(id,name) VALUES(1,'x'); ELSEIF kind=2 THEN INSERT INTO customers(id,name,parent) VALUES(60,'x',999); ELSEIF kind=3 THEN INSERT INTO logs(note,small) VALUES('c',100); ELSEIF kind=4 THEN INSERT INTO logs(note) VALUES(NULL); ELSEIF kind=5 THEN INSERT INTO logs(note) VALUES('123456789012345678901'); ELSEIF kind=6 THEN INSERT INTO logs(note,small) VALUES('r',kind*10000); ELSEIF kind=7 THEN DELETE FROM customers WHERE id=1; ELSE UPDATE logs SET note='u',day='2024-02-29'; END IF; END",["1","2","3","4","5","6","7","8"]),
         ("listed","(n int) BEGIN SELECT id,total,note FROM orders WHERE id<=n ORDER BY total DESC,id LIMIT 2; SELECT COUNT(*) FROM orders WHERE id<=n; END",["5","0"]),
+        ("added_blank","(kind int) BEGIN IF kind=1 THEN INSERT INTO blanks() VALUES(); ELSEIF kind=2 THEN INSERT INTO blanks VALUES(); ELSEIF kind=3 THEN INSERT INTO blanks(id,least) VALUES(DEFAULT,DEFAULT); ELSE INSERT INTO logs() VALUES(); END IF; SELECT id,least,note FROM blanks ORDER BY id; END",["1","2","3","4"]),
+        ("counted_blank","() BEGIN INSERT INTO blanks() VALUES(); SELECT ROW_COUNT() n; INSERT INTO blanks VALUES(); SELECT LAST_INSERT_ID() i; END",[""]),
         ("copied","(least int) BEGIN INSERT INTO logs(note,amount,day) SELECT CONCAT('o',id),total,DATE(at) FROM orders WHERE id>=least AND id<8; SELECT ROW_COUNT() n; END",["6","100"]),
         ("left_early","(n int) main: BEGIN IF n IS NULL THEN LEAVE main; END IF; SELECT n; END main",["NULL","1"]),
         ("inner_catch","(n int) BEGIN DECLARE state varchar(10) DEFAULT 'none'; BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION SET state='caught'; INSERT INTO logs(note,small) VALUES('i',n); SET state='added'; END; SELECT state; END",["1","100"]),
         ("rounded_days","(moment datetime(3)) BEGIN DECLARE d date; DECLARE s datetime; SET d=moment; SET s=moment; INSERT INTO logs(note,day) VALUES('m',moment); SELECT d,s,DATE(moment) t; END",["'2024-02-29 23:59:59.500'","'2024-02-29 23:59:59.499'","'9999-12-31 23:59:59.999'"]),
         ("spaces","(c char(5)) BEGIN DECLARE d char(5); SET d=CONCAT(c,'  '); SELECT CHAR_LENGTH(c) a,CHAR_LENGTH(d) b,CONCAT('[',d,']') e; END",["'ab '","''"]),
         ("wide_number","(n int) BEGIN DECLARE s smallint; SET s=n; SELECT s; END",["32767","32768"]),
+        ("cursor_sum","(who int) BEGIN DECLARE n,total,seen int DEFAULT 0; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT qty FROM orders WHERE customer=who ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; again: LOOP FETCH c INTO n; IF done THEN LEAVE again; END IF; SET seen=seen+1; IF n IS NULL THEN ITERATE again; END IF; SET total=total*10+n; UPDATE orders SET note='読んだ' WHERE customer=who AND qty=n; END LOOP again; CLOSE c; SELECT total,seen; END",["1","2","4","99"]),
+        ("cursor_nested","() BEGIN DECLARE who int; DECLARE done bool DEFAULT FALSE; DECLARE c CURSOR FOR SELECT id FROM customers WHERE id<4 ORDER BY id DESC; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=TRUE; OPEN c; outside: LOOP FETCH c INTO who; IF done THEN LEAVE outside; END IF; BEGIN DECLARE one int; DECLARE ended int DEFAULT 0; DECLARE o CURSOR FOR SELECT id FROM orders WHERE customer=who ORDER BY total DESC,id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET ended=1; OPEN o; inside: WHILE 1=1 DO FETCH o INTO one; IF ended=1 THEN LEAVE inside; END IF; INSERT INTO logs(note,small) VALUES(CONCAT(who,'-',one),1); END WHILE; CLOSE o; END; END LOOP; CLOSE c; END",[""]),
+        ("cursor_narrow","() BEGIN DECLARE s smallint; DECLARE m decimal(5,1); DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT IF(id=3,70000,id),total FROM orders WHERE id<8 ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO s,m; IF done THEN LEAVE a; END IF; INSERT INTO logs(note,small,amount) VALUES('行',s,m); END LOOP; CLOSE c; END",[""]),
+        ("cursor_commits","(n int) BEGIN DECLARE one int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders WHERE id<=n ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO one; IF done THEN LEAVE a; END IF; START TRANSACTION; UPDATE orders SET qty=one WHERE id=one; IF one=2 THEN ROLLBACK; ITERATE a; END IF; COMMIT; END LOOP; CLOSE c; END",["3","0"]),
+        ("union_narrow","(n int) BEGIN DECLARE v varchar(3); SET v=(SELECT w FROM (SELECT 1 AS k,'up' AS w UNION ALL SELECT 2,'down') q WHERE k=n); SELECT v AS v; END",["1","2"]),
+        ("counted_up","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i,s FROM (WITH RECURSIVE t(i,s) AS(SELECT 1,CAST(1 AS SIGNED) UNION ALL SELECT i+1,s+i FROM t WHERE i<n) SELECT i,s FROM t) q ORDER BY i",["1","5","6"]),
         ("emoji","() SELECT '?😀日本?' e,'''' q",[""]),
+        ("calls_function","(who int) BEGIN DECLARE t varchar(30); SET t=name_of(who); SELECT t,name_of(who) n,orders_of(who) c; END",["1","99","NULL"]),
         // 目録の表は、文字の中の '' や \\ をほどいて返す。
         ("written","(/* ') */ n int) COMMENT 'a\\'b\n    NO SQL' READS SQL DATA SQL SECURITY INVOKER SELECT 'a''b\\\\n' a,\"it's\" b,'%\\_' c,n",["1"]),
     ];
     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
         ("bad_cursor","() BEGIN DECLARE n int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; FETCH c INTO n; CLOSE c; END","カーソル"),
+        ("bad_flag","() BEGIN DECLARE n int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; IF n>3 THEN SET done=1; END IF; END LOOP; CLOSE c; END","印の変数 done"),
+        ("bad_reopened","() BEGIN DECLARE n,i int DEFAULT 0; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; WHILE i<2 DO SET i=i+1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; INSERT INTO logs(note) VALUES(n); END LOOP; CLOSE c; END WHILE; END","印の変数 done"),
+        ("bad_shared_handler","() BEGIN DECLARE n,m int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO n; IF done THEN LEAVE a; END IF; SELECT id INTO m FROM customers WHERE id=n; END LOOP; CLOSE c; END","SELECT … INTO"),
+        ("bad_endless","(n int) WITH RECURSIVE t(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<n) SELECT i FROM t","上限"),
+        ("bad_union_recursion","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i FROM (WITH RECURSIVE t(i) AS(SELECT 1 UNION SELECT i+1 FROM t WHERE i<n) SELECT i FROM t) q","UNION ALL"),
+        ("bad_setting","() SELECT /*+ SET_VAR(sql_mode='') */ id FROM orders","設定を変える"),
         ("bad_continue","() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DELETE FROM logs; END","CONTINUE"),
         ("bad_dynamic","() BEGIN SET @q='SELECT 1'; PREPARE s FROM @q; EXECUTE s; END",""),
         ("bad_upsert","() INSERT INTO customers(id,name) VALUES(1,'x') ON DUPLICATE KEY UPDATE name='y'",""),
+        ("bad_blanks","() INSERT INTO blanks VALUES(),()","1行ずつ"),
         ("bad_ignore","() INSERT IGNORE INTO customers(id,name) VALUES(1,'x')",""),
         ("bad_temporary","() CREATE TEMPORARY TABLE t(a int)",""),
         ("bad_counted","(source int,target int,amount decimal(9,2)) BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN ROLLBACK; RESIGNAL; END; START TRANSACTION; UPDATE orders SET total=total-amount WHERE id=source; IF ROW_COUNT()=0 THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='元がありません'; END IF; UPDATE orders SET total=total+amount WHERE id=target; COMMIT; END","ROW_COUNT"),
@@ -409,8 +429,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_modes","() CALL bad_cursor()","bad_cursor"),
     ];
     [ExternalMySqlFact]public Task ImportedRoutinesGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
-        await using var server=await Create([..tables,logs,..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),
-            "CREATE PROCEDURE calls_function(who int) SELECT name_of(who) n"]);
+        await using var server=await Create([..tables,logs,"CREATE TABLE blanks(id int AUTO_INCREMENT PRIMARY KEY,least int NOT NULL DEFAULT 4,note varchar(5))",..functions,..procedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}"),..refusedProcedures.Select(static item=>$"CREATE PROCEDURE {item.Name}{item.Sql}")]);
         await using var imported=await Published.CreateAsync(server,certificate);
         var problems=new List<string>();
         foreach(var call in functionCalls){
@@ -434,8 +453,6 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&issue.Code=="MYSQL_ROUTINE");
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }
-        // 手続きの中からの関数の呼び出しは、共通の変換が理由を付けて断る。
-        if(!imported.Issues.Any(static issue=>issue.Name=="calls_function"&&issue.Difference.Contains("取り込みません",StringComparison.Ordinal))){problems.Add("calls_function を断る理由がありません。");}
         Assert.True(problems.Count==0,string.Join("\n",problems));
 
         void Compare(string title,string expected,string actual,bool ordered=false){
@@ -460,12 +477,14 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("varchar(20) COLLATE utf8mb4_0900_bin","v='new' OR v IS NULL",["'new'","'New'","'new '","'済み'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_bin","v IN('済み😀','未','it''s \\\\')",["'済み😀'","'済み?'","'未'","'it''s \\\\'","NULL"]),
         ("varchar(20) COLLATE utf8mb4_bin","v<>''",["'a'","''","' '","'日本😀'","NULL"]),
-        ("char(5)","v IN('x','y')",["'x'","'X'","'z'","'済み'","NULL"])
+        ("char(5)","v IN('x','y')",["'x'","'X'","'z'","'済み'","NULL"]),
+        ("varchar(20)","v<>''",["'a'","''","' '","'日本😀'","'é'","NULL"]),
+        ("varchar(20)","v IN('済み','未','カード','É')",["'済み'","'未'","'かーど'","'ｶｰﾄﾞ'","'カート'","'e'","'済み '","'済'","NULL"]),
+        ("varchar(20) COLLATE utf8mb4_0900_as_cs","v<>'済み' AND v>='あ'",["'済み'","'済み!'","'ア'","'a'","'ん'","NULL"]),
+        ("varchar(20)","v LIKE 'a%'",["'abc'","'Ábc'","'日本'","'a日本'","''","NULL"]),
+        ("varchar(20)","v LIKE '%み_'",["'済みだ'","'済ミだ'","'済み'","'み'","NULL"])
     ];
     private static readonly (string Column,string Check,string Reason)[] refusedChecks=[
-        ("varchar(20)","v<>''","日本語"),
-        ("varchar(20)","v IN('済み😀','未')","済み😀"),
-        ("varchar(20)","v LIKE 'a%'","日本語"),
         ("varchar(20)","v REGEXP '^a'",""),
         ("varchar(20)","CHAR_LENGTH(v)>2",""),
         ("int","v%2=0","")
@@ -488,6 +507,73 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         Assert.True(problems.Count==0,string.Join("\n",problems));
     });
+    // 計算列。取り込んだ後は、C# の計算が同じ値を返す。
+    private const string operands="id int PRIMARY KEY,a int,b int NOT NULL,s smallint,t tinyint unsigned,m mediumint,u int unsigned,big bigint,wide bigint unsigned,n decimal(8,2),p decimal(6,4) NOT NULL,q decimal(12,2) unsigned,v varchar(6),w varchar(6) NOT NULL,c char(4) NOT NULL,d date";
+    private static readonly (string Type,string Formula)[] computed=[
+        ("int","a+b"),("int","b*2"),("int","s*t-m"),("bigint","u*b+m"),("bigint","u-t"),("int unsigned","t*2+1"),("bigint unsigned","wide-1"),("bigint","big+a"),("int","-s"),("int","IFNULL(a,0)+1"),("int","COALESCE(s*t,7)"),("int","a+3"),
+        ("decimal(12,2)","n*b"),("decimal(12,2)","n-(m- -1)"),("decimal(9,2)","n+n"),("decimal(14,6)","n*p"),("decimal(20,6)","n*(1-p)*b"),("decimal(20,4)","n+1"),("decimal(22,0)","wide*10"),("decimal(12,2)","IFNULL(n,0)*2"),("decimal(12,3)","n*1.5"),("decimal(14,2)","CAST(n AS decimal(14,2))+CAST(a AS signed)"),
+        ("decimal(12,2)","-n"),("decimal(16,2)","q-n"),
+        ("varchar(20)","CONCAT(w,'-',w)"),("varchar(40)","CONCAT(IFNULL(v,''),'です😀''\\\\x',w,'  ')"),("text","CONCAT(w,c)"),
+        ("int","s*s"),("int","t*t*t"),("int","t+t"),("int","IFNULL(s,0)+s"),("int","IFNULL(s*s,0)+1"),("decimal(12,2)","n+s*s"),("int","(s+s)*1000-(s-s)"),("int","2*(t*t)")
+    ];
+    private static readonly (string Columns,string Reason)[] refusedComputed=[
+        ("a int,g decimal(9,1) AS(a*1.55)","丸め"),("a int,b int,g bigint AS(a DIV b)","足し算"),("a int,b int,g decimal(20,4) AS(a/b)","足し算"),("a double,g double AS(a*2)","double の計算列"),("a double,g int AS(a*2)","列 a (double)"),
+        ("a int,b int,g int AS(a*b-b)","int に入らない"),("a int,b int,g bigint AS(a*b)","64ビット"),("a bigint,g int AS(a+1)","列を bigint"),("a int,g int AS(IFNULL(a,-1))","0 以上"),("a decimal(20,4),b decimal(20,4),g decimal(28,8) AS(a*b-1)","途中の答え"),("a int,g smallint AS(a+1)","smallint の列"),("v varchar(5),g varchar(9) AS(CONCAT(v,'x'))","NULL になりうる"),
+        ("v varchar(5) NOT NULL,g varchar(7) AS(CONCAT(v,'xyz'))","列の長さ 7"),("v varchar(5) NOT NULL,g char(9) AS(CONCAT(v,'x'))","char の列"),("v varchar(5) NOT NULL,g varchar(9) AS(UPPER(v))","CONCAT"),("a int,g varchar(20) AS(CONCAT('x',a))","文字の列と決まった文字"),
+        ("a int,g int AS(a+1),h int AS(g+1)","別の計算列 g"),("a int,g int AS(a)","そのまま写す"),("a int,g tinyint(1) AS(a IS NOT NULL)","元の列を int"),("a int,g bit(1) AS(a IS NOT NULL)","bit(1) の計算列"),("d date,g int AS(YEAR(d))","足し算"),
+        ("n decimal(8,2),g decimal(9,2) AS(CAST(n AS decimal(5,2)))","型の変換"),("n decimal(8,2),g decimal(12,3) AS(IFNULL(n,0.125))","NULL の代わり")
+    ];
+    /// <summary>取り込んだ行と、取り込んだ後に書いた行の計算列が、元の DB と同じ値になること。</summary>
+    [ExternalMySqlFact]public Task ImportedComputedColumnsGiveTheAnswersOfMySql()=>ManagementTransport.WithServerCertificate(async certificate=>{
+        var random=new Random(20261226);
+        string Any(params string[] values)=>values[random.Next(values.Length)];
+        string Row(int id)=>$"({id},{Any("NULL","0","1","-1","7","40000")},{Any("0","1","-5","30000")},{Any("NULL","0","-32768","32767")},{Any("NULL","0","255")},{Any("NULL","-8388608","8388607")},{Any("NULL","255","4294967295")},{Any("NULL","-5000000001","5000000001")},"
+            +$"{Any("NULL","1","9999999999999999999")},{Any("NULL","0","1.50","-0.05","999999.99","-999999.99")},{Any("0","0.0001","-99.9999","99.9999","0.125")},{Any("NULL","0","9999999999.99")},{Any("NULL","''","'abc'","'日本 '","'Aé'")},{Any("''","'x'","'あ い'","'abcdef'")},{Any("''","'ab'","'あ'")},{Any("NULL","'2024-02-29'")})";
+        await using var server=await Create([$"CREATE TABLE g({operands},{string.Join(",",computed.Select(static (item,index)=>$"g{index} {item.Type} AS({item.Formula}) {(index%2==0?"STORED":"VIRTUAL")}"))},KEY by_sum(g0),KEY by_total(g12),CONSTRAINT not_big CHECK(g0<1000000),CONSTRAINT named CHECK(g24<>'z-z'))",
+            "CREATE VIEW seen AS SELECT id,g12*2 a,g24 b,g0+1 c FROM g WHERE g12>0",
+            ..refusedComputed.Select(static (item,index)=>$"CREATE TABLE r{index}(id int PRIMARY KEY,{item.Columns})"),"CREATE TABLE keyed(a int,g int AS(a+1) STORED PRIMARY KEY)","CREATE TABLE filled(id int PRIMARY KEY,a int,g int AS(a+3) NOT NULL)"]);
+        const string written="(id,a,b,s,t,m,u,big,wide,n,p,q,v,w,c,d)";
+        // 答えが列に入らない行は、元の DB が断る。
+        var kept=0;
+        await using(var connection=server.Connect()){
+            await connection.OpenAsync();
+            for(var id=1;id<=300;id++){
+                await using var command=new MySqlCommand($"INSERT INTO g{written} VALUES{Row(id)}",connection);
+                try{kept+=await command.ExecuteNonQueryAsync();}catch(MySqlException error) when(error.Number is 1264 or 1690 or 1048 or 3819){}
+            }
+        }
+        output.WriteLine($"入った行 {kept}");
+        Assert.InRange(kept,50,299);
+        var problems=new List<string>();
+        using(var imported=await Imported.CreateAsync(server)){
+            foreach(var issue in imported.Issues){output.WriteLine($"{issue.Code}|{issue.Name}|{issue.Column}|{issue.Difference}");}
+            foreach(var sql in new[]{"SELECT * FROM {0}g","SELECT * FROM {0}seen"}){
+                var (expected,actual)=(await Imported.RunAsync(server,string.Format(CultureInfo.InvariantCulture,sql,"")),imported.Run(string.Format(CultureInfo.InvariantCulture,sql,"dbo.")));
+                if(Sorted(expected)!=Sorted(actual)){problems.Add(sql+"\n"+Difference(expected,actual));}
+            }
+            foreach(var (index,(columns,reason)) in refusedComputed.Index()){
+                var issue=imported.Issues.FirstOrDefault(issue=>issue.Name=="r"+index&&issue.Code=="MYSQL_TABLE");
+                if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{columns} を断る理由が違います: {issue?.Difference}");}
+            }
+            Assert.Equal(["filled"],imported.Issues.Where(static issue=>issue.Code=="MYSQL_COMPUTED_NULL").Select(static issue=>issue.Name));
+            Assert.Contains(imported.Issues,static issue=>issue.Name=="keyed"&&issue.Difference.Contains("主キー",StringComparison.Ordinal));
+        }
+        await using var published=await Published.CreateAsync(server,certificate);
+        foreach(var sql in new[]{
+            $"INSERT INTO g{written} VALUES(1001,5,6,7,8,9,10,11,12,13.25,1.5,14,N'v',N'日本',N'c','2024-01-02')",
+            $"INSERT INTO g{written} VALUES(1002,NULL,6,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1.5,NULL,NULL,N'',N'',NULL)",
+            $"INSERT INTO g{written} VALUES(1003,2,6,NULL,NULL,NULL,NULL,NULL,NULL,NULL,1.5,NULL,NULL,N'',N'',NULL)",
+            "UPDATE g SET a=a+100,n=n-0.5,w=N'new' WHERE id>=1001","UPDATE g SET n=NULL,a=3 WHERE id=1001",
+            "UPDATE g SET a=1000000 WHERE id=1001","UPDATE g SET w=N'z' WHERE id=1001","UPDATE g SET a=2147483647 WHERE id=1001","UPDATE g SET n=999999.99,b=2000000000 WHERE id=1001","DELETE FROM g WHERE g0=9"}){
+            var (expected,actual)=(await Imported.RunAsync(server,sql.Replace("N'","'",StringComparison.Ordinal)),await published.RunAsync(sql.Replace(" g"," dbo.g",StringComparison.Ordinal).Replace(" dbo.g0"," g0",StringComparison.Ordinal)));
+            var (before,after)=(await Imported.RunAsync(server,"SELECT * FROM g WHERE id>1000"),await published.RunAsync("SELECT * FROM dbo.g WHERE id>1000"));
+            output.WriteLine($"{sql}\n  MySQL {expected}\n  C#    {actual}");
+            // 答えが列に入らない行は、どちらも断る。エラーの文は違う。
+            if(expected!=actual&&!(expected=="エラー 範囲の外"&&actual.StartsWith("エラー ",StringComparison.Ordinal))||Sorted(before)!=Sorted(after)){problems.Add($"{sql}\n  MySQL {expected}\n  C#    {actual}\n{Difference(before,after)}");}
+        }
+        Assert.True(problems.Count==0,string.Join("\n",problems));
+    });
+
     // 行の順は決まっていない。
     private static string Sorted(string text)=>string.Join("\n",text.Split('\n').Take(1).Concat(text.Split('\n').Skip(1).Order(StringComparer.Ordinal)));
     private static string Difference(string expected,string actual){
@@ -579,11 +665,13 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         // 元の番号のまま入れる。続きの番号は、目録が持つ元の DB の続きになる。
         private async Task Fill(ExternalMySql.Server server,TableCatalog table){
-            var columns=string.Join(",",table.Columns.Select(static column=>"["+column.Name+"]"));
+            // 計算列には書けない。
+            var filled=table.Columns.Where(static column=>column.ComputedDefinition is null).Select(static column=>column.Name).ToArray();
+            var columns=string.Join(",",filled.Select(static name=>"["+name+"]"));
             var identity=table.Columns.Any(static column=>column.IsIdentity);
             await using var source=Imported.Prepared(server);
             await source.OpenAsync();
-            await using var command=new MySqlCommand($"SELECT {string.Join(",",table.Columns.Select(static column=>"`"+column.Name+"`"))} FROM {table.Name} ORDER BY id",source);
+            await using var command=new MySqlCommand($"SELECT {string.Join(",",filled.Select(static name=>"`"+name+"`"))} FROM {table.Name} ORDER BY id",source);
             await using var reader=await command.ExecuteReaderAsync();
             if(identity){await this.Execute($"SET IDENTITY_INSERT dbo.{table.Name} ON");}
             while(await reader.ReadAsync()){
@@ -706,14 +794,13 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         }
         // エラーの番号は製品ごとに違うので、種類で比べる。
         private static string Kind(int number)=>number switch{
-            2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
+            2601 or 2627=>"同じ値",547=>"制約",515=>"NULL",2628 or 8152=>"長すぎる",8134=>"0で割る",8115 or 220 or 517 or 3623=>"範囲の外",530=>"再帰の上限",>=50000=>"利用者",_=>number.ToString(CultureInfo.InvariantCulture)
         };
         private static string Kind(MySqlException error)=>(error.Number,error.SqlState) switch{
-            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
+            (1062,_)=>"同じ値",(1451 or 1452 or 3819,_)=>"制約",(1048 or 1364,_)=>"NULL",(1406 or 1265,_)=>"長すぎる",(1365,_)=>"0で割る",(3636,_)=>"再帰の上限",(1264 or 1690 or 1441 or 3020,_)=>"範囲の外",(1172 or 1339,_) or (_,"45000")=>"利用者",_=>error.Number+" "+error.Message
         };
-        // 関数の中のエラーは、番号が 50000 になり、文に理由が付く。
-        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Generated routine execution failed: ",StringComparison.Ordinal)&&(
-            message.Contains("overflow",StringComparison.Ordinal)||message.Contains("un-representable DateTime",StringComparison.Ordinal)?"範囲の外":message.Contains("divide by zero",StringComparison.Ordinal)?"0で割る":null) is{} reason||number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)&&(reason="長すぎる") is not null?"エラー "+reason:Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
+        internal static string Failure(int number,string message)=>number==50000&&message.StartsWith("Data too long",StringComparison.Ordinal)?"エラー 長すぎる"
+            :Kind(number) is var kind&&int.TryParse(kind,out _)||number>=50000?$"エラー {kind} {message}":"エラー "+kind;
         /// <summary>T-SQL を流し、結果の表を順に返す。失敗したら、エラーの種類と文を返す。</summary>
         internal string Run(string sql){
             try{
@@ -777,6 +864,166 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             this.context.Unload();
             if(Directory.Exists(this.root)){Directory.Delete(this.root,true);}
         }
+    }
+}
+/// <summary>SQL Server から来たトリガーを MySQL へ書き出し、同じ書き込みを両方で動かして、全部の表の中身とエラーの文を比べる。</summary>
+public sealed class ExternalMySqlTriggers(ITestOutputHelper output){
+    private const string order="SQL_Latin1_General_CP1_CI_AS";
+    private const string start="BEGIN DECLARE @Count int; SET @Count=@@ROWCOUNT; IF @Count=0 RETURN; SET NOCOUNT ON; ";
+    private const string guarded=start+"BEGIN TRY ";
+    private const string handler=" END TRY BEGIN CATCH EXECUTE [dbo].[uspPrintError]; IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END EXECUTE [dbo].[uspLogError]; END CATCH; END";
+    private static ColumnCatalog Column(string name,string type,bool nullable=false,short length=4,byte precision=10,byte scale=0,string? preset=null)=>
+        new(0,name,type.Contains("char",StringComparison.Ordinal)?new(DatabaseTypeKind.String,nullable,length,SqlTypeName:type,Collation:order):SqlServerTypeMapper.Map(type,nullable,length,precision,scale) with{RuntimeType=null},false,preset);
+    private static ColumnCatalog Money(string name,bool nullable=false,string? preset=null)=>Column(name,"money",nullable,8,19,4,preset);
+    private static ColumnCatalog Time(string name,bool nullable=false)=>Column(name,"datetime",nullable,8,23,3);
+    private static ColumnCatalog Tiny(string name)=>Column(name,"tinyint",false,1,3,preset:"((0))");
+    private static TableCatalog Table(string name,int keys,ColumnCatalog[] columns,params (string Name,string Text)[] triggers){
+        columns=[..columns.Select(static (column,index)=>column with{Ordinal=index})];
+        return new(name,columns,new("PK_"+name,[..columns.Take(keys).Select(static column=>new KeyColumnCatalog(column.Name,false))])){Triggers=[..triggers.Select(trigger=>{
+            var instead=trigger.Text.StartsWith("INSTEAD",StringComparison.Ordinal);
+            var sql="CREATE TRIGGER [dbo].["+trigger.Name+"] ON [dbo].["+name+"] "+trigger.Text;
+            return new TriggerCatalog(trigger.Name,sql,instead,false){Program=SqlServerTriggerProgram.Parse("dbo",name,trigger.Name,instead,sql)??throw new InvalidDataException(trigger.Name)};
+        })]};
+    }
+    private static DatabaseCatalog Catalog(){
+        const string trail="INSERT INTO [dbo].[Trail]([Source],[Kind],[Quantity]) SELECT ";
+        const string subtotal="UPDATE [dbo].[Orders] SET [dbo].[Orders].[SubTotal]=(SELECT SUM([dbo].[Lines].[Price]) FROM [dbo].[Lines] WHERE [dbo].[Orders].[Id]=[dbo].[Lines].[OrderId]) WHERE [dbo].[Orders].[Id] IN (SELECT inserted.[OrderId] FROM inserted);";
+        TableCatalog[] tables=[
+            Table("Trail",1,[Column("No","int") with{IsIdentity=true},Column("Source","int"),Column("Kind","nchar",false,1),Column("Quantity","int",preset:"((-1))"),Column("Extra","int",true)]),
+            Table("Orders",1,[Column("Id","int"),Money("SubTotal",true,"((0.00))")]),
+            // 合計と、変更した日時を直す。
+            Table("Lines",2,[Column("OrderId","int"),Column("No","int"),Column("Quantity","smallint",false,2,5),Money("Price"),Time("Changed",true),Column("Note","nvarchar",true,20)],
+                ("iLines","AFTER INSERT AS "+guarded+trail+"inserted.[OrderId],'P',inserted.[Quantity] FROM inserted INNER JOIN [dbo].[Orders] ON inserted.[OrderId]=[dbo].[Orders].[Id]; "+subtotal+handler),
+                ("uLines","AFTER UPDATE AS "+guarded+subtotal+" UPDATE [dbo].[Lines] SET [dbo].[Lines].[Changed]=GETDATE() FROM inserted WHERE inserted.[OrderId]=[dbo].[Lines].[OrderId] AND inserted.[No]=[dbo].[Lines].[No];"+handler),
+                ("dLines","AFTER DELETE AS "+guarded+subtotal.Replace("inserted","deleted",StringComparison.Ordinal)+handler)) with{ForeignKeys=[new("FK_Lines_Orders","dbo","Orders",[("OrderId","Id")],"NO_ACTION","NO_ACTION")]},
+            // 版の番号を、書き換えるたびに1つ増やす。
+            Table("Revised",1,[Column("Id","int"),Column("Name","nvarchar",true,20),Tiny("Revision")],
+                ("uRevised","AFTER UPDATE AS "+start+"UPDATE [dbo].[Revised] SET [dbo].[Revised].[Revision]=[dbo].[Revised].[Revision]+1 WHERE [dbo].[Revised].[Id] IN (SELECT inserted.[Id] FROM inserted); END")),
+            // 1つのトリガーが、いくつもの操作で動く。UPDATE(列) は、追加ではいつも真、削除ではいつも偽。
+            Table("Works",1,[Column("Id","int"),Column("Product","int"),Column("Quantity","int"),Column("Note","nvarchar",true,20)],
+                ("aWorks","AFTER INSERT, DELETE AS "+start+"IF UPDATE([Quantity]) BEGIN "+trail+"inserted.[Id],N'W',inserted.[Quantity] FROM inserted; END; "+trail+"deleted.[Id],N'D',deleted.[Quantity] FROM deleted WHERE deleted.[Note]=N'old' OR deleted.[Quantity]>5; END"),
+                ("bWorks","AFTER UPDATE AS BEGIN INSERT INTO [dbo].[Trail]([Source],[Kind],[Quantity],[Extra]) SELECT d.[Id],N'B',i.[Quantity]+d.[Quantity],(SELECT COUNT(*) FROM [dbo].[Orders] o WHERE o.[Id]<i.[Product]) FROM inserted i INNER JOIN deleted d ON i.[Id]=d.[Id] WHERE NOT (i.[Quantity] BETWEEN 3 AND 4) AND i.[Note] IS NOT NULL; END")),
+            // 別の表を直すと、その表のトリガーも動く。
+            Table("Parts",1,[Column("Id","int"),Column("Stock","int")],("uParts","AFTER UPDATE AS BEGIN UPDATE [dbo].[Shelves] SET [Stock]=inserted.[Stock],[Moves]=[dbo].[Shelves].[Moves]+1 FROM inserted WHERE [dbo].[Shelves].[Id]=inserted.[Id] AND inserted.[Stock]<100; END")),
+            Table("Shelves",1,[Column("Id","int"),Column("Stock","int"),Column("Moves","int",preset:"((0))")],("uShelves","AFTER UPDATE AS BEGIN "+trail+"inserted.[Id],N'S',inserted.[Stock]+deleted.[Stock] FROM inserted INNER JOIN deleted ON inserted.[Id]=deleted.[Id]; END")),
+            // 自動の番号を持つ表の、既定値の入った列を読んで直す。別の表と結んで、もう1つの表も直す。
+            Table("Stamped",1,[Column("Id","int") with{IsIdentity=true},Column("N","int",preset:"((5))"),Column("Copy","int",true),Column("Order","int")],
+                ("iStamped","AFTER INSERT, UPDATE AS "+start+"UPDATE [dbo].[Stamped] SET [Copy]=[dbo].[Stamped].[N]+1 FROM inserted WHERE [dbo].[Stamped].[Id]=inserted.[Id] AND inserted.[N]>3; "
+                    +"UPDATE [dbo].[Mirror] SET [N]=inserted.[N]+o.[Id],[Name]=N'日本' FROM inserted INNER JOIN [dbo].[Orders] o ON o.[Id]=inserted.[Order] WHERE [dbo].[Mirror].[Id]=inserted.[Id]; END")),
+            // 型ごとの、写し方と比べ方。固定長の文字は、後ろの空白も値に入る。
+            Table("Kinds",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","char",true,4),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Small","tinyint",true,1,3),Column("Text","nvarchar",true,10)],
+                ("iKinds","AFTER INSERT AS "+start+"INSERT INTO [dbo].[Copies]([Id],[Flag],[Code],[At],[Price],[Mark],[Text],[Number]) SELECT inserted.[Id],inserted.[Flag],inserted.[Code]+N'|',inserted.[At],inserted.[Price]+inserted.[Price],inserted.[Mark],inserted.[Text]+inserted.[Code]+N'|',inserted.[Small]+inserted.[Small] FROM inserted "
+                    +"WHERE inserted.[Flag]=1 OR inserted.[Flag] IS NULL OR inserted.[Code]=N'AB' OR inserted.[Text]<>N'x'; END")),
+            Table("Copies",1,[Column("Id","int"),Column("Flag","bit",true,1,1),Column("Code","nvarchar",true,10),Time("At",true),Money("Price",true),Column("Mark","uniqueidentifier",true,16),Column("Text","nvarchar",true,20),Column("Number","int",true)]),
+            Table("Mirror",1,[Column("Id","int"),Column("N","int",true),Column("Name","nvarchar",true,20)]),
+            Table("Vendors",1,[Column("Id","int"),Column("Name","nvarchar",false,20)],
+                ("dVendors","INSTEAD OF DELETE NOT FOR REPLICATION AS "+guarded+"DECLARE @DeleteCount int; SELECT @DeleteCount=COUNT(*) FROM deleted; IF @DeleteCount>0 BEGIN RAISERROR(N'消せません。''印''だけを付けてください。',10,1); IF @@TRANCOUNT>0 BEGIN ROLLBACK TRANSACTION; END END;"+handler)),
+            Table("Jobs",1,[Column("Id","smallint",false,2,5),Tiny("Low"),Tiny("High")]),
+            Table("Staff",1,[Column("Id","char",false,4),Column("Job","smallint",false,2,5),Tiny("Level")],
+                ("staff_insupd","FOR INSERT, UPDATE AS DECLARE @low tinyint,@high tinyint,@level tinyint,@job smallint SELECT @low=j.[Low],@high=j.[High],@level=i.[Level],@job=i.[Job] FROM [dbo].[Staff] e,[dbo].[Jobs] j,inserted i WHERE e.[Id]=i.[Id] AND i.[Job]=j.[Id] "
+                    +"IF (@job=1) AND (@level<>10) BEGIN RAISERROR('Job id 1 expects the default level of 10.',16,1) ROLLBACK TRANSACTION END ELSE IF NOT (@level BETWEEN @low AND @high) BEGIN RAISERROR('The level for job_id:%d should be between %d and %d.',16,1,@job,@low,@high) ROLLBACK TRANSACTION END")),
+            // 引数の無い関数で期間を決め、別の表の合計を直す。
+            Table("Sales",1,[Column("Id","int"),Tiny("Status"),Money("Amount"),Time("Day"),Column("Seller","int",true)],
+                ("uSales","AFTER UPDATE NOT FOR REPLICATION AS "+guarded+"DECLARE @From datetime,@To datetime; SET @From=[dbo].[StartDay](); SET @To=[dbo].[EndDay](); UPDATE [dbo].[Sellers] SET [dbo].[Sellers].[Total]=(SELECT SUM([dbo].[Sales].[Amount]) FROM [dbo].[Sales] WHERE [dbo].[Sellers].[Id]=[dbo].[Sales].[Seller] AND ([dbo].[Sales].[Status]=5) AND ([dbo].[Sales].[Day] BETWEEN @From AND @To)) "
+                    +"WHERE [dbo].[Sellers].[Id] IN (SELECT DISTINCT inserted.[Seller] FROM inserted);"+handler)),
+            Table("Sellers",1,[Column("Id","int"),Money("Total",true)])];
+        RoutineCatalog Day(string name,string day){
+            var routine=new RoutineCatalog("dbo",name,RoutineKind.ScalarFunction,SqlServerTypeMapper.Map("datetime",true,8,23,3),[],[],"CREATE FUNCTION [dbo].["+name+"]() RETURNS [datetime] AS BEGIN RETURN CONVERT(datetime,'"+day+"',112); END",false,0,1);
+            Assert.True(SqlServerRoutineCompiler.TryCompile(routine,order,out var body,out var reason),reason);
+            return routine with{Implementation=body};
+        }
+        RoutineCatalog Routine(string name)=>new("dbo",name,RoutineKind.StoredProcedure,null,[],[],"CREATE PROCEDURE [dbo].["+name+"] AS BEGIN SET NOCOUNT ON; PRINT '"+name+"'; END",false,0,0);
+        return new("Copy",[new("dbo",tables,[],[Routine("uspPrintError"),Routine("uspLogError"),Day("StartDay","20240101"),Day("EndDay","20241231")])],order);
+    }
+    // 書いた順に動かす。何行もまとめて書く文、0行の文、途中の行で失敗する文、値の変わらない文を入れる。
+    private static readonly string[] scenario=[
+        "INSERT INTO [dbo].[Orders]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(1,1,2,1.25)","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(1,2,3,2.5),(2,3,1,9.99),(1,4,7,0.5)",
+        "UPDATE [dbo].[Lines] SET [Quantity]=[Quantity]+5 WHERE [OrderId]<3","UPDATE [dbo].[Lines] SET [Changed]=NULL","UPDATE [dbo].[Lines] SET [Price]=[Price] WHERE [No]=3","UPDATE [dbo].[Lines] SET [Price]=1 WHERE [No]=99","INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,9,1,1),(77,9,1,1)",
+        "INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,5,1,1),(1,1,1,1)","DELETE FROM [dbo].[Lines] WHERE [No] IN (1,3)","DELETE FROM [dbo].[Lines] WHERE [OrderId]=1",
+        "INSERT INTO [dbo].[Revised]([Id],[Name]) VALUES(1,N'a'),(2,N'b'),(3,NULL)","UPDATE [dbo].[Revised] SET [Name]=N'c'","UPDATE [dbo].[Revised] SET [Name]=N'c' WHERE [Id]=2","UPDATE [dbo].[Revised] SET [Revision]=254 WHERE [Id]=3","UPDATE [dbo].[Revised] SET [Name]=N'd'","UPDATE [dbo].[Revised] SET [Revision]=NULL WHERE [Id]=1","UPDATE [dbo].[Revised] SET [Revision]=9,[Name]=N'e' WHERE [Id]<3",
+        "INSERT INTO [dbo].[Works]([Id],[Product],[Quantity],[Note]) VALUES(1,1,2,N'old'),(2,4,6,NULL),(3,2,3,N'new')","UPDATE [dbo].[Works] SET [Note]=N'OLD ' WHERE [Id]=3","UPDATE [dbo].[Works] SET [Quantity]=[Quantity]+1","UPDATE [dbo].[Works] SET [Note]=N'x'","UPDATE [dbo].[Works] SET [Product]=2 WHERE [Id]=77","DELETE FROM [dbo].[Works] WHERE [Id]<3","DELETE FROM [dbo].[Works]",
+        "INSERT INTO [dbo].[Parts]([Id],[Stock]) VALUES(1,10),(2,20),(3,30)","INSERT INTO [dbo].[Shelves]([Id],[Stock]) VALUES(1,10),(2,20)","UPDATE [dbo].[Parts] SET [Stock]=[Stock]+1","UPDATE [dbo].[Parts] SET [Stock]=[Stock]*5","UPDATE [dbo].[Parts] SET [Stock]=[Stock] WHERE [Id]=1","UPDATE [dbo].[Shelves] SET [Moves]=0",
+        "INSERT INTO [dbo].[Sellers]([Id]) VALUES(1),(2),(3)","INSERT INTO [dbo].[Sales]([Id],[Status],[Amount],[Day],[Seller]) VALUES(1,5,10.5,'2024-01-01T00:00:00',1),(2,5,4,'2024-12-31T00:00:00',1),(3,1,7,'2024-06-01T00:00:00',2),(4,5,9,'2023-12-31T23:59:59',3),(5,5,1,'2024-02-02T00:00:00',NULL)",
+        "UPDATE [dbo].[Sales] SET [Status]=5 WHERE [Id]=3","UPDATE [dbo].[Sales] SET [Amount]=[Amount]*2","UPDATE [dbo].[Sales] SET [Amount]=0,[Status]=1 WHERE [Seller]=2","UPDATE [dbo].[Sales] SET [Amount]=1 WHERE [Id]=2",
+        "INSERT INTO [dbo].[Kinds]([Id],[Flag],[Code],[At],[Price],[Mark],[Small],[Text]) VALUES(1,1,'ab','2024-02-29T12:30:15',1.2345,'00112233-4455-6677-8899-AABBCCDDEEFF',100,N'x'),(2,0,'AB',NULL,-0.0001,NULL,0,N'x'),(3,NULL,'c',NULL,NULL,NULL,NULL,NULL),(4,0,'c','9999-12-31T23:59:59',0,NULL,1,N'X '),(5,0,NULL,NULL,1,NULL,1,N'日本 ')",
+        "INSERT INTO [dbo].[Mirror]([Id]) VALUES(1),(2),(3),(4)","INSERT INTO [dbo].[Stamped]([Order]) VALUES(1),(2),(99)","INSERT INTO [dbo].[Stamped]([Order],[N]) VALUES(3,3)","UPDATE [dbo].[Stamped] SET [N]=[N]*2","UPDATE [dbo].[Stamped] SET [N]=1,[Copy]=NULL WHERE [Id]<3",
+        "INSERT INTO [dbo].[Vendors]([Id],[Name]) VALUES(1,N'a'),(2,N'b')","DELETE FROM [dbo].[Vendors] WHERE [Id]=9","DELETE FROM [dbo].[Vendors] WHERE [Id]=1","DELETE FROM [dbo].[Vendors]","UPDATE [dbo].[Vendors] SET [Name]=N'c' WHERE [Id]=1",
+        "INSERT INTO [dbo].[Jobs]([Id],[Low],[High]) VALUES(1,10,10),(2,20,30)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A1',1,10)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A2',1,11)","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A3',2,25),('A4',2,20)","UPDATE [dbo].[Staff] SET [Level]=31 WHERE [Id]='A3'","UPDATE [dbo].[Staff] SET [Level]=30 WHERE [Job]=2","INSERT INTO [dbo].[Staff]([Id],[Job],[Level]) VALUES('A5',9,1)"];
+    // MySQL の側だけが断る文。違いとして知らせてある。
+    private static readonly string[] stopped=["UPDATE [dbo].[Lines] SET [OrderId]=2 WHERE [No]=5","UPDATE [dbo].[Works] SET [Id]=[Id]+1","UPDATE [dbo].[Sales] SET [Seller]=3 WHERE [Id]=2"];
+
+    [ExternalMySqlFact]public Task TriggersLeaveTheSameTables()=>this.Compare(true);
+    [ExternalMySqlFact]public Task TriggersLeaveTheSameTablesWithExclusiveTransactions()=>this.Compare(false);
+    private async Task Compare(bool versioned){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"seamless-mysql-triggers-"+Guid.NewGuid().ToString("N"));
+        var (builder,options)=ExternalPostgreSqlProcedures.Host(root,versioned);
+        await using var target=new ExternalMySql.Server();
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[Catalog()]);
+        // 公開した DB は、ゲートウェイの取引でしか読めない。同じ型の空の DB から書き出す。
+        using var database=(DatabaseContainer)Activator.CreateInstance(((InProcessDatabaseAdapter)host.Databases.Resolve("Copy").Adapter).Database.GetType(),[DatabaseContainerOptions.InMemory with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1}])!;
+        var exported=SeamlessCatalogReader.Read(database.GetType());
+        var request=new DatabaseExportOptions(new MySqlConnectionStringBuilder(target.Connect().ConnectionString){Database=""}.ConnectionString,target.Name){ExcludedViews=["dbo.uspPrintError","dbo.uspLogError"]};
+        var exporter=new MySqlVendor().Exporter;
+        // 書き出しの部品は、DB を受け取る製品の口。
+#pragma warning disable SDB010
+        var failures=new List<ExportFailure>();
+        var plan=exporter.Prepare(exported,request,database,failures,default);
+        Assert.True(failures.Count==0,string.Join("\n",failures.Select(static failure=>failure.Object+": "+failure.Reason)));
+        await exporter.ExportAsync(database,exported,request,null,null,default);
+#pragma warning restore SDB010
+        foreach(var difference in plan.Differences){output.WriteLine(difference.Code+" "+difference.Name+": "+difference.Difference);}
+        Assert.Equal(exported.Catalog.Schemas.SelectMany(static schema=>schema.Tables).Sum(static table=>table.Triggers.Count),plan.Differences.Count(static difference=>difference.Code=="MYSQL_TRIGGER_ROLLBACK"));
+        await using var connection=target.Connect();
+        await connection.OpenAsync();
+        await using(var command=new MySqlCommand("SELECT GROUP_CONCAT(TRIGGER_NAME,'\n',ACTION_TIMING,' ',EVENT_MANIPULATION,'\n',ACTION_STATEMENT ORDER BY TRIGGER_NAME SEPARATOR '\n') FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA=DATABASE()",connection)){output.WriteLine((string)(await command.ExecuteScalarAsync())!);}
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        var different=new List<string>();
+        foreach(var sql in scenario){
+            var expected="";
+            try{
+                // 行を読み終えたときに、書き込みが確定する。
+                foreach(var result in engine.ExecuteBatch(sql,session)){
+                    _=result.Rows.Count();
+                    if(result.StatementError is{} error){expected=Failure(error);}
+                }
+            }catch(SqlQueryException error){expected=Failure(error);}
+            var actual=await Run(sql);
+            output.WriteLine(sql+" → "+expected+" | "+actual);
+            // トリガーが出す文は、同じ文がエラーに入る。ほかのエラーは、起きることだけを比べる。
+            if(expected.Length==0!=(actual.Length==0)||expected.StartsWith('=')&&actual!=expected){different.Add($"{sql}: C# {expected} MySQL {actual}");}
+            if(session.IsInTransaction){different.Add(sql+": 取引が残っています。");}
+            await Same(sql);
+            if(different.Count>8){break;}
+        }
+        Assert.True(different.Count==0,string.Join("\n",different));
+        Assert.Empty(await Run("INSERT INTO [dbo].[Works]([Id],[Product],[Quantity]) VALUES(1,1,1)")+await Run("INSERT INTO [dbo].[Lines]([OrderId],[No],[Quantity],[Price]) VALUES(3,5,1,1)"));
+        foreach(var sql in stopped){Assert.EndsWith("MySQL ではトリガーが同じ結果にならないため、できません。",await Run(sql),StringComparison.Ordinal);}
+
+        async Task<string> Run(string sql){
+            await using var command=new MySqlCommand(Named(sql),connection);
+            try{
+                await command.ExecuteNonQueryAsync();
+                return "";
+            }catch(MySqlException error){return(error.Number==50000?"=":"")+error.Message;}
+        }
+        async Task Same(string sql){
+            foreach(var table in exported.Catalog.Schemas.Single(static schema=>schema.Name=="dbo").Tables){
+                // 並べ替えの無い INSERT … SELECT で、どの行が先の番号になるかは、どの製品でも決まっていない。
+                var names=table.Columns.Where(column=>table.Name!="Trail"||column.Name!="No").Select(static column=>column.Name=="Changed"?"CASE WHEN ["+column.Name+"] IS NULL THEN 0 ELSE 1 END AS ["+column.Name+"]":"["+column.Name+"]");
+                var select="SELECT "+string.Join(",",names)+" FROM [dbo].["+table.Name+"]";
+                string[] left=[..engine.Execute(select,session).Rows.Select(static row=>string.Join("|",row.Select(Text))).Order(StringComparer.Ordinal)];
+                var right=new List<string>();
+                await using var command=new MySqlCommand(Named(select),connection);
+                await using var reader=await command.ExecuteReaderAsync();
+                while(await reader.ReadAsync()){right.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>Text(reader.IsDBNull(index)?null:reader.GetValue(index)))));}
+                if(!left.SequenceEqual(right.Order(StringComparer.Ordinal))){different.Add($"{sql} の後の {table.Name}: C# だけ {string.Join(" / ",left.Except(right))} MySQL だけ {string.Join(" / ",right.Except(left))}");}
+            }
+        }
+        // 固定長の文字の後ろの空白は、MySQL では読むときに落ちる。
+        static string Text(object? value)=>ExternalPostgreSqlProcedures.Text(value switch{string text=>text.TrimEnd(' '),byte[]{Length:16} mark=>new Guid(mark),_=>value});
+        static string Named(string sql)=>global::System.Text.RegularExpressions.Regex.Replace(sql,"'([0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12})'",static match=>"X'"+Convert.ToHexString(Guid.Parse(match.Groups[1].Value).ToByteArray())+"'").Replace("[dbo].","",StringComparison.Ordinal).Replace('[','`').Replace(']','`').Replace("N'","'",StringComparison.Ordinal);
+        static string Failure(SqlQueryException error)=>(error.TriggerReportedError?.Message??error.TriggerRollbackNotice?.Message) is{} text?"="+text:error.Number+" "+error.Message;
     }
 }
 internal sealed class ExternalMySqlFactAttribute:FactAttribute{

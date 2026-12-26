@@ -5,17 +5,19 @@ namespace Seamless.Database.Oracle;
 internal sealed partial class OracleReader{
     // 括弧の無い関数と、読めない名前。
     private OracleValue Nameless(OracleName name)=>name.Parts is [var word]?word switch{
-        "SYSDATE"=>Now,
+        "SYSDATE"=>this.procedural?throw Refuse("関数の中の SYSDATE は、まだ変換できません。今の時刻を引数で渡してください。"):Now,
+        "SQLERRM" or "SQLCODE"=>throw Refuse($"{word}(起きたエラーの文と番号)は、まだ変換できません。"),
         "ROWNUM"=>throw Refuse("ROWNUM(行の番号)は、まだ変換できません。"),
         "ROWID" or "ORA_ROWSCN" or "LEVEL"=>throw Refuse($"{word} は、元の DB の中だけの値なので、変換できません。"),
         "USER" or "UID" or "SYSTIMESTAMP" or "CURRENT_DATE" or "CURRENT_TIMESTAMP" or "LOCALTIMESTAMP" or "SESSIONTIMEZONE" or "DBTIMEZONE"=>throw Refuse($"{word} は、つないだ人によって値が変わるか、時間帯を持つため、まだ変換できません。"),
-        _=>throw Refuse($"名前 {name} が見つかりません。")
+        _=>context.Function(word) is{Parameters:[]} routine?this.Invoke(routine,[]):throw Refuse($"名前 {name} が見つかりません。")
     }:throw Refuse(name.Parts[^1] is "NEXTVAL" or "CURRVAL"?"表とは別に作った番号(SEQUENCE)は、まだ変換できません。":$"名前 {name} が見つかりません。");
     // サーバーの時刻。秒の小数は切り捨てる。
     private static readonly OracleValue Now=new("DATEADD(second,DATEDIFF(second,CAST('2000-01-01T00:00:00' AS datetime2(0)),SYSDATETIME()),CAST('2000-01-01T00:00:00' AS datetime2(0)))",OracleKind.Date,"datetime2"){NotNull=true};
 
     private OracleValue Call(OracleCall call){
         var name=call.Name;
+        if(name.StartsWith('%')){return this.Attribute(call);}
         if(name is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX"){return this.Aggregate(call);}
         if(call.Distinct||call.Star){throw Refuse($"{name} のこの形は、変換できません。");}
         var values=call.Arguments.Select(this.Value).ToArray();
@@ -71,7 +73,9 @@ internal sealed partial class OracleReader{
                     return this.Choose([$"({exact.Sql}{up}0 AND {ratio.Right.Sql}>0 OR {exact.Sql}{(up=="<"?">":"<")}0 AND {ratio.Right.Sql}<0)"],[this.Arithmetic(name=="FLOOR"?"-":"+",low,Fixed(1)),low]) with{NotNull=number.NotNull};
                 }
                 var whole=Math.Max(number.Whole+1,1);
-                return Integral(Number($"{function}({number.Sql})",whole,0) with{SqlType="decimal",Written=whole,NotNull=number.NotNull});
+                // T-SQL の結果の型は、元の数の全部の桁を持つ。
+                return number.IsUnsized?Number($"CAST({function}({number.Sql}) AS decimal(19,0))",half,0) with{SqlType="decimal",Written=half,NotNull=number.NotNull,FromUnsized=true}
+                    :Integral(Number($"{function}({number.Sql})",whole,0) with{SqlType="decimal",Written=Math.Max(whole,number.Written),NotNull=number.NotNull,FromUnsized=number.FromUnsized});
             });
             case "ABS" when Has(1):return Strict(()=>{
                 var value=Whole(Numeric(0));
@@ -86,10 +90,14 @@ internal sealed partial class OracleReader{
             case "MOD" when Has(2):return Strict(()=>{
                 var (left,right)=(Whole(Numeric(0)),Whole(Numeric(1)));
                 if(right.Constant==0){return left;}
+                if(left.IsUnsized||right.IsUnsized){
+                    var rest=this.Rough("%",left,right);
+                    return right.Constant is not null?rest:this.Choose([$"{right.Sql}=0"],[left,rest]) with{NotNull=rest.NotNull};
+                }
                 var scale=Math.Max(left.Scale,right.Scale);
                 var result=Number("",Math.Min(left.Whole,right.Whole)+scale,scale);
                 var type=left.SqlType=="decimal"||right.SqlType=="decimal"?"decimal":left.SqlType=="bigint"||right.SqlType=="bigint"?"bigint":"int";
-                result=result with{Sql=$"({(type!="decimal"&&Rank(left.SqlType)<Rank(type)&&Rank(right.SqlType)<Rank(type)?Typed(left,type):left).Sql}%{right.Sql})",SqlType=type,Written=type=="decimal"?Math.Min(38,Math.Max(left.Written-left.Scale,right.Written-right.Scale)+scale):type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,Least=left.Least>=0?0:null};
+                result=result with{Sql=$"({(type!="decimal"&&Rank(left.SqlType)<Rank(type)&&Rank(right.SqlType)<Rank(type)?Typed(left,type):left).Sql}%{right.Sql})",SqlType=type,Written=type=="decimal"?Math.Min(38,Math.Max(left.Written-left.Scale,right.Written-right.Scale)+scale):type=="bigint"?19:10,NotNull=left.NotNull&&right.NotNull,FromUnsized=left.FromUnsized||right.FromUnsized,Least=left.Least>=0?0:null};
                 // 0 で割った余りは、エラーではなく元の数になる。
                 return right.Constant is not null?result:this.Choose([$"{right.Sql}=0"],[left,result]) with{NotNull=result.NotNull};
             });
@@ -153,15 +161,15 @@ internal sealed partial class OracleReader{
                 if(months.Scale!=0){throw Refuse("ADD_MONTHS の月の数は、整数だけを変換できます。");}
                 var count=months.SqlType is "bigint" or "decimal"?$"CAST({months.Sql} AS int)":months.Sql;
                 // 月の最後の日は、移った先の月でも、最後の日になる。
-                return date with{Sql=$"CASE WHEN DATEPART(day,DATEADD(day,1,{date.Sql}))=1 THEN DATEADD(day,-1,DATEADD(month,{count},DATEADD(day,1,{date.Sql}))) ELSE DATEADD(month,{count},{date.Sql}) END",NotNull=date.NotNull&&months.NotNull};
+                return date with{Sql=$"CASE WHEN DAY(DATEADD(day,1,{date.Sql}))=1 THEN DATEADD(day,-1,DATEADD(month,{count},DATEADD(day,1,{date.Sql}))) ELSE DATEADD(month,{count},{date.Sql}) END",NotNull=date.NotNull&&months.NotNull};
             });
-            case "LAST_DAY" when Has(1):return Strict(()=>Day(0) is var date?date with{Sql=$"DATEADD(day,-1,DATEADD(month,1,DATEADD(day,1-DATEPART(day,{date.Sql}),{date.Sql})))"}:date);
+            case "LAST_DAY" when Has(1):return Strict(()=>Day(0) is var date?date with{Sql=$"DATEADD(day,-1,DATEADD(month,1,DATEADD(day,1-DAY({date.Sql}),{date.Sql})))"}:date);
             case "EXTRACT_YEAR" or "EXTRACT_MONTH" or "EXTRACT_DAY" or "EXTRACT_HOUR" or "EXTRACT_MINUTE" when Has(1):return Strict(()=>{
                 var unit=name[8..].ToLowerInvariant();
                 return values[0].Kind==OracleKind.Timestamp||values[0].Kind==OracleKind.Date&&unit is "year" or "month" or "day"?Part(unit,values[0]):throw Refuse($"{name.Replace('_','(')} FROM …) のこの形は、変換できません。");
             });
         }
-        throw Refuse($"関数 {name} は、対応する物がないか、まだ変換できません。");
+        return context.Function(name) is{} routine?this.Invoke(routine,values):throw Refuse($"関数 {name} は、対応する物がないか、まだ変換できません。");
 
         OracleValue Day(int index)=>values[index] is{Kind:OracleKind.Date} date?date:throw Refuse($"{name} は、DATE の値だけを変換できます。");
     }
@@ -197,6 +205,13 @@ internal sealed partial class OracleReader{
     }
 
     // ---- 型を変える ----
+    /// <summary>NUMBER(precision,scale) に入れたときの値にする。入らない値は、どちらの DB でもエラーになる。</summary>
+    private static OracleValue Narrow(OracleValue value,int precision,int scale){
+        var rounded=value.IsUnsized&&precision<=digits?value:Round(value,scale,false);
+        // INTEGER の引数を、INTEGER にする。
+        if(rounded.IsUnsized&&precision==38){return rounded;}
+        return !rounded.IsUnsized&&precision-scale>=rounded.Whole?rounded:Number($"CAST({rounded.Sql} AS decimal({Text(precision)},{Text(scale)}))",precision,scale) with{SqlType="decimal",Written=precision,NotNull=value.NotNull} is var narrow&&scale==0?Integral(narrow):narrow;
+    }
     private OracleValue Cast(OracleCast cast){
         var value=this.Value(cast.Operand);
         switch(cast.Type){
@@ -206,9 +221,7 @@ internal sealed partial class OracleReader{
                 if(cast is{Type:"NUMBER",First:null}){return value;}
                 var (precision,scale)=(cast.First??38,cast.Second??0);
                 if(scale<0){throw Refuse("CAST の小数の桁が、負の数です。");}
-                var rounded=Round(value,scale,false);
-                // 入らない値は、どちらの DB でもエラーになる。
-                return precision-scale>=rounded.Whole?rounded:Number($"CAST({rounded.Sql} AS decimal({Text(precision)},{Text(scale)}))",precision,scale) with{SqlType="decimal",Written=precision,NotNull=rounded.NotNull} is var narrow&&scale==0?Integral(narrow):narrow;
+                return Narrow(value,precision,scale);
             }
             case "VARCHAR2" or "VARCHAR" or "NVARCHAR2" when cast.First is >0 and var size:{
                 if(value.Kind==OracleKind.Null){return value;}
@@ -231,13 +244,13 @@ internal sealed partial class OracleReader{
     }
 
     // ---- 日付 ----
-    private static OracleValue Part(string unit,OracleValue date)=>Number($"DATEPART({unit},{date.Sql})",unit=="year"?4:2,0) with{NotNull=date.NotNull,Least=unit is "hour" or "minute"?0:1};
+    private static OracleValue Part(string unit,OracleValue date)=>Number(unit is "year" or "month" or "day"?$"{unit.ToUpperInvariant()}({date.Sql})":$"DATEDIFF({unit},CAST({date.Sql} AS date),{date.Sql}){(unit=="minute"?"%60":"")}",unit=="year"?4:2,0) with{NotNull=date.NotNull,Least=unit is "hour" or "minute"?0:1};
     private static OracleValue Truncated(OracleValue date,string unit){
         var day=$"CAST({date.Sql} AS date)";
         var sql=unit.ToUpperInvariant() switch{
             "DD" or "DDD" or "J"=>day,
-            "MM" or "MON" or "MONTH" or "RM"=>$"DATEADD(day,1-DATEPART(day,{date.Sql}),{day})",
-            "YYYY" or "YYY" or "YY" or "Y" or "YEAR" or "SYYYY" or "SYEAR"=>$"DATEADD(day,1-DATEPART(dayofyear,{date.Sql}),{day})",
+            "MM" or "MON" or "MONTH" or "RM"=>$"DATEADD(day,1-DAY({date.Sql}),{day})",
+            "YYYY" or "YYY" or "YY" or "Y" or "YEAR" or "SYYYY" or "SYEAR"=>$"DATEADD(month,1-MONTH({date.Sql}),DATEADD(day,1-DAY({date.Sql}),{day}))",
             _=>throw Refuse($"日付を {unit} の単位で切り捨てる形は、まだ変換できません。")
         };
         return new($"CAST({sql} AS datetime2(0))",OracleKind.Date,"datetime2"){NotNull=date.NotNull,WholeDay=true};
@@ -338,6 +351,10 @@ internal sealed partial class OracleReader{
             return value.Kind is OracleKind.Number or OracleKind.Date or OracleKind.Timestamp or OracleKind.Text?value with{Sql=$"{call.Name}({value.Sql})",NotNull=false,Open=null,Word=null,Constant=null}:throw Refuse($"この種類の値の {call.Name} は、まだ変換できません。");
         }
         if(value.Kind!=OracleKind.Number){throw Mixed(value);}
+        if(value.IsUnsized){
+            var sum=value with{Sql=$"SUM({distinct}{value.Sql})",NotNull=false};
+            return call.Name=="SUM"?sum:new("",OracleKind.Number,"decimal"){Ratio=new(sum,Number($"NULLIF(COUNT({distinct}{value.Sql}),0)",9,0),half,$"AVG({distinct}{Widened(value,false).Sql})",half)};
+        }
         // 10億行までの合計が入る桁。入らなければ、黙って変わらずにエラーになる。
         var precision=Math.Min(digits,value.Precision+9);
         var total=Number("",precision,value.Scale);

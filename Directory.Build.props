@@ -6,7 +6,8 @@
     <CompilerVisibleProperty Include="SeamlessRelationalOptimization" />
   </ItemGroup>
   <PropertyGroup>
-    <WarningsAsErrors>$(WarningsAsErrors);nullable</WarningsAsErrors>
+    <!-- CS8785 は、コードの生成器が落ちた知らせ。警告のままだと、生成されるはずのコードが全部消えたまま組み立てが通る。 -->
+    <WarningsAsErrors>$(WarningsAsErrors);nullable;CS8785</WarningsAsErrors>
     <ShouldUnsetParentConfigurationAndPlatform Condition="'$(ShouldUnsetParentConfigurationAndPlatform)'==''">false</ShouldUnsetParentConfigurationAndPlatform>
   </PropertyGroup>
 

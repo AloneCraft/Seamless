@@ -439,21 +439,21 @@ public sealed partial class SqlExecutionEngine{
             }
             return [Select(statements[0],values)];
 
-            object? EvaluateScalar(ScalarExpression expression,IReadOnlyDictionary<string,object?> currentValues){
-                return EvaluateScalarQuery("SELECT "+definition.Substring(expression.StartOffset,expression.FragmentLength),currentValues);
+            object? EvaluateScalar(ScalarExpression expression,IReadOnlyDictionary<string,object?> currentValues,SqlType? type=null){
+                return EvaluateScalarQuery("SELECT "+definition.Substring(expression.StartOffset,expression.FragmentLength),currentValues,type);
             }
-            object? EvaluateScalarQuery(string sql,IReadOnlyDictionary<string,object?> currentValues){
+            object? EvaluateScalarQuery(string sql,IReadOnlyDictionary<string,object?> currentValues,SqlType? type=null){
                 var plan=queries.Prepare(sql,session.DatabaseName,parameters);
                 if(catalog.Generation!=generation){throw ObsoleteProcedure();}
                 using var row=plan.Execute(currentValues,this.QueryOptions(session)).Rows.GetEnumerator();
                 if(!row.MoveNext()){throw UnsupportedProcedure();}
-                return row.Current[0];
+                return type is null?row.Current[0]:SqlValues.RoundMoney(row.Current[0],plan.Columns[0].Type,type);
             }
 
             void AssignOutput(SetVariableStatement statement,Dictionary<string,object?> assigned){
                 var target=parameters.FirstOrDefault(parameter=>string.Equals(parameter.Name,statement.Variable.Name,StringComparison.OrdinalIgnoreCase));
                 if(target is null||outputNames?.Contains(target.Name)!=true){throw UnsupportedProcedure();}
-                assigned[target.Name]=SqlScalarConversion.Assign(EvaluateScalar(statement.Expression,assigned),target.Type);
+                assigned[target.Name]=SqlScalarConversion.Assign(EvaluateScalar(statement.Expression,assigned,target.Type),target.Type);
             }
 
             QueryResult[] SelectAll()=>statements.Select(statement=>Select(statement,values)).ToArray();
@@ -502,7 +502,7 @@ public sealed partial class SqlExecutionEngine{
                 IReadOnlyDictionary<string,object?> currentValues=values;
                 if(assignments||hasLocalControl){
                     assigned=new(StringComparer.OrdinalIgnoreCase);
-                    foreach(var parameter in parameters){assigned.Add(parameter.Name,SqlScalarConversion.Assign(values[parameter.Name],parameter.Type));}
+                    foreach(var parameter in parameters){assigned.Add(parameter.Name,SqlScalarConversion.AssignArgument(values[parameter.Name],parameter.Type,parameter.Name));}
                     currentValues=assigned;
                 }
                 var results=new List<QueryResult>(statements.Count);
@@ -512,7 +512,7 @@ public sealed partial class SqlExecutionEngine{
                     session.CancellationToken.ThrowIfCancellationRequested();
                     if(statement is ReturnStatement returned){
                         if(returned.Expression is{} expression){
-                            returnStatus=(int?)SqlScalarConversion.Assign(EvaluateScalar(expression,currentValues),SqlType.Int)??0;
+                            returnStatus=(int?)SqlScalarConversion.Assign(EvaluateScalar(expression,currentValues,SqlType.Int),SqlType.Int)??0;
                         }
                         break;
                     }
@@ -521,7 +521,7 @@ public sealed partial class SqlExecutionEngine{
                         var target=parameters.FirstOrDefault(parameter=>parameter.Name.Equals(conditional.Target,StringComparison.OrdinalIgnoreCase))
                             ??throw new SqlQueryException("Undeclared procedure variable.",137);
                         if(EvaluateScalarQuery(conditional.PredicateQuery,currentValues) is 1){
-                            assigned![target.Name]=SqlScalarConversion.Assign(EvaluateScalarQuery(conditional.ValueQuery,currentValues),target.Type);
+                            assigned![target.Name]=SqlScalarConversion.Assign(EvaluateScalarQuery(conditional.ValueQuery,currentValues,target.Type),target.Type);
                         }
                     }
                     else if(statement is SetVariableStatement assignment){AssignOutput(assignment,assigned!);}
@@ -958,13 +958,13 @@ public sealed partial class SqlExecutionEngine{
                 using var insertSource=statement is InsertStatement{InsertSpecification.InsertSource:SelectInsertSource}
                     ?new ExecutionScope(this.QueryOptions(session)):null;
                 var command=preparedMutation?.Invoke(current.Adapter,demand,()=>executing=true)??ScriptDomParser.Parse(sql,current.Adapter,values,current.Name,
-                    (expression,table,allowColumn)=>this.CompileDmlScalar(expression,sql,current,table,allowColumn,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
+                    (expression,table,target,allowColumn)=>this.CompileDmlScalar(expression,sql,current,table,target,allowColumn,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
                     (condition,table)=>this.CompileDmlPredicate(condition,sql,current,table,session,parameters,values,()=>executing=true,protectedQueries,dmlCompilation),
                     demand,this.registry.SchemaResolution,insertSource is null?null:ReadInsertSource);executing=true;
-                IEnumerable<object?[]> ReadInsertSource(QueryExpression query,int targetColumns){
+                IEnumerable<object?[]> ReadInsertSource(QueryExpression query,ColumnMetadata[] targets){
                     var sourceSql=sql.Substring(query.StartOffset,query.FragmentLength);
                     var plan=prepareInsertSource?.Invoke()??(protectedQueries??this.queries).Prepare(sourceSql,session.DatabaseName,parameters);
-                    if(plan.Columns.Count!=targetColumns){throw new SqlQueryException("INSERT column and value counts differ.",213);}
+                    if(plan.Columns.Count!=targets.Length){throw new SqlQueryException("INSERT column and value counts differ.",213);}
                     executing=true;
                     var result=plan.Execute(prepareInsertSource is null?values:insertSourceValues,this.QueryOptions(session));
                     var storage=insertSource!;
@@ -972,7 +972,11 @@ public sealed partial class SqlExecutionEngine{
                     var buffered=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<object?[]>(storage);
                     try{storage.Own(buffered);}
                     catch{buffered.Dispose();throw;}
-                    foreach(var row in this.registry.EnumerateSql(session,result.Rows)){buffered.Append(row);}
+                    var types=targets.Select(TargetType).ToArray();
+                    foreach(var row in this.registry.EnumerateSql(session,result.Rows)){
+                        // 読んだ行は表の中の行そのものかもしれないので、書き換えない。
+                        buffered.Append([..row.Select((value,index)=>SqlValues.RoundMoney(value,plan.Columns[index].Type,types[index]))]);
+                    }
                     buffered.Seal();
                     return buffered;
                 }

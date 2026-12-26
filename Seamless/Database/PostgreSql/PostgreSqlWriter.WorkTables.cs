@@ -23,7 +23,7 @@ internal sealed partial class PostgreSqlWriter{
         NativeScalarIf branch=>All(branch.WhenTrue).Concat(All(branch.WhenFalse)).Prepend(statement),
         NativeProcedureWhile loop=>All(loop.Body).Prepend(statement),
         NativeProcedureCatch guarded=>All(guarded.Body).Concat(All(guarded.Handler)).Prepend(statement),
-        _=>[statement]
+        _=>All([..statement.InnerStatements()]).Prepend(statement)
     });
     internal static IEnumerable<NativeProcedureWorkTable> WorkTables(ImmutableArray<NativeScalarStatement> statements)=>All(statements).SelectMany(static statement=>statement switch{
         NativeProcedureWorkTable table=>[table],
