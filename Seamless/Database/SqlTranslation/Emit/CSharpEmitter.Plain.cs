@@ -210,6 +210,7 @@ internal sealed partial class CSharpEmitter{
         BoundAggregate aggregate=>aggregate.Kind is not("COUNT" or "COUNT_BIG"),
         BoundCall{Arguments:var arguments,Method:var method}=>!NeverNullCall.IsMatch(method)||arguments.Any(static argument=>argument.Expression is{} value&&MayBeNull(value)),
         BoundGrouping=>false,
+        BoundWindow window=>window.Function is not("ROW_NUMBER" or "RANK" or "DENSE_RANK" or "COUNT"),
         _=>true
     };
     [GeneratedRegex(@"\A(\([a-z]+\??\))?-?[0-9.]+[md]?\z",RegexOptions.CultureInvariant)]

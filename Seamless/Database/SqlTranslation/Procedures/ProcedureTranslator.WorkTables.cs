@@ -223,7 +223,7 @@ internal sealed partial class ProcedureTranslator{
             columns=[..Members(read)];
         }
         catch(TranslationUnsupportedException error){throw Unsupported(at,$"{title} は変換できません。{error.Message}");}
-        var work=new WorkTable(local,parameter?local:local+".Rows",WorkRelation(name,this.TypeRow(type,columns,keys,at),columns),columns,keys,null){Type=type};
+        var work=new WorkTable(local,parameter?local:local+".Rows",WorkRelation(name,this.TypeRow(type,columns,keys,at),columns,keys),columns,keys,null){Type=type};
         this.works.Add(name,work);
         return work;
     }
@@ -260,12 +260,12 @@ internal sealed partial class ProcedureTranslator{
         if(columns.Select(static column=>column.Column.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=columns.Count){throw Unsupported(at,$"{name} に同じ名前の列が2つあります。");}
         columns=Members(columns);
         var local=this.Identifier(name.TrimStart('#'));
-        var work=new WorkTable(local,local+".Rows",WorkRelation(name,this.RowType(name,columns),columns),columns,keys,owner);
+        var work=new WorkTable(local,local+".Rows",WorkRelation(name,this.RowType(name,columns),columns,keys),columns,keys,owner);
         this.works.Add(name,work);
         return work;
     }
-    private static CatalogRelation WorkRelation(string name,string rowType,IReadOnlyList<WorkColumn> columns)=>
-        new("",name,"",rowType,[..columns.Select(static column=>column.Column)]){InternalValues=true,IsWorkTable=true};
+    private static CatalogRelation WorkRelation(string name,string rowType,IReadOnlyList<WorkColumn> columns,IReadOnlyList<IReadOnlyList<string>> keys)=>
+        new("",name,"",rowType,[..columns.Select(static column=>column.Column)]){InternalValues=true,IsWorkTable=true,WorkKeys=keys};
     // 1行の型。手続きと表の名前から付け、同じクラスのほかの名前と重ならないようにする。
     private string RowType(string table,IReadOnlyList<WorkColumn> columns){
         var local=table.TrimStart('#','@');

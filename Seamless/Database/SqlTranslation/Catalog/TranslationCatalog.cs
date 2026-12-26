@@ -56,6 +56,8 @@ public sealed record CatalogRelation(string Schema,string Name,string Access,str
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
     /// <summary>主キーの列の SQL 上の名前。主キーが無いか、分からなければ空。</summary>
     internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
+    /// <summary>手続きの中だけの表の、同じ値の行が2つ無いと決めてある列の組。NULL どうしも同じ値とみなす。</summary>
+    internal IReadOnlyList<IReadOnlyList<string>> WorkKeys{get;init;}=[];
 }
 /// <summary>
 /// 翻訳に使う目録。表とビューの列と型、生成されるコンテナの名前を持つ。

@@ -46,6 +46,9 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false,Na
         }
         return this.WithGroupKeys(keys,()=>this.Expression(expression));
     }
+    // PARTITION BY も後ろの空白の違いを無視するので、長さでも分ける。
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>
+        this.Expression(key,qualifier)+(this.OrdinalKey(key,"組に分ける") is{} value?",DATALENGTH("+this.Expression(value,qualifier)+")":"");
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
         operand is not null&&(distinct||function is "MIN" or "MAX")&&this.OrdinalKey(operand,"集約する") is not null
             ?throw new NotSupportedException("後ろの空白の違いを区別する集約(MIN、MAX、重複を除く集約)は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
