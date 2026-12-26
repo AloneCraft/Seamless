@@ -7,7 +7,7 @@ internal sealed partial class OracleReader{
     private OracleValue Nameless(OracleName name)=>name.Parts is [var word]?word switch{
         "SYSDATE"=>this.procedural?throw Refuse("関数の中の SYSDATE は、まだ変換できません。今の時刻を引数で渡してください。"):Now,
         "SQLERRM"=>this.ErrorText(),
-        "SQLCODE"=>throw Refuse("SQLCODE(起きたエラーの番号)は、まだ変換できません。"),
+        "SQLCODE"=>this.ErrorCode(),
         "ROWNUM"=>throw Refuse("ROWNUM(行の番号)は、まだ変換できません。"),
         "ROWID" or "ORA_ROWSCN" or "LEVEL"=>throw Refuse($"{word} は、元の DB の中だけの値なので、変換できません。"),
         "USER" or "UID" or "SYSTIMESTAMP" or "CURRENT_DATE" or "CURRENT_TIMESTAMP" or "LOCALTIMESTAMP" or "SESSIONTIMEZONE" or "DBTIMEZONE"=>throw Refuse($"{word} は、つないだ人によって値が変わるか、時間帯を持つため、まだ変換できません。"),
