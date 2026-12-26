@@ -587,6 +587,7 @@ internal sealed partial class MySqlWriter{
         return counts;
     }
     private Action InsertRows(NativeProcedureInsertRows insert){
+        this.RefuseLostDefault(insert.Schema,insert.Table,insert.Columns);
         var types=insert.Columns.Select(name=>this.ColumnType(insert.Schema,insert.Table,name)).ToArray();
         // 上限は、文の最初の語のすぐ後ろに書いたときだけ効く。
         var target="INSERT "+(insert.Rows?.Source.RecursiveCte is{} cte?RecursionLimit(cte):"")+"INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+") ";
