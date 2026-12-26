@@ -291,6 +291,8 @@ test('接続の文は製品ごとに作り、パスワードを入れない', as
     assert.deepEqual(make('MySql', 'db'), { provider: 'MySql', connectionString: 'Server="db";User ID="sa";SSL Mode=VerifyFull', password: 'x' });
     assert.equal(make('MySql', '10.0.0.1:3307', { windows: true, encryption: 'none' }).connectionString, 'Server="10.0.0.1";Port=3307;User ID="sa";SSL Mode=None');
     assert.equal(make('MySql', '[::1]:3307', { encryption: 'trust' }).connectionString, 'Server="::1";Port=3307;User ID="sa";SSL Mode=Required');
-    // 画面の初期値は、証明書まで確かめる。
-    assert.ok(Object.values(接続の形).every(形 => 形.暗号化[0][0] === 'verify'));
+    assert.deepEqual(make('Oracle', 'db', { service: 'FREEPDB1', encryption: 'trust' }), { provider: 'Oracle', connectionString: 'Data Source="db/FREEPDB1";User Id="sa"', password: 'x' });
+    assert.equal(make('Oracle', ' [::1]:1522 ', { service: ' orcl ', encryption: 'none' }).connectionString, 'Data Source="[::1]:1522/orcl";User Id="sa";Encrypt=False');
+    // 画面の初期値は、証明書まで確かめる。Oracle は、サーバー側の準備が要るので、暗号化だけを必ずする。
+    assert.deepEqual(Object.entries(接続の形).map(([製品, 形]) => [製品, 形.暗号化[0][0]]), [['SqlServer', 'verify'], ['PostgreSql', 'verify'], ['MySql', 'verify'], ['Oracle', 'trust']]);
 });

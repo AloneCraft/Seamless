@@ -30,13 +30,18 @@ export const 接続の形 = {
             const [名, 番号] = 分ける(server);
             return ['Server=' + 包む(名), ...(番号 ? ['Port=' + 番号] : []), 'User ID=' + 包む(user), 'SSL Mode=' + { verify: 'VerifyFull', trust: 'Required', none: 'None' }[encryption]];
         }
+    },
+    // Oracle は、サーバーの中のサービスへつなぐ。画面に出る DB の名前は、表を持つ利用者の名前である。証明書を使う通信には、サーバー側の準備が要る。
+    Oracle: {
+        Windows認証: false, サービス: true, 暗号化: [証明書なし, 暗号化なし],
+        文: ({ server, service, user, encryption }) => ['Data Source=' + 包む(service ? server + '/' + service : server), 'User Id=' + 包む(user), ...(encryption === 'none' ? ['Encrypt=False'] : [])]
     }
 };
 /** パスワードは接続の文に入れず、別の項目で渡す。 */
-export function 接続の要求({ provider, server, windows, user = '', password = '', encryption }) {
+export function 接続の要求({ provider, server, service = '', windows, user = '', password = '', encryption }) {
     const 形 = 接続の形[provider];
     const OSで = 形.Windows認証 && windows;
-    return { provider, connectionString: 形.文({ server: server.trim(), windows: OSで, user: user.trim(), encryption }).join(';'), ...(!OSで && password ? { password } : {}) };
+    return { provider, connectionString: 形.文({ server: server.trim(), service: service.trim(), windows: OSで, user: user.trim(), encryption }).join(';'), ...(!OSで && password ? { password } : {}) };
 }
 /** 元の DB と同じ名前。プロジェクト名に使えない文字だけを _ に変える。テンプレートが作る名前と同じになるようにする。 */
 export function ソリューション名(DB名) {

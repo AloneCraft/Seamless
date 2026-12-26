@@ -11,18 +11,21 @@ export async function 接続欄(文脈, 変わった, 元) {
     const 選択 = 要素('select', { 'aria-label': '接続', onchange: 選び直す }, 登録.map(({ name }, 位置) => 要素('option', { value: String(位置) }, name)), 要素('option', { value: '' }, '接続先を入力する'));
     const 製品 = 要素('select', { 'aria-label': 'DB の製品', onchange: 選び直す }, 製品々.map(({ id, name }) => 要素('option', { value: id }, name)));
     const サーバー = 入力('text', 元?.server ?? 'localhost');
+    const サービス = 入力('text', 元?.service);
+    const サービスの欄 = 要素('div.欄', {}, 要素('label', {}, 'サービス'), サービス);
     const 利用者 = 入力('text', 元?.user);
     const パスワード = 入力('password', 元?.password);
     const Windows認証 = 要素('input', { type: 'checkbox', checked: 元?.windows ?? true, onchange: 選び直す });
     const Windows認証の欄 = 要素('label.全幅', {}, Windows認証, ' Windows 認証');
     const 暗号化 = 要素('select', { 'aria-label': '通信の暗号化', onchange: 変わった });
     const 名前の欄 = 要素('div.欄', {}, 要素('label', {}, '利用者名'), 利用者, 要素('label', {}, 'パスワード'), パスワード);
-    const 手入力 = 要素('div', {}, 要素('div.欄', {}, 要素('label', {}, 'DB の製品'), 製品, 要素('label', {}, 'サーバー'), サーバー, Windows認証の欄, 要素('label', {}, '通信の暗号化'), 暗号化), 名前の欄);
+    const 手入力 = 要素('div', {}, 要素('div.欄', {}, 要素('label', {}, 'DB の製品'), 製品, 要素('label', {}, 'サーバー'), サーバー, Windows認証の欄, 要素('label', {}, '通信の暗号化'), 暗号化), サービスの欄, 名前の欄);
     const OSで = () => 接続の形[製品.value].Windows認証 && Windows認証.checked;
     function 映す() {
         手入力.hidden = 選択.value !== '';
-        const { Windows認証: 使える, 暗号化: 選べる } = 接続の形[製品.value];
+        const { Windows認証: 使える, サービス: 要る, 暗号化: 選べる } = 接続の形[製品.value];
         Windows認証の欄.hidden = !使える;
+        サービスの欄.hidden = !要る;
         名前の欄.hidden = OSで();
         const 今 = 暗号化.value || 元?.encryption;
         入れ替え(暗号化, 選べる.map(([値, 文]) => 要素('option', { value: 値 }, 文)));
@@ -32,7 +35,7 @@ export async function 接続欄(文脈, 変わった, 元) {
         映す();
         変わった();
     }
-    const 記録 = () => ({ provider: 製品.value, server: サーバー.value, windows: OSで(), user: 利用者.value, encryption: 暗号化.value });
+    const 記録 = () => ({ provider: 製品.value, server: サーバー.value, service: サービス.value, windows: OSで(), user: 利用者.value, encryption: 暗号化.value });
     選択.value = 登録.length > 0 && !(元 && 元.registered === undefined) ? String(元?.registered ?? 0) : '';
     if (製品々.some(({ id }) => id === 元?.provider)) {
         製品.value = 元.provider;
