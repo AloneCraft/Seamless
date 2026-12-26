@@ -295,6 +295,8 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             }
             case "INTEGERSWITCH":return operands.Where((_,index)=>index%2==1||index==operands.Length-1).Aggregate(Either);
             case "COALESCE" or "ISNULLVALUE" or "NONNULLLITERAL":return Either(first,operands[1]) with{Null=first.Null&&operands[1].Null};
+            // 空の文は、読む所で止める。
+            case "ERRORMESSAGE":return new(false,false,Long:true);
             case "ISNULL" or "EXISTS" or "BOOLEANVALUE" or "GROUPING" or "GETDATE" or "GETUTCDATE" or "SYSDATETIME" or "SYSUTCDATETIME":return default;
             // 残りは、どれかの引数が NULL なら NULL になる計算。文字を返す物は、書く側が知っている形だけ。
             default:return new(any||name is "SQRT" or "NULLIF",false);
