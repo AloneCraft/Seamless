@@ -58,8 +58,8 @@ if($PackageFallbackRoot){
 }
 $env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $repository ('Seamless/Database/Generator/bin/'+$Configuration+'/net10.0/Seamless.Database.Generator.dll')
 if($isolated){$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $work ('artifacts/bin/Generator/'+$Configuration.ToLowerInvariant()+'/Seamless.Database.Generator.dll')}
-# 生成器は、csproj で固定した MemoryPack と同じ版を使う。
-$memoryPackVersion=([xml](Get-Content -LiteralPath (Join-Path $repository 'Seamless/Runtime.csproj') -Raw)).SelectSingleNode("//PackageReference[@Include='MemoryPack']").Version
+# 生成器は、Directory.Packages.props で固定した MemoryPack と同じ版を使う。
+$memoryPackVersion=([xml](Get-Content -LiteralPath (Join-Path $repository 'Directory.Packages.props') -Raw)).SelectSingleNode("//PackageVersion[@Include='MemoryPack']").Version
 function Get-MemoryPackGenerator([string]$PackageRoot){
     $root=Join-Path $PackageRoot ('memorypack.generator/'+$memoryPackVersion)
     if(Test-Path -LiteralPath $root -PathType Container){return $root}

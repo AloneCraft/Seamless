@@ -10,7 +10,7 @@
     <InterceptorsPreviewNamespaces>$(InterceptorsPreviewNamespaces);Intercept</InterceptorsPreviewNamespaces>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Seamless" Version="0.0.0" />
-    <PackageReference Include="MemoryPack" Version="1.22.0" />
+    <PackageReference Include="Seamless" VersionOverride="0.0.0" />
+    <PackageReference Include="MemoryPack" />
   </ItemGroup>
 </Project>

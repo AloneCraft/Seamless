@@ -35,7 +35,7 @@
         <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
       </ItemGroup>
       <ItemGroup>
-        <PackageReference Include="Microsoft.Garnet" Version="[2.2.8]" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
+        <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
         <ProjectReference Include="../../Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
         <Reference Include="Garnet.common">
           <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll</HintPath>
@@ -125,7 +125,7 @@
         <RootNamespace>PartitionedTable</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.22.0" />
+        <PackageReference Include="MemoryPack" />
         <ProjectReference Include="../../Seamless/Database/Database.csproj" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
         <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
@@ -163,7 +163,7 @@
         <RootNamespace>ColumnUpdates</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.22.0" />
+        <PackageReference Include="MemoryPack" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -182,7 +182,7 @@
         <RootNamespace>LockModes</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.22.0" />
+        <PackageReference Include="MemoryPack" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -201,7 +201,7 @@
         <RootNamespace>IndexPlacements</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.22.0" />
+        <PackageReference Include="MemoryPack" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -220,7 +220,7 @@
         <RootNamespace>StoredRows</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.22.0" />
+        <PackageReference Include="MemoryPack" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>

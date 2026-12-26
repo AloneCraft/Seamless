@@ -30,7 +30,7 @@
     <CompilerVisibleItemMetadata Include="Compile" MetadataName="SeamlessLinqAnalysis" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="MemoryPack" Version="1.22.0" />
+    <PackageReference Include="MemoryPack" />
   </ItemGroup>
   <ItemGroup>
     <EmbeddedResource Include="Execution/Profiles/measured.json" LogicalName="Seamless.Execution.Profiles.measured.json" />
@@ -69,10 +69,10 @@
     </ItemGroup>
   </Target>
   <ItemGroup>
-    <PackageReference Include="System.IO.Hashing" Version="10.0.2" />
+    <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Garnet" Version="[2.2.8]" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="Tsavorite/Core/Tsavorite.Core.csproj" />

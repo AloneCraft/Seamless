@@ -6,7 +6,7 @@
     <InterceptorsNamespaces>$(InterceptorsNamespaces);Intercept</InterceptorsNamespaces>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Seamless" Version="$(SeamlessPackageVersion)" />
+    <PackageReference Include="Seamless" />
     <ProjectReference Include="../Schema/TestSeamless.Schema.csproj" />
     <Compile Include="$(GenerationDirectory)/queries/**/*.cs" />
   </ItemGroup>

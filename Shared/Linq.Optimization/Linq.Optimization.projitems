@@ -42,6 +42,6 @@
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Rewrite.cs" />
-    <PackageReference Include="ZLinq" Version="1.5.6" />
+    <PackageReference Include="ZLinq" />
   </ItemGroup>
 </Project>

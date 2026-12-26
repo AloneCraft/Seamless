@@ -1,0 +1,6 @@
+<Project>
+  <!-- 計測の記録として単独で再現できるように、版は各プロジェクトに書く。 -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

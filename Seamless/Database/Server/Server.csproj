@@ -32,7 +32,7 @@
     <ProjectReference Include="../../../Samples/Sample.NetShop.Core/Sample.NetShop.Core.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
     <EmbeddedResource Include="../Gateway/Sql/Compatibility/SsmsServerInformation.sql" LogicalName="Seamless.Database.Gateway.Sql.Compatibility.SsmsServerInformation.sql" />
     <EmbeddedResource Include="../Gateway/Sql/Compatibility/SsmsQuerySettings.sql" LogicalName="Seamless.Database.Gateway.Sql.Compatibility.SsmsQuerySettings.sql" />
     <EmbeddedResource Include="../Gateway/Sql/Compatibility/SsmsConnectionInitialization.sql" LogicalName="Seamless.Database.Gateway.Sql.Compatibility.SsmsConnectionInitialization.sql" />
@@ -57,7 +57,7 @@
     <ProjectReference Include="../Generator/Generator.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="MemoryPack" Version="1.22.0" />
+    <PackageReference Include="MemoryPack" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Management.Tests" />

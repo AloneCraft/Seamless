@@ -33,11 +33,11 @@
     <ProjectReference Include="OracleSyntax/OracleSyntax.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
-    <PackageReference Include="Microsoft.SqlServer.Types" Version="160.1000.6" />
-    <PackageReference Include="MemoryPack" Version="1.22.0" />
-    <PackageReference Include="Lucene.Net.Analysis.Kuromoji" Version="4.8.0-beta00018" GeneratePathProperty="true" />
-    <PackageReference Include="SqlParserCS" Version="0.6.5" />
+    <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" />
+    <PackageReference Include="Microsoft.SqlServer.Types" />
+    <PackageReference Include="MemoryPack" />
+    <PackageReference Include="Lucene.Net.Analysis.Kuromoji" GeneratePathProperty="true" />
+    <PackageReference Include="SqlParserCS" />
   </ItemGroup>
   <ItemGroup>
     <None Update="ThirdPartyNotices.Kuromoji.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -47,27 +47,27 @@
   </ItemGroup>
   <ItemGroup>
     <AdditionalFiles Include="AnalyzerReleases.Unshipped.md" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <!-- FLinq 生成器に含まれる IDE リファクタリング機能まで、下書きの SDK 成果物検査で依存関係を解決する。 -->
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.6.0" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
   </ItemGroup>
   <Import Project="../../Shared/Database.Generation/Database.Generation.projitems" Label="Shared" />
   <ItemGroup>
     <EmbeddedResource Include="SqlServer/SystemCatalog/SqlServer17/*.tsv;SqlServer/SystemCatalog/SqlServer17/source.txt" LogicalName="Seamless.Database.SqlServer.SystemCatalog.SqlServer17.%(Filename)%(Extension)" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.0.0" />
+    <PackageReference Include="Microsoft.Data.SqlClient" />
     <!-- SqlClient の間接依存を CVE-2026-128145 修正版に固定する。 -->
-    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
-    <PackageReference Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
-    <PackageReference Include="Npgsql" Version="10.0.4" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
+    <PackageReference Include="System.Security.Cryptography.Pkcs" />
+    <PackageReference Include="Npgsql" />
     <!-- PostgreSQL の SQL を読む部品。Google.Protobuf 3.36.2 が一緒に入る。 -->
-    <PackageReference Include="pgsqlparser" Version="[2.1.0]" />
-    <PackageReference Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
-    <PackageReference Include="MySqlConnector" Version="2.6.2" />
+    <PackageReference Include="pgsqlparser" />
+    <PackageReference Include="Oracle.ManagedDataAccess.Core" />
+    <PackageReference Include="MySqlConnector" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="SaxonCS-HE" Version="13.1.0" />
+    <PackageReference Include="SaxonCS-HE" />
   </ItemGroup>
 </Project>

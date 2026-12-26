@@ -7,7 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="Preparation/**/*.cs;Queries/**/*.cs;Schema/**/*.cs;Tests/**/*.cs" />
-    <PackageReference Include="Seamless" Version="$(SeamlessPackageVersion)" />
+    <PackageReference Include="Seamless" />
     <ProjectReference Include="Schema/TestSeamless.Schema.csproj" />
     <ProjectReference Include="Queries/TestSeamless.Queries.csproj" />
     <None Include="Cases/**/*" CopyToOutputDirectory="PreserveNewest" />

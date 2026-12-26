@@ -10,8 +10,8 @@
     <DefineConstants>$(DefineConstants);SYSTEM_IENUMERABLE</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
-    <PackageReference Include="ZLinq" Version="1.5.6" />
+    <PackageReference Include="BenchmarkDotNet" />
+    <PackageReference Include="ZLinq" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="BenchmarkDotNet.Attributes" />
