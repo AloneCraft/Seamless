@@ -40,6 +40,8 @@ internal sealed record OracleProcedureShape{
     internal bool Undoes{get;init;}
     /// <summary>開いている取引の数で動きが変わるか。</summary>
     internal bool Counts{get;init;}
+    /// <summary>作ることのある、取り消す場所の名前。</summary>
+    internal ImmutableHashSet<string> Marks{get;init;}=[];
     /// <summary>手続きの呼び出しの深さ。呼ばない手続きは0。</summary>
     internal int Height{get;init;}
 }

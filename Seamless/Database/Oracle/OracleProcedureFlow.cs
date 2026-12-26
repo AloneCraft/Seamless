@@ -186,7 +186,7 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
                 this.End(state);
                 return false;
             case NativeProcedureTransaction transaction:
-                this.shape=this.shape with{Transacts=true};
+                this.shape=this.shape with{Transacts=true,Marks=transaction.Action==NativeTransactionAction.Save?this.shape.Marks.Add(transaction.Savepoint!):this.shape.Marks};
                 Run(transaction,ref state);
                 return true;
             case NativeProcedureThrow error:
@@ -260,7 +260,9 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
             if(target.Fires&&state.Depth==0&&this.guard.Rollback==Rollback.None){throw new NotSupportedException("トリガーのある表へ書き込む手続きを TRY の中で呼び、CATCH の最初で取り消さない手続きは、Oracle の形で書けません。 "+call.Name);}
         }
         if(target.Returns&&this.loop is not null){throw new NotSupportedException("行を返す手続きを、繰り返しの中で呼ぶ手続きは、Oracle の形で書けません。返せる結果の数に上限があります。 "+call.Name);}
-        if(target.Writes){Usable(state);}
+        Usable(state);
+        // 同じ名前の場所を呼んだ先が作ると、Oracle では前の場所が消える。
+        if(state.Marks?.FirstOrDefault(target.Marks.Contains) is{} mark){throw new NotSupportedException("取り消す場所と同じ名前の場所を作る手続きを呼ぶ手続きは、Oracle の形で書けません。 "+call.Name+" "+mark);}
         // 途中で失敗したときも、呼んだ先が書いた行と返した行は、開いている取引に残る。
         if(state.Depth!=0){state=state with{Pending=state.Pending||target.Writes,Returned=state.Returned||target.Returns};}
         if(target.Fails){
@@ -268,7 +270,7 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
             this.shape=this.shape with{LeavesOpen=this.shape.LeavesOpen||target.LeavesOpen};
         }
         this.shape=this.shape with{Returns=this.shape.Returns||target.Returns,Writes=this.shape.Writes||target.Writes,Catches=this.shape.Catches||target.Catches,Dooms=this.shape.Dooms||target.Dooms,
-            Fires=this.shape.Fires||target.Fires,Transacts=this.shape.Transacts||target.Transacts,Counts=this.shape.Counts||target.Counts};
+            Fires=this.shape.Fires||target.Fires,Transacts=this.shape.Transacts||target.Transacts,Counts=this.shape.Counts||target.Counts,Marks=this.shape.Marks.Union(target.Marks)};
         state=state with{Kept=state.Kept||state.Depth==0&&target.Keeps,Late=target.Late,Cleared=state.Cleared||target.Catches,Undone=state.Undone||target.Undoes};
         // 受け取った値が変数に入らなければ、呼んだ後の失敗になる。
         foreach(var (argument,type) in call.Arguments.Zip(given)){

@@ -227,6 +227,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             (Procedure("CallNestedUndone",[],begin,Insert(Constant(30),Constant("a")),Call("AddTwice",null,[("id",Constant(21))]),rollback),"戻り値 0"),
             (Procedure("CallNestedFails",[],declareN,new NativeProcedureCatch([begin,Insert(Constant(30),Constant("a")),Call("AddTwice",null,[("id",Constant(1))]),commit],[undoOpen,Set("n",errorNumber)]),Result(n)),"行 '2627'"),
             (Procedure("CallNestedDeep",[],begin,Insert(Constant(31),Constant("a")),Call("AddMore",null,[]),rollback),"戻り値 0"),
+            (Procedure("CallNestedHalf",[],begin,Insert(Constant(30),Constant("a")),Call("AddHalf",null,[]),commit),"戻り値 0|Work 5"),
             (Procedure("CallInHandler",[],declareN,new NativeProcedureCatch([Insert(Constant(1),Constant("a"))],[Call("AddWork",null,[("id",Constant(4)),("made",n)],"made"),Set("n",errorNumber)]),Result(n)),"行 '2627'|Work 4"),
             // 受け止めて続ける手続き。繰り返しの中からも、1行ずつの繰り返しの中からも呼べる。
             (Procedure("CallTries",[],declareN,Declare("x"),Call("TryAdd",null,[("id",Constant(1)),("made",n)],"made"),Call("TryAdd",null,[("id",Constant(4)),("made",x)],"made"),Result(n,x)),"行 '0'|'1'|Work 4"),
@@ -386,6 +387,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("数で動きが変わる",[declareN,begin,Call("OpenCount",null,[("made",n)],"made"),commit]),
             ("数で動きが変わる",[begin,Call("OnlyInside",null,[]),commit]),
             ("調べてから取り消す形だけ",[begin,new NativeProcedureCatch([Call("AddTwice",null,[("id",Constant(5))])],[]),commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[]),Call("Counted",null,[("made",n)],"made"),rollback]),
+            ("同じ名前の場所",[begin,save,Call("AddHalf",null,[]),undoHalf,commit]),
             ("自分か、互いを",[Call("Self",null,[])]),
             ("元のエラーをもう一度起こす",[declareN,new NativeProcedureCatch([insert],[Call("TryAdd",null,[("id",Constant(5)),("made",n)],"made"),again])]),
             ("繰り返しの中で呼ぶ",[declareN,new NativeProcedureWhile(Compare("==",n,Constant(1)),[Call("OneRow",null,[("id",n)])])]),
@@ -531,6 +534,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         // 失敗を受け止めて、続ける。
         Procedure("TryAdd",[Input("id","int"),Input("made","int") with{IsOutput=true}],new NativeProcedureCatch([Insert(id,Constant("try")),Set("made",Constant(1))],[Set("made",Constant(0))])),
         Procedure("AddMore",[],begin,Insert(Constant(40),Constant("c")),Call("AddTwice",null,[("id",Constant(21))]),commit),
+        Procedure("AddHalf",[],begin,Insert(Constant(41),Constant("a")),save,Insert(Constant(42),Constant("b")),undoHalf,commit),
         Procedure("AddUndone",[],begin,Insert(Constant(20),Constant("a")),rollback),
         Procedure("AddQuietly",[],new NativeProcedureCatch([begin,Insert(Constant(20),Constant("a")),commit],[undoOpen])),
         Procedure("OpenCount",[Input("made","int") with{IsOutput=true}],Set("made",open)),
