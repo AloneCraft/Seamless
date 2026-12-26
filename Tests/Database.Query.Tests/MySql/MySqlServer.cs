@@ -173,8 +173,8 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         command.CommandText="CALL "+Quote(item.Name)+"("+string.Join(",",names.Select(name=>outputs.Contains(name)?"@"+Quote(name):this.Input(item.Name,name,arguments)))+")";
         var results=new List<CrossResult>();
         try{
-            // 準備した文でないと、FLOAT が6桁の文字で返る。
-            await command.PrepareAsync();
+            // 準備した文でないと、FLOAT が6桁の文字で返る。出力引数に使う @名前 は、準備した文に書けない。
+            if(outputs.Length==0){await command.PrepareAsync();}
             await using var reader=await command.ExecuteReaderAsync();
             do{
                 if(reader.FieldCount==0){continue;}
