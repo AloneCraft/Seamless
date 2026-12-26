@@ -1240,6 +1240,11 @@ public sealed partial class NativeDatabaseCompiler{
         }
         private NativeScalarQuery Aggregated(ExpressionSyntax rows,NativeExpression aggregate){
             var query=this.SqlSubquerySource(rows);
+            // まとめた組を数えるときは、1つの組を1行にした表を数える。そのまま数えると、組ごとの行の数になる。
+            if(Grouping(query) is not null){
+                if(aggregate is not NativeGroupedAggregate{Operand:null}){throw new Unsupported("NATIVE_SQL_SUBQUERY","まとめた組の集まりは、組の数だけを SQL で数えられます。ほかの集約は、組ごとの値を Select で選んでから書いてください。",rows);}
+                query=query with{Stages=query.Stages.Add(new NativeSelect([new("Value",new NativeConstantExpression(1))]))};
+            }
             return new(query with{Stages=query.Stages.Add(new NativeSelect([new("Value",aggregate)]))});
         }
         private NativeExpression? Aggregate(IMethodSymbol method,ExpressionSyntax[] arguments){
