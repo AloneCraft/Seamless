@@ -15,7 +15,7 @@ var readPercent=int.Parse(args[1]);
 var skewed=args[2]=="skewed";
 var batch=int.Parse(args[3]);
 var memory=long.Parse(args[4])<<20;
-string[] methods=["single","table","tsavorite"];
+string[] methods=["single","table","database","tsavorite"];
 if(args.Length>5&&args[5]!=""){
     methods=args[5].Split(',');
 }
@@ -81,6 +81,9 @@ static double Median(IEnumerable<double> values){
 Target Create(string method,Store store)=>method switch{
     "single"=>new Single(store,rows),
     "table"=>Table(store),
+    "database"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,1),
+    "table4"=>new Many<SeparateLocks,TableLock>(store,rows,4),
+    "database4"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,4),
     "tsavorite"=>new TsavoriteTarget(store,rows,memory),
     _=>throw new ArgumentException("Unknown method: "+method),
 };
@@ -181,7 +184,7 @@ sealed class Single(Store store,int rows):Target{
         public override void Dispose()=>table.Dispose();
     }
 }
-sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,ISharedLockStrategy{
+sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,ILockStrategy{
     private readonly DictionaryStore<long,Row,TLock> data=store.CreatePartitioned<long,Row,TLock>("table",rows);
     public override void Load(){
         using var table=this.data.BeginWrite();
@@ -204,6 +207,76 @@ sealed class Shared<TLock>(Store store,int rows):Target where TLock:struct,IShar
             using var table=data.BeginWrite();
             foreach(var key in keys){
                 table[key]=Row.Of(key,turn);
+            }
+        }
+        public override void Dispose(){
+        }
+    }
+}
+/// <summary>
+/// 行を同じ数ずつ持つ表を <paramref name="count"/> 個持つコンテナー。使用区間ごとに1つの表だけを使い、使う表は順に替える。
+/// 表の錠なら別の表を使う人どうしは待たず、DB全体の錠なら待つ。
+/// </summary>
+sealed class Many<TContainer,TLock>:Target where TContainer:struct,IContainerLock where TLock:struct,ILockIn<TContainer>{
+    private readonly int rows;
+    private readonly Shop shop;
+    public Many(Store store,int rows,int count){
+        this.rows=rows;
+        this.shop=new(store,rows/count,count);
+    }
+    private sealed class Shop:PartitionedContainer<TContainer>{
+        public readonly DictionaryStore<long,Row,TLock>[] Tables;
+        public Shop(Store store,int rows,int count):base(store,rows){
+            this.Tables=new DictionaryStore<long,Row,TLock>[count];
+            for(var i=0;i<count;i++){
+                this.Tables[i]=this.CreateDictionary<long,Row,TLock>("table"+i);
+            }
+        }
+        public TableGroup Start(int table,bool writes){
+            if(writes){
+                return this.Begin(0,1UL<<table);
+            }else{
+                return this.Begin(1UL<<table,0);
+            }
+        }
+    }
+    public override void Load(){
+        var count=this.shop.Tables.Length;
+        for(var i=0;i<count;i++){
+            using var table=this.shop.Tables[i].BeginWrite();
+            for(var key=0L;key<this.rows/count;key++){
+                table[key]=Row.Of(key,0);
+            }
+        }
+    }
+    public override Worker Open()=>new User(this.shop,this.rows/this.shop.Tables.Length);
+    public override LockWaits Waits{
+        get{
+            if(typeof(TContainer)==typeof(DatabaseLock)){
+                return this.shop.Tables[0].Waits;
+            }else{
+                return new(this.shop.Tables.Sum(static table=>table.Waits.Count),TimeSpan.FromTicks(this.shop.Tables.Sum(static table=>table.Waits.Time.Ticks)));
+            }
+        }
+    }
+    public override void Dispose()=>this.shop.Dispose();
+    private sealed class User(Shop shop,int rows):Worker{
+        private int turn=Environment.CurrentManagedThreadId;
+        public override void Read(ReadOnlySpan<long> keys){
+            var number=(int)((uint)this.turn++%(uint)shop.Tables.Length);
+            using var use=shop.Start(number,false);
+            var table=use.Table<Seamless.Collections.Partitioned.Dictionary<long,Row,TLock>>(number);
+            foreach(var key in keys){
+                table.TryGetValue(key%rows,out var row);
+                this.sum+=row.A;
+            }
+        }
+        public override void Write(ReadOnlySpan<long> keys,int turn){
+            var number=(int)((uint)this.turn++%(uint)shop.Tables.Length);
+            using var use=shop.Start(number,true);
+            var table=use.Table<Seamless.Collections.Partitioned.Dictionary<long,Row,TLock>>(number);
+            foreach(var key in keys){
+                table[key%rows]=Row.Of(key,turn);
             }
         }
         public override void Dispose(){

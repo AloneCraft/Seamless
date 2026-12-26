@@ -11,7 +11,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         return new LiveCursor(this,u);
     }
     /// <summary>使用区間の外で列挙する。塊を写す間だけ錠を取るので、長く読んでも書く人を止めない。</summary>
-    internal IEnumerator<TItem> GetSnapshotEnumerator()=>new CopyCursor(this);
+    internal IEnumerator<TItem> GetSnapshotEnumerator(){
+        if(TLock.IsShared){
+            return new CopyCursor(this);
+        }else{
+            // 錠なしの表はほかの人がいないので、その場所で読める
+            ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+            return new LiveCursor(this,new(),true);
+        }
+    }
     /// <summary>
     /// 開いた時点の全件を1件ずつ返す。途中で表を変えてもよく、変えた結果は見えない。
     /// </summary>
@@ -136,8 +144,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         private int bufferedBlock;
         private long charged;
         private bool abandoned;
-        internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u):base(table){
+        /// <summary>使用区間の外で始めたので、置き場も自分で片付ける。</summary>
+        private readonly bool owns;
+        internal LiveCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage u,bool owns=false):base(table){
             this.usage=u;
+            this.owns=owns;
             if(CanMove(u)){
                 this.Start(++table.version);
                 table.cursors.Add(this);
@@ -238,6 +249,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 }
             }else{
             }
+            if(this.owns){
+                this.table.FreeBuffers(this.usage);
+            }else{
+            }
         }
     }
     /// <summary>
@@ -255,7 +270,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table):base(table){
             ThreadUsage.Check();
             try{
-                table.EnterRead(this.usage,true);
+                this.Enter();
                 // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
                 lock(table.cursors){
                     this.Start(Interlocked.Increment(ref table.version));
@@ -267,6 +282,29 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 throw;
             }
             this.buffer=GC.AllocateUninitializedArray<byte>((int)this.usage.Charged,true);
+        }
+        /// <summary>読む側の錠を取る。塊を写す置き場の分を、先に借りてから入る。</summary>
+        private void Enter(){
+            var gate=this.table.gate!;
+            while(true){
+                this.usage.Slot=gate.EnterRead();
+                try{
+                    if(this.table.TryPrepare(this.usage,true)){
+                        return;
+                    }else{
+                    }
+                }catch{
+                    gate.ExitRead(this.usage.Slot);
+                    throw;
+                }
+                gate.ExitRead(this.usage.Slot);
+                gate.EnterWrite();
+                try{
+                    this.table.Reserve(this.usage,true);
+                }finally{
+                    gate.ExitWrite();
+                }
+            }
         }
         object? IEnumerator.Current=>this.current;
         public bool MoveNext(){

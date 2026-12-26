@@ -122,7 +122,9 @@ internal sealed class SharedLock{
         }else{
         }
     }
-    /// <summary>ほかの人が使っていれば、待たずに false。</summary>
+    /// <summary>このスレッドが、書く側で持っているか。</summary>
+    internal bool IsHeldForWrite=>Monitor.IsEntered(this.writers);
+    /// <summary>ほかの人が使っていれば、待たずに false。もう持っているスレッドが呼んではいけない。</summary>
     internal bool TryEnterWrite(){
         if(!Monitor.TryEnter(this.writers)){
             return false;

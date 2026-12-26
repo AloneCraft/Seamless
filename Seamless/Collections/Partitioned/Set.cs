@@ -10,20 +10,22 @@ namespace Seamless.Collections.Partitioned;
 /// 列挙は始めた時点の内容を返し、列挙の途中で集合を変えてもよい。同時に使えるのは1スレッドだけ。
 /// </summary>
 public class Set<TKey,TRecord>:Set<TKey,TRecord,SingleUser> where TRecord:IRecord<TKey>{
-    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser> table,IDisposable? owned=null):base(table,table.Acquire(),owned){
+    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser> table,IDisposable? owned=null):base(table,table.Begin(true),owned){
     }
 }
 /// <summary>
 /// キーを含む行の集合の、1つの使用区間。破棄すると使い終わる。始めたスレッドだけが使い、そのスレッドで破棄する。
 /// 読むために始めたものは、変えようとすると例外になる。列挙は、使い終わると続けられない。
 /// </summary>
-public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICollection<TRecord>,IDisposable where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy{
+public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICollection<TRecord>,IDisposable,ITableHandle where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy{
     private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table;
     private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage usage;
+    private readonly bool group;
     private readonly IDisposable? owned;
-    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table,RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage usage,IDisposable? owned=null){
+    internal Set(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table,RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage usage,IDisposable? owned=null,bool group=false){
         this.table=table;
         this.usage=usage;
+        this.group=group;
         this.owned=owned;
     }
     private RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Table{
@@ -34,7 +36,7 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     }
     private RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Writable{
         get{
-            if(this.IsDisposed||TLock.IsShared&&!this.usage.Writes){
+            if(this.IsDisposed||!this.usage.Writes){
                 Refuse(this,this.IsDisposed);
             }else{
             }
@@ -46,6 +48,7 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
         throw new InvalidOperationException("The collection was opened for reading.");
     }
     public bool IsDisposed{get;private set;}
+    void ITableHandle.End()=>this.IsDisposed=true;
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.Count);
     public long GetLongCount()=>this.Table.Count;
@@ -268,6 +271,10 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
         if(this.IsDisposed){
             return;
         }else{
+            if(this.group){
+                throw new InvalidOperationException("The table was opened with others. Dispose the object that opened them.");
+            }else{
+            }
             this.table.CheckOwner(this.usage);
             this.IsDisposed=true;
             this.table.End(this.usage);

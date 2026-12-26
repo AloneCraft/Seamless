@@ -18,9 +18,16 @@ public partial class SharedStores{
     /// スレッドごとに受け持つキーを分け、手本の辞書と比べながら混ぜて動かす。
     /// 使用区間の外の列挙は、自分のキーが、開いた時点の手本と同じことを、ほかの変更の合間に少しずつ読んで確かめる。
     /// </summary>
-    private static void Mix<TKey,TValue,TLock>(long memory,int keys,int turns,Func<int,TKey> key,Func<int,int,TValue> value,Func<TKey,int> owner,Func<TValue,TValue,TValue> merge,ColumnSet<TValue> columns,bool spills) where TKey:notnull where TLock:struct,ISharedLockStrategy{
+    private static void Mix<TKey,TValue,TLock>(long memory,int keys,int turns,Func<int,TKey> key,Func<int,int,TValue> value,Func<TKey,int> ownerOf,Func<TValue,TValue,TValue> merge,ColumnSet<TValue> columns,bool spills,Func<CommonStore,(DictionaryStore<TKey,TValue,TLock> Data,IDisposable Owner)>? create=null) where TKey:notnull where TLock:struct,ILockStrategy{
         using var store=Create(memory);
-        using var data=store.CreatePartitioned<TKey,TValue,TLock>("table");
+        DictionaryStore<TKey,TValue,TLock> data;
+        IDisposable owned;
+        if(create is null){
+            owned=data=store.CreatePartitioned<TKey,TValue,TLock>("table");
+        }else{
+            (data,owned)=create(store);
+        }
+        using var owner=owned;
         var models=new global::System.Collections.Generic.Dictionary<TKey,TValue>[Threads];
         Run(thread=>{
             var random=new Random(thread*7919+1);
@@ -75,7 +82,7 @@ public partial class SharedStores{
                         Assert.Equal(expected,actual);
                     }
                     if(turn%40==0){
-                        Compare(read,model,thread,owner);
+                        Compare(read,model,thread,ownerOf);
                     }else{
                     }
                 }
@@ -83,7 +90,7 @@ public partial class SharedStores{
                     reader=data.ReadSnapshot().GetEnumerator();
                     left=new(model);
                     // ここで読み始め、残りはほかの変更の合間に読む
-                    if(!Advance(reader,left,1,thread,owner)){
+                    if(!Advance(reader,left,1,thread,ownerOf)){
                         reader=null;
                     }else{
                     }
@@ -91,7 +98,7 @@ public partial class SharedStores{
                     // 途中でやめた列挙も、残した行を片付ける
                     reader.Dispose();
                     reader=null;
-                }else if(!Advance(reader,left,random.Next(keys/20),thread,owner)){
+                }else if(!Advance(reader,left,random.Next(keys/20),thread,ownerOf)){
                     reader=null;
                 }else{
                 }
@@ -114,7 +121,7 @@ public partial class SharedStores{
         }
         Assert.Equal(spills,store.Budget.TemporaryStorageBytes>0);
         Assert.True(store.Budget.PeakMemoryBytes<=memory);
-        data.Dispose();
+        owned.Dispose();
         Assert.Equal(0,store.Budget.MemoryBytes);
         Assert.Equal(0,store.Budget.TemporaryStorageBytes);
     }
@@ -154,6 +161,80 @@ public partial class SharedStores{
         Mix<int,Row,TableLock>(memory,40000,700,static i=>i,RowOf,static k=>k%Threads,static (before,after)=>before with{B=after.B,J=after.J},RowColumns,spills);
     [Theory,InlineData(Large,false),InlineData(Small,true)]public void VariableRows(long memory,bool spills)=>
         Mix<string,Note,TableLock>(memory,30000,700,static i=>"key"+i,NoteOf,static k=>int.Parse(k.AsSpan(3))%Threads,static (before,after)=>before with{Text=after.Text},Dictionary<string,Note>.Columns(static note=>note.Text),spills);
+    private sealed class OneTable(CommonStore store):PartitionedContainer<DatabaseLock>(store,0){
+        public DictionaryStore<int,Row,GuardedByDatabase> Table=>this.table??=this.CreateDictionary<int,Row,GuardedByDatabase>("table");
+        private DictionaryStore<int,Row,GuardedByDatabase>? table;
+    }
+    [Theory,InlineData(Large,false),InlineData(Small,true)]public void DatabaseLockRows(long memory,bool spills)=>
+        Mix<int,Row,GuardedByDatabase>(memory,40000,700,static i=>i,RowOf,static k=>k%Threads,static (before,after)=>before with{B=after.B,J=after.J},RowColumns,spills,static store=>{
+            var container=new OneTable(store);
+            return (container.Table,container);
+        });
+    private sealed class ManyTables<TContainer,TLock>:PartitionedContainer<TContainer> where TContainer:struct,IContainerLock where TLock:struct,ILockIn<TContainer>{
+        public readonly DictionaryStore<int,Row,TLock>[] Tables=new DictionaryStore<int,Row,TLock>[4];
+        public ManyTables(CommonStore store):base(store,0){
+            for(var i=0;i<this.Tables.Length;i++){
+                this.Tables[i]=this.CreateDictionary<int,Row,TLock>("table"+i);
+            }
+        }
+        public TableGroup Write(ulong tables)=>this.Begin(0,tables);
+    }
+    /// <summary>1つの表がメモリを使い切った後でも、ほかの表に足せる。1つの表だけを使う人と、全部を一度に変える人を混ぜる。</summary>
+    [Fact]public void TablesShareMemory(){
+        Share<SeparateLocks,TableLock>(Threads);
+        Share<DatabaseLock,GuardedByDatabase>(Threads);
+        Share<SingleUser,SingleUser>(1);
+        static void Share<TContainer,TLock>(int users) where TContainer:struct,IContainerLock where TLock:struct,ILockIn<TContainer>{
+            const int rows=9000;
+            using var store=Create(Small*2);
+            using var container=new ManyTables<TContainer,TLock>(store);
+            // 2つ目は索引だけで残りより多く要るので、1つ目の行を移さないと入らない。3つ目では、1つ目も自分で使っている
+            foreach(var (tables,number) in new[]{(1UL,0),(2UL,1),(5UL,2)}){
+                using var use=container.Write(tables);
+                var table=use.Table<Dictionary<int,Row,TLock>>(number);
+                for(var i=0;i<rows*4;i++){
+                    table.Add(-1-i,RowOf(-1-i,0));
+                }
+            }
+            Run(thread=>{
+                if(thread>=users){
+                    return;
+                }else{
+                }
+                for(var from=thread;from<rows;from+=users*32){
+                    if(from/users%64==0){
+                        using var use=container.Write(15);
+                        for(var number=0;number<4;number++){
+                            Fill(use.Table<Dictionary<int,Row,TLock>>(number),from);
+                        }
+                    }else{
+                        for(var number=0;number<4;number++){
+                            using var use=container.Write(1UL<<number);
+                            Fill(use.Table<Dictionary<int,Row,TLock>>(number),from);
+                        }
+                    }
+                }
+                void Fill(Dictionary<int,Row,TLock> table,int from){
+                    for(var i=from;i<Math.Min(rows,from+users*32);i+=users){
+                        table.Add(i,RowOf(i,1));
+                    }
+                }
+            });
+            for(var number=0;number<4;number++){
+                using var read=container.Tables[number].BeginRead();
+                var extra=rows*4;
+                if(number==3){
+                    extra=0;
+                }else{
+                }
+                Assert.Equal(rows+extra,read.Count);
+                for(var i=0;i<rows;i++){
+                    Assert.Equal(RowOf(i,1),read[i]);
+                }
+            }
+            Assert.True(store.Budget.PeakMemoryBytes<=Small*2);
+        }
+    }
     /// <summary>ファイルの読み書きの直前で止め、錠を離している間に、ほかの人の処理を割り込ませる。</summary>
     [Fact]public void OthersRunWhileFilesAreRead(){
         var calls=0;

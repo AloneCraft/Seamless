@@ -14,19 +14,21 @@ public enum TryAddResult{
 /// 列挙は始めた時点の内容を返し、列挙の途中で辞書を変えてもよい。同時に使えるのは1スレッドだけ。
 /// </summary>
 public sealed class Dictionary<TKey,TValue>:Dictionary<TKey,TValue,SingleUser>{
-    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,SingleUser> table):base(table,table.Acquire()){
+    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,SingleUser> table):base(table,table.Begin(true)){
     }
 }
 /// <summary>
 /// キーと値の辞書の、1つの使用区間。破棄すると使い終わる。始めたスレッドだけが使い、そのスレッドで破棄する。
 /// 読むために始めたものは、変えようとすると例外になる。列挙は、使い終わると続けられない。
 /// </summary>
-public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.IDictionary<TKey,TValue>,IReadOnlyDictionary<TKey,TValue>,IDisposable where TLock:struct,ILockStrategy{
+public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.IDictionary<TKey,TValue>,IReadOnlyDictionary<TKey,TValue>,IDisposable,ITableHandle where TLock:struct,ILockStrategy{
     private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> table;
     private readonly RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>.Usage usage;
-    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> table,RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>.Usage usage){
+    private readonly bool group;
+    internal Dictionary(RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> table,RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>.Usage usage,bool group=false){
         this.table=table;
         this.usage=usage;
+        this.group=group;
     }
     private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> Table{
         get{
@@ -36,7 +38,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     }
     private RowTable<TKey,TValue,KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock> Writable{
         get{
-            if(this.IsDisposed||TLock.IsShared&&!this.usage.Writes){
+            if(this.IsDisposed||!this.usage.Writes){
                 Refuse(this,this.IsDisposed);
             }else{
             }
@@ -48,6 +50,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
         throw new InvalidOperationException("The collection was opened for reading.");
     }
     public bool IsDisposed{get;private set;}
+    void ITableHandle.End()=>this.IsDisposed=true;
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.Count);
     public long EntryCount=>this.Table.Count;
@@ -117,6 +120,10 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
         if(this.IsDisposed){
             return;
         }else{
+            if(this.group){
+                throw new InvalidOperationException("The table was opened with others. Dispose the object that opened them.");
+            }else{
+            }
             this.table.CheckOwner(this.usage);
             this.IsDisposed=true;
             this.table.End(this.usage);

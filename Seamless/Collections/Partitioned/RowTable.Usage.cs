@@ -13,12 +13,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private const int MissedRows=1024;
     private int missedRows;
     /// <summary>表を使い始めてから使い終わるまでの、その人だけの状態。読む人どうしが同じ置き場を使わないようにする。</summary>
-    internal sealed class Usage{
+    internal sealed class Usage:TableUse{
         /// <summary>このスレッドが次に使うもの。短い使用区間のたびに作ると、ごみ集めで全員が止まる。</summary>
         [ThreadStatic]private static Usage? spare;
-        /// <summary>表を変えてよいか。錠なしの表では、いつも変えてよい。</summary>
-        public bool Writes;
-        public int Slot;
+        private RowTable<TKey,TRow,TItem,TStrategy,TLock> table=null!;
         /// <summary>ファイルから読んだ1行。</summary>
         public byte* Loaded;
         public int LoadedCapacity;
@@ -35,27 +33,45 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         public long Spare;
         /// <summary>覚えた行を写す場所の分も、借りてあるか。</summary>
         public bool CanRemember;
+        /// <summary>錠を離した後にファイルへ書く塊。</summary>
+        public FlushJob? Job;
+        /// <summary>錠を離した後に場所を空けてもらう、同じコンテナーの表。</summary>
+        public IMemorySharer? Relieves;
         public readonly List<LiveCursor> Cursors=[];
         public byte[]? Remembered;
         public int RememberedBytes;
         public readonly List<(ulong Hash,long Address,long Block,int At)> Rows=[];
-        internal static Usage Rent(bool writes){
+        internal static Usage Rent(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,bool writes){
             var u=spare??new();
             spare=null;
+            u.table=table;
+            u.Gate=table.gate;
             u.Writes=writes;
             return u;
         }
-        /// <summary>置き場は、もう返してある。閉じ忘れた列挙が残るものは使い回さない。</summary>
-        internal void GiveBack(){
-            if(this.Cursors.Count==0){
-                this.LoadedCapacity=0;
-                this.LoadedBlock=0;
-                this.WorkCapacity=0;
-                this.FileReads=0;
-                this.Steps.Clear();
-                spare=this;
+        internal override bool TryPrepare()=>this.table.TryPrepare(this,false);
+        internal override void Reserve()=>this.table.Reserve(this,false);
+        internal override void StartWriting()=>this.table.StartWriting(this);
+        internal override void Cancel()=>this.table.Cancel(this);
+        internal override void Close()=>this.table.Close(this);
+        internal override void WriteOut(){
+            if(this.Job is {} job){
+                this.Job=null;
+                this.table.Flush(job);
             }else{
             }
+        }
+        internal override void Finish()=>this.table.Finish(this);
+        /// <summary>置き場は、もう返してある。</summary>
+        internal void GiveBack(){
+            this.LoadedCapacity=0;
+            this.LoadedBlock=0;
+            this.WorkCapacity=0;
+            this.FileReads=0;
+            this.Steps.Clear();
+            this.table=null!;
+            this.Gate=null;
+            spare=this;
         }
     }
     /// <summary>
@@ -67,89 +83,48 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private readonly SharedLock? gate;
     /// <summary>錠なしの表を使っている人。同時に1人だけ。</summary>
     private Usage? single;
-    internal LockWaits Waits=>this.gate!.Waits;
+    internal LockWaits Waits{
+        get{
+            if(this.gate is null){
+                return default;
+            }else{
+                return this.gate.Waits;
+            }
+        }
+    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool CanMove(Usage u)=>!TLock.IsShared||u.Writes;
     // ---- 使い始めと使い終わり ----
-    /// <summary>錠なしの表を使い始める。同時に1人だけ。</summary>
-    internal Usage Acquire(){
-        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-        if(this.single is not null){
-            throw new InvalidOperationException("The store already has an open collection. Dispose it before creating another.");
+    /// <summary>この表だけの使用区間を始める。</summary>
+    internal Usage Begin(bool writes){
+        var u=Usage.Rent(this,writes);
+        TableUse use=u;
+        if(TLock.IsShared){
+            ThreadUsage.Begin(u);
         }else{
-            return this.single=Usage.Rent(true);
         }
-    }
-    internal Usage BeginRead(){
-        var u=Usage.Rent(false);
-        ThreadUsage.Begin(u);
         try{
-            this.EnterRead(u,false);
+            TableUse.Enter(new(in use));
             return u;
         }catch{
-            this.memory.Return(u.Charged);
-            ThreadUsage.End();
+            u.Cancel();
+            if(TLock.IsShared){
+                ThreadUsage.End();
+            }else{
+            }
             throw;
         }
     }
-    internal Usage BeginWrite(){
-        var u=Usage.Rent(true);
-        ThreadUsage.Begin(u);
-        this.gate!.EnterWrite();
+    internal void End(Usage u){
+        TableUse use=u;
         try{
-            ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-            this.FinishFlush();
-            return u;
-        }catch{
-            this.gate.ExitWrite();
-            ThreadUsage.End();
-            throw;
-        }
-    }
-    /// <summary>
-    /// 読む側の錠を取る。読む人は場所を空けられないので、ファイルを読むのに要る分を先に借りてから入る。
-    /// </summary>
-    /// <param name="block">塊を必ず1つ借りる。false なら、ファイルに行があるときだけ借りる。</param>
-    private void EnterRead(Usage u,bool block){
-        while(true){
-            u.Slot=this.gate!.EnterRead();
-            long need;
-            try{
-                ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-                if(block){
-                    need=this.largestBlock;
-                }else if(this.spilledBytes==0){
-                    need=0;
-                }else if(TStrategy.Size!=0){
-                    need=this.largestBlock+Round(TStrategy.Size);
-                }else{
-                    need=this.largestBlock*2L;
-                }
-                if(need!=0&&u.Charged==0){
-                    u.Charged=Interlocked.Exchange(ref this.lent[u.Slot].Value,0);
-                }else{
-                }
-                if(need<=u.Charged||this.memory.TryAdd(need-u.Charged)){
-                    u.Charged=Math.Max(u.Charged,need);
-                    u.Spare=need;
-                    u.CanRemember=u.Charged>=need+RememberBytes;
-                    return;
-                }else{
-                }
-            }catch{
-                this.gate.ExitRead(u.Slot);
-                throw;
-            }
-            this.gate.ExitRead(u.Slot);
-            this.gate.EnterWrite();
-            try{
-                ObjectDisposedException.ThrowIf(this.IsDisposed,this);
-                this.MakeRoom(need-u.Charged,0);
-                this.memory.Add(need-u.Charged);
-                u.Charged=need;
-            }finally{
-                this.gate.ExitWrite();
+            TableUse.Exit(new(in use));
+        }finally{
+            if(TLock.IsShared){
+                ThreadUsage.End();
+            }else{
             }
         }
+        TableUse.Finish(new ReadOnlySpan<TableUse>(in use));
     }
     /// <summary>使い始めたスレッドでなければ例外。</summary>
     internal void CheckOwner(Usage u){
@@ -158,51 +133,97 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }else{
         }
     }
-    internal void End(Usage u){
+    private void StartWriting(Usage u){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(TLock.IsShared){
-            FlushJob? job=null;
-            if(u.Writes){
-                try{
-                    foreach(var cursor in u.Cursors){
-                        cursor.Abandon();
-                        if(this.Forget(cursor)){
-                            this.Settle(u);
-                        }else{
-                        }
-                    }
-                    job=this.PlanFlush();
-                }finally{
-                    this.gate!.ExitWrite();
-                    ThreadUsage.End();
+            this.FinishFlush();
+        }else if(this.single is not null){
+            throw new InvalidOperationException("The store already has an open collection. Dispose it before creating another.");
+        }else{
+            this.single=u;
+        }
+    }
+    /// <summary>読む人は場所を空けられないので、ファイルを読むのに要る分を先に借りておく。借りられなければ false。</summary>
+    /// <param name="block">塊を必ず1つ借りる。false なら、ファイルに行があるときだけ借りる。</param>
+    private bool TryPrepare(Usage u,bool block){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var need=this.Need(block);
+        if(need!=0&&u.Charged==0){
+            u.Charged=Interlocked.Exchange(ref this.lent[u.Slot].Value,0);
+        }else{
+        }
+        if(need<=u.Charged||this.memory.TryAdd(need-u.Charged)){
+            u.Charged=Math.Max(u.Charged,need);
+            u.Spare=need;
+            u.CanRemember=u.Charged>=need+RememberBytes;
+            return true;
+        }else{
+            return false;
+        }
+    }
+    private void Reserve(Usage u,bool block){
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        var more=this.Need(block)-u.Charged;
+        if(more>0){
+            this.MakeRoom(more,0);
+            this.memory.Add(more);
+            u.Charged+=more;
+        }else{
+        }
+    }
+    private long Need(bool block){
+        if(block){
+            return this.largestBlock;
+        }else if(this.spilledBytes==0){
+            return 0;
+        }else if(TStrategy.Size!=0){
+            return this.largestBlock+Round(TStrategy.Size);
+        }else{
+            return this.largestBlock*2L;
+        }
+    }
+    private void Cancel(Usage u){
+        this.memory.Return(u.Charged);
+        if(this.single==u){
+            this.single=null;
+        }else{
+        }
+    }
+    private void Close(Usage u){
+        if(CanMove(u)){
+            foreach(var cursor in u.Cursors){
+                cursor.Abandon();
+                if(this.Forget(cursor)){
+                    this.Settle(u);
+                }else{
                 }
-            }else{
-                foreach(var cursor in u.Cursors){
-                    cursor.Abandon();
-                }
-                this.gate!.ExitRead(u.Slot);
-                ThreadUsage.End();
             }
-            try{
+            if(TLock.IsShared){
+                this.PlanFlush(u);
+            }else{
+            }
+        }else{
+            foreach(var cursor in u.Cursors){
+                cursor.Abandon();
+            }
+        }
+        u.Cursors.Clear();
+    }
+    private void Finish(Usage u){
+        try{
+            if(TLock.IsShared){
                 if(u.Rows.Count!=0){
                     this.PromoteRemembered(u);
                 }else{
                 }
-                if(job is not null){
-                    this.Flush(job);
-                }else{
-                }
-            }finally{
-                this.FreeBuffers(u);
-                u.GiveBack();
+                u.Relieves?.Relieve();
+            }else{
+                this.single=null;
             }
-        }else{
-            foreach(var cursor in u.Cursors.ToArray()){
-                cursor.Dispose();
-                cursor.Abandon();
-            }
+        }finally{
+            u.Relieves=null;
             this.FreeBuffers(u);
             u.GiveBack();
-            this.single=null;
         }
     }
     private void FreeBuffers(Usage u){
@@ -219,7 +240,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         if(u.Charged!=0){
             // 大きな塊や全件読みのために多く借りた分は、手元に残さない
-            if(u.Writes||u.Charged>this.largestBlock*2L+RememberBytes||Interlocked.CompareExchange(ref this.lent[u.Slot].Value,u.Charged,0)!=0){
+            if(CanMove(u)||u.Charged>this.largestBlock*2L+RememberBytes||Interlocked.CompareExchange(ref this.lent[u.Slot].Value,u.Charged,0)!=0){
                 this.memory.Return(u.Charged);
             }else{
             }

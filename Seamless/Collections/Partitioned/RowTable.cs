@@ -18,7 +18,7 @@ namespace Seamless.Collections.Partitioned;
 /// 残した行はファイルへ移せない。長い列挙の途中で多くの行を変えて上限に達したら、変える側が例外になる。
 /// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。ファイルの行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
 /// </remarks>
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
     private const int PartitionCount=64;
     private const int BlockBytes=1<<16;
     private const int FirstBlockBytes=1<<10;
@@ -82,6 +82,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private readonly ResourceReservation memory;
     private readonly SpillFile? spill;
     private readonly PrefetchMode prefetch;
+    /// <summary>同じコンテナーの表。この表も含む。</summary>
+    private readonly List<IMemorySharer>? sharers;
     private Partition[] partitions;
     /// <summary>全件を消した後も、開いている列挙が読む区画。</summary>
     private readonly List<Partition[]> cleared=[];
@@ -98,13 +100,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private int largestBlock=BlockBytes;
     internal bool IsDisposed{get;private set;}
     public string Name{get;}
-    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate){
+    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,List<IMemorySharer>? sharers=null){
         ArgumentOutOfRangeException.ThrowIfNegative(expectedCount);
         this.Name=name;
         this.budget=budget;
         this.owner=owner;
         this.prefetch=prefetch;
         this.gate=gate;
+        this.sharers=sharers;
         if(gate is null){
             this.lent=[];
         }else{

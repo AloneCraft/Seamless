@@ -46,17 +46,17 @@ public static class StoreExtensions{
     public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey>{
         return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser>(store,name,expectedCount,prefetch));
     }
-    /// <summary>複数のスレッドから使える辞書を作る。</summary>
-    public static DictionaryStore<TKey,TValue,TLock> CreatePartitioned<TKey,TValue,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TLock:struct,ISharedLockStrategy=>
+    /// <summary>錠の種類を選んで、辞書を作る。</summary>
+    public static DictionaryStore<TKey,TValue,TLock> CreatePartitioned<TKey,TValue,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TLock:struct,ILockStrategy=>
         new(CreateTable<TKey,TValue,global::System.Collections.Generic.KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,TLock>(store,name,expectedCount,prefetch));
-    /// <summary>複数のスレッドから使える集合を作る。</summary>
-    public static HashSetStore<T,TLock> CreatePartitionedHashSet<T,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TLock:struct,ISharedLockStrategy=>
+    /// <summary>錠の種類を選んで、集合を作る。</summary>
+    public static HashSetStore<T,TLock> CreatePartitionedHashSet<T,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TLock:struct,ILockStrategy=>
         new(CreateTable<T,T,T,WholeKeyRow<T>,TLock>(store,name,expectedCount,prefetch));
-    /// <summary>複数のスレッドから使える、キーを含む行の集合を作る。</summary>
-    public static SetStore<TKey,TRecord,TLock> CreatePartitionedSet<TKey,TRecord,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey> where TLock:struct,ISharedLockStrategy=>
+    /// <summary>錠の種類を選んで、キーを含む行の集合を作る。</summary>
+    public static SetStore<TKey,TRecord,TLock> CreatePartitionedSet<TKey,TRecord,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy=>
         new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>(store,name,expectedCount,prefetch));
     private static string TemporaryName()=>"work-"+Guid.NewGuid().ToString("N");
-    private static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
+    internal static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch,SharedLock? gate=null,System.Collections.Generic.List<IMemorySharer>? sharers=null) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         string? directory;
@@ -67,13 +67,13 @@ public static class StoreExtensions{
         }else{
             directory=store.GetComponentDirectory(name);
         }
-        SharedLock? gate;
-        if(TLock.IsShared){
-            gate=new();
+        if(TLock.IsGuardedOutside!=gate is not null){
+            throw new NotSupportedException("This lock strategy works only inside a container that holds the lock.");
+        }else if(TLock.IsShared){
+            gate??=new();
         }else{
-            gate=null;
         }
-        var table=new RowTable<TKey,TRow,TItem,TStrategy,TLock>(name,store.Budget,directory,store,expectedCount,prefetch,gate);
+        var table=new RowTable<TKey,TRow,TItem,TStrategy,TLock>(name,store.Budget,directory,store,expectedCount,prefetch,gate,sharers);
         try{
             return store.Register(table);
         }catch{

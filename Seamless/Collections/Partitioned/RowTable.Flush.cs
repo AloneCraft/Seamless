@@ -12,7 +12,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// 錠を持たずにファイルへ書く塊の組。書く人が錠を離す前に選んで印を付け、離した後に書き、次に錠を取った人がメモリを手放す。
     /// 印の付いた塊は、読めるが、書き換えも手放しもしない。
     /// </summary>
-    private sealed class FlushJob{
+    internal sealed class FlushJob{
         public readonly List<(Partition Partition,int Number,nint Memory,int Used,int Size)> Blocks=[];
         public readonly List<long> Files=[];
         private readonly ManualResetEventSlim written=new();
@@ -24,14 +24,34 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private bool grown;
     /// <summary>書いている途中か、書き終えてまだメモリを手放していない組。</summary>
     private FlushJob? flush;
-    /// <summary>次の人が錠を持ったままファイルへ書かずに済むように、残りが少なければ塊を選んでおく。</summary>
-    private FlushJob? PlanFlush(){
-        if(!this.grown||this.spill is null||this.flush is not null){
-            return null;
+    /// <summary>次の人が錠を持ったままファイルへ書かずに済むように、残りが少なければ場所を空けておく。</summary>
+    private void PlanFlush(Usage u){
+        if(!this.grown||this.budget.AvailableMemoryBytes>=SpareBytes+this.FlushBytes/2){
+            return;
         }else{
         }
         this.grown=false;
-        var extra=Math.Min(this.budget.MemoryLimitBytes/16,(long)FlushBlocks*BlockBytes);
+        // 自分の行だけを移すと、行の少ない表が場所を取れなくなる。同じコンテナーの中で、いちばん多く使っている表から空ける
+        IMemorySharer largest=this;
+        if(this.sharers is not null){
+            largest=this.Largest();
+        }else{
+        }
+        if(largest==this){
+            u.Job=this.PlanFlush();
+        }else{
+            u.Relieves=largest;
+        }
+    }
+    /// <summary>1度に空ける量。</summary>
+    private long FlushBytes=>Math.Min(this.budget.MemoryLimitBytes/16,(long)FlushBlocks*BlockBytes);
+    /// <summary>ファイルへ移す塊を選んで、印を付ける。</summary>
+    private FlushJob? PlanFlush(){
+        if(this.spill is null||this.flush is not null){
+            return null;
+        }else{
+        }
+        var extra=this.FlushBytes;
         var available=this.budget.AvailableMemoryBytes;
         if(available>=SpareBytes+extra/2){
             return null;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
@@ -28,6 +29,83 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }else{
         }
+        if(this.sharers is not null&&this.Largest() is var largest&&largest!=this&&this.EvictOther(largest,need)){
+            return true;
+        }else{
+        }
+        this.EvictOwn(need);
+        for(var round=0;this.budget.AvailableMemoryBytes<need;round++){
+            // この表には、もう移せる行がない。ほかの表の使用区間が終わるのを、少しだけ待つ
+            if(this.sharers is null||round==EvictRounds){
+                return false;
+            }else if(round!=0){
+                Thread.Sleep(1);
+            }else{
+            }
+            foreach(var other in this.sharers){
+                if(other!=this&&this.EvictOther(other,need)){
+                    return true;
+                }else{
+                }
+            }
+        }
+        return true;
+    }
+    /// <summary>同じコンテナーの中で、いちばん多くの行をメモリに置いている表。</summary>
+    private IMemorySharer Largest(){
+        IMemorySharer largest=this;
+        foreach(var other in this.sharers!){
+            if(other.MovableBytes>largest.MovableBytes){
+                largest=other;
+            }else{
+            }
+        }
+        return largest;
+    }
+    /// <summary>ほかの表の行をファイルへ移す。この表の錠を持ったままなので、相手の錠は待たずに試すだけにする。</summary>
+    private bool EvictOther(IMemorySharer other,long need){
+        if(other.Gate==this.gate||other.Gate!.IsHeldForWrite){
+            other.Evict(need);
+        }else if(other.Gate.TryEnterWrite()){
+            try{
+                other.Evict(need);
+            }finally{
+                other.Gate.ExitWrite();
+            }
+        }else{
+        }
+        return this.budget.AvailableMemoryBytes>=need;
+    }
+    /// <summary>ほかの表の錠を試す回数。</summary>
+    private const int EvictRounds=20;
+    SharedLock? IMemorySharer.Gate=>this.gate;
+    long IMemorySharer.MovableBytes=>this.liveBytes-this.spilledBytes;
+    void IMemorySharer.Evict(long need){
+        if(!this.IsDisposed){
+            this.CompleteFlush();
+            this.EvictOwn(need);
+        }else{
+        }
+    }
+    void IMemorySharer.Relieve(){
+        FlushJob? job;
+        this.gate!.EnterWrite();
+        try{
+            if(this.IsDisposed){
+                return;
+            }else{
+            }
+            this.FinishFlush();
+            job=this.PlanFlush();
+        }finally{
+            this.gate.ExitWrite();
+        }
+        if(job is not null){
+            this.Flush(job);
+        }else{
+        }
+    }
+    private void EvictOwn(long need){
         if(this.spill is not null){
             // 1塊ごとに空けると毎回ここへ来るので、少し多めに空ける
             var goal=need+Math.Min(this.budget.MemoryLimitBytes/16,16L*BlockBytes);
@@ -35,14 +113,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             for(var round=0;round<3;round++){
                 for(var turn=0;turn<=PartitionCount*(1+this.cleared.Count);turn++){
                     if(this.Evict(goal,round==2)){
-                        return true;
+                        return;
                     }else{
                     }
                 }
             }
         }else{
         }
-        return this.budget.AvailableMemoryBytes>=need;
     }
     /// <summary>1つの区画を続きから見て、使っていない塊をファイルへ移す。足りたら true。</summary>
     private bool Evict(long goal,bool current){
