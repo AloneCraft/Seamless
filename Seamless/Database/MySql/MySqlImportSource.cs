@@ -5,6 +5,7 @@ using System.Text.Json;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
+using Tsavorite.core;
 
 namespace Seamless.Database.MySql;
 
@@ -17,6 +18,11 @@ namespace Seamless.Database.MySql;
 /// MySQL の INSERT … SELECT は、取引を始めた時点ではなく今の行を読み、ほかの人の書き込みも待たせるため。
 /// </remarks>
 internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
+    // 行を保存する部品は、1行の長さを24ビットで持つ。超えると、長さがあふれて読めなくなる。
+    private const int MaximumRow=(1<<24)-2;
+    private const int MaximumKey=RecordDataHeader.MaximumInlineKeySize;
+    private const string longKey="主キーに使える長さは、列を合わせて約490文字までです。Seamless は、行を探すためのキーを1022バイトまでで持ちます。バイト列は1バイトを1文字と数えます。元の DB で、短い番号の列を足して主キーにし、今の主キーの列には一意のキーを付けてください。";
+    private const string tooLarge="1行の値は、合わせて約16MBまでです。文字は1文字、バイト列は1バイトを、どちらも2バイトと数えます。たとえば、8MBを超える画像のある行は取り込めません。元の DB で、大きな値を何行かに分けるか、DB の外のファイルへ移してください。";
     private readonly DbConnection connection;
     private readonly CancellationToken cancellationToken;
 
@@ -115,14 +121,37 @@ internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
 
             void Add(string condition,string reason)=>checks.Add(new(column,condition,reason));
         }
+        GeneratedColumnBinding[] sized=[..table.Columns.Where(static column=>!column.IsSynthetic&&column.Type.Kind is DatabaseTypeKind.String or DatabaseTypeKind.Binary)];
+        if(sized.Any(static column=>column.Type.MaximumLength is null)){
+            // ほかの値は17バイト以下。キーは、行とは別にもう1度持つ。MySQL の索引は 3072 バイトまで。
+            var rest=34*table.Columns.Count+3072*2+128;
+            string Sum(Func<GeneratedColumnBinding,string> size)=>"("+string.Join("+",sized.Select(column=>"IF("+Quote(column.SourceName)+" IS NULL,0,"+size(column)+")"))+FormattableString.Invariant($"+{rest})");
+            // どの文字コードでも、1バイトが UTF-16 の2バイト以下。大きい行だけを数え直す。長すぎて数えられなければ NULL になる。
+            var fast=Sum(static column=>"LENGTH("+Quote(column.SourceName)+")*2");
+            var exact=Sum(Kept);
+            checks.Add(new(sized[0],FormattableString.Invariant($"{fast}>{MaximumRow} AND ({exact}<={MaximumRow}) IS NOT TRUE"),tooLarge));
+        }
+        // キーは、32バイトの印の後に、どの列も1バイトの印を付けて持つ。文字とバイト列には、長さの4バイトも付く。
+        var names=this.Keys(table,token)??[];
+        GeneratedColumnBinding[] key=[..table.Columns.Where(column=>names.Contains(column.SourceName))];
+        var letters=key.Where(sized.Contains).ToArray();
+        var plain=33+5*letters.Length+key.Except(letters).Sum(static column=>column.Type.SqlTypeName switch{"bit" or "tinyint"=>2,"smallint"=>3,"int" or "real"=>5,"bigint" or "float"=>9,"date" or "datetime2" or "time"=>10,_=>17});
+        if(letters.Length!=0&&letters.Sum(static column=>2L*column.Type.MaximumLength??MaximumRow)+plain>MaximumKey){
+            checks.Add(new(letters[0],FormattableString.Invariant($"{string.Join("+",letters.Select(Kept))}+{plain}>{MaximumKey}"),longKey));
+        }
         return [..checks];
+
+        // 保存したときのバイト数。
+        static string Kept(GeneratedColumnBinding column)=>column.Type.Kind==DatabaseTypeKind.String?"LENGTH(CONVERT("+Quote(column.SourceName)+" USING utf16))":"LENGTH("+Quote(column.SourceName)+")*2";
     }
+    // 主キーの列の名前。無ければ null。
+    private string[]? Keys(GeneratedTableBinding table,CancellationToken token)=>this.Scalar("SELECT CAST(JSON_ARRAYAGG(COLUMN_NAME) AS CHAR) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME="+Literal(table.SourceTable)+" AND INDEX_NAME='PRIMARY'",token) is string names?JsonSerializer.Deserialize<string[]>(names):null;
     // 見つけた行を、主キーの値で示す。
     private NotSupportedException Refused(GeneratedTableBinding table,Check check,CancellationToken token){
-        var keys=(string?)this.Scalar("SELECT CAST(JSON_ARRAYAGG(COLUMN_NAME) AS CHAR) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME="+Literal(table.SourceTable)+" AND INDEX_NAME='PRIMARY'",token);
+        var keys=this.Keys(table,token);
         var place=keys is null?"この表には主キーがありません。元の DB で、次の条件の行を調べてください。 "+check.Condition
-            :"元の DB で、次の行を調べてください。 "+(string)this.Scalar("SELECT CONCAT_WS(' AND ',"+string.Join(",",JsonSerializer.Deserialize<string[]>(keys)!.Select(Condition))+") FROM "+Source(table)+" WHERE "+check.Condition+" LIMIT 1",token)!;
-        return new($"{table.SourceTable} の列 {check.Column.SourceName} に、同じ値のまま取り込めない値があります。{check.Reason}{place}");
+            :"元の DB で、次の行を調べてください。 "+(string)this.Scalar("SELECT CONCAT_WS(' AND ',"+string.Join(",",keys.Select(Condition))+") FROM "+Source(table)+" WHERE "+check.Condition+" LIMIT 1",token)!;
+        return new(table.SourceTable+(check.Reason==tooLarge?" に、大きすぎて取り込めない行があります。":check.Reason==longKey?" に、主キーが長すぎて取り込めない行があります。":$" の列 {check.Column.SourceName} に、同じ値のまま取り込めない値があります。")+check.Reason+place);
 
         string Condition(string key)=>"CONCAT("+Literal(Quote(key)+"=")+","
             +(table.Columns.Any(column=>column.SourceName==key&&column.Type.Kind==DatabaseTypeKind.Binary)?"'0x',HEX("+Quote(key)+")":"QUOTE(CAST("+Quote(key)+" AS CHAR))")+")";
