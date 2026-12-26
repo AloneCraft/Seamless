@@ -2,6 +2,7 @@ using Seamless.Execution;
 using CommonStore=global::Seamless.Execution.Store;
 namespace Test.Seamless.Partitioned;
 using global::Seamless.Collections.Partitioned;
+using Placement=global::Seamless.Collections.Partitioned.IndexPlacement;
 /// <summary>独自の保存先の辞書。標準の辞書を手本に、メモリに収まるときと溢れるときの両方を確かめる。</summary>
 public class Dictionary{
     private const long Small=1L<<20;
@@ -10,10 +11,10 @@ public class Dictionary{
     private static Wide WideOf(int i)=>new(i,-i,i*3);
     private static string TextOf(int i,int turn)=>new string((char)('a'+(i+turn)%26),(int)((uint)(i*7+turn*13)%90))+i+"-"+turn;
     /// <summary>手本と同じ操作を乱数で行い、結果と全件を比べる。開いたままの列挙が、始めた時点の内容を返すことも確かめる。</summary>
-    private static void Follow<TKey,TValue>(long memory,int keys,int operations,Func<int,TKey> key,Func<int,int,TValue> value,bool spills) where TKey:notnull{
+    private static void Follow<TKey,TValue>(long memory,int keys,int operations,Func<int,TKey> key,Func<int,int,TValue> value,bool spills,Placement placement=Placement.Memory) where TKey:notnull{
         var random=new Random(12345);
         using var store=CommonStore.CreateTemporary(Limits(memory));
-        using var data=store.CreatePartitioned<TKey,TValue>();
+        using var data=store.CreatePartitioned<TKey,TValue>(index:placement);
         using var target=data.Create();
         var model=new global::System.Collections.Generic.Dictionary<TKey,TValue>();
         var open=new List<(IEnumerator<KeyValuePair<TKey,TValue>> Reader,global::System.Collections.Generic.Dictionary<TKey,TValue> Left)>();
@@ -58,6 +59,7 @@ public class Dictionary{
                 open.RemoveAt(0);
             }
             if(turn==operations/2){
+                Assert.Equal(placement!=Placement.Memory,data.MappedIndexBytes>0);
                 target.Clear();
                 model.Clear();
                 Assert.Empty(target);
@@ -106,6 +108,9 @@ public class Dictionary{
     [Fact,Trait("Category","Unit")]public void TextRowsInMemory()=>Follow<string,string>(64L<<20,10_000,100_000,static i=>"key"+i,TextOf,false);
     [Fact,Trait("Category","Unit")]public void TextRowsOverMemory()=>Follow<string,string>(Small*8,150_000,200_000,static i=>"key"+i,TextOf,true);
     [Fact,Trait("Category","Unit")]public void MixedRowsOverMemory()=>Follow<long,string>(Small*8,150_000,200_000,static i=>(long)i<<20,TextOf,true);
+    /// <summary>索引をメモリマップしたファイルに置いても、途中で移しても、結果は同じ。</summary>
+    [Theory,Trait("Category","Unit"),InlineData(Placement.Mapped),InlineData(Placement.MoveWhenFull)]public void FixedRowsWithMappedIndex(Placement placement)=>Follow<int,Wide>(Small*7,300_000,300_000,static i=>i*31,static (i,turn)=>new(i,turn,i^turn),true,placement);
+    [Theory,Trait("Category","Unit"),InlineData(Placement.Mapped),InlineData(Placement.MoveWhenFull)]public void TextRowsWithMappedIndex(Placement placement)=>Follow<string,string>(Small*7/2,150_000,200_000,static i=>"key"+i,TextOf,true,placement);
     /// <summary>列挙しながら全件を書き換えても、通り過ぎた行は残さないので、メモリの上限に達しない。</summary>
     [Fact,Trait("Category","Unit")]public void RewriteAllWhileReading(){
         using var store=CommonStore.CreateTemporary(Limits(6*Small));

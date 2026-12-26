@@ -43,6 +43,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
     }
     private long indexBytes;
+    private long mappedIndexBytes;
+    /// <summary>索引のうち、メモリマップしたファイルに置いている量。</summary>
+    internal long MappedIndexBytes=>this.mappedIndexBytes;
     private double SpilledFraction{
         get{
             if(this.LiveBytes==0){

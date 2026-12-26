@@ -13,13 +13,22 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// </summary>
     private void Borrow(long bytes,long spare){
         var need=checked(bytes+spare);
+        if(this.placement==IndexPlacement.MoveWhenFull){
+            // 行より先に、大きくなりすぎた索引を移す。索引だけでメモリが埋まると、行を1つ引くたびに塊を出し入れすることになる
+            while(this.IsIndexLarge(0)&&!this.HasRoom(need)&&this.TryMoveIndex()){
+            }
+        }else{
+        }
         do{
-            if(!this.TryMakeRoom(need)){
-                throw new ResourceLimitException(ResourceLimitKind.Memory,need,this.budget.MemoryLimitBytes);
+            if(this.TryMakeRoom(need)||this.placement==IndexPlacement.MoveWhenFull&&this.TryMoveIndex()){
             }else{
+                throw new ResourceLimitException(ResourceLimitKind.Memory,need,this.budget.MemoryLimitBytes);
             }
         }while(!this.memory.TryAdd(bytes));
     }
+    /// <summary>メモリにある索引が、上限の半分を超えるか。</summary>
+    /// <param name="more">これから足す量。</param>
+    private bool IsIndexLarge(long more)=>this.indexBytes-this.mappedIndexBytes+more>this.budget.MemoryLimitBytes/2;
     private bool TryMakeRoom(long need){
         if(this.budget.AvailableMemoryBytes>=need){
             return true;
@@ -333,10 +342,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     private void FreeIndex(Partition p){
         if(p.Index!=null){
-            NativeMemory.AlignedFree(p.Index);
+            this.ReleaseIndex(p.Index,(p.Mask+1L)*8,p.IsIndexMapped);
             p.Index=null;
-            this.memory.Add(-(p.Mask+1L)*8);
-            this.indexBytes-=(p.Mask+1L)*8;
         }else{
         }
     }
@@ -371,6 +378,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.FreeAll(partitions);
         }
         this.spill?.Dispose();
+        this.indexFile?.Dispose();
         this.memory.Dispose();
     }
     // 作り口が永続ストアを断るので、保存と読み込みは呼ばれない

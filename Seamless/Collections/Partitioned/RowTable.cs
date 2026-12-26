@@ -52,6 +52,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         public readonly int Number=number;
         public ulong* Index;
         public int Mask;
+        /// <summary>索引を、メモリマップしたファイルに置いているか。引くときには見ない。</summary>
+        public bool IsIndexMapped;
         public int UsedSlots;
         public Block[] Blocks=new Block[4];
         /// <summary>塊ごとに違う番号。塊の番号は使い回すので、前に見た塊かどうかはこれで確かめる。めったに見ないので、行を引くときに使う <see cref="Blocks"/> とは分ける。</summary>
@@ -87,6 +89,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private readonly ResourceReservation memory;
     private readonly SpillFile? spill;
     private readonly PrefetchMode prefetch;
+    private readonly IndexPlacement placement;
+    /// <summary>索引をファイルに置かない表では null。</summary>
+    private readonly MappedIndexFile? indexFile;
     /// <summary>同じコンテナーの表。この表も含む。</summary>
     private readonly List<IMemorySharer>? sharers;
     private Partition[] partitions;
@@ -107,12 +112,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private int largestRow;
     internal bool IsDisposed{get;private set;}
     public string Name{get;}
-    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,List<IMemorySharer>? sharers=null){
+    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,List<IMemorySharer>? sharers=null,IndexPlacement placement=IndexPlacement.Memory){
         ArgumentOutOfRangeException.ThrowIfNegative(expectedCount);
         this.Name=name;
         this.budget=budget;
         this.owner=owner;
         this.prefetch=prefetch;
+        this.placement=placement;
         this.gate=gate;
         this.sharers=sharers;
         if(gate is null){
@@ -130,6 +136,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         try{
             if(spillDirectory is not null){
                 this.spill=new(spillDirectory,budget.ReserveTemporaryStorage(0));
+                if(placement!=IndexPlacement.Memory){
+                    this.indexFile=new(spillDirectory,budget.ReserveTemporaryStorage(0));
+                }else{
+                }
             }else{
             }
             this.partitions=NewPartitions();
@@ -666,6 +676,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }else{
         }
         var before=p.Index;
+        var beforeMapped=p.IsIndexMapped;
         var beforeBytes=(p.Mask+1L)*8;
         // 混ぜた数は枠に一部しか残らないので、行から求め直す
         this.NewIndex(p,(int)slots);
@@ -693,17 +704,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             }
         }catch{
             // ファイルを読めなかった。前の索引に戻せば、表は変わっていない
-            NativeMemory.AlignedFree(p.Index);
-            this.memory.Add(-(p.Mask+1L)*8);
-            this.indexBytes-=(p.Mask+1L)*8;
+            this.ReleaseIndex(p.Index,(p.Mask+1L)*8,p.IsIndexMapped);
             p.Index=before;
+            p.IsIndexMapped=beforeMapped;
             p.Mask=(int)(beforeBytes/8)-1;
             p.UsedSlots=this.CountSlots(p);
             throw;
         }
-        NativeMemory.AlignedFree(before);
-        this.memory.Add(-beforeBytes);
-        this.indexBytes-=beforeBytes;
+        this.ReleaseIndex(before,beforeBytes,beforeMapped);
     }
     private int CountSlots(Partition p){
         var used=0;
@@ -717,12 +725,58 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     }
     private void NewIndex(Partition p,int slots){
         var bytes=slots*8L;
-        this.Borrow(bytes,SpareBytes);
+        var mapped=this.placement==IndexPlacement.Mapped||p.IsIndexMapped;
+        if(this.placement==IndexPlacement.MoveWhenFull&&!mapped){
+            mapped=!this.HasRoom(bytes+SpareBytes)&&this.IsIndexLarge(bytes)||!this.TryMakeRoom(bytes+SpareBytes)||!this.memory.TryAdd(bytes);
+        }else if(!mapped){
+            this.Borrow(bytes,SpareBytes);
+        }else{
+        }
+        if(mapped){
+            p.Index=(ulong*)this.indexFile!.Allocate(bytes);
+            this.mappedIndexBytes+=bytes;
+        }else{
+            p.Index=(ulong*)NativeMemory.AlignedAlloc((nuint)bytes,64);
+            NativeMemory.Clear(p.Index,(nuint)bytes);
+        }
+        p.IsIndexMapped=mapped;
         this.indexBytes+=bytes;
-        p.Index=(ulong*)NativeMemory.AlignedAlloc((nuint)bytes,64);
-        NativeMemory.Clear(p.Index,(nuint)bytes);
         p.Mask=slots-1;
         p.UsedSlots=0;
+    }
+    private void ReleaseIndex(ulong* index,long bytes,bool mapped){
+        if(mapped){
+            this.indexFile!.Free((nint)index,bytes);
+            this.mappedIndexBytes-=bytes;
+        }else{
+            NativeMemory.AlignedFree(index);
+            this.memory.Add(-bytes);
+        }
+        this.indexBytes-=bytes;
+    }
+    /// <summary>メモリにある索引のうち、いちばん大きいものをメモリマップしたファイルへ移す。移せるものがなければ false。</summary>
+    private bool TryMoveIndex(){
+        Partition? largest=null;
+        foreach(var p in this.partitions){
+            if(p.Index!=null&&!p.IsIndexMapped&&(largest is null||p.Mask>largest.Mask)){
+                largest=p;
+            }else{
+            }
+        }
+        if(largest is null){
+            return false;
+        }else{
+        }
+        var bytes=(largest.Mask+1L)*8;
+        var before=largest.Index;
+        var index=(ulong*)this.indexFile!.Allocate(bytes);
+        new ReadOnlySpan<byte>(before,checked((int)bytes)).CopyTo(new(index,(int)bytes));
+        largest.Index=index;
+        largest.IsIndexMapped=true;
+        this.indexBytes+=bytes;
+        this.mappedIndexBytes+=bytes;
+        this.ReleaseIndex(before,bytes,false);
+        return true;
     }
     private static bool IsEnded(Partition p,long address)=>p.Olds is not null&&OldOf(p,address) is {Bytes:null};
     // ---- 行を足す ----
