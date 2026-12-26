@@ -272,6 +272,18 @@ public sealed class WorkRows:IDisposable{
             Assert.Equal(2627,Number(()=>temporary.Insert(All,[new(2,"d",null)])));
         }
         {
+            //行数が同じまま戻っても、キーは戻した行に合う
+            var (sql,window)=this.Open();
+            var table=Items(true,sql);
+            table.Insert(All,[new(1,"a",null)]);
+            window.State=1;
+            table.DeleteWhere(static _=>true);
+            table.Insert(All,[new(2,"b",null)]);
+            window.Rollback();
+            Assert.Equal(2627,Number(()=>table.Insert(All,[new(1,"c",null)])));
+            Assert.Equal(1,table.Insert(All,[new(2,"b",null)]));
+        }
+        {
             //取引の中で作った一時表は、取り消すと無くなる
             var (sql,window)=this.Open();
             window.State=1;
