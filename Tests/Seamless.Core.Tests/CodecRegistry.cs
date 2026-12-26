@@ -1,4 +1,5 @@
-﻿using System.Runtime.InteropServices;
+﻿using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Registry=Seamless.Execution.CodecRegistry;
 namespace Execution.Tests;
 public sealed class CodecRegistry{
@@ -118,6 +119,35 @@ public sealed class CodecRegistry{
             Assert.False(new Registry().CanUseParallelCodec<System.Numerics.Complex>());
             Assert.True(new Registry().CanUseParallelCodec<(DateTimeOffset,Int128)>());
         }
+        {
+            //[InlineArray] は、先頭の要素しか見えないので断る。中に持つ型も同じ
+            var error=Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<Inline>());
+            Assert.Contains("[InlineArray]",error.Message);
+            Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<Pack<Inline?>>());
+            Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<Inline[]>());
+            Assert.False(new Registry().CanEncode<Pack<Inline>>());
+            Assert.False(new Registry().CanUseParallelCodec<Pack<Inline>>());
+        }
+        {
+            //固定長バッファーも、先頭の要素しか見えないので断る。中に持つ型も同じ
+            var error=Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<FixedBuffer>());
+            Assert.Contains(nameof(FixedBuffer.Data),error.Message);
+            Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<Pack<FixedBuffer>>());
+            Assert.False(new Registry().CanEncode<FixedBuffer>());
+            Assert.False(new Registry().CanUseParallelCodec<Pack<FixedBuffer>>());
+        }
+        {
+            //利用者が全要素を書く変換を登録した型は、そのまま使える
+            var registry=new Registry();
+            registry.Register<Inline,Seamless.Execution.Codecs.Serializer<Inline,Seamless.Collections.Serializers.Blittable<Inline>>>(new("inline-v1"));
+            var value=new Inline();
+            value[0]=1;
+            value[1]=2;
+            value[2]=3;
+            var codec=registry.Get<Pack<Inline>>();
+            var decoded=codec.Decode(Bytes(codec,new(value))).Value;
+            Assert.Equal((1,2,3),(decoded[0],decoded[1],decoded[2]));
+        }
     }
     [Fact,Trait("Category","Unit")]public void Decode(){
         {
@@ -159,6 +189,8 @@ public sealed class CodecRegistry{
         public override string ToString()=>this._number+this._title;
     }
     private readonly record struct Pack<T>(T Value);
+    [InlineArray(3)]private struct Inline{private int first;}
+    private unsafe struct FixedBuffer{public fixed int Data[3];}
     private static void Roundtrip<T>(Registry registry,T value){
         var codec=registry.Get<T>();
         var bytes=Bytes(codec,value);

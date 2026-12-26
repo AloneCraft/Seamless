@@ -6,6 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <IsTestProject>true</IsTestProject>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <RootNamespace>Seamless.Core.Tests</RootNamespace>
     <AssemblyName>Seamless.Core.Tests</AssemblyName>
     <InterceptorsNamespaces>$(InterceptorsNamespaces);Intercept;Intercept.Seamless.Core.Tests</InterceptorsNamespaces>

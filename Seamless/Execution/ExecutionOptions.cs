@@ -25,6 +25,13 @@ public sealed class ResourceLimitException(ResourceLimitKind kind,long requested
     public long RequestedBytes{get;}=requestedBytes;
     public long LimitBytes{get;}=limitBytes;
 }
-public sealed class CodecUnavailableException(Type type):NotSupportedException($"No deterministic codec is registered for {type}. Register a codec, or provide an explicit equality comparer for keys."){
-    public Type ValueType{get;}=type;
+public sealed class CodecUnavailableException:NotSupportedException{
+    public Type ValueType{get;}
+    public CodecUnavailableException(Type type):base($"No deterministic codec is registered for {type}. Register a codec, or provide an explicit equality comparer for keys."){
+        this.ValueType=type;
+    }
+    /// <summary>形はあっても書けない型。<paramref name="reason"/> に理由を書く。</summary>
+    internal CodecUnavailableException(Type type,string reason):base(reason){
+        this.ValueType=type;
+    }
 }

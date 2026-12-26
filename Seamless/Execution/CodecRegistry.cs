@@ -51,10 +51,10 @@ public sealed class CodecRegistry{
     private bool ParallelValue(Type type,HashSet<Type> visiting){
         var nullable=Nullable.GetUnderlyingType(type);if(nullable is not null){return this.ParallelValue(nullable,visiting);}
         if(type.IsEnum||IsScalar(type)){return true;}
-        if(!type.IsValueType||!IsOpened(type)||!visiting.Add(type)){return false;}
+        if(!type.IsValueType||!IsOpened(type)||IsInlineArray(type)||!visiting.Add(type)){return false;}
         try{
             foreach(var member in this.GetMembers(type)){
-                if(member is not FieldInfo field||!this.ParallelValue(field.FieldType,visiting)){return false;}
+                if(member is not FieldInfo field||IsFixedBuffer(field)||!this.ParallelValue(field.FieldType,visiting)){return false;}
             }
             return true;
         }finally{visiting.Remove(type);}
@@ -91,6 +91,8 @@ public sealed class CodecRegistry{
     private string Schema(Type type,HashSet<Type> visiting){
         if(this.registered.TryGetValue(type,out var custom)){return PersistedTypeIdentity.FullName(type)+"|custom:"+custom.FormatId;}
         if(type.IsPointer||type.IsByRefLike||!visiting.Add(type)){throw new CodecUnavailableException(type);}
+        // 列を1つずつ書くこの形では、先頭の要素しか見えず、残りが黙って消える
+        if(IsInlineArray(type)){throw new CodecUnavailableException(type,$"{type} は [InlineArray] の構造体で、要素を全部書く形が決まっていないので保存できません。この型の変換を登録してください。");}
         try{
             var nullable=Nullable.GetUnderlyingType(type);
             if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting);}
@@ -100,6 +102,10 @@ public sealed class CodecRegistry{
             var anonymous=IsAnonymous(type);
             if(!anonymous&&!IsOpened(type)){throw new CodecUnavailableException(type);}
             var fields=this.GetMembers(type);
+            if(fields.OfType<FieldInfo>().FirstOrDefault(IsFixedBuffer) is {} buffer){
+                throw new CodecUnavailableException(type,$"{type} の {buffer.Name} は固定長バッファー（fixed）で、要素を全部書く形が決まっていないので保存できません。{type} の変換を登録してください。");
+            }else{
+            }
             string prefix="anonymous";
             if(!anonymous){
                 var identity=type;
@@ -114,6 +120,8 @@ public sealed class CodecRegistry{
     private static bool IsDecided(Type type)=>type==typeof(DateTimeOffset)||type==typeof(DateOnly)||type==typeof(TimeOnly)||type==typeof(TimeSpan)||type==typeof(Half)||type==typeof(Int128)||type==typeof(UInt128);
     /// <summary>中の列に開いて書く値型。.NET の値型は、中の持ち方が版で変わるかもしれないので、公開の列だけでできている組とキー付きの値のほかは開かない。</summary>
     private static bool IsOpened(Type type)=>type.IsValueType&&(!Collections.FieldTypes.IsSystem(type)||Collections.RowSamples.IsTuple(type));
+    private static bool IsInlineArray(Type type)=>type.IsDefined(typeof(InlineArrayAttribute),false);
+    private static bool IsFixedBuffer(FieldInfo field)=>field.IsDefined(typeof(FixedBufferAttribute),false);
     private static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
     /// <summary>宣言した順の列。列の番号は、この順に1から数える。名前は保存に使わないので、改名しても読める。</summary>
     private MemberInfo[] GetMembers(Type type){
