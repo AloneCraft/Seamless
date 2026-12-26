@@ -131,7 +131,6 @@ internal sealed partial class OracleReader{
         var listed=Enumerable.Range(0,slots.Length).Where(index=>slots[index] is not null).Select(index=>{
             var given=source.Parameters[index].Default is{} value?Default(value):null;
             if(given is null&&source.Parameters[index].Default is not null){this.Notes["PARAMETER_DEFAULT"]="引数の既定値のうち、決まった値でない物は取り込みません。呼ぶときは、その引数を渡してください。";}
-            else if(given is not null){this.Notes["PARAMETER_DEFAULT_CALL"]="既定値のある引数を省けるのは、C# から呼ぶときだけです。SQL の接続から呼ぶときは、すべて渡してください。";}
             return $"{slots[index]!.Sql} {shapes[index].TypeText}{(given is null?"":"="+given)}{(source.Parameters[index].Mode=="IN"?"":" OUTPUT")}";
         });
         return ($"CREATE PROCEDURE [dbo].{Quote(name)}{(slots.All(static slot=>slot is null)?"":"("+string.Join(",",listed)+")")} AS\nBEGIN\nSET NOCOUNT ON;\n{declarations}{text_}END",signature with{Parameters=shapes});

@@ -38,8 +38,8 @@ public sealed partial class ExternalOracle{
     /// <summary>手続きと、呼ぶときの引数。@ で始まる引数は、結果を受け取る変数で、後ろに始めの値を書く。cursor は、行を返す引数である。</summary>
     private static readonly (string Name,string Sql,string[] Calls)[] writingProcedures=[
         ("add_order","(p_who IN orders.customer%TYPE,p_total IN NUMBER,p_id OUT NUMBER) IS BEGIN INSERT INTO orders(customer,total,qty) VALUES(p_who,p_total,1) RETURNING id INTO p_id; END;",["1,5.505,@","2,NULL,@"]),
-        ("add_log","(p_what VARCHAR2,p_amount NUMBER DEFAULT 1.5,p_code VARCHAR2:=NULL) AS BEGIN INSERT INTO logs(what,amount,code) VALUES(p_what,p_amount,p_code); END add_log;",["'one',2,'ab'","NULL,1,'a'","'日本語',-0.0005,'abcd'"]),
-        ("defaulted","(p_what VARCHAR2,p_amount NUMBER DEFAULT -1.5,p_kind VARCHAR2:='it''s') IS BEGIN INSERT INTO logs(what,amount,kind) VALUES(p_what,p_amount,p_kind); END;",["'d1',2,'k'","'d2',NULL,'123456'"]),
+        ("add_log","(p_what VARCHAR2,p_amount NUMBER DEFAULT 1.5,p_code VARCHAR2:=NULL) AS BEGIN INSERT INTO logs(what,amount,code) VALUES(p_what,p_amount,p_code); END add_log;",["'one',2,'ab'","NULL,1,'a'","'日本語',-0.0005,'abcd'","'two'","'three',4"]),
+        ("defaulted","(p_what VARCHAR2,p_amount NUMBER DEFAULT -1.5,p_kind VARCHAR2:='it''s') IS BEGIN INSERT INTO logs(what,amount,kind) VALUES(p_what,p_amount,p_kind); END;",["'d1',2,'k'","'d2',NULL,'123456'","'d3'","'d4',7"]),
         ("move_money","(p_from NUMBER,p_to NUMBER,p_amount customers.balance%TYPE) IS v_left customers.balance%TYPE; BEGIN UPDATE customers SET balance=balance-p_amount WHERE id=p_from; IF SQL%ROWCOUNT=0 THEN RAISE_APPLICATION_ERROR(-20001,'no source'); END IF; UPDATE customers SET balance=balance+p_amount WHERE id=p_to; IF SQL%NOTFOUND THEN RAISE_APPLICATION_ERROR(-20002,'no target'); END IF; SELECT balance INTO v_left FROM customers WHERE id=p_from; IF v_left<0 THEN RAISE_APPLICATION_ERROR(-20003,'送る額が大きすぎます'); END IF; END;",["1,2,10.5","9,2,1","1,9,1","2,1,1000"]),
         ("kept_work","(p_qty NUMBER) IS BEGIN INSERT INTO logs(what) VALUES('kept'); COMMIT; UPDATE orders SET qty=p_qty WHERE id=1; COMMIT WORK; END;",["7","1000"]),
         ("undone","(p_n PLS_INTEGER) IS BEGIN UPDATE orders SET qty=p_n WHERE id=2; IF p_n<0 THEN ROLLBACK; ELSE COMMIT; END IF; INSERT INTO logs(what,amount) VALUES('undone',p_n); END;",["-1","5"]),
@@ -183,8 +183,7 @@ public sealed partial class ExternalOracle{
         var written=all.Where(item=>!request.ExcludedViews.Contains("dbo."+item.Name.ToUpperInvariant())).ToArray();
         var problems=new List<string>();
         foreach(var (name,_,calls) in written){
-            // 引数を省いて呼ぶのは、Oracle どうしだけで比べる。
-            foreach(var call in name=="defaulted"?[..calls,"'d3'"]:calls){
+            foreach(var call in calls){
                 var (expected,actual)=(await origin.CallAsync(name,call),await origin.CallAsync(name,call,schema));
                 if(expected!=actual){problems.Add($"{name}({call})\n  元   {expected.Replace("\n"," / ",StringComparison.Ordinal)}\n  結果 {actual.Replace("\n"," / ",StringComparison.Ordinal)}");}
                 foreach(var (columns,table) in new[]{("*","CUSTOMERS"),("*","ORDERS"),("WHAT,AMOUNT,CODE,KIND","LOGS")}){

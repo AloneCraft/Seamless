@@ -56,7 +56,7 @@ internal sealed partial class OracleWriter{
             this.Begin(definition.Schema,definition.Parameters);
             this.Bind(definition.Parameters);
             this.procedureResults.Clear();
-            this.VariableStates(definition.ProcedureStatements);
+            this.states.Variables(definition.ProcedureStatements);
             this.outputs=[..definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(parameter=>this.Quote(parameter.Name)+":="+this.Parameter(parameter.Name)+";")];
             returns=OracleProcedureFlow.ReturnsStatus(definition.ProcedureStatements);
             if(returns){this.Line(status+":=0;");}
@@ -97,8 +97,8 @@ internal sealed partial class OracleWriter{
         this.procedureResults.Clear();
         this.outputs=[];
         this.Bind(function.Parameters);
-        ImmutableArray<NativeScalarStatement> statements=[..function.Statements.SelectMany(Parts)];
-        this.VariableStates(statements);
+        var statements=OracleTextStates.Steps(function);
+        this.states.Variables(statements);
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
         if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。");}
         this.Declare(result+" "+VariableType(type)+";");
@@ -116,16 +116,6 @@ internal sealed partial class OracleWriter{
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
         return [text.Append("END;").ToString()];
-
-        // 関数の文を、手続きの文と同じ並びに直す。
-        static IEnumerable<NativeScalarStatement> Parts(NativeScalarStatement statement)=>statement switch{
-            NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
-            NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
-                new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
-            NativeProcedureWhile loop=>[loop with{Body=[..loop.Body.SelectMany(Parts)]}],
-            NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Parts)],WhenFalse=[..branch.WhenFalse.SelectMany(Parts)]}],
-            _=>[statement]
-        };
     }
     private void Bind(IEnumerable<NativeParameter> inputs){
         foreach(var input in inputs){this.parameters[input.Name]=this.Variable(input.Name);}
@@ -136,52 +126,6 @@ internal sealed partial class OracleWriter{
     private void Result(string name,OracleTextState state){
         if(this.procedureResults.TryGetValue(name,out var known)){state=OracleTextStates.Either(known,state);}
         this.procedureResults[name]=state.IsAmbiguous?throw Ambiguous(name):state;
-    }
-
-    // ---- 変数の、空の文字列と NULL ----
-    // 変数に入りうる値を、すべての代入から集める。値は別の変数からも来るので、変わらなくなるまで繰り返す。
-    private void VariableStates(ImmutableArray<NativeScalarStatement> statements){
-        var all=OracleProcedureFlow.All(statements).ToArray();
-        foreach(var declaration in all.OfType<NativeProcedureDeclare>()){
-            this.types.Variables[declaration.Name]=NativeTypeSource.Parse(declaration.SqlType);
-            this.states.Parameters[declaration.Name]=new(!Initialized(statements,declaration.Name),false);
-        }
-        bool changed;
-        do{
-            changed=false;
-            foreach(var statement in all){
-                switch(statement){
-                    case NativeScalarSet assignment:
-                        _=this.types.Of(assignment.Value);
-                        this.states.Row([],[assignment.Value]);
-                        Add(assignment.Name,assignment.Value);
-                        break;
-                    case NativeProcedureAssignment assignment:
-                        this.types.Rows(assignment.Rows.Source,assignment.Rows.Items);
-                        this.states.Rows(assignment.Rows.Source,assignment.Rows.Items);
-                        for(var index=0;index<assignment.Targets.Length;index++){Add(assignment.Targets[index],assignment.Rows.Items[index]);}
-                        break;
-                }
-            }
-        }while(changed);
-
-        void Add(string name,NativeExpression value){
-            var type=this.types.Variables[name];
-            var state=this.states.Get(value);
-            // 長さの決まった文字は、空白で埋めて持つ。
-            if(!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)||type.Name is "char" or "nchar" or "binary"){state=state with{Empty=false};}
-            if(state.Large){state=state with{Empty=true,Large=false,Long=true};}
-            if(type.Length is>0 and<=OracleCollation.SafeLength){state=state with{Long=false};}
-            var known=this.states.Parameters[name];
-            var joined=OracleTextStates.Either(known,state);
-            if(joined!=known){(this.states.Parameters[name],changed)=(joined,true);}
-        }
-    }
-    // 宣言のすぐ次で、定数を入れているか。それなら、初めの NULL を読むことが無い。
-    private static bool Initialized(ImmutableArray<NativeScalarStatement> statements,string name){
-        var list=statements.Where(static statement=>statement is not NativeProcedurePosition).ToArray();
-        var index=Array.FindIndex(list,statement=>statement is NativeProcedureDeclare declaration&&declaration.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
-        return index>=0&&index+1<list.Length&&list[index+1] is NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}} first&&first.Name.Equals(name,StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- 文 ----
@@ -284,7 +228,7 @@ internal sealed partial class OracleWriter{
             case NativeScalarReturn exit:
                 this.Line("SELECT "+this.Value(exit.Value,this.resultType!)+" INTO "+result+" FROM dual;");
                 this.Line("RETURN "+result+";");
-                this.Result("Value",this.states.Get(exit.Value));
+                this.Result("Value",OracleTextStates.Held(this.states.Get(exit.Value),this.resultType!));
                 return;
             case NativeProcedureExit exit:{
                 // SQL Server は、NULL を返そうとすると 0 を返す。
