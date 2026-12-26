@@ -24,6 +24,8 @@ internal sealed partial class MySqlReader{
                     :new($"CAST({Round(value,0).Sql} AS bigint)",MySqlKind.Integer,"bigint"){Precision=19};
             case "decimal" when value.IsExact:{
                 var (precision,scale)=((int)(type.Length??10),type.Scale??0);
+                // 桁を広げるだけなら、値は変わらない。
+                if(precision>28&&value.Kind==MySqlKind.Decimal&&value.Scale==scale&&!value.OnlyShown&&value.Precision<=28&&value.Precision<=precision){return value with{Shown=null,Loose=false};}
                 if(precision>28){throw Refuse("C# の decimal では、全部の桁を持てません。");}
                 if(value.OnlyShown&&scale>value.Scale-1){throw Rounded();}
                 var result=Fixed(value,precision,scale);
@@ -211,8 +213,11 @@ internal sealed partial class MySqlReader{
 
     // ---- 関数 ----
     private MySqlValue Call(MySqlCall call){
+        if(call.Name.StartsWith(support,StringComparison.Ordinal)){return this.Support(call);}
         if(call.Schema is not null||context.Routine(call.Name) is not null){return this.Routine(call);}
         if(call.Name is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX"){return this.Aggregate(call);}
+        // まとめた行のどれか1つの値。取り込んだ後は、一番小さい値にする。
+        if(call.Name=="ANY_VALUE"&&this.scope?.Keys is not null&&call.Arguments.Length==1){return this.Aggregate(call with{Name="MIN"});}
         if(call.Distinct){throw Refuse($"{call.Name} の DISTINCT は変換できません。");}
         var values=call.Arguments.Select(this.Translate).ToArray();
         MySqlValue Value(int index)=>AsNumber(values[index]);
@@ -350,10 +355,7 @@ internal sealed partial class MySqlReader{
         if(call.Schema is not null&&!call.Schema.Equals(context.Database,StringComparison.OrdinalIgnoreCase)||context.Routine(call.Name) is not{IsFunction:true,Returns:{} returns} routine){throw Refuse($"関数 {call.Schema}{(call.Schema is null?"":".")}{call.Name} が見つかりません。");}
         if(routine.Parameters.Length!=call.Arguments.Length){throw Refuse($"関数 {routine.Name} の引数の数が違います。");}
         if(this.viewing&&routine.Parameters.Any(static parameter=>parameter.Type.Name is "date" or "bit")){throw Refuse($"関数 {routine.Name} に date か bit の引数があります。ビューからの呼び出しは、まだ変換できません。");}
-        if(routine.Reads){
-            this.Reads=true;
-            if(this.scope is not null){this.scope.Lookups++;}
-        }
+        if(routine.Reads){this.Reads=true;}
         var arguments=call.Arguments.Select((argument,index)=>this.Stored(this.Translate(argument),routine.Parameters[index].Type,strict:true,$"関数 {routine.Name} の引数 {routine.Parameters[index].Name}",out var check)
             is var sql&&!check?sql:throw Refuse($"関数 {routine.Name} の引数 {routine.Parameters[index].Name} へ、長さを超えうる文字を渡しています。"));
         return Shape(returns) with{Sql=$"[dbo].{Quote(routine.Name)}({string.Join(",",arguments)})"};

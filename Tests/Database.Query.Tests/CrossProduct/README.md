@@ -70,7 +70,19 @@ SQL Server を使う試験は、使った版と本体の照合順序を結果に
 | `CSharpPassesTheAccessCheck` | 不要 | 保存した C# が、公開前の DB アクセスの検査を通る |
 | `ReturnedSqlGivesTheSameAnswers` | 要る | C# から戻した T-SQL が、書く手続きも含めて答えと同じ |
 | `TableNumbersAreTheSameAfterReturning` | 要る | 本物の表への `SET IDENTITY_INSERT` が、T-SQL へ戻しても同じ番号とエラーになる |
+| `DeletesFromJoinsAreTheSameAfterReturning` | 要る | `DELETE … FROM` と、`WITH` の名前から消す `DELETE` が、T-SQL へ戻しても同じ行を1回だけ消す |
+| `JoinedWorkRowsAreTheSameAfterReturning` | 要る | 一時表と表変数の行を、ほかの表と結び付けて直す文と消す文が、T-SQL へ戻しても同じ行とエラーになる |
+| `WorkMergesAreTheSameAfterReturning` | 要る | 一時表と表変数へ書く `MERGE` が、T-SQL へ戻しても同じ行とエラーになる |
+| `TruncatesAreTheSameAfterReturning` | 要る | 本物の表の `TRUNCATE TABLE` が、T-SQL へ戻しても同じ行と番号になる |
+| `WorkTruncatesAreTheSameAfterReturning` | 要る | 一時表の `TRUNCATE TABLE` が、T-SQL へ戻しても同じ行と番号になる |
+| `NamedWorkColumnsAreTheSameAfterReturning` | 要る | 空白などのある列名の一時表と表変数が、T-SQL へ戻しても同じ列の名前と同じ行になる |
+| `SteppedFunctionsAreTheSameAfterReturning` | 要る | 途中で値を返すか、くり返しのあるスカラー関数が、C# でも、T-SQL へ戻しても、同じ値とエラーになる |
+| `TimesAreTheSameAfterReturning` | 要る | 文字から `time` への変換と、桁の違う `time` どうしの変換が、T-SQL へ戻しても同じ丸め方とエラーになる。書式の番号を付けた変換は、理由を出して断る |
 | `SequencesAreTheSameAfterReturning` | 要る | `NEXT VALUE FOR` が、T-SQL へ戻しても同じ番号とエラーになる。変換しない形は、理由を出して断る |
+| `BranchedFunctionsAreTheSameAfterReturning` | 要る | 1つの式にまとめられない分岐のある関数が、T-SQL へ戻しても同じ値になる |
 | `UnlistedColumnsAreTheSameAfterReturning` | 要る | 番号と計算列のある表へ、列を書かずに入れる `INSERT` と `MERGE` が、T-SQL へ戻しても同じ列へ入る |
 | `TemporaryTextIsTheSameAfterReturning` | 要る | 照合順序を書いていない一時表の文字が、データベースではなくサーバーの照合順序で比べられる |
+| `DefaultRowsAreTheSameAfterReturning` | 要る | 本物の表への `INSERT DEFAULT VALUES`（`MERGE` の中も）が、T-SQL へ戻しても同じ行とエラーになる |
+| `TableTypesAreTheSameAfterReturning` | 要る | 照合順序、番号、既定値、索引のある表の型を使う手続きと、受け取った表を別の手続きへ渡す手続きが、T-SQL へ戻しても同じ結果になる |
+| `TableTypesThatDifferAreRefused` | 要る | 検査制約の付いた型、別のスキーマの型、どれか決まらない型の名前を、理由を出して断る |
 | `UpdateWithTwoValuesStops` | 要る | 入れる値が2つに食い違う `UPDATE … FROM` が、戻した T-SQL ではエラーで止まる |

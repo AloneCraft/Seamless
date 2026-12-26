@@ -210,6 +210,7 @@ internal sealed partial class CSharpEmitter{
         BoundAggregate aggregate=>aggregate.Kind is not("COUNT" or "COUNT_BIG"),
         BoundCall{Arguments:var arguments,Method:var method}=>!NeverNullCall.IsMatch(method)||arguments.Any(static argument=>argument.Expression is{} value&&MayBeNull(value)),
         BoundGrouping=>false,
+        BoundWindow window=>window.Function is not("ROW_NUMBER" or "RANK" or "DENSE_RANK" or "COUNT"),
         _=>true
     };
     [GeneratedRegex(@"\A(\([a-z]+\??\))?-?[0-9.]+[md]?\z",RegexOptions.CultureInvariant)]
@@ -265,6 +266,8 @@ internal sealed partial class CSharpEmitter{
                     operand=AtRunTime(operand);
                 }
                 if(operand.Type!=type){operand=Cast(type=="decimal"?Checked(operand):operand,type);}
+                // checked の中の -x?.y は、C# のコンパイラーの誤りで、動かないプログラムになる(.NET SDK 10.0.405)。引き算なら正しい。
+                if(type is "int" or "long"&&operand.Code.Contains("?.",StringComparison.Ordinal)){return new("0-"+Wrap(operand,Multiplicative),Additive,type,operand.Nullable,true);}
                 return new("-"+(operand.Code.StartsWith('-')?$"({operand.Code})":Wrap(operand,Unary)),Unary,type,operand.Nullable,type!="decimal"||operand.Overflows);
             }
             case BoundConvert{Style:-1} convert when Clr(convert.Operand.Type)==type:
@@ -416,7 +419,6 @@ internal sealed partial class CSharpEmitter{
         var nullable=pathNullable||column.Column.IsNullable||column.Row.Relation.InternalValues;
         if(column.Row.Relation.InternalValues){return new(path,Primary,Clr(column.Type),true);}
         var chained=pathNullable&&!column.Column.IsNullable;
-        if(column.Column.IsFixedText){return new($"{path}{Access(column.Column.IsNullable)}ToString()",Primary,"string",nullable,Chained:nullable);}
         return column.Type.Name switch{
             // bit の列は Bit 型で持つことがあり、C# の bool へは明示の変換が要る。
             "bit"=>new($"(bool{(nullable?"?":"")}){path}",Unary,"bool",nullable),
@@ -458,7 +460,7 @@ internal sealed partial class CSharpEmitter{
         var (left,other)=(Scale(arithmetic.Left),Scale(arithmetic.Right));
         // 桁が削られない計算は、C# の decimal の計算と同じ値になる。
         var exact=symbol=='*'?left+other:Math.Max(left,other);
-        if(exact<=scale){return result;}
+        if(arithmetic.Keeps||exact<=scale){return result;}
         if(arithmetic.Type.Name=="money"&&scale<=28){return this.Round(Checked(result),scale,"AwayFromZero");}
         return new($"{F}.SqlArithmetic.Fit({Checked(result).Code},{precision},{scale})",Primary,type,true);
 
@@ -500,12 +502,14 @@ internal sealed partial class CSharpEmitter{
         }
         if(target.Name is "float" or "real"&&SqlTypeRules.IsNumeric(source)){
             var value=this.Value(convert.Operand,context);
+            // 桁の決まった小数の列(FixedDecimal)は、decimal を通さないと double にできない。
+            if(value is{Stored:true,Type:"decimal"}){value=Cast(value,"decimal");}
             return Constant(value) is{} number&&Math.Abs(number)<=1000000&&decimal.Truncate(number)==number
                 ?new(decimal.Truncate(number).ToString(CultureInfo.InvariantCulture)+(type=="float"?"f":"d"),number<0?Unary:Primary,type,false):value.Type==type?value:Cast(value,type);
         }
         if(target.Name is "char" or "nchar"&&convert.Style is 0&&target.Length is{} fixedWidth&&SqlTypeRules.IsInteger(source)
             &&this.PlainConvert(new BoundConvert(convert.Operand,new(target.Name=="char"?"varchar":"nvarchar",fixedWidth),0),type,context) is{} characters){
-            return new(FormattableString.Invariant($"{F}.ConversionFunctions.Fixed({characters.Code},{fixedWidth})"),Primary,type,true);
+            return new(FormattableString.Invariant($"{F}.ConversionFunctions.{FixedName(target)}({characters.Code},{fixedWidth})"),Primary,type,true);
         }
         if(target.Name is "varchar" or "nvarchar"&&convert.Style is 0){
             var width=target.Length is null or -1?int.MaxValue:target.Length.Value;

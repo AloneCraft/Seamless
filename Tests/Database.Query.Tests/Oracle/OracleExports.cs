@@ -243,6 +243,51 @@ public sealed class OracleExports(ITestOutputHelper output){
         });
     }
 
+    /// <summary>決まった日時の既定値と制約は、日時の定数になる。</summary>
+    [OracleFact]public async Task FixedTimesStayInTheTable(){
+        (string Type,byte Scale,string Default,string Expected)[] cases=[
+            ("datetime2",6,"('2026-01-02 03:04:05')","2026-01-02 03:04:05.0000000"),("datetime2",7,"('2026-01-02')","2026-01-02 00:00:00.0000000"),
+            ("datetime2",7,"('20260102')","2026-01-02 00:00:00.0000000"),("datetime2",3,"('2026-01-02 03:04:05.125')","2026-01-02 03:04:05.1250000"),
+            ("datetime2",6,"(N'2026-01-02T03:04:05.123456')","2026-01-02 03:04:05.1234560"),("datetime2",7,"('9999-12-31 23:59:59.9999999')","9999-12-31 23:59:59.9999999"),
+            ("date",0,"('2026-01-02')","2026-01-02 00:00:00.0000000"),("date",0,"('19000101')","1900-01-01 00:00:00.0000000"),
+            ("datetime",3,"('1900-01-01')","1900-01-01 00:00:00.0000000"),("datetime",3,"('19000101')","1900-01-01 00:00:00.0000000"),
+            ("datetime",3,"('20260102 03:04:05')","2026-01-02 03:04:05.0000000"),("datetime",3,"('1900-01-01 00:00:00')","1900-01-01 00:00:00.0000000")];
+        var dated=new TableCatalog("Dated",[Id(),..cases.Select(static (item,index)=>new ColumnCatalog(index+1,"T"+(index+1),Kind(item.Type,false,8,0,item.Scale),false,item.Default){DefaultExpression=SqlServerConstraintExpression.Parse(item.Default,check:false)})],
+            new("PK_Dated",[new("Id",false)]),null,null,[new("CK_Dated","([T1]>='2000-01-01')",false){Expression=SqlServerConstraintExpression.Parse("([T1]>='2000-01-01')",check:true)}]);
+        using var source=Publish(Catalog(dated),[]);
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            Assert.Equal("",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\") VALUES(1)"));
+            for(var index=0;index<cases.Length;index++){
+                Assert.Equal([cases[index].Expected],target.Lines($"SELECT TO_CHAR(CAST(\"T{index+1}\" AS TIMESTAMP(7)),'YYYY-MM-DD HH24:MI:SS.FF7') AS text FROM @dbo.\"Dated\""));
+            }
+            Assert.Equal("ORA-02290",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\",\"T1\") VALUES(2,TIMESTAMP '1999-12-31 00:00:00')"));
+        });
+    }
+
+    /// <summary>書けない既定値は、それだけを外して知らせる。表、行、外部キーは残る。</summary>
+    [OracleFact]public async Task DefaultsThatOracleCannotKeepAreLeftOut(){
+        // どれも、言葉の設定や、日付の並びの設定で答えが変わる日付。
+        static ColumnCatalog Dated(int ordinal,string name,string type,string value,bool nullable)=>new(ordinal,name,Kind(type,nullable,8,0,7),false,value){DefaultExpression=SqlServerConstraintExpression.Parse(value,check:false)};
+        var dated=new TableCatalog("Dated",[Id(),Dated(1,"Swapped","datetime","('2026-01-02')",false),Dated(2,"Slashed","datetime2","('01/02/2026')",true),Dated(3,"Named","datetime2","('Jan 2 2026')",true),
+            new(4,"Kept",integer,false,"((7))"){DefaultExpression=SqlServerConstraintExpression.Parse("((7))",check:false)}],new("PK_Dated",[new("Id",false)]));
+        var child=new TableCatalog("Child",[Id(),new(1,"Item",integer,false)],new("PK_Child",[new("Id",false)]),null,[new("FK_Child","dbo","Dated",[("Item","Id")],"NO_ACTION","NO_ACTION")]);
+        var made=new DateTime(2024,2,29,12,30,15);
+        using var source=Publish(Catalog(dated,child),new(){["Dated"]=[[1,made,made,null,3]],["Child"]=[[1,1]]});
+        Assert.Empty(Refusals(source));
+        var left=Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_DEFAULT").ToArray();
+        foreach(var difference in left){output.WriteLine(difference.Column+" "+difference.Difference);}
+        Assert.Equal(["Swapped","Slashed","Named"],left.Select(static item=>item.Column));
+        Assert.All(left,static item=>Assert.Contains("2026",item.Difference,StringComparison.Ordinal));
+        await Both(source,target=>{
+            Assert.Equal(["1|2024-02-29 12:30:15|3"],target.Lines("SELECT \"Id\"||'|'||TO_CHAR(\"Swapped\",'YYYY-MM-DD HH24:MI:SS')||'|'||\"Kept\" AS text FROM @dbo.\"Dated\""));
+            Assert.Equal("ORA-01400",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\") VALUES(2)"));
+            Assert.Equal("",target.Try("INSERT INTO @dbo.\"Dated\"(\"Id\",\"Swapped\") VALUES(2,TIMESTAMP '2026-01-02 00:00:00')"));
+            Assert.Equal(["7||"],target.Lines("SELECT \"Kept\"||'|'||\"Slashed\"||'|'||\"Named\" AS text FROM @dbo.\"Dated\" WHERE \"Id\"=2"));
+            Assert.Equal("ORA-02291",target.Try("INSERT INTO @dbo.\"Child\"(\"Id\",\"Item\") VALUES(2,9)"));
+        });
+    }
+
     /// <summary>計算列の値は書かず、書き出した先が計算する。</summary>
     [OracleFact]public async Task ComputedColumnsAreCalculatedByTheTarget(){
         var money=Kind("money",false,8,19,4);
@@ -263,6 +308,68 @@ public sealed class OracleExports(ITestOutputHelper output){
             Assert.Equal(["10"],target.Lines("SELECT \"Total\" AS text FROM @dbo.\"Lines\" WHERE \"Id\"=2"));
             Assert.Equal("ORA-54013",target.Try("INSERT INTO @dbo.\"Lines\"(\"Id\",\"Price\",\"Rate\",\"Count\",\"Code\",\"Total\") VALUES(3,1,0,1,N'c',1)"));
         });
+    }
+
+    private static ColumnCatalog Formula(int ordinal,string name,byte precision,byte scale,string formula)=>
+        new(ordinal,name,Kind("decimal",false,17,precision,scale),false,ComputedDefinition:"("+formula+")"){ComputedExpression=SqlServerConstraintExpression.ParseComputed("("+formula+")")};
+    // 公開した C# の計算列の値。
+    private static Dictionary<int,string> Calculated(Published source,string[] names){
+        var table=source.Catalog.Tables.Single();
+        var answers=new Dictionary<int,string>();
+#pragma warning disable SDB010
+        using var read=ExportRowReader.BeginRead(source.Database,default);
+#pragma warning restore SDB010
+        using var rows=new ExportRowReader(ExportRowReader.Rows(read,table.ObjectName),table.Columns,null,table.Name);
+        while(rows.Read()){answers.Add((int)rows["Id"],string.Join("|",names.Select(name=>((decimal)rows[name]).ToString("0.############################",CultureInfo.InvariantCulture))));}
+        return answers;
+    }
+    /// <summary>decimal の計算列が、C# でも Oracle でも、SQL Server と同じ桁に丸めた同じ値になること。式から決まる桁と違う桁を宣言した列は、宣言した桁のまま作ること。</summary>
+    [OracleFact]public async Task ComputedDecimalsKeepTheirDigits(){
+        // 上の7つと、その下の1つの型と答えは、同じ計算列を SQL Server 2025 で作って読んだ値。PostgreSqlExports と同じ。
+        (string Formula,byte Precision,byte Scale,string[] Answers)[] items=[("isnull([A]-[B],(0.00))",9,2,["1000000.98","-1000000.98"]),("[A]*[I]",19,2,["2147483625525163.53","2147483625525163.53"]),("[A]+(1)",9,2,["1000000.99","-999998.99"]),
+            ("[A]-(100)",9,2,["999899.99","-1000099.99"]),("[A]*(1.5)",11,3,["1499999.985","-1499999.985"]),("[I]*(2.50)",14,2,["5368709117.5","-5368709117.5"]),("isnull(([A]*(1.0))*[S],(0.0))",17,3,["32766999672.33","32766999672.33"]),
+            ("isnull(([M]*((1.0)-[M]))*[S],(0.0))",38,6,["-9485.71883","90387.44183"]),
+            // SQL Server の桁の決まりから計算した値。丸める前は 1.52411370。
+            ("[P]*[Q]",38,6,["1.524114","-1.524114"]),
+            // ここから下は、式から決まる桁と違う桁。
+            ("[A]+[B]",20,6,["999999","-999999"]),("[S]*(3)",12,3,["98301","-98301"])];
+        var number=Kind("decimal",false,9,8,2);
+        var table=new TableCatalog("Line",[Id(),new(1,"A",number,false),new(2,"B",number,false),new(3,"I",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),new(4,"S",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            new(5,"P",Kind("decimal",false,17,30,4),false),new(6,"M",Kind("money",false,8,19,4),false),new(7,"Q",Kind("decimal",false,9,15,4),false),..items.Select((item,index)=>Formula(8+index,"C"+index,item.Precision,item.Scale,item.Formula))],new("PK_Line",[new("Id",false)]));
+        object?[] nothing=new object?[items.Length];
+        object?[][] rows=[[1,999999.99m,-0.99m,int.MaxValue,(short)32767,1.2346m,1.2345m,1.2345m,..nothing],[2,-999999.99m,0.99m,-int.MaxValue,(short)-32767,-1.2346m,-1.2345m,1.2345m,..nothing]];
+        string[] names=[..items.Select(static (_,index)=>"C"+index)];
+        string[] expected=[..Enumerable.Range(0,2).Select(row=>string.Join("|",items.Select(item=>item.Answers[row])))];
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(table),new(){["Line"]=rows},managed);
+            Assert.Empty(Refusals(source));
+            Assert.Equal(expected,Calculated(source,names).OrderBy(static item=>item.Key).Select(static item=>item.Value));
+            await Both(source,target=>{
+                Assert.Equal(items.Select(static item=>$"{item.Precision},{item.Scale}"),target.Lines("SELECT data_precision||','||data_scale AS text FROM all_tab_cols WHERE owner='"+OracleExporter.Owner(target.Name,"dbo")+"' AND table_name='Line' AND virtual_column='YES' AND hidden_column='NO' ORDER BY column_id"));
+                Assert.Equal(expected,target.Lines("SELECT "+string.Join("||'|'||",names.Select(static name=>"RTRIM(TO_CHAR(\""+name+"\",'FM99999999999999999990.999999'),'.')"))+" AS text FROM @dbo.\"Line\" ORDER BY \"Id\""));
+            });
+        }
+    }
+    /// <summary>桁の多い計算列は、SQL Server と同じ値で書き出し、C# の decimal に収まらない行があるときだけ断る。C1 は AdventureWorks の LineTotal の形。途中の桁が Oracle の数に入りきらない掛け算は、行を見ずに断る。</summary>
+    [OracleFact]public async Task ReducedComputedColumnsAreRefusedOnlyWhenAnAnswerDoesNotFit(){
+        var money=Kind("money",true,8,19,4);
+        var table=new TableCatalog("Reduced",[Id(),new(1,"D",Kind("decimal",false,9,18,9),false),new(2,"UnitPrice",money,false),new(3,"Discount",money,false),new(4,"Qty",new(DatabaseTypeKind.Int16,false,SqlTypeName:"smallint"),false),
+            Formula(5,"C0",37,18,"[D]*[D]"),Formula(6,"C1",38,6,"isnull(([UnitPrice]*((1.0)-[Discount]))*[Qty],(0.0))")],new("PK_Reduced",[new("Id",false)]));
+        object?[][] same=[[1,1.5m,2024.9940m,0.02m,(short)3,null,null],[2,-0.00000001m,null,0.1234m,(short)1,null,null],[3,0m,1.2345m,0.1234m,(short)0,null,null],[4,99999.99999999m,922337203685477.5807m,0m,(short)-32768,null,null],
+            [5,1.000000001m,1.2345m,0.1234m,(short)1,null,null],[6,1m,-1.2345m,0.1234m,(short)1,null,null]];
+        string[] expected=["2.25|5953.48236","0.0000000000000001|0","0|0","9999999999.9980000000000001|-30223145490365729364.3776","1.000000002000000001|1.082163","1|-1.082163"];
+        foreach(var managed in new[]{false,true}){
+            using var source=Publish(Catalog(table),new(){["Reduced"]=same},managed);
+            Assert.Empty(Refusals(source));
+            Assert.Equal(expected,Calculated(source,["C0","C1"]).OrderBy(static item=>item.Key).Select(static item=>item.Value));
+            await Both(source,target=>Assert.Equal(expected,target.Lines("SELECT RTRIM(TO_CHAR(\"C0\",'FM99999999999999999990.999999999999999999'),'.')||'|'||RTRIM(TO_CHAR(\"C1\",'FM99999999999999999990.999999'),'.') AS text FROM @dbo.\"Reduced\" ORDER BY \"Id\"")));
+            using var other=Publish(Catalog(table),new(){["Reduced"]=[..same,[7,999999999.999999999m,1m,0m,(short)1,null,null]]},managed);
+            Assert.Contains("列 C0: "+ComputedDecimalCheck.Reason+"(1 行)",Assert.Single(Refusals(other)).Reason,StringComparison.Ordinal);
+            Assert.Empty(Refusals(other,schemaOnly:true));
+        }
+        var wide=new TableCatalog("Wide",[Id(),new(1,"P",Kind("decimal",false,17,30,10),false),Formula(2,"Square",38,6,"[P]*[P]")],new("PK_Wide",[new("Id",false)]));
+        using var refused=Publish(Catalog(wide),new(){["Wide"]=[[1,1.2345678901m,null]]});
+        Assert.Contains("掛け算の途中の桁が多すぎる",Assert.Single(Refusals(refused)).Reason,StringComparison.Ordinal);
     }
 
     // ---- 行の値 ----
@@ -353,8 +460,9 @@ public sealed class OracleExports(ITestOutputHelper output){
         var sample=SeamlessCatalogReader.Read(typeof(AdventureWorks2017.DatabaseContainer)).Catalog;
         sample=sample with{DefaultCollation=order,Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{ForeignKeys=[..table.ForeignKeys.Select(key=>key with{Columns=Pairs(table,key)})],Columns=[..table.Columns.Select(column=>column.ComputedDefinition?.Contains("ufn",StringComparison.OrdinalIgnoreCase)==true?column with{ComputedDefinition=null}:column)]})]})]};
         // 見本の C# は、datetime と datetime2、小数の桁を区別しない。会計年度の関数も入っていない。どれも、本物と同じ形で補う。
-        sample=sample with{Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{Columns=[..table.Columns.Select(static column=>column with{Type=column.Type switch{
+        sample=sample with{Schemas=[..sample.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{Columns=[..table.Columns.Select(column=>column with{Type=column.Type switch{
             {Kind:DatabaseTypeKind.DateTime}=>Kind("datetime",column.Type.IsNullable),
+            {Kind:DatabaseTypeKind.Decimal,Precision:0 or null,SqlTypeName:null or "decimal" or "numeric"} when table.Name=="SalesOrderDetail"&&column.Name=="LineTotal"=>Kind("numeric",column.Type.IsNullable,17,38,6),
             {Kind:DatabaseTypeKind.Decimal,Precision:0 or null,SqlTypeName:null or "decimal" or "numeric"}=>Kind("decimal",column.Type.IsNullable,5,(byte)(column.ComputedDefinition is null?8:9),2),
             var type=>type
         }})]})]})]};

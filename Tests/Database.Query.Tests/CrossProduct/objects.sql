@@ -161,6 +161,11 @@ GO
 CREATE VIEW dbo.CastDecimalToInteger AS
 SELECT Id,CAST(Price AS int) AS Whole,CAST(FloatLarge AS int) AS FromDouble FROM dbo.Numbers WHERE Id>2
 GO
+-- @DecimalToFloat 型の変換
+-- 桁の決まった小数と金額を、浮動小数にする。
+CREATE VIEW dbo.DecimalToFloat AS
+SELECT Id,CAST(Price AS float) AS FromDecimal,CAST(Cash AS float) AS FromMoney FROM dbo.Numbers WHERE Id>2
+GO
 -- @CastDecimalScale 丸め
 -- 小数の桁を減らすと四捨五入。
 CREATE VIEW dbo.CastDecimalScale AS
@@ -272,6 +277,41 @@ GO
 -- 同じ順位の付け方。
 CREATE VIEW dbo.RankRows AS
 SELECT Id,RANK() OVER(ORDER BY P) AS Place,DENSE_RANK() OVER(ORDER BY P) AS Dense FROM dbo.Operands
+GO
+-- @RankTexts 並び順
+-- 文字の順位と、照合順序で同じとみなす文字の組。記号と絵文字は、照合順序の表の違いで並びが変わるので外す。
+CREATE VIEW dbo.RankTexts AS
+SELECT Id,RANK() OVER(ORDER BY Name) AS Place,COUNT(*) OVER(PARTITION BY Name) AS Same,DENSE_RANK() OVER(ORDER BY Code DESC) AS Dense FROM dbo.Texts WHERE Id<9 OR Id>14
+GO
+-- @NeighborRows 並び順
+-- 前後の行の値。無い行の代わりの値は、読む値の型になる。
+CREATE VIEW dbo.NeighborRows AS
+SELECT Id,LAG(A) OVER(ORDER BY Id) AS Back,LAG(P,2,-1) OVER(ORDER BY Id) AS Back2,LEAD(M,1,1.23456) OVER(PARTITION BY B ORDER BY Id) AS Ahead,A-LAG(A,1,0) OVER(ORDER BY Id) AS Step FROM dbo.Operands
+GO
+-- @NeighborTexts 並び順
+-- 前後の行の文字。代わりの文字は、列の長さで切られる。
+CREATE VIEW dbo.NeighborTexts AS
+SELECT Id,LAG(Name) OVER(ORDER BY Id) AS Back,LEAD(Code,2,'none at all') OVER(ORDER BY Id) AS Ahead FROM dbo.Texts
+GO
+-- @PartTotals 集約
+-- 行を減らさずに、同じ組の行を集計する。
+CREATE VIEW dbo.PartTotals AS
+SELECT Id,COUNT(*) OVER() AS N,COUNT(A) OVER(PARTITION BY B) AS C,SUM(A) OVER(PARTITION BY B) AS S,AVG(A) OVER() AS V,SUM(P) OVER(PARTITION BY B) AS Ps,AVG(P) OVER(PARTITION BY B) AS Pa,MIN(P) OVER(PARTITION BY B) AS Least,MAX(M) OVER() AS Most FROM dbo.Operands
+GO
+-- @RunningTotals 集約
+-- 累計。ORDER BY だけなら、同じ順位の行をまとめて足す。
+CREATE VIEW dbo.RunningTotals AS
+SELECT Id,SUM(A) OVER(ORDER BY A) AS Tied,SUM(A) OVER(ORDER BY Id ROWS UNBOUNDED PRECEDING) AS Rows1,COUNT(*) OVER(PARTITION BY B ORDER BY A DESC) AS C,MAX(P) OVER(ORDER BY Id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS Near FROM dbo.Operands
+GO
+-- @PastTotals 集約
+-- 今の行の入らない範囲。1行も無ければ、数は 0、合計は NULL。
+CREATE VIEW dbo.PastTotals AS
+SELECT Id,COUNT(*) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS C,SUM(A) OVER(ORDER BY Id ROWS BETWEEN 2 PRECEDING AND 1 PRECEDING) AS S,MIN(P) OVER(ORDER BY Id ROWS BETWEEN 1 FOLLOWING AND 2 FOLLOWING) AS L FROM dbo.Operands
+GO
+-- @RankedGroups 集約
+-- まとめた後の行に、順位と全体の合計を付ける。
+CREATE VIEW dbo.RankedGroups AS
+SELECT CustomerId,SUM(Total) AS S,RANK() OVER(ORDER BY SUM(Total) DESC) AS Place,SUM(SUM(Total)) OVER() AS Whole,COUNT(*) OVER() AS N FROM dbo.Orders GROUP BY CustomerId HAVING COUNT(*)>0
 GO
 -- @EqualIgnoresCase 文字の比較
 -- 大文字と小文字、後ろの空白を区別しない等しさ。
@@ -905,6 +945,84 @@ GO
 CREATE FUNCTION dbo.OrdersOf(@customer int) RETURNS TABLE AS
 RETURN SELECT Id,City,Total FROM dbo.Orders WHERE CustomerId=@customer
 GO
+-- @OrderCount 関数
+-- 表を読む関数。
+-- calls: [{"customer": "1"}, {"customer": "3"}, {"customer": null}]
+CREATE FUNCTION dbo.OrderCount(@customer int) RETURNS int AS
+BEGIN
+    DECLARE @count int=0;
+    SELECT @count=COUNT(*) FROM dbo.Orders WHERE CustomerId=@customer;
+    RETURN @count;
+END
+GO
+-- @StockOf 関数
+-- 書き込む表を読む関数。
+-- calls: [{"id": "1"}, {"id": "99"}]
+CREATE FUNCTION dbo.StockOf(@id int) RETURNS int AS
+BEGIN
+    DECLARE @stock int=-1;
+    SELECT @stock=Stock FROM dbo.Work WHERE Id=@id;
+    RETURN @stock;
+END
+GO
+-- @CountPerCustomer 関数の呼び出し
+-- 選ぶ列と条件で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.CountPerCustomer AS
+SELECT Id,dbo.OrderCount(Id) AS Orders FROM dbo.Customers WHERE dbo.OrderCount(Id)>0
+GO
+-- @CountPerCity 関数の呼び出し
+-- 集約の中で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.CountPerCity AS
+SELECT City,SUM(dbo.OrderCount(Id)) AS Orders,MAX(dbo.OrderCount(Id)) AS Most FROM dbo.Customers GROUP BY City
+GO
+-- @CustomersPerCount 関数の呼び出し
+-- 表を読む関数の答えで、行をまとめる。
+CREATE VIEW dbo.CustomersPerCount AS
+SELECT dbo.OrderCount(Id) AS Orders,COUNT(*) AS Customers FROM dbo.Customers GROUP BY dbo.OrderCount(Id)
+GO
+-- @MostOrders 関数の呼び出し
+-- 表の全部の集約の中で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.MostOrders AS
+SELECT MAX(dbo.OrderCount(Id)) AS Most,MIN(dbo.OrderCount(Id)) AS Least FROM dbo.Customers
+GO
+-- @CountMatchesOrder 関数の呼び出し
+-- 表を読む関数の答えで、表をつなぐ。
+CREATE VIEW dbo.CountMatchesOrder AS
+SELECT c.Id,o.Id AS OrderId FROM dbo.Customers c JOIN dbo.Orders o ON dbo.OrderCount(c.Id)=o.Id
+GO
+-- @BusyCustomerOrders 関数の呼び出し
+-- 外部結合の条件で、表を読む関数を呼ぶ。
+CREATE VIEW dbo.BusyCustomerOrders AS
+SELECT c.Id,o.Id AS OrderId FROM dbo.Customers c LEFT JOIN dbo.Orders o ON o.CustomerId=c.Id AND dbo.OrderCount(c.Id)>1
+GO
+-- @DistinctCounts 関数の呼び出し
+-- 重ならない答えだけを返す。
+CREATE VIEW dbo.DistinctCounts AS
+SELECT DISTINCT dbo.OrderCount(Id) AS Orders FROM dbo.Customers UNION SELECT dbo.OrderCount(CustomerId) FROM dbo.Orders
+GO
+-- @CountOfUnion 集約
+-- 集合演算の結果の、NULL でない行と、全部の行を数える。
+CREATE VIEW dbo.CountOfUnion AS
+SELECT COUNT(u.City) AS Cities,COUNT(*) AS N FROM (SELECT City FROM dbo.Orders UNION SELECT City FROM dbo.Customers) u
+GO
+-- @CountOfGroups 集約
+-- まとめた結果の、NULL でない行と、全部の行を数える。
+CREATE VIEW dbo.CountOfGroups AS
+SELECT COUNT(g.Most) AS N,COUNT(*) AS Groups FROM (SELECT City,MAX(Total) AS Most FROM dbo.Orders GROUP BY City) g
+GO
+-- @GroupedSubqueries 集約
+-- まとめた行ごとに、ほかの表を副問い合わせで読む。
+CREATE VIEW dbo.GroupedSubqueries AS
+SELECT c.City,COUNT(*) AS Customers,(SELECT COUNT(*) FROM dbo.Orders o WHERE o.City=c.City) AS Orders,(SELECT MAX(Total) FROM dbo.Orders) AS Largest
+FROM dbo.Customers c GROUP BY c.City
+GO
+-- @GroupedConditions 集約
+-- まとめた列を、LIKE・IN・EXISTS の条件で使う。
+CREATE VIEW dbo.GroupedConditions AS
+SELECT c.City,CASE WHEN c.City LIKE N'東%' THEN 1 ELSE 0 END AS East,CASE WHEN c.City IN(N'大阪',N'京都') THEN 1 ELSE 0 END AS West,
+    CASE WHEN EXISTS(SELECT * FROM dbo.Orders o WHERE o.City=c.City AND o.Total>200) THEN 1 ELSE 0 END AS Large,COUNT(*) AS Customers
+FROM dbo.Customers c GROUP BY c.City
+GO
 -- @SortNumbers 手続き
 -- 昇順。NULL が先頭。
 -- ordered
@@ -1068,6 +1186,32 @@ BEGIN
     SET NOCOUNT ON;
     IF @go=1 THROW 50010,N'在庫がありません',4;
     SELECT 1 AS Passed;
+END
+GO
+-- @CallFunctions 手続き
+-- 変数の値、条件、選ぶ列で、関数を呼ぶ。関数の中のエラーで、その文は何もしない。
+-- calls: [{"customer": "1", "divisor": "3"}, {"customer": "1", "divisor": "0"}, {"customer": "99", "divisor": "1"}, {"customer": null, "divisor": null}]
+CREATE PROCEDURE dbo.CallFunctions @customer int,@divisor int AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @count int=dbo.OrderCount(@customer),@part int=-1;
+    SET @part=dbo.PlainQuotient(@count*10,@divisor);
+    IF dbo.StockOf(@divisor)>1 SET @part=@part+dbo.StockOf(@divisor);
+    SELECT @count AS Orders,@part AS Part,dbo.FullName(N'a',N'b') AS Name;
+    SELECT Id,dbo.OrderCount(Id)+@count AS Orders FROM dbo.Customers WHERE dbo.OrderCount(Id)>0;
+END
+GO
+-- @FunctionSeesWrites 手続き
+-- 前の文で書いた行を、関数が読む。書き込みの値と条件でも関数を呼ぶ。
+CREATE PROCEDURE dbo.FunctionSeesWrites AS
+BEGIN
+    SET NOCOUNT ON;
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',dbo.StockOf(1)+100);
+    SELECT dbo.StockOf(4) AS Added,dbo.StockOf(1) AS Base;
+    UPDATE dbo.Work SET Stock=dbo.OrderCount(Id)+dbo.PlainQuotient(Id*10,3) WHERE dbo.StockOf(Id)>1;
+    SELECT Id,Stock,dbo.StockOf(Id) AS Again FROM dbo.Work;
+    DELETE dbo.Work WHERE Id=dbo.PlainQuotient(9,2);
+    SELECT dbo.StockOf(4) AS Gone;
 END
 GO
 -- @AddAndReturn 手続き
@@ -2098,6 +2242,21 @@ BEGIN
     WITH a AS(SELECT Stock,ROW_NUMBER() OVER(ORDER BY Stock DESC) AS R FROM dbo.Work WHERE Stock>0) UPDATE a SET Stock=R*100;
     SET @n=@@ROWCOUNT;
     SELECT @n AS Changed;
+END
+GO
+-- @WithNumbered 名前を付けた問い合わせ
+-- 番号を付けて、組ごとに1番目の行だけを残す。
+CREATE PROCEDURE dbo.WithNumbered AS
+BEGIN
+    SET NOCOUNT ON;
+    DECLARE @n int;
+    BEGIN TRAN;
+    DELETE dbo.Journal;
+    INSERT dbo.Work(Id,Code,Stock) VALUES(4,N'four',5),(5,N'five',3),(6,N'six',5);
+    WITH same AS(SELECT Id,ROW_NUMBER() OVER(PARTITION BY Stock ORDER BY Id) AS N FROM dbo.Work) DELETE same WHERE N>1;
+    SET @n=@@ROWCOUNT;
+    COMMIT;
+    SELECT @n AS Gone;
 END
 GO
 -- @WithRecursion 名前を付けた問い合わせ

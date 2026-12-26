@@ -166,7 +166,7 @@ public sealed class ComparisonHost:IDisposable{
         var properties=members.Select(member=>row.GetProperty(member.Name!)??throw new InvalidDataException("Generated result column is missing.")).ToArray();
         var columns=routine.ResultColumns.Select((column,index)=>{
             var propertyType=properties[index].PropertyType;
-            if(propertyType!=RoutineRuntimeType(column.Type)&&!MatchesFixedText(propertyType,column.Type)){
+            if(propertyType!=RoutineRuntimeType(column.Type)){
                 throw new InvalidDataException("Generated result column type differs from SQL metadata.");
             }
             return new SqlColumn(column.Name,ToSqlType(column.Type),column.Type.IsNullable,Ordinal:index);
@@ -179,18 +179,10 @@ public sealed class ComparisonHost:IDisposable{
                 var values=new object?[properties.Length];
                 for(var index=0;index<values.Length;index++){
                     var value=properties[index].GetValue(item);
-                    values[index]=value switch{NativeBit bit=>(bool)bit,IFixedText fixedText=>fixedText.ToString(),_=>value};
+                    values[index]=value switch{NativeBit bit=>(bool)bit,_=>value};
                 }
                 yield return values;
             }
-        }
-
-        static bool MatchesFixedText(Type propertyType,DatabaseType column){
-            var nullable=Nullable.GetUnderlyingType(propertyType);
-            var text=nullable??propertyType;
-            return (nullable is not null)==column.IsNullable&&column.SqlTypeName=="nvarchar"&&
-                text.IsGenericType&&text.GetGenericTypeDefinition()==typeof(FixedText<>)&&
-                text.GetProperty(nameof(FixedText<>.Capacity))?.GetValue(null) is int width&&width==column.MaximumLength;
         }
     }
     private static SqlParameter[] RoutineParameters(RoutineCatalog routine)=>routine.Parameters.OrderBy(parameter=>parameter.Ordinal)

@@ -465,22 +465,19 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(bound?.IsSynthetic==true||imported?.IsSynthetic==true){continue;}
                 var actual=Nullable.GetUnderlyingType(rp.PropertyType)??rp.PropertyType;
                 var fixedDecimal=SqlServer.Types.FixedDecimal.ReadFormat(actual);
-                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual);
-                var fixedText=actual.IsGenericType&&actual.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>);
+                var nativeType=actual==typeof(decimal)&&imported is not {Precision:>=0}?"money":Client.NativeColumnSqlTypes.Find(actual.FullName!);
                 var xmlValue=actual==typeof(SqlXmlValue)||SchemaXml.Binding(actual) is not null;
-                if(fixedText){nativeType="nvarchar";}
                 if(fixedDecimal is not null){nativeType="decimal";}
                 if(xmlValue){nativeType="xml";}
                 var clr=actual.FullName=="Seamless.Database.SqlServer.Types.Bit"?typeof(bool)
                     :fixedDecimal is not null||actual==typeof(SqlServer.Types.Money)||actual==typeof(SqlServer.Types.SmallMoney)?typeof(decimal)
-                    :SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)?typeof(byte[]):fixedText||xmlValue?typeof(string):actual;
+                    :SqlServer.Functions.SqlServerUdtBinary.IsUdt(actual)?typeof(byte[]):xmlValue?typeof(string):actual;
                 var mapped=bound?.Type.ResultSqlTypeName??bound?.Type.SqlTypeName;
                 if(mapped is null&&nativeType is not null){mapped=imported?.SqlTypeName??nativeType;}
                 var nullable=bound?.Type.IsNullable??DatabaseDefinitionSchema.AllowsNull(rp.PropertyType,nullability.Create(rp).ReadState);
                 var columnName=bound?.SourceName??DatabaseNames.Of(rp);
                 var length=bound?.Type.ResultMaximumLength??bound?.Type.MaximumLength;
                 if(length is null&&imported is {MaximumLength:>0}){length=imported.MaximumLength;}
-                if(length is null&&fixedText){length=(int)actual.GetProperty("Capacity",BindingFlags.Public|BindingFlags.Static)!.GetValue(null)!;}
                 var primary=sourceTable is not null?sourceTable.PrimaryKey?.Columns.Any(c=>string.Equals(c.Name,columnName,StringComparison.OrdinalIgnoreCase))==true:keyType?.GetProperty(rp.Name) is not null;
                 var collation=rp.GetCustomAttribute<CollationAttribute>()?.Name??bound?.Type.Collation??imported?.Collation;
                 var precision=fixedDecimal?.Precision??bound?.Type.Precision??(imported is {Precision:>=0}?checked((byte)imported.Precision):mapped=="money"?(byte)19:mapped=="smallmoney"?(byte)10:null);
@@ -488,7 +485,8 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 columns.Add(new(columnName,clr,mapped??"",nullable,primary,columns.Count,length,precision,scale,collation,bound?.Type.SourceMaximumLength,bound?.Type.SourcePrecision,bound?.Type.SourceScale,sourceSqlTypeName:bound?.Type.SqlTypeName){IsSqlUnsupported=mapped is null});
                 var definition=sourceTable?.Columns.SingleOrDefault(column=>column.Name==columnName);columns[^1].DefaultDefinition=definition?.DefaultDefinition;columns[^1].IsIdentity=definition?.IsIdentity??false;columns[^1].ComputedDefinition=definition?.ComputedDefinition;columns[^1].IsComputedPersisted=definition?.IsComputedPersisted??false;columns[^1].IdentitySeed=definition?.IdentitySeed??1;columns[^1].IdentityIncrement=definition?.IdentityIncrement??1;
                 columns[^1].PublishedDefault=defaults.GetValueOrDefault((path,rp.Name));
-                if(formula){columns[^1].IsAuthorFormula=true;}
+                // 取り込み元の目録にある計算列は、getter で計算していても、利用者が書いた式ではない。
+                if(formula&&(source is null||definition is null)){columns[^1].IsAuthorFormula=true;}
                 propertyNames.Add(rp.Name);
             }
             var declaration=new DatabaseTableDeclaration(path,member.Path);
@@ -832,9 +830,6 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 if(underlying==typeof(SqlServer.Types.Money)){return new SqlServer.Types.Money(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
                 if(underlying==typeof(SqlServer.Types.SmallMoney)){return new SqlServer.Types.SmallMoney(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
                 if(SqlServer.Types.FixedDecimal.IsType(underlying)){return SqlServer.Types.FixedDecimal.FromValue(underlying,val);}
-                if(val is string text&&underlying.IsGenericType&&underlying.GetGenericTypeDefinition()==typeof(global::Seamless.Collections.FixedText<>)){
-                    return Activator.CreateInstance(underlying,[text]);
-                }
                 if(SqlServer.Functions.SqlServerUdtBinary.IsUdt(underlying)&&val is byte[] bytes){return SqlServer.Functions.SqlServerUdtBinary.FromBinary(underlying,bytes);}
                 if(underlying==typeof(Guid)){return Guid.Parse(val.ToString()!);}
                 if(underlying==typeof(DateOnly)&&val is DateTime date){return DateOnly.FromDateTime(date);}

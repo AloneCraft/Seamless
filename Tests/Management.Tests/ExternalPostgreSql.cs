@@ -7,6 +7,7 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Npgsql;
+using Database.Verification.Tests;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Gateway.Hosting;
@@ -152,6 +153,11 @@ public sealed class ExternalPostgreSql{
         await server.Run("""
             CREATE TABLE items(id integer PRIMARY KEY,name text,price numeric(9,2));
             INSERT INTO items SELECT i,'品'||i,i/4.0 FROM generate_series(1,20) i;
+            CREATE TABLE marks(id integer PRIMARY KEY,word varchar(10) NOT NULL,n integer NOT NULL,
+                label varchar(30) GENERATED ALWAYS AS (word||'-'||word) STORED,twice integer GENERATED ALWAYS AS (n*2) STORED,
+                CONSTRAINT label_known CHECK(label<>'x-x'),CONSTRAINT twice_small CHECK(twice<100));
+            INSERT INTO marks(id,word,n) VALUES(1,'a',3),(2,'b',4);
+            CREATE VIEW marked AS SELECT id,label,twice FROM marks;
             CREATE VIEW dear AS SELECT id,name||'!' AS name,price*2 AS twice FROM items WHERE price>4;
             CREATE FUNCTION doubled(n integer) RETURNS integer LANGUAGE sql AS 'SELECT n*2';
             CREATE FUNCTION steps(n integer) RETURNS integer LANGUAGE plpgsql AS $$ DECLARE total integer := 0; BEGIN FOR i IN 1..n LOOP total := total + i; END LOOP; RETURN total; END $$;
@@ -175,12 +181,60 @@ public sealed class ExternalPostgreSql{
             status=transfer.Status(status.OperationId);
         }
         Assert.True(status.State=="Succeeded",status.Error);
+        // 計算列は、式から決まらない長さと、CHECK も C# に残る。
+        var written=string.Join("\n",service.GetDefinition(owner,status.Report!.DefinitionId).Definition.Source.Files.Select(static file=>file.Text));
+        Assert.Matches(@"MaxLength\(30\)\]\s+public string\? label\s*=>",written);
+        Assert.Contains("label_known",written);
         // 公開した DB で動かした答えを、元の DB の答えと比べる。
-        foreach(var (id,sql,arguments) in new (string,string,object?[])[]{("public.dear","SELECT id,name,twice FROM dear",[]),("public.stepped","SELECT id,total FROM stepped",[]),("public.cheap","SELECT id,label FROM cheap(2)",[2]),("public.doubled","SELECT doubled(21)",[21]),("public.steps","SELECT steps(100)",[100]),("public.steps","SELECT steps(0)",[0])}){
+        foreach(var (id,sql,arguments) in new (string,string,object?[])[]{("public.marked","SELECT id,label,twice FROM marked",[]),("public.dear","SELECT id,name,twice FROM dear",[]),("public.stepped","SELECT id,total FROM stepped",[]),("public.cheap","SELECT id,label FROM cheap(2)",[2]),("public.doubled","SELECT doubled(21)",[21]),("public.steps","SELECT steps(100)",[100]),("public.steps","SELECT steps(0)",[0])}){
             var result=await service.ExecuteObjectAsync(owner,new("Routines",id,[..arguments.Select(static value=>System.Text.Json.JsonSerializer.SerializeToElement(value))]));
             string[] actual=result.IsSequence?[..result.Rows.Select(static row=>string.Join("|",row.EnumerateObject().Select(static column=>column.Value.ToString())))]:[result.Value!.Value.ToString()];
             var expected=await server.Read("SELECT string_agg(v::text,E'\\n') FROM ("+sql+") v");
             Assert.Equal(expected!.Split('\n').Select(static row=>row.Trim('(',')').Replace(',','|')).Order(StringComparer.Ordinal),actual.Order(StringComparer.Ordinal));
+        }
+        // クエリの画面からも、表と同じ書き方で呼べる。
+        foreach(var (code,expected) in new[]{("q.@public.marks.Sum(row=>row.label.Length+row.twice)","20"),("q.@public.dear.Count()","4"),("q.@public.doubled(21)","42"),("q.@public.cheap(2).Count()","7"),("q.@public.items.Count()","20")}){
+            var result=await service.ExecuteAdHocQueryAsync(owner,new("Routines",1,code));
+            Assert.True(result.Diagnostics.All(static item=>item.Severity!="Error"),string.Join("\n",result.Diagnostics.Select(static item=>$"{item.Code} {item.Path}:{item.Start} {item.Message}")));
+            Assert.Equal(expected,result.Result!.Value!.Value.ToString());
+        }
+    }
+
+    /// <summary>計算列を読む CHECK と、関数を呼ぶ手続きがある DB を取り込み、同じように書き込めること。</summary>
+    [ExternalPostgreSqlFact]public async Task ComputedColumnsAndChecksWork(){
+        await using var server=await Server.CreateAsync();
+        await server.Run("""
+            CREATE TABLE marks(id integer PRIMARY KEY,word varchar(10) NOT NULL,n integer NOT NULL,
+                label varchar(30) GENERATED ALWAYS AS (word||'-'||word) STORED,twice integer GENERATED ALWAYS AS (n*2) STORED,
+                CONSTRAINT label_known CHECK(label<>'x-x'),CONSTRAINT twice_small CHECK(twice<100));
+            INSERT INTO marks(id,word,n) VALUES(1,'a',3);
+            CREATE FUNCTION doubled(n integer) RETURNS integer LANGUAGE sql AS 'SELECT n*2';
+            CREATE PROCEDURE grow(who integer) LANGUAGE plpgsql AS $$ BEGIN UPDATE marks SET n=doubled(n) WHERE id=who; END $$;
+            """);
+        var catalog=ExternalTransferService.GatewayCatalog(await PostgreSqlCatalogReader.ReadAsync(async (sql,_)=>(await server.Read(sql))!),"Copy");
+        Assert.True(catalog.ImportIssues!.Count==0,string.Join("\n",catalog.ImportIssues.Select(static issue=>issue.Name+" "+issue.Difference)));
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")??Path.GetTempPath(),"postgresql-computed-"+Guid.NewGuid().ToString("N"));
+        var (builder,options)=ExternalPostgreSqlProcedures.Host(root,true);
+        using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"data"),builder,options,[catalog],
+            initialDataSource:(_,tables)=>new PostgreSqlImportSource(server.Connect(),tables.Tables,false,default));
+        var engine=new SqlExecutionEngine(host.Databases);
+        using var session=new SessionContext(1,"Copy");
+        foreach(var (original,changed) in new[]{
+            ("INSERT INTO marks(id,word,n) VALUES(2,'b',4)","INSERT dbo.marks(id,word,n) VALUES(2,N'b',4)"),("INSERT INTO marks(id,word,n) VALUES(3,'x',4)","INSERT dbo.marks(id,word,n) VALUES(3,N'x',4)"),
+            ("INSERT INTO marks(id,word,n) VALUES(4,'c',50)","INSERT dbo.marks(id,word,n) VALUES(4,N'c',50)"),("UPDATE marks SET word='x' WHERE id=1","UPDATE dbo.marks SET word=N'x' WHERE id=1"),
+            ("UPDATE marks SET word='d',n=20 WHERE id=1","UPDATE dbo.marks SET word=N'd',n=20 WHERE id=1"),("CALL grow(1)","grow"),("CALL grow(1)","grow")}){
+            string? expected=null,actual=null;
+            try{await server.Run(original);}catch(PostgresException error){expected=error.SqlState;}
+            try{
+                var procedure=host.Databases.Resolve("Copy").Routines.Single(static routine=>routine.Name=="grow");
+                foreach(var result in changed=="grow"?ExternalPostgreSqlProcedures.Call(engine,procedure,session,[1],[]):engine.ExecuteBatch(changed.Replace("dbo.","[public].",StringComparison.Ordinal),session)){
+                    foreach(var row in result.Rows){}
+                    if(result.StatementError is{} error){throw error;}
+                }
+            }catch(SqlQueryException error){actual=error.Number==547?"23514":error.Number+" "+error.Message;}
+            Assert.Equal((original,expected),(original,actual));
+            Assert.Equal(await server.Read("SELECT string_agg(id||'|'||word||'|'||n||'|'||label||'|'||twice,E'\\n' ORDER BY id) FROM marks"),
+                string.Join("\n",engine.Execute("SELECT id,word,n,label,twice FROM [public].marks ORDER BY id",session).Rows.Select(static row=>string.Join("|",row))));
         }
     }
 
@@ -226,80 +280,9 @@ public sealed class ExternalPostgreSql{
 }
 /// <summary>PostgreSQL の手続きを取り込み、実物と同じ順に同じ引数で動かして、出力の引数・通知・エラー・表の中身を比べる。</summary>
 public sealed class ExternalPostgreSqlProcedures{
-    private const string tables="""
-        CREATE SCHEMA app;
-        CREATE TABLE app.items(id integer PRIMARY KEY,name varchar(10),price numeric(8,2),day date,active boolean NOT NULL DEFAULT true);
-        INSERT INTO app.items VALUES(1,'a',1.50,'2024-02-29',true),(2,'b',NULL,NULL,false),(3,NULL,10.25,'2020-01-01',true),(4,'a',1.50,'2024-02-29',true),(5,'e',99.99,'2023-12-31',false);
-        CREATE TABLE app.log(no integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,note text,amount bigint,code varchar(3));
-        CREATE TABLE app.pairs(a integer NOT NULL,b integer NOT NULL,t text,PRIMARY KEY(a,b));
-        CREATE TABLE app.empty(id integer PRIMARY KEY,v text,word text DEFAULT 'it''s',day date DEFAULT '2024-02-29',at timestamp DEFAULT '2026-01-02 03:04:05.123456',late time DEFAULT '23:59:59.5');
-        """;
-    private static string Body(string head,string body)=>head+" LANGUAGE plpgsql AS $body$\n"+body+"\n$body$";
-    private static readonly string[] procedures=[
-        Body("CREATE PROCEDURE app.add_log(p_note text,p_amount bigint)","BEGIN INSERT INTO app.log(note, amount) VALUES (p_note, p_amount); END"),
-        Body("CREATE PROCEDURE app.add_code(p_code text,INOUT p_no integer)","BEGIN INSERT INTO app.log(note, amount, code) VALUES ('code', p_no, p_code) RETURNING no INTO p_no; RAISE NOTICE 'added % as %', p_code, p_no; END"),
-        Body("CREATE PROCEDURE app.raise_prices(rate numeric,OUT changed integer,OUT most numeric)","""
-            BEGIN
-              UPDATE app.items SET price = price * rate, name = left(coalesce(name, '') || '+', 10) WHERE price IS NOT NULL AND active;
-              GET DIAGNOSTICS changed = ROW_COUNT;
-              SELECT max(price) INTO most FROM app.items;
-            END
-            """),
-        Body("CREATE PROCEDURE app.remove(lowest integer,INOUT note text)","BEGIN DELETE FROM app.items i WHERE i.id >= lowest AND NOT EXISTS (SELECT 1 FROM app.pairs p WHERE p.a = i.id); IF FOUND THEN note := note || ' gone'; ELSE note := NULL; END IF; END"),
-        Body("CREATE PROCEDURE app.fails_late(a integer)","BEGIN INSERT INTO app.empty VALUES (a, 'x'); UPDATE app.empty SET v = 'y'; IF a > 5 THEN RAISE EXCEPTION 'late %', a; END IF; INSERT INTO app.empty VALUES (100 / a, 'z'); END"),
-        Body("CREATE PROCEDURE app.keeps_going(a integer)","""
-            BEGIN
-              INSERT INTO app.log(note) VALUES ('first');
-              BEGIN
-                INSERT INTO app.log(note, amount) VALUES ('second', a);
-                INSERT INTO app.pairs VALUES (a, a, 'p');
-                INSERT INTO app.pairs VALUES (a, 1, 'q');
-              EXCEPTION
-                WHEN unique_violation THEN INSERT INTO app.log(note) VALUES ('dup ' || a);
-                WHEN not_null_violation THEN INSERT INTO app.log(note) VALUES ('null');
-              END;
-              INSERT INTO app.log(note) VALUES ('last');
-            END
-            """),
-        Body("CREATE PROCEDURE app.inner_block(a integer)","""
-            BEGIN
-              INSERT INTO app.log(note) VALUES ('outer');
-              BEGIN
-                INSERT INTO app.log(note) VALUES ('middle');
-                BEGIN
-                  INSERT INTO app.log(note, code) VALUES ('inner', repeat('x', a));
-                  IF a = 2 THEN RAISE EXCEPTION 'two'; END IF;
-                  INSERT INTO app.log(note) VALUES ('after inner');
-                EXCEPTION WHEN string_data_right_truncation THEN
-                  INSERT INTO app.log(note) VALUES ('long');
-                  RAISE EXCEPTION 'again';
-                END;
-                INSERT INTO app.log(note) VALUES ('after middle');
-              EXCEPTION WHEN raise_exception THEN INSERT INTO app.log(note) VALUES ('caught');
-              END;
-              IF a = 0 THEN PERFORM 1 / a; END IF;
-            END
-            """),
-        Body("CREATE PROCEDURE app.returns_early(a integer)","BEGIN BEGIN INSERT INTO app.log(note) VALUES ('early'); IF a = 1 THEN RETURN; END IF; INSERT INTO app.log(note) VALUES ('not early'); EXCEPTION WHEN OTHERS THEN RAISE; END; INSERT INTO app.log(note, amount) VALUES ('end', 1 / a); END"),
-        Body("CREATE PROCEDURE app.calls_twice(a integer,OUT last_no integer)","DECLARE n integer := a; BEGIN CALL app.add_code('c' || a, n); CALL app.add_log('called', n + 1); last_no := n; IF a = 7 THEN CALL app.fails_late(9); END IF; END"),
-        Body("CREATE PROCEDURE app.copies()","BEGIN INSERT INTO app.log(note, amount) SELECT name, count(*) FROM app.items GROUP BY name ORDER BY count(*) DESC, min(id); INSERT INTO app.log(note) SELECT note FROM app.log WHERE no < 3 ORDER BY no DESC; END"),
-        Body("CREATE PROCEDURE app.per_row()","DECLARE r record; BEGIN FOR r IN SELECT id, price FROM app.items ORDER BY id DESC LOOP IF r.price IS NULL THEN DELETE FROM app.items WHERE id = r.id; ELSE UPDATE app.items SET price = r.price + r.id WHERE id = r.id; INSERT INTO app.log(note, amount) VALUES ('row', r.id); END IF; END LOOP; END"),
-        Body("CREATE PROCEDURE app.commits(a integer)","BEGIN FOR i IN 1..4 LOOP INSERT INTO app.log(note, amount) VALUES ('commit', i); IF i % 2 = 0 THEN COMMIT; ELSIF i = 3 THEN ROLLBACK; END IF; END LOOP; INSERT INTO app.log(note, amount) VALUES ('tail', 10 / a); END"),
-        Body("CREATE PROCEDURE app.many_values()","BEGIN INSERT INTO app.pairs(a, b, t) VALUES (50, 1, 'x'), (50, 2, DEFAULT), (51, 1.6, NULL); END".Replace("DEFAULT","'d'",StringComparison.Ordinal)),
-        Body("CREATE PROCEDURE app.defaults(a integer)","BEGIN INSERT INTO app.items(id, name, active) VALUES (a, 'def', DEFAULT); INSERT INTO app.items VALUES (a + 1, 'pos', 3.14159); END"),
-        Body("CREATE PROCEDURE app.too_long(a text)","BEGIN INSERT INTO app.items(id, name) VALUES (900, a); END"),
-        Body("CREATE PROCEDURE app.notices(a boolean,b numeric,d date)","BEGIN RAISE INFO 'a=%', a; RAISE WARNING '% and %', round(b, 2), d IS NULL; RAISE NOTICE 'plain'; END"),
-        "CREATE PROCEDURE app.plain_sql(a integer,b text) LANGUAGE sql AS $$ INSERT INTO app.log(note, amount) VALUES (b, a); UPDATE app.log SET amount = amount + 1 WHERE note = b; DELETE FROM app.log WHERE amount > 1000; $$",
-        "CREATE PROCEDURE app.atomic_sql(a integer) LANGUAGE sql BEGIN ATOMIC INSERT INTO app.empty(id, v) VALUES (a, 'atomic'); INSERT INTO app.empty(id, v) VALUES (a + 1, 'more'); END",
-        "CREATE PROCEDURE app.by_path() LANGUAGE plpgsql SET search_path=app AS $$ BEGIN UPDATE pairs SET t = 'path' WHERE a = 50; CALL add_log('path', 0); END $$",
-        Body("CREATE PROCEDURE app.clocked()","DECLARE t timestamptz := now(); BEGIN IF t <> now() OR t <> CURRENT_TIMESTAMP OR now()::date <> CURRENT_DATE THEN RAISE EXCEPTION 'moved'; END IF; INSERT INTO app.log(note) VALUES ('clock'); END"),
-        Body("CREATE PROCEDURE app.only_reads(INOUT n bigint)","BEGIN SELECT count(*) + n INTO n FROM app.log; END")];
-    // 呼ぶ順に、表の中身が変わっていく。
-    private static readonly string[] scenario=["add_log('one',1)","add_log(NULL,NULL)","add_code('A',5)","add_code('A',6)","add_code('ABCD',6)","add_code('AB   ',6)","raise_prices(1.155,NULL,NULL)","raise_prices(1000000,NULL,NULL)","keeps_going(1)","keeps_going(2)","keeps_going(2)","keeps_going(NULL)",
-        "remove(4,'n')","remove(4,'n')","fails_late(3)","fails_late(3)","fails_late(6)","fails_late(0)","inner_block(1)","inner_block(2)","inner_block(9)","inner_block(0)","returns_early(1)","returns_early(2)","returns_early(0)",
-        "calls_twice(1,NULL)","calls_twice(7,NULL)","calls_twice(1,NULL)","copies()","per_row()","commits(1)","commits(0)","many_values()","many_values()","defaults(30)","defaults(30)","too_long('0123456789   ')","too_long('01234567890')",
-        "notices(true,1.50,'2024-01-02')","notices(NULL,NULL,NULL)","plain_sql(5,'sql')","plain_sql(1000,'sql')","atomic_sql(70)","atomic_sql(69)","by_path()","clocked()","only_reads(5)","only_reads(NULL)"];
-
+    private static string tables=>PostgreSqlProcedureSample.Tables;
+    private static string[] procedures=>PostgreSqlProcedureSample.Procedures;
+    private static string[] scenario=>PostgreSqlProcedureSample.Calls;
     [ExternalPostgreSqlFact]public Task ProceduresLeaveTheSameTables()=>Compare(true);
     [ExternalPostgreSqlFact]public Task ProceduresLeaveTheSameTablesWithExclusiveTransactions()=>Compare(false);
     private static async Task Compare(bool versioned){
@@ -373,7 +356,7 @@ public sealed class ExternalPostgreSqlProcedures{
             return error.Number==50000?"エラー "+error.Message:"エラー";
         }
         async Task Tables(string after){
-            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late")}){
+            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late"),("films","id,made,title")}){
                 var expected=new List<string>();
                 await using(var command=connection.CreateCommand()){
                     command.CommandText=$"SELECT {columns} FROM app.{table}";

@@ -8,6 +8,8 @@ namespace Seamless.Database.Oracle;
 
 internal sealed partial class OracleWriter{
     private protected override string Conversion(NativeSqlConversion conversion,string? qualifier)=>
+        // 桁を決める変換は、型が同じでも、型の桁より細かい値を丸める。
+        IsOpen(this.types.Get(conversion))&&this.Keeps(conversion.Operand)?"CAST("+this.Expression(conversion.Operand,qualifier)+" AS "+Type(this.types.Get(conversion))+")":
         this.ConvertValue(conversion.Operand,this.Expression(conversion.Operand,qualifier),this.types.Get(conversion.Operand),this.types.Get(conversion),this.states.Get(conversion.Operand),conversion.Style,qualifier);
     private string ConvertTo(NativeExpression expression,string? qualifier,SqlTypeDescriptor to)=>
         this.ConvertValue(expression,this.Expression(expression,qualifier),this.types.Get(expression),to,this.states.Get(expression),null,qualifier);
@@ -49,7 +51,7 @@ internal sealed partial class OracleWriter{
                 return this.Checked((SqlTypeRules.IsMoney(from)?"ROUND(":"TRUNC(")+(approximate?this.Support("to_exact",text):text)+")",to);
             }
             case "decimal":
-                if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale){return text;}
+                if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale&&(IsOpen(to)||!this.Keeps(expression))){return text;}
                 return "CAST("+(approximate?this.Support("to_exact",text):text)+" AS "+Type(to)+")";
             case "money" or "smallmoney":return from.Name=="smallmoney"?text:this.Money(approximate?this.Support("to_exact",text):text,to);
             case "float":return "CAST("+text+" AS BINARY_DOUBLE)";
@@ -144,7 +146,7 @@ internal sealed partial class OracleWriter{
         return "TO_CHAR("+text+",'"+format+"')";
     }
     private string ToTemporal(NativeExpression expression,string text,SqlTypeDescriptor from,SqlTypeDescriptor to,int? style){
-        if(SqlTypeRules.IsString(from)&&expression is NativeConstantExpression{Value:string constant}){return DateLiteral(constant,to,style);}
+        if(SqlTypeRules.IsString(from)&&Written(expression) is{} constant){return DateLiteral(constant,to,style);}
         if(!SqlTypeRules.IsTemporal(from)||style is not (null or 0)){throw new NotSupportedException("この値を日付へ変換する書き方が、Oracle にありません。 "+from+" → "+to);}
         if(from.Name==to.Name&&(from.Scale??7)<=(to.Scale??7)){return text;}
         return to.Name switch{
@@ -156,6 +158,12 @@ internal sealed partial class OracleWriter{
             _=>throw new NotSupportedException("この値を日付へ変換する書き方が、Oracle にありません。 "+from+" → "+to)
         };
     }
+    // 文字の定数。varchar の定数は、長さの足りる変換に包まれている。
+    private static string? Written(NativeExpression expression)=>expression switch{
+        NativeConstantExpression{Value:string text}=>text,
+        NativeSqlConversion{Style:null,Operand:NativeConstantExpression{Value:string text}} conversion when NativeTypeSource.Parse(conversion.Type) is{Name:"varchar" or "nvarchar",Length:var length}&&(length==-1||length>=text.Length)=>text,
+        _=>null
+    };
     // 日付の定数は、書くときに読む。読み方が設定で変わる書き方は断る。
     private static string DateLiteral(string text,SqlTypeDescriptor to,int? style){
         string[] formats=style switch{
@@ -166,7 +174,10 @@ internal sealed partial class OracleWriter{
                 :["yyyyMMdd","yyyy-MM-dd","yyyy-MM-ddTHH:mm:ss","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFFFFFF"],
             _=>[]
         };
-        if(!DateTime.TryParseExact(text,formats,CultureInfo.InvariantCulture,DateTimeStyles.None,out var value)||to.Name=="smalldatetime"){throw new NotSupportedException("日付の定数を読めません。 "+text+" → "+to);}
+        // datetime の「年-月-日」は、言葉の設定で月と日が入れ替わる。月と日が同じ数なら、どう読んでも同じ日になる。
+        if(!DateTime.TryParseExact(text,formats,CultureInfo.InvariantCulture,DateTimeStyles.None,out var value)
+            &&!(style is null or 0&&to.Name=="datetime"&&DateTime.TryParseExact(text,["yyyy-MM-dd","yyyy-MM-dd HH:mm:ss","yyyy-MM-dd HH:mm:ss.FFF"],CultureInfo.InvariantCulture,DateTimeStyles.None,out value)&&value.Month==value.Day)
+            ||to.Name=="smalldatetime"){throw new NotSupportedException("日付の定数を読めません。 "+text+" → "+to);}
         if(value>=new DateTime(1582,10,5)&&value<new DateTime(1582,10,15)){throw new NotSupportedException("1582年10月5日から14日までの日付は、Oracle の暦にはありません。 "+text);}
         if(to.Name=="date"){return "DATE '"+value.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)+"'";}
         var digits=to.Name=="datetime"?3:to.Scale??7;

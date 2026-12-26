@@ -79,6 +79,13 @@ public sealed class NativeDatabaseCompiler{
         ("BagCrossed","IEnumerable<City>","Enumerable.Select(q.Customers.SelectMany(l=>q.Orders.Select(r=>(l,r))),x=>new City(x.Item1.Name))",""),
         ("BagGrouped","IEnumerable<Number>","Enumerable.Select(q.Customers.GroupBy(x=>x.Name),g=>{var f=Enumerable.First(g);return new Number(Enumerable.Count(g));})",$"SELECT COUNT(*) AS [Count] FROM {Customers} GROUP BY [Name]"),
         ("BagSingle","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(q.Customers)))",""),
+        // 選んだ列の組に条件を付けて数える。
+        ("CountedRows","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new City(x.Name)),y=>y.Value!=null)))",""),
+        ("CountedPairs","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>new Named(x.Name,x.Id)),y=>y.Name!=null&&y.Id>1)))",""),
+        ("CountedValues","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers,x=>x.Name),v=>v!=null)))",""),
+        // まとめた組の数。組ごとの行の数ではない。
+        ("CountedGroups","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(q.Customers.GroupBy(x=>x.Name))))",$"SELECT (SELECT COUNT(*) AS [Value] FROM (SELECT 1 AS [Value] FROM {Customers} GROUP BY [Name]) AS q1) AS [Count]"),
+        ("CountedChosenGroups","IEnumerable<Number>","Enumerable.Select(Set.Of(0),u=>new Number(Enumerable.Count(Enumerable.Select(q.Customers.GroupBy(x=>x.Name),g=>{var f=Enumerable.First(g);return new City(f.Name);}))))",$"SELECT (SELECT COUNT(*) AS [Value] FROM (SELECT 1 AS [Value] FROM {Customers} GROUP BY [Name]) AS q1) AS [Count]"),
         ("BagTop","IEnumerable<City>","Enumerable.Select(SqlTop.Take(q.Customers,3,(x=>x.Id,true,null)),x=>new City(x.Name))",$"SELECT TOP (3) [Name] AS [Value] FROM {Customers} AS q ORDER BY q.[Id] DESC"),
         // Enumerable.Concat は UNION ALL。
         ("All","IEnumerable<City>","Enumerable.Concat(Enumerable.Select(q.Customers,x=>new City(x.Name)),Enumerable.Select(q.Orders,x=>new City(x.Name)))",
@@ -289,17 +296,17 @@ public sealed class NativeDatabaseCompiler{
     // 文字の式でまとめる問い合わせ。Ordinal は、後ろの空白も区別する。
     private static readonly (string Name,string Body,string Sql)[] textKeys=[
         ("Column","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Name)),g=>{var f=Enumerable.First(g);return new Counted(f.Name,Enumerable.Count(g));})",
-            "SELECT ([Name] COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ([Name] COLLATE Latin1_General_100_BIN2),DATALENGTH([Name])"),
+            "SELECT (CONVERT(nvarchar(max),[Name]) COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONVERT(nvarchar(max),[Name]) COLLATE Latin1_General_100_BIN2),DATALENGTH([Name])"),
         ("Joined","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Name+\"!\")),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
-            "SELECT (CONCAT([Name],N'!') COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONCAT([Name],N'!') COLLATE Latin1_General_100_BIN2),DATALENGTH(CONCAT([Name],N'!'))"),
+            "SELECT (CONVERT(nvarchar(max),CONCAT([Name],N'!')) COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONVERT(nvarchar(max),CONCAT([Name],N'!')) COLLATE Latin1_General_100_BIN2),DATALENGTH(CONCAT([Name],N'!'))"),
         ("Chosen","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Ordinal\").GroupKey(x.Id>2?\"a\":\"b\")),g=>{var f=Enumerable.First(g);return new Counted(f.Id>2?\"a\":\"b\",Enumerable.Count(g));})",
-            "SELECT ((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END) COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END) COLLATE Latin1_General_100_BIN2),DATALENGTH((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END))"),
+            "SELECT (CONVERT(nvarchar(max),(CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END)) COLLATE Latin1_General_100_BIN2) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONVERT(nvarchar(max),(CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END)) COLLATE Latin1_General_100_BIN2),DATALENGTH((CASE WHEN ([Id] > 2) THEN N'a' ELSE N'b' END))"),
         ("Inside","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Latin1_General_100_CI_AS\").GroupKey(x.Name)),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
             "SELECT CONCAT(([Name] COLLATE Latin1_General_100_CI_AS),N'!') AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY ([Name] COLLATE Latin1_General_100_CI_AS)"),
         ("Linguistic","Enumerable.Select(q.Customers.GroupBy(x=>SqlCollation.Get(\"Latin1_General_100_CI_AS\").GroupKey(x.Name+\"!\")),g=>{var f=Enumerable.First(g);return new Counted(f.Name+\"!\",Enumerable.Count(g));})",
             "SELECT (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS) AS [Name],COUNT(*) AS [Count] FROM [dbo].[Customers] GROUP BY (CONCAT([Name],N'!') COLLATE Latin1_General_100_CI_AS)"),
         ("Paired","Enumerable.Select(q.Customers.JoinPairs(q.Orders,l=>SqlCollation.Get(\"Ordinal\").GroupKey(l.Name),r=>SqlCollation.Get(\"Ordinal\").GroupKey(r.Name)),x=>new Counted(x.Item1.Name,x.Item2.Id))",
-            "SELECT t1.[Name],t2.[Id] AS [Count] FROM [dbo].[Customers] AS t1 INNER JOIN [dbo].[Orders] AS t2 ON ((t1.[Name] COLLATE Latin1_General_100_BIN2) = (t2.[Name] COLLATE Latin1_General_100_BIN2) AND DATALENGTH(CONVERT(nvarchar(max),(t1.[Name] COLLATE Latin1_General_100_BIN2)))=DATALENGTH(CONVERT(nvarchar(max),(t2.[Name] COLLATE Latin1_General_100_BIN2))))")
+            "SELECT t1.[Name],t2.[Id] AS [Count] FROM [dbo].[Customers] AS t1 INNER JOIN [dbo].[Orders] AS t2 ON ((CONVERT(nvarchar(max),t1.[Name]) COLLATE Latin1_General_100_BIN2) = (CONVERT(nvarchar(max),t2.[Name]) COLLATE Latin1_General_100_BIN2) AND DATALENGTH((CONVERT(nvarchar(max),t1.[Name]) COLLATE Latin1_General_100_BIN2))=DATALENGTH((CONVERT(nvarchar(max),t2.[Name]) COLLATE Latin1_General_100_BIN2)))")
     ];
     /// <summary>文字の式でまとめた問い合わせを、どの製品へも書ける。書いたキーと、選ぶ値の書き方がそろう。</summary>
     [Fact]public void GenerateSqlGroupsByTextExpressions(){

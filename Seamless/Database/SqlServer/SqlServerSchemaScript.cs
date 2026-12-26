@@ -1,4 +1,5 @@
 using Microsoft.Data.SqlClient;
+using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using System.Globalization;
 using System.Text;
@@ -378,7 +379,7 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
             if(encryption is not null&&(collation.Length==0||collation.Any(static character=>!char.IsAsciiLetterOrDigit(character)&&character!='_'))){
                 throw new InvalidDataException("暗号化列の照合順序名が正しくありません。");
             }
-            builder.Append(" COLLATE ").Append(collation);
+            builder.Append(" COLLATE ").Append(CollationName(collation));
         }
         if(column.IsIdentity){
             builder.Append(" IDENTITY(").Append(column.IdentitySeed.ToString(CultureInfo.InvariantCulture)).Append(',').Append(column.IdentityIncrement.ToString(CultureInfo.InvariantCulture)).Append(')');
@@ -482,6 +483,42 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
         }
     }
 
+    /// <summary>書き出す表の型と、C# の行の型に書いてある列・キー・番号の違い。同じなら null。</summary>
+    /// <param name="checkNumber">番号も比べるか。引数の表は番号を付けないので、表の変数だけを比べる。</param>
+    internal static string? TableTypeDifference(SqlTableTypeShape shape,IReadOnlyList<SqlAliasType> aliases,string? collation,NativeTableType written,
+        NativeProcedureNumberedWorkTable? number,bool checkNumber){
+        if(shape.Columns.Length!=written.Columns.Length){return $"列は {shape.Columns.Length} 個ですが、C# では {written.Columns.Length} 個です。";}
+        foreach(var (column,other) in shape.Columns.Zip(written.Columns)){
+            if(column.Name!=other.Name){return $"列 {column.Name} が、C# では {other.Name} です。";}
+            var type=column.TypeSchema is{} schema?aliases.FirstOrDefault(item=>item.Schema==schema&&item.Name==column.TypeName)?.BaseType
+                :SqlServerTypeMapper.Map(column.TypeName,column.Nullable,column.MaximumLength,column.Precision,column.Scale);
+            if(type is null){return $"列 {column.Name} の型 {column.TypeSchema}.{column.TypeName} がありません。";}
+            if(type.SqlTypeName=="datetime2"&&column.TypeSchema is null){type=type with{Scale=column.Scale};}
+            var text=Plain(TypeText(type));
+            if(text!=Plain(other.SqlType)){return $"列 {column.Name} の型は {text} ですが、C# では {other.SqlType} です。";}
+            if(column.Nullable!=other.IsNullable){return $"列 {column.Name} が NULL を許すかどうかが違います。";}
+            if(IsText(type)&&!string.Equals(column.Collation??collation,other.Collation??collation,StringComparison.OrdinalIgnoreCase)){
+                return $"列 {column.Name} の照合順序は {column.Collation??collation} ですが、C# では {other.Collation??collation} です。";
+            }
+        }
+        static string Key(IEnumerable<string> columns)=>string.Join(",",columns.Select(Quote));
+        var keys=shape.Indexes.Where(static index=>index.Unique).Select(static index=>Key(index.Columns.Select(static column=>column.Name))).Order(StringComparer.Ordinal).ToArray();
+        var writtenKeys=written.Keys.Select(static key=>Key(key.Columns)).Order(StringComparer.Ordinal).ToArray();
+        if(!keys.SequenceEqual(writtenKeys)){return $"キーは {string.Join(" と ",keys)} ですが、C# では {string.Join(" と ",writtenKeys)} です。";}
+        if(!checkNumber){return null;}
+        var numbered=shape.Columns.FirstOrDefault(static column=>column.IdentitySeed is not null);
+        var expected=numbered is null?null:$"{Quote(numbered.Name)} ({numbered.IdentitySeed},{numbered.IdentityIncrement})";
+        var actual=number is null?null:FormattableString.Invariant($"{Quote(number.Column)} ({number.Start},{number.Step})");
+        return expected==actual?null:$"番号を自動で付ける列は {expected??"ありません"} ですが、C# では {actual??"ありません"} です。";
+
+        // 同じ型の別の書き方をそろえる。
+        static string Plain(string text)=>text.ToLowerInvariant() switch{
+            "sysname"=>"nvarchar(128)",
+            "datetime2" or "time" or "datetimeoffset"=>text.ToLowerInvariant()+"(7)",
+            var other=>other.StartsWith("numeric(",StringComparison.Ordinal)?"decimal"+other["numeric".Length..]:other
+        };
+    }
+
     public static string TypeText(DatabaseType type){
         var name=type.SqlTypeName??throw new InvalidOperationException("SQL Server の型名の無い列は書き出せない。");
         return name switch{
@@ -495,6 +532,14 @@ public sealed record SqlServerSchemaScript(IReadOnlyList<string> Schemas,IReadOn
         };
     }
 
+    /// <summary>
+    /// 列に付ける照合順序の名前。ほかの製品から取り込んだ列の、後ろの空白を区別する比べ方は SQL Server に無いので、空白のほかが同じ物にする。
+    /// 答えを決める比較は、書き出す文が後ろの空白も比べる。
+    /// </summary>
+    internal static string CollationName(string name)=>name.Equals("Ordinal",StringComparison.OrdinalIgnoreCase)?"Latin1_General_100_BIN2"
+        :!name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)?name
+        // Japanese_CS_AS_WS などの古い物は、絵文字がどれも空の文字列と同じになる。
+        :(name.StartsWith("Japanese_C",StringComparison.OrdinalIgnoreCase)?"Japanese_XJIS_100_"+name["Japanese_".Length..]:name)[..^"_NOPAD".Length];
     private static bool IsText(DatabaseType type)=>type.SqlTypeName is "varchar" or "nvarchar" or "char" or "nchar" or "text" or "ntext" or "sysname";
     private static string Keys(IReadOnlyList<KeyColumnCatalog> columns)=>string.Join(",",columns.Select(static column=>Quote(column.Name)+(column.IsDescending?" DESC":" ASC")));
     private static string Action(string action)=>action.Replace('_',' ');

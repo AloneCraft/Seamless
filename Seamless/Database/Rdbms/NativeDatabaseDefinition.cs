@@ -1,12 +1,13 @@
 using System.Collections.Immutable;
 using System.Text.Json.Serialization;
+using Seamless.Database.Compilation;
 
 namespace Seamless.Database.Rdbms;
 
 public enum NativeDiagnosticSeverity{Warning,Unsupported,CompilationError}
 public sealed record NativeSourceLocation(string Path,int Start,int Length,int Line,int Column);
 public sealed record NativeDiagnostic(string Code,string Message,NativeDiagnosticSeverity Severity,string?ObjectName,NativeSourceLocation?Location);
-public sealed record NativeColumn(string Name,string ClrType,bool IsNullable,int?TextCapacity=null){
+public sealed record NativeColumn(string Name,string ClrType,bool IsNullable){
     public string MemberName{get;init;}=Name;
     public int?LogicalMaximumLength{get;init;}
     public string?SourceSqlTypeName{get;init;}
@@ -22,6 +23,13 @@ public sealed record NativeParameter(string Name,string ClrType,bool IsNullable)
     [JsonInclude]internal string? SqlServerName{get;init;}
     [JsonInclude]internal NativeConstantExpression? DefaultValue{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsOutput{get;init;}
+    /// <summary>表の形の引数なら、その表の型。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativeTableType? TableType{get;init;}
+}
+/// <summary>手続きが使う表の型。列とキーは、C# の行の型に書いてある物。</summary>
+internal sealed record NativeTableType(string Schema,string Name,ImmutableArray<NativeProcedureWorkColumn> Columns,ImmutableArray<NativeProcedureWorkKey> Keys){
+    /// <summary>角かっこで囲んだ名前。</summary>
+    [JsonIgnore]internal string SqlName=>$"[{this.Schema.Replace("]","]]",StringComparison.Ordinal)}].[{this.Name.Replace("]","]]",StringComparison.Ordinal)}]";
 }
 public sealed record NativeDatabaseDefinition(string Name,string SourceFingerprint,ImmutableArray<NativeTable>Tables,ImmutableArray<NativeQueryDefinition>Queries){
     [JsonInclude]internal ImmutableArray<NativeScalarFunction> ScalarFunctions{get;init;}=[];
@@ -34,6 +42,9 @@ internal sealed record NativeScalarFunction(string Schema,string Name,ImmutableA
     [JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]public string? NativeSnapshotLanguage{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
     internal SqlServer.SqlServerDiagramObjectFlags? DiagramFlags{get;init;}
+    /// <summary>PostgreSQL から取り込んだ関数の、文の流れ。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]
+    internal NativePlpgsql? Plpgsql{get;init;}
 }
 [JsonPolymorphic(TypeDiscriminatorPropertyName="Kind")]
 [JsonDerivedType(typeof(NativeScalarDeclare),"Declare")]
@@ -62,7 +73,26 @@ internal sealed record NativeScalarFunction(string Schema,string Name,ImmutableA
 [JsonDerivedType(typeof(NativeProcedureUpdate),"ProcedureUpdate")]
 [JsonDerivedType(typeof(NativeProcedureDelete),"ProcedureDelete")]
 [JsonDerivedType(typeof(NativeProcedureCall),"ProcedureCall")]
-internal abstract record NativeScalarStatement;
+[JsonDerivedType(typeof(NativePlpgsqlRead),"PlpgsqlRead")]
+[JsonDerivedType(typeof(NativePlpgsqlPerform),"PlpgsqlPerform")]
+[JsonDerivedType(typeof(NativePlpgsqlReturnRows),"PlpgsqlReturnRows")]
+[JsonDerivedType(typeof(NativePlpgsqlCount),"PlpgsqlCount")]
+[JsonDerivedType(typeof(NativePlpgsqlForRows),"PlpgsqlForRows")]
+[JsonDerivedType(typeof(NativePlpgsqlForRange),"PlpgsqlForRange")]
+[JsonDerivedType(typeof(NativePlpgsqlLabel),"PlpgsqlLabel")]
+[JsonDerivedType(typeof(NativePlpgsqlLeave),"PlpgsqlLeave")]
+[JsonDerivedType(typeof(NativePlpgsqlReturn),"PlpgsqlReturn")]
+[JsonDerivedType(typeof(NativePlpgsqlTry),"PlpgsqlTry")]
+[JsonDerivedType(typeof(NativePlpgsqlRaise),"PlpgsqlRaise")]
+[JsonDerivedType(typeof(NativePlpgsqlNotice),"PlpgsqlNotice")]
+[JsonDerivedType(typeof(NativePlpgsqlEndTransaction),"PlpgsqlEndTransaction")]
+internal abstract record NativeScalarStatement{
+    /// <summary>この文の中にある文。</summary>
+    internal virtual IEnumerable<NativeScalarStatement> InnerStatements()=>[];
+    /// <summary>この文がじかに持つ式。</summary>
+    internal virtual IEnumerable<NativeExpression> OwnExpressions()=>[];
+    private protected static IEnumerable<NativeExpression> Expressions(NativeProcedureRows rows)=>rows.Items.Prepend(new NativeScalarQuery(rows.Source));
+}
 internal sealed record NativeTableFunctionInsert(NativeQuery Query):NativeScalarStatement;
 internal sealed record NativeTableFunctionColumn(string Name,string ClrType,string SqlType,bool IsNullable);
 internal sealed record NativeTableFunction(ImmutableArray<NativeTableFunctionColumn> Columns,ImmutableArray<NativeScalarStatement> Statements);
@@ -94,6 +124,8 @@ public sealed record NativeQueryDefinition(string Name,string Schema,ImmutableAr
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsInlineTableFunction{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsNativeTableFunction{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativeTableFunction? TableFunction{get;init;}
+    /// <summary>PostgreSQL から取り込んだ関数か手続きの、文の流れ。</summary>
+    [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]internal NativePlpgsql? Plpgsql{get;init;}
     [JsonInclude,JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingDefault)]internal bool IsSchemaBound{get;init;}
     [JsonInclude]internal int? SqlRowCount{get;init;}
     [JsonInclude]internal NativeConditionalAssignment? Assignment{get;init;}
@@ -156,6 +188,7 @@ internal sealed record NativeEmptyResultCheck(string Notice,int Number,string Me
 [JsonDerivedType(typeof(NativeBinaryExpression),"Binary")]
 [JsonDerivedType(typeof(NativeUnaryExpression),"Unary")]
 [JsonDerivedType(typeof(NativeGroupedAggregate),"GroupedAggregate")]
+[JsonDerivedType(typeof(NativeWindowFunction),"WindowFunction")]
 [JsonDerivedType(typeof(NativeSqlOperator),"SqlOperator")]
 [JsonDerivedType(typeof(NativeSqlConversion),"SqlConversion")]
 [JsonDerivedType(typeof(NativeScalarQuery),"ScalarQuery")]
@@ -177,7 +210,20 @@ public sealed record NativeBinaryExpression(string Operator,NativeExpression Lef
 internal sealed record NativeTextComparison(string? Collation,bool IgnoresTrailingSpaces);
 public sealed record NativeUnaryExpression(string Operator,NativeExpression Operand):NativeExpression;
 internal sealed record NativeGroupedAggregate(string Function,NativeExpression? Operand,bool IsDistinct):NativeExpression;
-internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression;
+/// <summary>
+/// OVER を使う関数。Partition が同じ行を Order の順に並べた組の中で計算する。
+/// Frame は集計する範囲で、null なら組の全部の行か、範囲の無い関数。Offset は LAG と LEAD で、何行離れた行を読むか。
+/// </summary>
+internal sealed record NativeWindowFunction(string Function,ImmutableArray<NativeExpression> Operands,ImmutableArray<NativeExpression> Partition,
+    ImmutableArray<NativeOrdering> Order,NativeWindowFrame? Frame,int Offset):NativeExpression;
+/// <summary>OVER の範囲。Rows なら行の数、そうでなければ同じ順位の行のまとまりで数える。0 は今の行、null は組の端。</summary>
+internal sealed record NativeWindowFrame(bool Rows,int? First,int? Last);
+internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression{
+    /// <summary>PostgreSQL の関数か演算の、名前の頭。後ろは、取り込んだ C# が呼ぶ関数の名前。</summary>
+    internal const string PostgreSql="PostgreSql.";
+    /// <summary>桁の決まりの無い数(decimal(38,19))の、途中で小数の桁を減らさない掛け算。</summary>
+    internal const string OpenMultiply="OpenMultiply";
+}
 internal sealed record NativeSqlConversion(string Type,NativeExpression Operand,int? Style=null):NativeExpression;
 internal sealed record NativeScalarQuery(NativeQuery Query):NativeExpression;
 internal sealed record NativeScalarCall(string Schema,string Name,ImmutableArray<NativeExpression> Arguments):NativeExpression;

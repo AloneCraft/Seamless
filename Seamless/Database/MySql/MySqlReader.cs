@@ -53,15 +53,28 @@ internal sealed record MySqlRelation(string Name,IReadOnlyList<(string Name,MySq
     internal IReadOnlySet<string> Unfilled{get;init;}=global::System.Collections.Frozen.FrozenSet<string>.Empty;
     /// <summary>行を書き換えると、元の DB が今の時刻に変える列。</summary>
     internal IReadOnlySet<string> Touched{get;init;}=global::System.Collections.Frozen.FrozenSet<string>.Empty;
+    /// <summary>値を式から求める列。</summary>
+    internal IReadOnlySet<string> Computed{get;init;}=global::System.Collections.Frozen.FrozenSet<string>.Empty;
+    /// <summary>この表を参照する、ほかの表と、参照される列。</summary>
+    internal IReadOnlyList<(string Table,string[] Columns)> Incoming{get;init;}=[];
+    /// <summary>手続きの中だけの表の、T-SQL での書き方。</summary>
+    internal string? Work{get;init;}
+    /// <summary>T-SQL での書き方。</summary>
+    internal string Text=>this.Work??"[dbo]."+MySqlReader.Quote(this.Name);
 }
 internal sealed record MySqlParameter(string? Name,string Mode,MySqlColumnType Type);
 /// <summary>作った関数か手続きの、引数と戻り値。</summary>
 internal sealed record MySqlSignature(string Name,bool IsFunction,MySqlParameter[] Parameters,MySqlColumnType? Returns){
     /// <summary>表かビューを読むか。読む関数を呼び出す関数も含む。</summary>
     internal bool Reads{get;init;}
+    /// <summary>書き出しが最後に足した引数で、戻り値を返すか。その引数は Parameters に入れない。</summary>
+    internal bool ReturnsStatus{get;init;}
 }
 /// <summary>訳すときに見る、DB の全体。</summary>
-internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine);
+internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine){
+    /// <summary>補助の関数が、Seamless の書いた物と同じか。</summary>
+    internal Func<string,bool> Support{get;init;}=static _=>false;
+}
 
 /// <summary>
 /// MySQL の式と問い合わせを、同じ値になる T-SQL へ直す。直した T-SQL は、SQL Server から取り込むときと同じ部品が C# へ訳す。
@@ -69,9 +82,6 @@ internal sealed record MySqlContext(string Database,string Collation,int Divisio
 /// </summary>
 internal sealed partial class MySqlReader(MySqlContext context,string connectionCollation){
     private const string binary="Latin1_General_BIN2";
-    // 共通の部品は、ビューのこの名前の列を、行の型と読む側で違う名前にする。
-    private static readonly global::System.Collections.Frozen.FrozenSet<string> misnamed=global::System.Collections.Frozen.FrozenSet.Create(StringComparer.OrdinalIgnoreCase,
-        "Key","_Key","_C","_S","C","S","Create","Strategy","Equals","GetHashCode","IdentityColumns","ForeignKeyRules","PrimaryKeyRule","UniqueKeyRules","IndexRules","DefaultRules","CheckRules","AfterTriggerRules","TriggerRules");
     /// <summary>訳せても、元の DB と違う所。</summary>
     internal SortedDictionary<string,string> Notes{get;}=new(StringComparer.Ordinal);
     // エラーになる計算が、NULL ではなくエラーになる文の中か。
@@ -82,8 +92,6 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     private bool viewing;
     /// <summary>表かビューを読んだか。</summary>
     internal bool Reads{get;private set;}
-    // 次に読む SELECT が、UNION などの片側か。
-    private bool combined;
     private Scope? scope;
     // UPDATE の、もう代入した列。
     private HashSet<string>? changed;
@@ -137,6 +145,8 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         /// <summary>同じ値になる列の組。左の列が決まれば、右の列も決まる。</summary>
         internal List<((Row Row,string Column) Known,(Row Row,string Column) Follows)> Equal{get;}=[];
         internal HashSet<string>? Keys{get;set;}
+        /// <summary>まとめるキーの RTRIM(列) と、同じまとまりになる、後ろの空白を区別しない照合順序の列。</summary>
+        internal Dictionary<string,string> Padded{get;}=[];
         /// <summary>集計の外で使った列。</summary>
         internal List<(Row Row,string Column,string Sql)> Uses{get;}=[];
         internal Dictionary<string,MySqlExpression> Aliases{get;}=new(StringComparer.OrdinalIgnoreCase);
@@ -144,16 +154,13 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         internal int Aggregates{get;set;}
         /// <summary>集計があるか。</summary>
         internal bool Aggregated{get;set;}
-        /// <summary>表を読む関数を呼び出した数。</summary>
-        internal int Lookups{get;set;}
-        /// <summary>FROM の中の問い合わせが、表を読む関数を呼び出すか。</summary>
-        internal bool LooksUp{get;set;}
     }
     /// <summary>手続きや関数の変数。名前は大文字と小文字を区別しない。</summary>
-    private readonly Dictionary<string,MySqlValue> variables=new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string,MySqlValue> variables=new(StringComparer.OrdinalIgnoreCase);
     private MySqlValue Resolve(MySqlName name){
         var column=name.Parts[^1];
         if(name.Parts.Length==1&&this.variables.TryGetValue(column,out var variable)){return variable;}
+        if(name.Parts.Length==1&&this.numbers.ContainsKey(column)){throw UnknownCounter(column);}
         if(name.Parts.Length==3&&!name.Parts[0].Equals(context.Database,StringComparison.OrdinalIgnoreCase)){throw Refuse($"別の DB の {string.Join(".",name.Parts)} を読みます。");}
         for(var at=this.scope;at is not null;at=at.Outer){
             var rows=name.Parts.Length==1?at.Rows:at.Rows.Where(row=>row.Alias.Equals(name.Parts[^2],StringComparison.OrdinalIgnoreCase)).ToList();
@@ -170,7 +177,6 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
             var found=rows.SelectMany(row=>row.Columns.Where(item=>item.Name.Equals(column,StringComparison.OrdinalIgnoreCase)).Select(item=>(row,item))).Take(2).ToArray();
             if(found.Length>1){throw Refuse($"列 {column} が、どの表の物か決まりません。");}
             if(found is [var only]){
-                if(only.row.Table is{IsView:true}&&misnamed.Contains(only.item.Name)){throw Refuse($"ビュー {only.row.Table.Name} の列 {only.item.Name} は、作る C# の部品と名前が重なるため、ほかの定義から読めません。");}
                 if(this.changed?.Contains(only.item.Name)==true&&only.row.Table is null&&at.Outer is null){throw Refuse($"UPDATE の後ろの代入が、前の代入で変わった列 {only.item.Name} を読みます。元の DB は変わった後の値を、SQL Server は変わる前の値を読みます。");}
                 if(at.Keys is not null&&at.Aggregates==0){at.Uses.Add((only.row,only.item.Name,only.item.Value.Sql));}
                 return only.item.Value;
@@ -209,20 +215,23 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         MySqlUnary{Operator:"-"} minus=>Negative(this.Number(minus.Operand)),
         MySqlUnary=>throw Refuse("ビットの反転(~)は、符号の無い64ビットの数になるため、変換できません。"),
         MySqlBinary{Operator:"AND" or "OR" or "XOR"} logical=>this.Logical(logical),
-        MySqlBinary{Operator:"=" or "<=>" or "<>" or "<" or "<=" or ">" or ">="} comparison=>this.Compare(comparison.Operator,this.Translate(comparison.Left),this.Translate(comparison.Right)),
-        MySqlBinary binary=>this.Arithmetic(binary.Operator,this.Number(binary.Left),this.Number(binary.Right)),
+        // 真偽の式が 0 でないこと。目録のビューでは、条件にした CASE がこの形になる。
+        MySqlBinary{Operator:"<>",Left:MySqlLiteral{Kind:MySqlLiteralKind.Integer,Text:"0"},Right:var tested} when this.Translate(tested) is{IsCondition:true} condition=>condition,
+        MySqlBinary{Operator:"=" or "<=>" or "<>" or "<" or "<=" or ">" or ">="} comparison=>this.Compare(comparison.Operator,this.Translate(comparison.Left),this.Translate(comparison.Right),IsTrimmed(comparison.Left)&&IsTrimmed(comparison.Right)),
+        MySqlBinary binary=>this.Fraction(binary)??this.Arithmetic(binary.Operator,this.Number(binary.Left),this.Number(binary.Right)),
         MySqlIs test=>this.Test(test),
         MySqlBetween between=>this.Between(between),
         MySqlInList list=>this.InList(list),
+        MySqlInQuery or MySqlExists or MySqlScalarQuery when this.repeats=>throw ReadsInLoop(),
         MySqlInQuery query=>this.InQuery(query),
-        MySqlLike like=>this.Like(like),
+        MySqlLike like=>this.Split(like)??this.Like(like),
         MySqlExists exists=>new("EXISTS("+this.Query(exists.Query,null).Sql+")",MySqlKind.Integer,""){IsCondition=true,IsKnown=true},
         MySqlScalarQuery query=>this.Scalar(query),
-        MySqlCase choice=>this.Case(choice),
-        MySqlCast cast=>this.Cast(this.Translate(cast.Operand),cast.Type),
+        MySqlCase choice=>this.Divided(choice)??this.Case(choice),
+        MySqlCast cast=>this.Utf16(cast)??this.Cast(this.Translate(cast.Operand),cast.Type),
         MySqlCollate collate=>this.Collate(this.AsText(this.Translate(collate.Operand)),collate.Collation),
         MySqlDateMove move=>this.Move(move),
-        MySqlCall call=>this.Call(call),
+        MySqlCall call=>this.Utf16(call)??this.Fixed(call)??this.Call(call),
         _=>throw Refuse("この式は読めません。")
     };
     private MySqlValue LiteralOf(MySqlLiteral literal){
@@ -310,14 +319,24 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     }
 
     // ---- 比較 ----
-    private MySqlValue Compare(string operation,MySqlValue left,MySqlValue right){
+    /// <param name="trimmed">両方とも、後ろの空白を除いた文字か。</param>
+    private MySqlValue Compare(string operation,MySqlValue left,MySqlValue right,bool trimmed=false){
         (left,right)=this.Comparable(AsNumber(left),AsNumber(right));
+        if(trimmed&&operation is ("=" or "<=>" or "<>")){(left,right)=Unpadded(left,right);}
         if(operation=="<=>"){
             return left.Kind==MySqlKind.Null&&right.Kind==MySqlKind.Null?Truth("1=1",true):left.Kind==MySqlKind.Null?Truth("("+right.Sql+") IS NULL",true)
                 :right.Kind==MySqlKind.Null?Truth("("+left.Sql+") IS NULL",true):Flag($"{left.Sql}={right.Sql} OR ({left.Sql}) IS NULL AND ({right.Sql}) IS NULL");
         }
         return Truth(left.Sql+operation+right.Sql);
     }
+    private static bool IsTrimmed(MySqlExpression expression)=>expression switch{MySqlCollate{Operand:var inner}=>IsTrimmed(inner),MySqlCall{Name:"RTRIM",Schema:null,Arguments.Length:1}=>true,_=>false};
+    // 後ろの空白を除いた文字どうしが等しいかは、除く前の文字を、後ろの空白を区別しない照合順序で比べても同じ。この形だと、C# からもう一度書き出すときにも伝わる。
+    private static (MySqlValue Left,MySqlValue Right) Unpadded(MySqlValue left,MySqlValue right)=>
+        left.Label==right.Label&&Unpadded(left) is{} first&&Unpadded(right) is{} second?(first,second):(left,right);
+    private static MySqlValue? Unpadded(MySqlValue trimmed)=>
+        trimmed.Label is{} label&&label.StartsWith("Latin1_General_100_",StringComparison.Ordinal)&&label.EndsWith("_NOPAD",StringComparison.Ordinal)&&Trimmed().Match(trimmed.Sql) is{Success:true} match
+            ?Collated(trimmed with{Sql=match.Groups[1].Value},label[..^"_NOPAD".Length]):null;
+    [GeneratedRegex(@"\ARTRIM\(((?:\[[^\]]+\]\.)*\[[^\]]+\]|@\w+)\)(?: COLLATE \w+)?\z",RegexOptions.CultureInvariant)]private static partial Regex Trimmed();
     /// <summary>MySQL が比べるときの型に、両方をそろえる。</summary>
     private (MySqlValue Left,MySqlValue Right) Comparable(MySqlValue left,MySqlValue right){
         if(left.Kind==MySqlKind.Null||right.Kind==MySqlKind.Null){return (left,right);}

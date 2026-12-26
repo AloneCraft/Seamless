@@ -14,6 +14,7 @@ internal sealed partial class OracleWriter{
     private const string rowCount="\"@@rowcount\"";
     private const string openTransactions="\"@@trancount\"";
     private const string status="\"@@return\"";
+    private const string result="\"@@value\"";
     private const string condition="\"@@if\"";
     private const string currentRow="\"@@row\"";
     private const string cursor="\"@@result\"";
@@ -30,6 +31,8 @@ internal sealed partial class OracleWriter{
     // 直前の文の行数を取る文を足す。@@ROWCOUNT を読めるのは、行数の決まる文のすぐ次だけ。
     private Action? countRows;
     private bool countsRows;
+    // 書いている関数の戻り値の型。手続きでは null。
+    private SqlTypeDescriptor? resultType;
     // 終わる前に、出力引数へ値を戻す文。
     private string[] outputs=[];
 
@@ -53,7 +56,7 @@ internal sealed partial class OracleWriter{
             this.Begin(definition.Schema,definition.Parameters);
             this.Bind(definition.Parameters);
             this.procedureResults.Clear();
-            this.VariableStates(definition.ProcedureStatements);
+            this.states.Variables(definition.ProcedureStatements);
             this.outputs=[..definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(parameter=>this.Quote(parameter.Name)+":="+this.Parameter(parameter.Name)+";")];
             returns=OracleProcedureFlow.ReturnsStatus(definition.ProcedureStatements);
             if(returns){this.Line(status+":=0;");}
@@ -82,7 +85,34 @@ internal sealed partial class OracleWriter{
         foreach(var parameter in definition.Parameters){
             var type=this.types.Variables[parameter.Name];
             if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+parameter.Name);}
-            text.Append("    "+this.Variable(parameter.Name)+" "+Type(type)+":="+this.Held(this.Quote(parameter.Name),type)+";\n");
+            text.Append("    "+this.Variable(parameter.Name)+" "+VariableType(type)+":="+this.Held(this.Quote(parameter.Name),type)+";\n");
+        }
+        text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
+        return [text.Append("END;").ToString()];
+    }
+    // 変数と分岐を使う関数。手続きと同じ文で書き、最後に値を返す。
+    private IReadOnlyList<string> Steps(NativeScalarFunction function){
+        this.declarations.Clear();
+        this.body.Clear();
+        this.procedureResults.Clear();
+        this.outputs=[];
+        this.Bind(function.Parameters);
+        var statements=OracleTextStates.Steps(function);
+        this.states.Variables(statements);
+        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。");}
+        this.Declare(result+" "+VariableType(type)+";");
+        this.resultType=type;
+        this.indent=0;
+        this.Statements(statements.Add(new NativeScalarReturn(function.Result)));
+        this.resultType=null;
+        this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
+        new OracleProcedureFlow(this.types,this.states,this.Triggered).Check(statements);
+        var text=new StringBuilder("CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(type)+" IS\n");
+        foreach(var parameter in function.Parameters){
+            var given=this.types.Variables[parameter.Name];
+            if(IsLarge(given)){throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+parameter.Name);}
+            text.Append("    "+this.Variable(parameter.Name)+" "+VariableType(given)+":="+this.Held(this.Quote(parameter.Name),given)+";\n");
         }
         text.AppendJoin("",this.declarations.Select(static line=>"    "+line+"\n")).Append("BEGIN\n").AppendJoin("",this.body.Select(static line=>line+"\n"));
         return [text.Append("END;").ToString()];
@@ -96,52 +126,6 @@ internal sealed partial class OracleWriter{
     private void Result(string name,OracleTextState state){
         if(this.procedureResults.TryGetValue(name,out var known)){state=OracleTextStates.Either(known,state);}
         this.procedureResults[name]=state.IsAmbiguous?throw Ambiguous(name):state;
-    }
-
-    // ---- 変数の、空の文字列と NULL ----
-    // 変数に入りうる値を、すべての代入から集める。値は別の変数からも来るので、変わらなくなるまで繰り返す。
-    private void VariableStates(ImmutableArray<NativeScalarStatement> statements){
-        var all=OracleProcedureFlow.All(statements).ToArray();
-        foreach(var declaration in all.OfType<NativeProcedureDeclare>()){
-            this.types.Variables[declaration.Name]=NativeTypeSource.Parse(declaration.SqlType);
-            this.states.Parameters[declaration.Name]=new(!Initialized(statements,declaration.Name),false);
-        }
-        bool changed;
-        do{
-            changed=false;
-            foreach(var statement in all){
-                switch(statement){
-                    case NativeScalarSet assignment:
-                        _=this.types.Of(assignment.Value);
-                        this.states.Row([],[assignment.Value]);
-                        Add(assignment.Name,assignment.Value);
-                        break;
-                    case NativeProcedureAssignment assignment:
-                        this.types.Rows(assignment.Rows.Source,assignment.Rows.Items);
-                        this.states.Rows(assignment.Rows.Source,assignment.Rows.Items);
-                        for(var index=0;index<assignment.Targets.Length;index++){Add(assignment.Targets[index],assignment.Rows.Items[index]);}
-                        break;
-                }
-            }
-        }while(changed);
-
-        void Add(string name,NativeExpression value){
-            var type=this.types.Variables[name];
-            var state=this.states.Get(value);
-            // 長さの決まった文字は、空白で埋めて持つ。
-            if(!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)||type.Name is "char" or "nchar" or "binary"){state=state with{Empty=false};}
-            if(state.Large){state=state with{Empty=true,Large=false,Long=true};}
-            if(type.Length is>0 and<=OracleCollation.SafeLength){state=state with{Long=false};}
-            var known=this.states.Parameters[name];
-            var joined=OracleTextStates.Either(known,state);
-            if(joined!=known){(this.states.Parameters[name],changed)=(joined,true);}
-        }
-    }
-    // 宣言のすぐ次で、定数を入れているか。それなら、初めの NULL を読むことが無い。
-    private static bool Initialized(ImmutableArray<NativeScalarStatement> statements,string name){
-        var list=statements.Where(static statement=>statement is not NativeProcedurePosition).ToArray();
-        var index=Array.FindIndex(list,statement=>statement is NativeProcedureDeclare declaration&&declaration.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
-        return index>=0&&index+1<list.Length&&list[index+1] is NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}} first&&first.Name.Equals(name,StringComparison.OrdinalIgnoreCase);
     }
 
     // ---- 文 ----
@@ -212,7 +196,7 @@ internal sealed partial class OracleWriter{
                 var type=this.types.Variables[declaration.Name];
                 if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
                 this.parameters[declaration.Name]=this.Variable(declaration.Name);
-                this.Declare(this.Variable(declaration.Name)+" "+Type(type)+";");
+                this.Declare(this.Variable(declaration.Name)+" "+VariableType(type)+";");
                 return;
             }
             case NativeScalarSet assignment:
@@ -241,6 +225,11 @@ internal sealed partial class OracleWriter{
                 return;
             }
             case NativeProcedureLoopExit exit:this.Line(exit.Continues?"CONTINUE;":"EXIT;");return;
+            case NativeScalarReturn exit:
+                this.Line("SELECT "+this.Value(exit.Value,this.resultType!)+" INTO "+result+" FROM dual;");
+                this.Line("RETURN "+result+";");
+                this.Result("Value",OracleTextStates.Held(this.states.Get(exit.Value),this.resultType!));
+                return;
             case NativeProcedureExit exit:{
                 // SQL Server は、NULL を返そうとすると 0 を返す。
                 if(exit.Value is{} value&&!OracleProcedureFlow.IsZero(value)){this.Line("SELECT COALESCE("+this.Value(value,SqlTypeRules.Int)+",0) INTO "+status+" FROM dual;");}
@@ -373,11 +362,24 @@ internal sealed partial class OracleWriter{
     private Action Insert(NativeProcedureInsertRows insert){
         var table=this.Table(insert.Schema,insert.Table);
         var columns=this.states.Columns(table);
-        // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
-        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name)&&columns[column.Name].Empty)){
-            if(source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table)?.Columns.FirstOrDefault(item=>item.Name==column.Name)?.DefaultDefinition is null){
+        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
+        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name))){
+            var stored=known?.Columns.FirstOrDefault(item=>item.Name==column.Name);
+            // 外した既定値の代わりに NULL が入ると、黙って違う行になってしまう。
+            if(stored is not null&&this.DefaultProblem(insert.Schema,known!,stored) is not null){
+                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+insert.Table+"."+column.Name);
+            }
+            // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
+            if(columns[column.Name].Empty&&stored?.DefaultDefinition is null){
                 throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
             }
+        }
+        if(insert.Columns.IsEmpty){
+            // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。
+            var stored=known?.Columns.FirstOrDefault(static item=>item.ComputedDefinition is null)
+                ??throw new NotSupportedException("既定値だけの行を入れる列が見つかりません。 "+insert.Table);
+            this.Line("INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.Quote(stored.Name)+") VALUES (DEFAULT);");
+            return this.AfterWrite();
         }
         var target="INSERT INTO "+this.Relation(insert.Schema,insert.Table)+" ("+this.ColumnList(insert.Columns)+")";
         if(insert.Rows is{} rows){

@@ -134,6 +134,21 @@ internal static partial class PostgreSqlSupport{
                 RETURN value;
             END $$;
             """),
+        // 長さの決まった変数へ入れる文字。長さは、PostgreSQL の数え方。
+        ("to_characters","CREATE FUNCTION seamless.to_characters(value text,size integer) RETURNS text"+Immutable
+            +"""
+            BEGIN
+                IF rtrim(substring(value,size+1),' ')<>'' THEN RAISE EXCEPTION 'value too long for type character varying(%)',size USING ERRCODE='string_data_right_truncation'; END IF;
+                RETURN left(value,size);
+            END $$;
+            """),
+        // まだ行を入れていない変数を読んだときのエラー。先に計算されないように、IMMUTABLE にはしない。
+        ("unassigned","CREATE FUNCTION seamless.unassigned(name text) RETURNS boolean LANGUAGE plpgsql AS $$\n"
+            +"""
+            BEGIN
+                RAISE EXCEPTION 'record "%" is not assigned yet',name USING ERRCODE='object_not_in_prerequisite_state';
+            END $$;
+            """),
         // 列へ入れる文字。長すぎれば PostgreSQL と同じエラーにし、はみ出すのが後ろの空白だけなら切る。長さは UTF-16 の数え方。
         ("to_length","CREATE FUNCTION seamless.to_length(value text,size integer) RETURNS text"+Immutable
             +"""
@@ -284,7 +299,7 @@ internal static partial class PostgreSqlSupport{
             :upper.Contains("_CI_AS",StringComparison.Ordinal)?"ks-level2":upper.Contains("_CI_AI",StringComparison.Ordinal)?"ks-level1":null;
         if(language is null||level is null){throw new NotSupportedException("同じ比べ方の照合順序を PostgreSQL に作れません。 "+name);}
         var rules=level=="ks-level3"?CollationRules(kana,width):"";
-        if(upper.EndsWith("_NOPAD",StringComparison.Ordinal)){
+        if(SqlCollation.Get(name).SeparatesQuotes){
             // 形の違う引用符を、元の引用符のすぐ後ろに並ぶ別の文字とする(SqlCollation と同じ)。rules を付けると locale の強さの設定は使われないので、rules の中に書く。
             rules="[strength "+level[^1]+"]"+rules+"&\\'"+string.Concat(SqlCollation.SingleQuotes.Select(static quote=>"<"+quote))+"&\\\""+string.Concat(SqlCollation.DoubleQuotes.Select(static quote=>"<"+quote));
         }

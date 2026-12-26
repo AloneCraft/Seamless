@@ -40,7 +40,8 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         "CREATE TABLE parted(id int PRIMARY KEY) PARTITION BY RANGE(id)(PARTITION low VALUES LESS THAN(10),PARTITION high VALUES LESS THAN MAXVALUE)",
 
         "CREATE TABLE bad_types(a decimal(29,0),b json,c enum('x','y'),d set('x','y'),e bit(8),f point,g varchar(4001) COLLATE utf8mb4_0900_bin,h varchar(5) COLLATE utf8mb4_general_ci,i varchar(5) COLLATE utf8mb4_unicode_520_ci,j varbinary(8001))",
-        "CREATE TABLE computed(a int PRIMARY KEY,b int AS(a+1) STORED)",
+        "CREATE TABLE computed(a int PRIMARY KEY,b int AS(a DIV 2) STORED)",
+        "CREATE TABLE formulas(a int PRIMARY KEY,n int NOT NULL,b int AS(a+1) STORED,c decimal(12,2) AS(a*1.5),d int AS(n*2) NOT NULL)",
         "CREATE TABLE old(a int) ENGINE=MyISAM",
         "CREATE TABLE orphan(id int PRIMARY KEY,a int,CONSTRAINT orphan_computed FOREIGN KEY(a) REFERENCES computed(a))",
         "CREATE VIEW v AS SELECT '?😀日本' AS a",
@@ -58,7 +59,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         Assert.Equal(SqlDialect.MySql,catalog.SqlOrigin!.Dialect);
         Assert.Equal("Latin1_General_100_CI_AI_NOPAD",catalog.DefaultCollation);
         var tables=Assert.Single(catalog.Schemas).Tables.ToDictionary(static table=>table.Name);
-        Assert.Equal(["all types","child","defaults","fresh","moved","orphan","parent","parted","starts","texts"],tables.Keys.Order(StringComparer.Ordinal));
+        Assert.Equal(["all types","child","defaults","formulas","fresh","moved","orphan","parent","parted","starts","texts"],tables.Keys.Order(StringComparer.Ordinal));
 
         // 型
         Assert.Equal(["b:bit","t1:smallint?","t:smallint?","tu:tinyint?","s:smallint?","su:int?","m:int?","i:int?","iu:bigint?","l:bigint?","lu:decimal(20,0)?","y:smallint?","f:real?","d:float?","d2:float?","n:decimal(28,10)?","n0:decimal(9,0)?",
@@ -72,6 +73,8 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         Assert.Equal((true,1m,1m,(decimal?)49m),Identity(tables["moved"].Columns[0]));
         Assert.Equal(["i=(3)","minus=(-(4))","n=(1.50)","yes=(1)",@"txt=N'it''s a \ b'","z=(7)","u=(18446744073709551615)","mark=N'?😀日本'"],
             tables["defaults"].Columns.Where(static column=>column.DefaultDefinition is not null).Select(static column=>column.Name+"="+column.DefaultDefinition));
+
+        Assert.Equal(["b ([a]+(1)) True True","c ([a]*(1.5)) False True","d ([n]*(2)) False False"],tables["formulas"].Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>$"{column.Name} {column.ComputedDefinition} {column.IsComputedPersisted} {column.Type.IsNullable}"));
 
         // 制約と索引
         var parent=tables["parent"];
@@ -91,7 +94,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
         Assert.Contains(@"N'a\''?😀'",routines[0].Definition,StringComparison.Ordinal);
 
         // 取り込まない物と、動きの変わる物には、必ず理由がある。
-        Assert.Equal(["CHAR_SPACES all types","CONSTRAINT child_note","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
+        Assert.Equal(["CHAR_SPACES all types","COMPUTED_RANGE formulas","CONSTRAINT child_note","CONSTRAINT orphan_computed","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","DEFAULT defaults","INDEX PRIMARY",
             "INDEX parent_expression","INDEX parent_note","INDEX parent_start","INDEX parent_words","INVISIBLE defaults","OBJECT fires","OBJECT late","ON_UPDATE defaults","PARTITIONS parted",
             "TABLE bad_types","TABLE computed","TABLE old","TEXT_LENGTH f","TEXT_ORDER all types","TEXT_ORDER texts","TEXT_ORDER texts","TEXT_ORDER texts","WIDER all types","WIDER defaults"],
             catalog.ImportIssues.Select(static issue=>issue.Code["MYSQL_".Length..]+" "+issue.Name).Order(StringComparer.Ordinal));
@@ -102,7 +105,7 @@ public sealed class MySqlCatalogs(ITestOutputHelper output){
 
         // 読んだ目録から、取り込みの C# を作れること。
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
-        Assert.Equal(10,generated.Tables.Count);
+        Assert.Equal(11,generated.Tables.Count);
         foreach(var issue in generated.Compatibility.Except(catalog.ImportIssues)){output.WriteLine($"C# {issue.Code} {issue.Name} {issue.Column} {issue.Difference}");}
     }
 

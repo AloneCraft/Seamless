@@ -217,6 +217,11 @@ public interface IProcedureExecution:IProcedureOutput{
     /// <summary>番号の列へ、値を自分で書けるようにするか。手続きが終わると、始まる前の状態に戻る。</summary>
     void AllowExplicitIdentity(string schema,string table,bool allow);
     /// <summary>
+    /// 表の行を全部消し、番号の列を最初の値から始め直す。トリガーは動かない。行数は 0 になり、知らせない。取引を取り消すと、行も番号も戻る。
+    /// ほかの表の外部キーが指している表には使えない。
+    /// </summary>
+    void Truncate(string schema,string table);
+    /// <summary>
     /// 表とは別に作った順序の、次の番号。<typeparamref name="T"/> には順序の型(byte、short、int、long、decimal)を書く。型が違えば例外になる。
     /// 取引を取り消しても戻らない。直前の文の行数と、最後に採番した値は変えない。
     /// </summary>
@@ -271,4 +276,6 @@ public interface IProcedureExecution:IProcedureOutput{
     int Execute(string schema,string procedure,params (string? Name,object? Value)[] arguments);
     /// <summary>直前の <see cref="Execute"/> で、指定した位置の引数に返された値。</summary>
     T? Output<T>(int argument);
+    /// <summary>直前の <see cref="Execute"/> で返された値を、桁の決まった decimal の変数で受ける。</summary>
+    T? Output<T>(int argument,byte precision,byte scale);
 }

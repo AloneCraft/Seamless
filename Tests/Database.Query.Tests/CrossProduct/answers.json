@@ -1415,6 +1415,52 @@
       ]
     },
     {
+      "name": "DecimalToFloat",
+      "group": "型の変換",
+      "kind": "view",
+      "note": "桁の決まった小数と金額を、浮動小数にする。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "FromDecimal",
+                    "type": "double",
+                    "sqlServer": "float",
+                    "nullable": true
+                  },
+                  {
+                    "name": "FromMoney",
+                    "type": "double",
+                    "sqlServer": "float",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","0","0"],
+                  ["4",null,null],
+                  ["5","0.01","0.0001"],
+                  ["6","2.5","2.5"],
+                  ["7","-2.5","-2.5"],
+                  ["8","1234.56","1234.5678"],
+                  ["9","-0.05","-0.005"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
       "name": "CastDecimalScale",
       "group": "丸め",
       "kind": "view",
@@ -2230,8 +2276,7 @@
             ]
           }
         }
-      ],
-      "refused": "SQLT091 未対応: ウィンドウ関数(段階3)(2行 11文字目)。このビューは訳せないため、取り込まない。"
+      ]
     },
     {
       "name": "RankRows",
@@ -2278,8 +2323,426 @@
             ]
           }
         }
-      ],
-      "refused": "SQLT091 未対応: ウィンドウ関数(段階3)(2行 11文字目)。このビューは訳せないため、取り込まない。"
+      ]
+    },
+    {
+      "name": "RankTexts",
+      "group": "並び順",
+      "kind": "view",
+      "note": "文字の順位と、照合順序で同じとみなす文字の組。記号と絵文字は、照合順序の表の違いで並びが変わるので外す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Place",
+                    "type": "long",
+                    "sqlServer": "bigint",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Same",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Dense",
+                    "type": "long",
+                    "sqlServer": "bigint",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","6","4","3"],
+                  ["15","6","4","1"],
+                  ["16","5","1","4"],
+                  ["2","6","4","3"],
+                  ["3","6","4","3"],
+                  ["4","2","2","6"],
+                  ["5","2","2","6"],
+                  ["6","1","1","7"],
+                  ["7","4","1","5"],
+                  ["8","10","1","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "NeighborRows",
+      "group": "並び順",
+      "kind": "view",
+      "note": "前後の行の値。無い行の代わりの値は、読む値の型になる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Back",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Back2",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Ahead",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Step",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1",null,"-1","-10","7"],
+                  ["2","7","-1",null,"-14"],
+                  ["3","-7","10","1.2346","14"],
+                  ["4","7","-10","1.2346","-7"],
+                  ["5","0","0.01","10",null],
+                  ["6",null,"0","1.2346",null],
+                  ["7","5",null,"1.2346","3"],
+                  ["8","8","5","1.2346","-1"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "NeighborTexts",
+      "group": "並び順",
+      "kind": "view",
+      "note": "前後の行の文字。代わりの文字は、列の長さで切られる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Back",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Ahead",
+                    "type": "string",
+                    "sqlServer": "varchar(10)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1",null,"abc "],
+                  ["10","日本語","-7"],
+                  ["11","かな","1.50"],
+                  ["12","カナ","[x]"],
+                  ["13","ｶﾅ","zzz"],
+                  ["14","\uD83D\uDE00","aAa"],
+                  ["15","a\uD83D\uDE00b","none at al"],
+                  ["16","Ａｂｃ","none at al"],
+                  ["2","abc",""],
+                  ["3","ABC"," "],
+                  ["4","abc ",null],
+                  ["5",""," abc"],
+                  ["6"," ","abd"],
+                  ["7",null,"a%c"],
+                  ["8"," abc","a_c"],
+                  ["9","abd","12"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PartTotals",
+      "group": "集約",
+      "kind": "view",
+      "note": "行を減らさずに、同じ組の行を集計する。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "V",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Ps",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Pa",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,6)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Least",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Most",
+                    "type": "decimal",
+                    "sqlServer": "money",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","8","3","7","3","10","3.333333","-10","10"],
+                  ["2","8","3","7","3","10","3.333333","-10","10"],
+                  ["3","8","1","7","3","0.01","0.01","0.01","10"],
+                  ["4","8","1","0","3","0","0","0","10"],
+                  ["5","8","3","7","3","10","3.333333","-10","10"],
+                  ["6","8","1","5","3","5","5","5","10"],
+                  ["7","8","1","8","3","8","8","8","10"],
+                  ["8","8","3","7","3","10","3.333333","-10","10"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "RunningTotals",
+      "group": "集約",
+      "kind": "view",
+      "note": "累計。ORDER BY だけなら、同じ順位の行をまとめて足す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Tied",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Rows1",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Near",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","19","7","2","10"],
+                  ["2","-7","0","3","10"],
+                  ["3","19","7","1","0.01"],
+                  ["4","-7","7","1","0.01"],
+                  ["5",null,"7","4","5"],
+                  ["6","-2","12","1","8"],
+                  ["7","27","20","1","10"],
+                  ["8","19","27","2","10"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "PastTotals",
+      "group": "集約",
+      "kind": "view",
+      "note": "今の行の入らない範囲。1行も無ければ、数は 0、合計は NULL。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "C",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "S",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "L",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","0",null,"-10"],
+                  ["2","1","7","0"],
+                  ["3","2","0","0"],
+                  ["4","2","0","5"],
+                  ["5","2","7","5"],
+                  ["6","2","0","8"],
+                  ["7","2","5","10"],
+                  ["8","2","13",null]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "RankedGroups",
+      "group": "集約",
+      "kind": "view",
+      "note": "まとめた後の行に、順位と全体の合計を付ける。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "CustomerId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "S",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Place",
+                    "type": "long",
+                    "sqlServer": "bigint",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Whole",
+                    "type": "decimal",
+                    "sqlServer": "decimal(38,2)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","350.5","1","535.75","4"],
+                  ["2","100","2","535.75","4"],
+                  ["9","75.25","3","535.75","4"],
+                  [null,"10","4","535.75","4"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "EqualIgnoresCase",
@@ -5559,7 +6022,7 @@
           }
         }
       ],
-      "refused": "SQLT052 未対応: FullOuter(2行 34文字目)。このビューは訳せないため、取り込まない。"
+      "refused": "SQLT052 未対応: FULL JOIN(2行 34文字目)。このビューは訳せないため、取り込まない。"
     },
     {
       "name": "CrossJoin",
@@ -6756,8 +7219,7 @@
             "valueSqlServer": "int"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の ReturnStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "PlainQuotient",
@@ -6842,8 +7304,7 @@
             "value": "0"
           }
         }
-      ],
-      "refused": "ROUTINE_BODY 生成した C# の呼び出し口は本体未実装です。元の SQL の保存可否はルーチン一覧で確認できます。 理由 関数本体の WhileStatement は C# 変換に未対応です。"
+      ]
     },
     {
       "name": "FullName",
@@ -6989,6 +7450,492 @@
                 ],
                 "ordered": false,
                 "rows": []
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OrderCount",
+      "group": "関数",
+      "kind": "function",
+      "note": "表を読む関数。",
+      "calls": [
+        {
+          "arguments": {
+            "customer": "1"
+          },
+          "answer": {
+            "valueType": "int",
+            "valueSqlServer": "int",
+            "value": "2"
+          }
+        },
+        {
+          "arguments": {
+            "customer": "3"
+          },
+          "answer": {
+            "valueType": "int",
+            "valueSqlServer": "int",
+            "value": "0"
+          }
+        },
+        {
+          "arguments": {
+            "customer": null
+          },
+          "answer": {
+            "valueType": "int",
+            "valueSqlServer": "int",
+            "value": "0"
+          }
+        }
+      ]
+    },
+    {
+      "name": "StockOf",
+      "group": "関数",
+      "kind": "function",
+      "note": "書き込む表を読む関数。",
+      "calls": [
+        {
+          "arguments": {
+            "id": "1"
+          },
+          "answer": {
+            "valueType": "int",
+            "valueSqlServer": "int",
+            "value": "5"
+          }
+        },
+        {
+          "arguments": {
+            "id": "99"
+          },
+          "answer": {
+            "valueType": "int",
+            "valueSqlServer": "int",
+            "value": "-1"
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountPerCustomer",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "選ぶ列と条件で、表を読む関数を呼ぶ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountPerCity",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "集約の中で、表を読む関数を呼ぶ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Most",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","2","2"],
+                  ["東京","2","2"],
+                  [null,"0","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CustomersPerCount",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "表を読む関数の答えで、行をまとめる。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Customers",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0","2"],
+                  ["2","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "MostOrders",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "表の全部の集約の中で、表を読む関数を呼ぶ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Most",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Least",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","0"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountMatchesOrder",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "表を読む関数の答えで、表をつなぐ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "OrderId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "BusyCustomerOrders",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "外部結合の条件で、表を読む関数を呼ぶ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "OrderId",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","1"],
+                  ["1","2"],
+                  ["2","3"],
+                  ["2","6"],
+                  ["3",null],
+                  ["4",null]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "DistinctCounts",
+      "group": "関数の呼び出し",
+      "kind": "view",
+      "note": "重ならない答えだけを返す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0"],
+                  ["1"],
+                  ["2"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountOfUnion",
+      "group": "集約",
+      "kind": "view",
+      "note": "集合演算の結果の、NULL でない行と、全部の行を数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Cities",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CountOfGroups",
+      "group": "集約",
+      "kind": "view",
+      "note": "まとめた結果の、NULL でない行と、全部の行を数える。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "N",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Groups",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3","3"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GroupedSubqueries",
+      "group": "集約",
+      "kind": "view",
+      "note": "まとめた行ごとに、ほかの表を副問い合わせで読む。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Customers",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Largest",
+                    "type": "decimal",
+                    "sqlServer": "decimal(9,2)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","1","3","250.5"],
+                  ["東京","2","2","250.5"],
+                  [null,"1","0","250.5"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "GroupedConditions",
+      "group": "集約",
+      "kind": "view",
+      "note": "まとめた列を、LIKE・IN・EXISTS の条件で使う。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "City",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "East",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "West",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Large",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Customers",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["大阪","0","1","1","1"],
+                  ["東京","1","0","0","2"],
+                  [null,"0","0","0","1"]
+                ]
               }
             ]
           }
@@ -8189,6 +9136,401 @@
               "Work": [
                 ["1","one","10.5","5"],
                 ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "CallFunctions",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "変数の値、条件、選ぶ列で、関数を呼ぶ。関数の中のエラーで、その文は何もしない。",
+      "calls": [
+        {
+          "arguments": {
+            "customer": "1",
+            "divisor": "3"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Part",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","6","a b"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","4"],
+                  ["2","4"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "customer": "1",
+            "divisor": "0"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Part",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["2","-1","a b"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","4"],
+                  ["2","4"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "error": {
+              "kind": "divideByZero",
+              "number": 8134
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          },
+          "stopped": {
+            "results": [],
+            "error": {
+              "kind": "divideByZero",
+              "number": 8134
+            },
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "customer": "99",
+            "divisor": "1"
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Part",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0","5","a b"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        },
+        {
+          "arguments": {
+            "customer": null,
+            "divisor": null
+          },
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Part",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Name",
+                    "type": "string",
+                    "sqlServer": "nvarchar(20)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["0",null,"a b"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Orders",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","2"],
+                  ["2","2"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": [
+                ["1","1","first"]
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "FunctionSeesWrites",
+      "group": "手続き",
+      "kind": "procedure",
+      "note": "前の文で書いた行を、関数が読む。書き込みの値と条件でも関数を呼ぶ。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Added",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Base",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["105","5"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Stock",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Again",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","5","5"],
+                  ["2","8","8"],
+                  ["3","0","0"],
+                  ["4","13","13"]
+                ]
+              },
+              {
+                "columns": [
+                  {
+                    "name": "Gone",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["-1"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"8"],
                 ["3","three","0.01","0"]
               ],
               "Journal": [
@@ -10751,8 +12093,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 6 行目: 表の変数や一時表の行を、FROM でほかの表と結び付けて UPDATE する形は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertTop",
@@ -10985,8 +12326,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 4 行目: DEFAULT VALUES の INSERT は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "InsertSetsHere",
@@ -13376,7 +14716,45 @@
           }
         }
       ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 未対応: ウィンドウ関数(段階3) 含まれる処理: 行の変更。"
+      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 5 行目: 未対応: ROW_NUMBER の OVER。PARTITION BY と ORDER BY の列だけでは、行の順番が1つに決まらない。同じ値の行の順番は SQL Server でも決まっていないので、ORDER BY の最後に主キーの列を足すと変換できる 含まれる処理: 行の変更。"
+    },
+    {
+      "name": "WithNumbered",
+      "group": "名前を付けた問い合わせ",
+      "kind": "procedure",
+      "note": "番号を付けて、組ごとに1番目の行だけを残す。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Gone",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["3"]
+                ]
+              }
+            ],
+            "returned": "0",
+            "openTransactions": "0",
+            "tables": {
+              "Work": [
+                ["1","one","10.5","5"],
+                ["2","two",null,"3"],
+                ["3","three","0.01","0"]
+              ],
+              "Journal": []
+            }
+          }
+        }
+      ]
     },
     {
       "name": "WithRecursion",
@@ -14705,8 +16083,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 1 行目: 表の形の引数 @items は、まだ変換できません。 含まれる処理: 行の変更。"
+      ]
     },
     {
       "name": "ItemCaller",
@@ -14818,8 +16195,7 @@
             }
           }
         }
-      ],
-      "refused": "ROUTINE_SQL_SERVER_RESTORE C# に変換できない処理があるため、取り込みません。理由: 型 stockitems は扱えない。 含まれる処理: 行の変更。"
+      ]
     }
   ]
 }

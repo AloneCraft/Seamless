@@ -243,6 +243,86 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 RETURN 3;
             END
             """,Each(15,k=>With(Int("@k",k)))),
+        // 引数へ入らない値と、OUTPUT で受ける変数へ入らない値。
+        new("dbo.p_wide","""
+            CREATE PROCEDURE dbo.p_wide @small tinyint,@c int OUTPUT,@b nvarchar(10)=NULL OUTPUT AS
+            BEGIN
+                SET NOCOUNT ON;
+                INSERT dbo.Log(Text) VALUES(N'wide');
+                SET @c=@c+@small;
+                SET @b=N'abcdef';
+                SELECT @c AS c;
+            END
+            """,With(Int("@small",10),Int("@c",250,true)),With(Int("@small",256),Int("@c",250,true)),With(Int("@small",-1),Int("@c",250,true)),
+            With(Int("@small",10),("@c",(byte)240,SqlDbType.TinyInt,0,true)),With(Int("@small",10),("@c",(byte)250,SqlDbType.TinyInt,0,true)),
+            With(Int("@small",10),("@c",(byte)250,SqlDbType.TinyInt,0,true)) with{Before="BEGIN TRANSACTION"},With(Int("@small",256),Int("@c",250,true)) with{Before="BEGIN TRANSACTION"}),
+        new("dbo.p_narrow","""
+            CREATE PROCEDURE dbo.p_narrow @k int AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @t tinyint=250,@s nvarchar(3)=N'q',@big int=300,@d decimal(4,2)=1.5;
+                IF @k=1 EXEC dbo.p_wide 1,@t OUTPUT,@s OUTPUT;
+                IF @k=2 EXEC dbo.p_wide 10,@t OUTPUT,@s OUTPUT;
+                IF @k=3 BEGIN TRY EXEC dbo.p_wide 10,@t OUTPUT,@s OUTPUT; END TRY
+                    BEGIN CATCH SELECT ERROR_NUMBER() AS n,ERROR_STATE() AS st,@@TRANCOUNT AS tc,@t AS t; END CATCH;
+                IF @k=4 BEGIN BEGIN TRANSACTION; EXEC dbo.p_wide 10,@t OUTPUT,@s OUTPUT; END;
+                IF @k=5 BEGIN TRY BEGIN TRANSACTION; EXEC dbo.p_wide 10,@t OUTPUT,@s OUTPUT; END TRY
+                    BEGIN CATCH SELECT ERROR_NUMBER() AS n,XACT_STATE() AS x,@t AS t; ROLLBACK; END CATCH;
+                IF @k=6 EXEC dbo.p_wide @big,@t OUTPUT,@s OUTPUT;
+                IF @k=7 BEGIN TRY EXEC dbo.p_wide @big,@t OUTPUT,@s OUTPUT; END TRY
+                    BEGIN CATCH SELECT ERROR_NUMBER() AS n,@t AS t; END CATCH;
+                IF @k=8 EXEC dbo.p_wide 1,@d OUTPUT,@s OUTPUT;
+                IF @k=9 BEGIN SET @d=99; EXEC dbo.p_wide 1,@d OUTPUT,@s OUTPUT; END;
+                SELECT @t AS t,@s AS s,@d AS d,@@TRANCOUNT AS tc;
+            END
+            """,Each(9,k=>With(Int("@k",k)))),
+        // 結果の行を読む途中で起きるエラー。
+        new("dbo.p_deep","""
+            CREATE PROCEDURE dbo.p_deep @depth int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH Steps(N) AS (SELECT 0 FROM dbo.Item WHERE Id=1 UNION ALL SELECT s.N+1 FROM Steps s JOIN dbo.Item i ON i.Id IN (1,2) WHERE s.N<@depth)
+                SELECT N FROM Steps ORDER BY N OPTION (MAXRECURSION 2);
+            END
+            """,With(Int("@depth",2)),With(Int("@depth",3)),Inside(Int("@depth",3)),Strict(Int("@depth",3))),
+        new("dbo.p_share","""
+            CREATE PROCEDURE dbo.p_share @s nvarchar(5),@n tinyint AS
+            BEGIN
+                SET NOCOUNT ON;
+                SELECT CONVERT(int,@s)/@n AS n;
+            END
+            """,[..new[]{("12",3),("x",3),("12",0),("12",300)}.SelectMany(static pair=>new[]{With(Text("@s",pair.Item1),Int("@n",pair.Item2)),Inside(Text("@s",pair.Item1),Int("@n",pair.Item2))})]),
+        // TRY の中で SELECT が途中で失敗しても、列の見出しとそこまでの行は返る。並べ替えがあると、そこまでの行は実行計画で変わるので、比べない。
+        new("dbo.p_part","""
+            CREATE PROCEDURE dbo.p_part @at int AS
+            BEGIN
+                SET NOCOUNT ON;
+                BEGIN TRY
+                    IF @at=0 SELECT 1/@at AS n;
+                    SELECT Id,10/(Id-@at) AS n FROM dbo.Item;
+                    PRINT 'end';
+                END TRY
+                BEGIN CATCH
+                    SELECT @@ROWCOUNT AS c,ERROR_NUMBER() AS n;
+                END CATCH;
+            END
+            """,With(Int("@at",0)),With(Int("@at",1)),With(Int("@at",3)),With(Int("@at",9)),Inside(Int("@at",3)),Strict(Int("@at",3))),
+        // エラーの情報の符号を変える計算。
+        new("dbo.p_minus","""
+            CREATE PROCEDURE dbo.p_minus @n int AS
+            BEGIN
+                DECLARE @code int;
+                BEGIN TRY
+                    SELECT 10/@n AS n;
+                    THROW 50010,N'done',1;
+                END TRY
+                BEGIN CATCH
+                    SET @code=-ERROR_NUMBER();
+                    SELECT @code AS c,1-(-ERROR_SEVERITY()*2) AS s,- -ERROR_NUMBER() AS n,-(ERROR_STATE()+@n) AS t,-(@n*2) AS v;
+                END CATCH;
+                SELECT -ERROR_NUMBER() AS outside;
+            END
+            """,With(Int("@n",0)),With(Int("@n",3)),With(Int("@n",null)),Inside(Int("@n",0))),
         new("dbo.p_top","""
             CREATE PROCEDURE dbo.p_top @n int,@p float=50 AS
             BEGIN
@@ -396,7 +476,7 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 SET NOCOUNT ON;
                 DECLARE @start datetime2=SYSDATETIME(),@first datetime2(3),@second datetime2(3),@k int=0;
                 SET @when=ISNULL(@when,SYSDATETIME());
-                SELECT DATEDIFF(minute,@start,@when) AS late,CASE WHEN SYSDATETIME()>=@start THEN 1 ELSE 0 END AS ordered,DATEDIFF(day,GETDATE(),SYSDATETIME()) AS days;
+                SELECT DATEDIFF(minute,@start,@when)/100000 AS late,CASE WHEN SYSDATETIME()>=@start THEN 1 ELSE 0 END AS ordered,DATEDIFF(day,GETDATE(),SYSDATETIME()) AS days;
                 UPDATE dbo.Item SET Changed=SYSDATETIME();
                 SELECT @first=MIN(Changed),@second=MAX(Changed) FROM dbo.Item;
                 IF @first=@second PRINT 'same time in one statement';
@@ -548,7 +628,7 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 var call=sample.Calls[index];
                 var expected=await Observe(reference,fixture,sample.Name,call);
                 string actual;
-                try{actual=await Observe(imported,fixture,sample.Name,call);}catch(SqlException error){
+                try{actual=await Observe(imported,fixture,sample.Name,call);}catch(Exception error) when(error is SqlException or InvalidOperationException){
                     // 手続きの外まで届いた失敗も違いとして数え、つなぎ直して次へ進む。
                     actual="exception "+error;
                     await imported.DisposeAsync();
@@ -621,12 +701,13 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
             foreach(SqlError error in args.Errors){
                 // 3621 は「文を終了しました」という補足だけの通知。言語の違う本文は、PRINT と RAISERROR の分だけ比べる。
                 if(error.Number==3621){continue;}
+                // 引数へ入らない値の 8114 の state は、同じ呼び出しでも、SQL Server が 1 か 5 を返す。
                 // 計算の失敗を NULL にしたときの通知。本文の言語が違うので、出たことだけを比べる。
                 if(error.Number is 3606 or 3607 or 3622||error.Message is "Arithmetic overflow occurred." or "Division by zero occurred." or "Warning: An invalid floating point operation occurred."){
                     text.AppendLine("computation");
                     continue;
                 }
-                text.AppendLine(error.Class>10?$"error {error.Number} class={error.Class} state={error.State} at={error.Procedure}{(error.Number>=50000||error.Number==40515?" "+error.Message:"")}":"message "+error.Message);
+                text.AppendLine(error.Class>10?$"error {error.Number} class={error.Class} state={(error.Number==8114&&error.State==5?1:error.State)} at={error.Procedure}{(error.Number>=50000||error.Number==40515?" "+error.Message:"")}":"message "+error.Message);
             }
         };
         connection.InfoMessage+=receive;

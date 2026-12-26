@@ -9,7 +9,7 @@ using Seamless.Database.Transfer;
 namespace Seamless.Database.MySql;
 
 /// <summary>
-/// MySQL への書き出し。新しい DB を作り、表、関数、ビュー、手続き、行、外部キーの順に入れる。
+/// MySQL への書き出し。新しい DB を作り、表、関数、ビュー、手続き、行、外部キー、トリガーの順に入れる。
 /// MySQL は表を作るたびに取引を確定するので、途中で止めたら、この処理が作った DB を消す。前からある DB には触れない。
 /// </summary>
 /// <param name="connect">接続の文字から、開いた接続を作る。</param>
@@ -38,8 +38,9 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
 
     /// <summary>書き出す物。</summary>
     /// <param name="Definitions">関数、ビュー、手続き。作れる順に並ぶ。</param>
+    /// <param name="Triggers">トリガー。行を入れるときに動かないように、最後に作る。</param>
     private sealed record Plan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues,IReadOnlyList<CompatibilityIssue> Differences,
-        MySqlSchemaScript Schema,IReadOnlyList<string> Definitions,IReadOnlyDictionary<ExportTable,MySqlRowWriter> Writers,string? Collation):DatabaseExportPlan(Tables,Issues,Differences,null);
+        MySqlSchemaScript Schema,IReadOnlyList<string> Definitions,IReadOnlyList<string> Triggers,IReadOnlyDictionary<ExportTable,MySqlRowWriter> Writers,string? Collation):DatabaseExportPlan(Tables,Issues,Differences,null);
 
     internal override DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures,CancellationToken token){
         var plan=Prepare(catalog,options,database.GetType(),failures,token);
@@ -63,8 +64,15 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         var target=PublishedSqlObjects.BindAuthoredTableRules(database,catalog.Catalog,token);
         target=target with{Schemas=[..target.Schemas.Select(schema=>new SchemaCatalog(schema.Name,[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Filter(schema.Name,table))],schema.Views,schema.Routines))]};
         var errors=new List<string>();
-        var objects=PublishedSqlObjects.ReadObjects(database,target,catalog.Views.Where(view=>!excludedViews.Contains(view.Schema+"."+view.Name)).Select(static view=>(view.Schema,view.Name)),
-            catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)),token,excludedViews,errors,SqlVendor.MySql,types=>new MySqlWriter(types){Excluded=excludedViews});
+        // トリガーが呼ぶ手続きと関数は、トリガーを書く所で確かめる。MySQL では、失敗を記録する手続きを呼ばない。
+        var withoutTriggers=target with{Schemas=[..target.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{Triggers=[]})]})]};
+        var fired=MySqlExportTriggers.Fired(target);
+        NativeTypeSource? source=null;
+        var objects=PublishedSqlObjects.ReadObjects(database,withoutTriggers,catalog.Views.Where(view=>!excludedViews.Contains(view.Schema+"."+view.Name)).Select(static view=>(view.Schema,view.Name)),
+            catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)),token,excludedViews,errors,SqlVendor.MySql,types=>{
+                source=types;
+                return new MySqlWriter(types){Excluded=excludedViews,Fired=fired};
+            });
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
             failures.Add(separator>0?new(message[..separator],message[(separator+3)..]):new(null,message));
@@ -72,7 +80,8 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         // 列の型は、目録だけで決まる。
         var types=new NativeTypeSource(target,new("","",[],[]));
         var script=MySqlSchemaScript.Create(target,types,failures);
-        var definitions=Ordered(objects,target,failures);
+        var triggers=new MySqlExportTriggers(target,source??types,catalog.FullRowTables,objects.Where(static item=>item.Kind==CompatibilityObjectKind.ScalarFunction).Select(static item=>(item.Definition.Schema,item.Definition.Name)).ToHashSet(),failures);
+        var definitions=Ordered(objects,target,triggers.Statements,failures);
         var writer=new MySqlWriter(types);
         var writers=new Dictionary<ExportTable,MySqlRowWriter>();
         foreach(var table in tables.Where(table=>failures.All(failure=>failure.Object!=table.Schema+"."+table.Name))){
@@ -80,7 +89,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             writers.Add(table,new(writer.Relation(table.Schema,table.Name),[..table.Columns.Where(column=>known.Columns.Single(item=>item.Name==column.Name).ComputedDefinition is null)
                 .Select(column=>new MySqlRowColumn(column.Name,writer.Quote(column.Name),types.Column(table.Schema,table.Name,column.Name)!))]));
         }
-        return new(tables,issues,[..script.Differences,..CallDifferences(objects)],script,definitions,writers,MySqlSupport.Collation(types.DefaultCollation));
+        return new(tables,issues,[..script.Differences,..CallDifferences(objects),..triggers.Differences],script,definitions,triggers.Statements,writers,MySqlSupport.Collation(types.DefaultCollation));
 
         // 外した表を参照する外部キーは作れないので、それも外す。
         TableCatalog Filter(string schema,TableCatalog table){
@@ -100,7 +109,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         }
     }
     // 関数、ビュー、手続きの順に並べる。ビューは、読むビューを先に作る。関数と手続きは、中で使う物が後からできてもよい。
-    private static List<string> Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,DatabaseCatalog catalog,ICollection<ExportFailure> failures){
+    private static List<string> Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,DatabaseCatalog catalog,IReadOnlyList<string> triggers,ICollection<ExportFailure> failures){
         var writer=new MySqlWriter();
         var relations=catalog.Schemas.SelectMany(schema=>schema.Tables.Select(table=>Raw(schema.Name,table.Name))).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var views=new Dictionary<string,ExportSourceDefinition>(StringComparer.OrdinalIgnoreCase);
@@ -112,7 +121,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         var visited=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach(var name in views.Keys){Add(name);}
         result.AddRange(objects.Where(static item=>item.Kind is not(CompatibilityObjectKind.ScalarFunction or CompatibilityObjectKind.View)).SelectMany(static item=>Statements(item.Definition)));
-        return [..writer.Prerequisites(result),..result];
+        return [..writer.Prerequisites([..result,..triggers]),..result];
 
         string Raw(string schema,string name){
             try{return writer.Relation(schema,name);}catch(NotSupportedException){return "";}
@@ -182,7 +191,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             if(actual!=expected){throw new InvalidDataException($"表 {table.Schema}.{table.Name} の件数が合いません。書いた {expected} 件、MySQL {actual} 件。");}
         }
         // 外部キーは、行がそろってから、全部の行を確かめて作る。
-        foreach(var statement in plan.Schema.ForeignKeys){await Write(connection,statement,token).ConfigureAwait(false);}
+        foreach(var statement in plan.Schema.ForeignKeys.Concat(plan.Triggers)){await Write(connection,statement,token).ConfigureAwait(false);}
         return counts;
     }
     // この処理が作った DB を消す。元の接続は切れていることがあるので、つなぎ直す。
@@ -238,7 +247,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
                     }
                 }
                 finalizing?.Invoke();
-                foreach(var statement in plan.Schema.ForeignKeys){await Write(statement).ConfigureAwait(false);}
+                foreach(var statement in plan.Schema.ForeignKeys.Concat(plan.Triggers)){await Write(statement).ConfigureAwait(false);}
 
                 async Task Write(string statement){
                     await writer.WriteAsync(statement.AsMemory(),token).ConfigureAwait(false);

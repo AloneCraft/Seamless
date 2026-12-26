@@ -181,6 +181,24 @@ public sealed class DatabaseContainerGeneratorTests {
         }finally{context.Unload();}
     }
 
+    /// <summary>書き出しは、公開した C# を組み立て直して表の決まりを読む。利用者の問い合わせに差し替えのコードが付いていても読める。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void TableRulesAreReadNextToInterceptedQueries(){
+        var text="using System.Linq;\n"+GroupedTriggerSource+"""
+
+            [Seamless.FLinq.LinqIntercept(true)]
+            public sealed class Queries(Catalog database){
+                public int High()=>database.Items.Where(item=>item.Score>1).Count();
+            }
+            """;
+        var snapshot=global::Seamless.Database.Compilation.NativeCompilationSnapshot.Create("fixture-v1",[new("Database.cs",text)]);
+        var compiled=global::Seamless.Database.Compilation.NativeDatabaseCompiler.BuildCompilation(snapshot,default,out _);
+        Assert.Contains(compiled.SyntaxTrees,static tree=>tree.ToString().Contains("namespace Intercept",StringComparison.Ordinal));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,"Sample.Catalog");
+        Assert.DoesNotContain(analysis.Diagnostics,static issue=>issue.Severity==global::Seamless.Database.Rdbms.NativeDiagnosticSeverity.CompilationError);
+        Assert.Single(analysis.TableRules);
+    }
+
     [global::Database.Verification.Tests.SqlServerFact,Trait("Category","Integration")]
     public async Task GroupedDeclaredTriggerRoundTripsThroughSqlServer(){
         var settings=new global::Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){
@@ -578,7 +596,6 @@ public sealed class DatabaseContainerGeneratorTests {
         ("Decimals","IEnumerable<decimal>",false),
         ("Amounts","IEnumerable<global::Seamless.Database.SqlServer.Types.Money>",false),
         ("Documents","IEnumerable<global::Seamless.Database.SqlXmlValue>",false),
-        ("FixedTexts","IEnumerable<global::Seamless.Collections.FixedText<global::Seamless.Collections.TextBuffer32>>",false),
         ("Objects","IEnumerable<object>",false),
         ("ListRows","List<Views.Row>",false),
         ("ReadOnlyRows","IReadOnlyList<Views.Row>",false),

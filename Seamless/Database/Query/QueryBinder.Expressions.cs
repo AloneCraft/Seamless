@@ -40,7 +40,7 @@ internal sealed partial class QueryBinder{
                 var item=enclosing[0];item.column.MarkRead?.Invoke();return new(this.GetColumnType(item.column.Column),item.column.Column.IsNullable,f=>f.Outer![item.index],item.column.Column);
             }
             case ParenthesisExpression parenthesis:return this.BindScalar(parenthesis.Expression,columns,outer,aggregates);
-            case CastCall cast:{var value=this.BindScalar(cast.Parameter,columns,outer,aggregates);var type=this.DefaultStringType(BindType(cast.DataType),value.Type);return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};}
+            case CastCall cast:{var value=this.BindScalar(cast.Parameter,columns,outer,aggregates);var type=this.DefaultStringType(BindType(cast.DataType),value.Type);return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),value.Type,type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};}
             case ConvertCall convert:{
                 var value=this.BindScalar(convert.Parameter,columns,outer,aggregates);
                 var type=this.DefaultStringType(BindType(convert.DataType),value.Type);
@@ -53,9 +53,9 @@ internal sealed partial class QueryBinder{
                     if(number is not(0 or 100 or 101 or 112 or 120 or 121 or 126 or 127)||type.ClrType!=typeof(DateTime)&&type.ClrType!=typeof(DateOnly)){throw Unsupported(convert);}
                     return new(type,value.Nullable,f=>SqlValues.ConvertDate(value.Value(f),type,number));
                 }
-                return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};
+                return new(type,value.Nullable,f=>SqlValues.ConvertTo(value.Value(f),value.Type,type,true)){IsComputedFloatingPoint=FloatingConversion(type,value)};
             }
-            case UnaryExpression unary:{var value=this.BindScalar(unary.Expression,columns,outer,aggregates);var operation=BindUnaryOperator(unary);if(operation==SqlUnaryOperator.Positive){return value;}return new(value.Type,value.Nullable,f=>SqlValues.Unary(value.Value(f),operation)){IsComputedFloatingPoint=IsFloating(value.Type)};}
+            case UnaryExpression unary:{var value=this.BindScalar(unary.Expression,columns,outer,aggregates);var operation=BindUnaryOperator(unary);if(operation==SqlUnaryOperator.Positive){return value;}var type=SqlValues.UnaryType(value.Type,operation);return new(type,value.Nullable,f=>SqlValues.Unary(value.Value(f),operation,type)){IsComputedFloatingPoint=IsFloating(type)};}
             case BinaryExpression binary:{
                 var operation=BindBinaryOperator(binary);
                 var left=this.BindScalar(binary.FirstExpression,columns,outer,aggregates);
@@ -266,14 +266,14 @@ internal sealed partial class QueryBinder{
                 try{
                     var values=new object?[argumentsBound.Length];
                     for(var i=0;i<values.Length;i++){
-                        values[i]=SqlValues.ConvertTo(argumentsBound[i].Value(frame),native.Parameters[i].Type,true);
+                        values[i]=SqlValues.ConvertTo(argumentsBound[i].Value(frame),argumentsBound[i].Type,native.Parameters[i].Type,true);
                         if(values[i] is null&&!native.Parameters[i].IsNullable){throw new SqlQueryException("NULL cannot be passed to generated routine parameter: "+native.Parameters[i].Name,515);}
                     }
                     var value=native.Invoke(values);
                     frame.Execution.Scope.ThrowIfUnavailable();
                     if(value is null&&!native.IsNullable){throw new SqlQueryException("Generated routine returned NULL for a non-nullable result.",515);}
                     return SqlValues.ConvertTo(value,outputType,true);
-                }catch(SqlQueryException){throw;}catch(OperationCanceledException){throw;}catch(OverflowException){throw new SqlQueryException("Arithmetic overflow in generated routine argument or result.",8115);}catch(FormatException){throw new SqlQueryException("Conversion failed in generated routine argument or result.",245);}catch(Exception exception){throw new SqlQueryException("Generated routine execution failed: "+exception.Message,50000);}
+                }catch(SqlQueryException){throw;}catch(OperationCanceledException){throw;}catch(Exception exception){throw SqlQueryException.FromCalculation(exception)??new SqlQueryException("Generated routine execution failed: "+exception.Message,50000);}
             });
         }
         if(routine.Definition is null){throw new SqlQueryException("SQL routine definition is unavailable: "+name,40515);}

@@ -18,8 +18,18 @@ internal static partial class MySqlSupport{
     private const string whole="decimal(65,0)";
     private const string text="longtext CHARACTER SET utf8mb4";
     private static string Integer(int value)=>value.ToString(CultureInfo.InvariantCulture);
+    /// <summary>補助の関数の、引数の数。</summary>
+    internal static int ParameterCount(string name){
+        var (depth,count)=(0,1);
+        foreach(var character in Definition(name)!.SkipWhile(static character=>character!='(')){
+            if(character=='('){depth++;}
+            else if(character==')'&&--depth==0){return count;}
+            else if(character==','&&depth==1){count++;}
+        }
+        throw new InvalidOperationException(name);
+    }
     /// <summary>名前から、関数の定義を作る。名前の後ろに桁や単位が付く物もある。</summary>
-    private static string? Definition(string name){
+    internal static string? Definition(string name){
         // 戻り値の型に入らない値は、strict の設定で作った関数ではエラーになる。
         if(name is "int" or "smallint" or "bigint"){return Simple(whole,name);}
         switch(name){
@@ -140,7 +150,7 @@ internal static partial class MySqlSupport{
     internal static string? Collation(string name){
         var upper=name.ToUpperInvariant();
         if(upper=="ORDINAL"||upper.Contains("_BIN",StringComparison.Ordinal)){return "utf8mb4_0900_bin";}
-        // MySQL の utf8mb4_0900_ai_ci から取り込んだ列。SQL Server の _CI_AI は、引用符などの比べ方が違うので含めない。
+        // MySQL の utf8mb4_0900_ai_ci から取り込んだ列。SQL Server の _CI_AI は、後ろの空白の比べ方が違うので含めない。
         if(upper=="LATIN1_GENERAL_100_CI_AI_NOPAD"){return "utf8mb4_0900_ai_ci";}
         // 同じく、大文字と小文字を区別する MySQL の列から取り込んだ物。
         if(upper=="LATIN1_GENERAL_100_CS_AS_KS_WS_NOPAD"){return "utf8mb4_0900_as_cs";}

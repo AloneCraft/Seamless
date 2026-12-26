@@ -146,26 +146,14 @@ public static partial class Program{
                     if(exportRequest is null||string.IsNullOrWhiteSpace(exportRequest.Database)||string.IsNullOrWhiteSpace(exportRequest.DefinitionId)){
                         throw new ManagementException("InvalidRequest","previewExport には params.database と params.definitionId が必要です。");
                     }
-                    var preview=operations switch{
-                        ManagementClient local=>await local.CallAsync<DatabaseExportPreview>("previewExport","",exportRequest,cancellation).ConfigureAwait(false),
-                        IManagementExportOperations exports=>await exports.PreviewExportAsync(exportRequest,cancellation).ConfigureAwait(false),
-                        _=>throw new ManagementException("Unsupported","この接続は外部DBエクスポートのプレビューに対応していません。")
-                    };
-                    return new IdeBridgeResponse(request.Id,true,preview);
+                    return new IdeBridgeResponse(request.Id,true,await Exporting(operations).CallAsync<DatabaseExportPreview>("previewExport","",exportRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="export"){
                     var command=request.Read<DatabaseExportCommand>();
                     if(command?.Request is null||string.IsNullOrWhiteSpace(command.PreviewToken)){
                         throw new ManagementException("InvalidRequest","export には params.request と params.previewToken が必要です。");
                     }
-                    if(operations is ManagementClient running){
-                        return new IdeBridgeResponse(request.Id,true,await running.CallAsync<DatabaseExportOutput>("export","",command,cancellation).ConfigureAwait(false));
-                    }
-                    if(operations is not IManagementExportOperations exports){
-                        throw new ManagementException("Unsupported","この接続は書き出しに対応していません。");
-                    }
-                    var exported=await exports.ExportAsync(command.Request,command.PreviewToken,command.ConfirmOmissions,cancellation).ConfigureAwait(false);
-                    return new IdeBridgeResponse(request.Id,true,await command.SaveAsync(exported,cancellation).ConfigureAwait(false));
+                    return new IdeBridgeResponse(request.Id,true,await Exporting(operations).CallAsync<DatabaseExportOutput>("export","",command,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="serverHealth"){
                     return new IdeBridgeResponse(request.Id,true,await operations.ServerHealthAsync(cancellation).ConfigureAwait(false));
@@ -316,12 +304,15 @@ public static partial class Program{
             production=current is{} number?ReadStoreStatus(generations.StoreOf(number),number):null};
     }
     // 取り込めるのは、テンプレートの空の構成 (EmptyDatabase.cs と Schema.cs だけ) のまま変えていないソリューションだけ。
-    private static bool IsEmptySchema(DevelopmentProjects projects){
+    internal static bool IsEmptySchema(DevelopmentProjects projects){
         var schema=projects.SchemaDirectory;
         var path=Path.Combine(schema,"EmptyDatabase.cs");
-        var expected="namespace "+projects.Name+".Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
-        return Directory.GetFiles(schema,"*.cs").Length==2&&File.Exists(path)&&File.Exists(Path.Combine(schema,"Schema.cs"))
-            &&File.ReadAllText(path).ReplaceLineEndings("\n").Trim()==expected;
+        if(Directory.GetFiles(schema,"*.cs").Length!=2||!File.Exists(path)||!File.Exists(Path.Combine(schema,"Schema.cs"))){return false;}
+        // Visual Studio は、テンプレートから作ったファイルの空白と名前空間の書き方を、利用者の設定に整え直す。
+        var text=string.Concat(File.ReadAllText(path).Where(letter=>!char.IsWhiteSpace(letter)));
+        var scope="namespace"+projects.Name+".Schema";
+        const string type="publicsealedpartialclassApplicationDatabase(Seamless.Database.DatabaseContainerOptionsoptions):Seamless.Database.DatabaseContainer(options);";
+        return text==scope+";"+type||text==scope+"{"+type+"}";
     }
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){
         var connection=request.Read<ExternalConnectionRequest>();
@@ -386,7 +377,7 @@ public static partial class Program{
                     File.Delete(destination);
                     if(error is ManagementException){throw new ManagementException("PlacementFailed","取り込んだ DB を運用用と開発用に置けませんでした。取り込み前の状態に戻しました。"+Environment.NewLine+error.Message);}
                     throw;
-                }finally{Directory.Delete(stage,true);}
+                }finally{await WorkFolder.RemoveAsync(stage).ConfigureAwait(false);}
             }
         }finally{File.Delete(temp);}
         return new(request.Id,true,new{file="Imported.cs"});
@@ -424,6 +415,9 @@ public static partial class Program{
     private static void RequireOpenable(string? target){
         if(target is "production"){throw new ManagementException("Stopped","運用用の Server は停止しています。起動してから操作してください。");}
     }
+    /// <summary>ビューや関数の C# の本文は、その DB の Server にだけ入っている。止まっている DB をこの道具で開いても、書き出せない。</summary>
+    private static ManagementClient Exporting(IManagementOperations operations)=>
+        operations as ManagementClient??throw new ManagementException("Stopped","開発用の Server は停止しています。書き出すには、先に開発用を起動してください。");
     /// <summary>稼働中は既存Serverへパイプ接続し、停止中で管理領域が存在するときだけ一時的に管理ホストを開く(D8)。</summary>
     private static async Task<T> WithIdeOperationsAsync<T>(string serverRoot,string? target,Func<IManagementOperations,Task<T>> action,CancellationToken cancellation){
         var endpoint=ReadValidatedLocalConnection(serverRoot);

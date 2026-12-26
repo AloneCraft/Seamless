@@ -20,13 +20,15 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private string? generatedViewType;
     private bool generatedViewUsesClrTypes;
     /// <summary>範囲ごとの、いまの行の変数と、その変数が表す FROM の部分の道のり。Groups は集約する行の集まりの式。</summary>
-    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false){
+    private sealed record RowContext(string Variable,List<PathSegment> Prefix,bool InRollup=false,bool HasRows=false,string Inside=""){
         /// <summary>2つの表を結んだ行を、左の行と右の行の2つの変数で受けるときの、右の行の変数。</summary>
         internal string? Right{get;init;}
     }
     private sealed class Context{
         public Dictionary<BoundScope,RowContext> Rows{get;}=[];
         public Dictionary<BoundScope,string> Groups{get;}=[];
+        /// <summary>どの範囲の行に、どの OVER の組が付いているか。Code は、組の中の位置を読む式。</summary>
+        public (BoundScope Scope,IReadOnlyList<(BoundWindow Window,string Code)> Places)? Windows{get;private init;}
         public Context With(BoundScope scope,RowContext row){
             var copy=this.Copy();
             copy.Rows[scope]=row;
@@ -37,8 +39,9 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             copy.Groups[scope]=group;
             return copy;
         }
-        private Context Copy(){
-            var copy=new Context();
+        public Context WithWindows(BoundScope scope,IReadOnlyList<(BoundWindow Window,string Code)> places)=>this.Copy((scope,places));
+        private Context Copy((BoundScope Scope,IReadOnlyList<(BoundWindow Window,string Code)> Places)? windows=null){
+            var copy=new Context{Windows=windows??this.Windows};
             foreach(var pair in this.Rows){
                 copy.Rows[pair.Key]=pair.Value;
             }
@@ -169,7 +172,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     private static Context PairContext(BoundSelect select,string row,string? right)=>new Context().With(select.Scope,new(row,[]){Right=right});
     internal string MergeRows(BoundSelect source)=>this.From(source.From,new Context(),source.Scope);
     internal string MergeTest(BoundExpression test,BoundSelect select,string row,string? right)=>this.Test(test,PairContext(select,row,right));
-    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right)=>VariableOutput(this.Expression(value,PairContext(select,row,right)),value.Type);
+    internal string MergeValue(BoundExpression value,BoundSelect select,string row,string? right,bool internalValue=false)=>
+        this.Expression(value,PairContext(select,row,right)) is var code&&internalValue?code:VariableOutput(code,value.Type);
     /// <summary>照合の条件の中の、両側を = で結ぶ部分。無ければ null。</summary>
     internal (string Row,string Item)? MergeKeys(BoundSelect pair,BoundExpression on,string row,string item){
         var join=(BoundJoinFrom)pair.From;
@@ -188,24 +192,40 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         ?ViewOutput(code,type,false):Output(code,type);
     internal string RecursiveCteRows(BoundSelect select,IReadOnlyList<SqlTypeDescriptor> types)=>this.Select(select,new Context(),(_,inner)=>
         TupleValue(types,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
-    internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns){
-        return this.Select(select,new Context(),(_,inner)=>{
-            var values=select.Items.Select((item,index)=>{
-                var value=Output(this.Expression(item.Expression,inner),item.Expression.Type);
-                var column=columns[index];
-                if(column.TextBufferType is{} buffer){
-                    value=$"global::Seamless.Collections.FixedText<{buffer}>.FromNullable({value})";
-                }
-                if(!column.IsNullable){
-                    value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
-                }
-                if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
-                const string bit="global::Seamless.Database.SqlServer.Types.Bit";
-                if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
-                return $"({value}?{bit}.One:{bit}.Zero)";
-            });
-            return $"new {rowType}({string.Join(",",values)})";
+    /// <param name="sized">長さの決まった文字の列の型。長すぎる値は、行を作るときに止める。</param>
+    internal string TableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized=null){
+        return this.Select(select,new Context(),(_,inner)=>TableRoutineRow(select,rowType,columns,sized,[..select.Items.Select(item=>this.Expression(item.Expression,inner))]));
+    }
+    /// <summary>その場で読み終える、関数の結果の行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通し、読んだ値の組から行を作る。</summary>
+    internal string ReadTableRoutineRows(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized=null){
+        var rows=this.TableRoutineRows(select,rowType,columns,sized);
+        if(ReadsInside(rows)){
+            var row=this.Variable("row");
+            var count=global::System.Linq.Enumerable.Count(select.Items);
+            string[] values=count==1?[row]:[..global::System.Linq.Enumerable.Range(1,count).Select(index=>string.Create(CultureInfo.InvariantCulture,$"{row}.Item{index}"))];
+            return $"{Enumerable}.Select({this.ReadAssignmentRows(select)},{row}=>{TableRoutineRow(select,rowType,columns,sized,values)})";
+        }else{
+            return rows;
+        }
+    }
+    private string TableRoutineRow(BoundSelect select,string rowType,IReadOnlyList<DatabaseType> columns,IReadOnlyList<SqlTypeDescriptor?>? sized,string[] codes){
+        var values=select.Items.Select((item,index)=>{
+            var value=Output(codes[index],item.Expression.Type);
+            var column=columns[index];
+            if(sized?[index] is{Length:{} length} type){
+                var width=length.ToString(CultureInfo.InvariantCulture);
+                if(type.Name=="nvarchar"){value=$"{F}.ConversionFunctions.FitString({value},{width})";}
+                else{value=$"{F}.ConversionFunctions.FitString({value},{CSharpNames.String(type.Name)},{width},{Collation(type.Collation)})";}
+            }
+            if(!column.IsNullable){
+                value=$"({value}??throw new global::Seamless.Database.Query.SqlQueryException(\"Cannot insert NULL into a non-nullable function result column.\",515))";
+            }
+            if(column.RuntimeType!=typeof(SqlServer.Types.Bit)){return value;}
+            const string bit="global::Seamless.Database.SqlServer.Types.Bit";
+            if(column.IsNullable){return $"({value} switch{{true=>{bit}.One,false=>{bit}.Zero,_=>({bit}?)null}})";}
+            return $"({value}?{bit}.One:{bit}.Zero)";
         });
+        return $"new {rowType}({string.Join(",",values)})";
     }
     /// <summary>その場で読んで、変数へ入れる行。<see cref="ReadRows"/> と同じ理由で、要るときだけ結果セットを通す。</summary>
     internal string ReadAssignmentRows(BoundSelect select){
@@ -216,7 +236,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
     /// <summary>変数へ入れる行。値は、式の中と同じ C# の型で持つ。</summary>
     internal string ScalarAssignmentRows(BoundSelect select){
         var context=new Context();
-        if(select.HasAggregates||select.GroupBy.Count!=0){return this.Select(select,context,(_,inner)=>Projection(inner));}
+        if(select.HasAggregates||select.GroupBy.Count!=0||HasWindows(select)){return this.Select(select,context,(_,inner)=>Projection(inner));}
         var rows=this.Filtered(select,context,out var row);
         return $"{Enumerable}.Select({rows},{row}=>{Projection(context.With(select.Scope,new(row,[])))})";
 
@@ -350,6 +370,10 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var source=this.Filtered(select,context,out var x,returned);
         var repeats=this.Repeats(select);
+        if(select.GroupBy.Count==0&&HasWindows(select)){
+            (source,x,var numbered)=this.Numbered(select,source,x,context);
+            return this.Project(source,!tableRoutine,$"{x}=>{project(x,numbered)}",shape,select.Distinct);
+        }
         if(select.GroupBy.Count==0){
             return this.Project(source,repeats,$"{x}=>{project(x,context.With(select.Scope,new(x,[])))}",shape,select.Distinct);
         }
@@ -389,13 +413,15 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         from=this.Ordered(from);
         // 並べ替えて先頭を取った行も、元の行の型のまま次へ渡す。
         var row=variable;
-        var keys=top.Order.Select(item=>$",({row}=>{this.Expression(item.Key,context.With(select.Scope,new(row,[])))},{(item.Descending?"true":"false")},"+
-            $"{(SqlTypeRules.IsString(item.Key.Type)?Collation(item.Key.Type.Collation):"null")})");
+        var keys=top.Order.Select(item=>this.OrderKey(item,row,context.With(select.Scope,new(row,[]))));
         var count=top.Count is BoundConvert{Operand:BoundLiteral literal}&&literal.Code.All(static character=>char.IsAsciiDigit(character)||character=='.')?literal.Code:this.Expression(top.Count,context);
         return $"{F}.SqlTop.{(top.Percent?"TakePercent":"Take")}({from},{count}{string.Concat(keys)})";
     }
-    private string Key(BoundSelect select,Context context){
-        var parts=select.GroupBy.Select(expression=>{
+    private string OrderKey((BoundExpression Key,bool Descending) item,string row,Context context)=>
+        $",({row}=>{this.Expression(item.Key,context)},{(item.Descending?"true":"false")},{(SqlTypeRules.IsString(item.Key.Type)?Collation(item.Key.Type.Collation):"null")})";
+    private string Key(BoundSelect select,Context context)=>this.Key(select.GroupBy,context);
+    private string Key(IReadOnlyList<BoundExpression> keys,Context context){
+        var parts=keys.Select(expression=>{
             var code=this.Expression(expression,context);
             if(SqlTypeRules.IsString(expression.Type)){
                 return $"{Collation(expression.Type.Collation)}.GroupKey({code})";
@@ -700,7 +726,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                     var (precision,scale)=SqlTypeRules.Shape(arithmetic.Type);
                     return $"{F}.SqlArithmetic.FitTruncated({code},{precision},{scale})";
                 }
-                return FitDecimal(code,arithmetic.Type);
+                return arithmetic.Keeps?code:FitDecimal(code,arithmetic.Type);
             }
             case BoundConcat concat:
                 return $"{F}.SqlArithmetic.Concat({this.Expression(concat.Left,context)},{this.Expression(concat.Right,context)})";
@@ -757,6 +783,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             }
             case BoundAggregate aggregate:
                 return this.Aggregate(aggregate,context);
+            case BoundWindow window:
+                return this.Window(window,context);
             default:
                 throw new InvalidOperationException(expression.GetType().Name);
         }
@@ -779,10 +807,6 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         if(column.Column.IsTypedSqlServerValue){
             return $"{F}.SqlServerUdtBinary.ToBinary({value})";
-        }
-        if(column.Column.IsFixedText){
-            var access=Access(nullable||column.Column.IsNullable);
-            return $"({value}){access}ToString()";
         }
         if(column.Column.IsXmlValue){return $"global::Seamless.Database.SqlXmlValue.ToText({value})";}
         return column.Column.Type.Name switch{
@@ -841,9 +865,9 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
             return $"(int?){Enumerable}.Count({group})";
         }
         var y=this.Variable("y");
-        var inner=context.With(scope,new(y,[]));
+        var inner=context.With(scope,new(y+(context.Rows.TryGetValue(scope,out var grouped)?grouped.Inside:""),[]));
         // GROUP BY の組には、必ず1行はある。
-        if(!reads&&this.PlainAggregate(aggregate,group,y,inner,context.Rows.TryGetValue(scope,out var grouped)&&grouped.HasRows) is{} plain){return plain;}
+        if(!reads&&this.PlainAggregate(aggregate,group,y,inner,grouped?.HasRows==true) is{} plain){return plain;}
         var value=this.Expression(aggregate.Argument,inner);
         var collation=aggregate.Argument.Type.Collation;
         var values=$"{Enumerable}.Select({group},{y}=>{value})";
@@ -976,21 +1000,26 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var style=convert.Style;
         if(SqlTypeRules.IsString(target)){
+            // 数は、入りきらなければエラーになるので、文字にするときに型と長さを渡す。
+            var sized="";
+            if(target.Length is >0 and var limit){
+                sized=FormattableString.Invariant($",\"{target.Name}\",{limit}");
+            }
             string text;
             if(SqlTypeRules.IsString(source)){
                 text=value;
             }else if(SqlTypeRules.IsInteger(source)){
-                var converter=target.Name=="nvarchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
+                var converter=target.Name is "nvarchar" or "nchar"&&target.Length is >0?"IntegerToUnicodeString":"IntegerToString";
                 // 暗黙の CLR 変換に任せ、書き戻しで元の SQL 整数型を識別できるようにする。
                 return Fit($"{F}.ConversionFunctions.{converter}(({value}),{target.Length??-1})",target,false);
             }else if(source.Name=="bit"){
                 text=$"{F}.ConversionFunctions.BitToString({value})";
             }else if(source.Name is "money" or "smallmoney"){
-                text=$"{F}.ConversionFunctions.MoneyToString({value},{style})";
+                return $"{F}.ConversionFunctions.MoneyToString({value},{style}{(sized.Length==0?"":$",\"{source.Name}\"{sized}")})";
             }else if(source.Name=="decimal"){
-                text=$"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0})";
+                return $"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0}{sized})";
             }else if(source.Name is "float" or "real"){
-                text=$"{F}.ConversionFunctions.FloatToString({value},{style})";
+                return $"{F}.ConversionFunctions.FloatToString({value},{style}{sized})";
             }else if(source.Name=="uniqueidentifier"){
                 text=$"{F}.ConversionFunctions.GuidToString({value})";
             }else if(SqlTypeRules.IsBinary(source)){
@@ -1064,7 +1093,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 cast="(float?)";
             }
             if(SqlTypeRules.IsNumeric(source)){
-                return $"{cast}({value})";
+                // 桁の決まった小数の列(FixedDecimal)は、decimal を通さないと double にできない。
+                return $"{cast}{(SqlTypeRules.IsDecimal(source)?"(decimal?)":"")}({value})";
             }
             if(source.Name=="bit"){
                 return $"{cast}{F}.ConversionFunctions.BitToInteger({value})";
@@ -1097,6 +1127,14 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 return Normalize(value,target);
             }
         }
+        if(target.Name=="time"){
+            if(SqlTypeRules.IsString(source)){
+                return $"{F}.ConversionFunctions.StringToTime({value},{target.Scale??7}{(style>0?","+style.ToString(CultureInfo.InvariantCulture):"")})";
+            }
+            if(source.Name=="time"){
+                return (source.Scale??7)<=(target.Scale??7)?value:$"{F}.SqlTemporal.ToTime({value},{target.Scale??7})";
+            }
+        }
         if(target.Name=="uniqueidentifier"){
             if(source.Name=="uniqueidentifier"){
                 return value;
@@ -1116,9 +1154,11 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         throw new TranslationUnsupportedException("SQLT110",$"{source} から {target} への変換",0,0);
     }
     // 文字列の型の長さへ。char・nchar は空白で埋める。
+    // 空白で埋める関数。char と nchar で分け、書き戻しで元の型が分かるようにする。
+    private static string FixedName(SqlTypeDescriptor target)=>target.Name=="nchar"?"FixedUnicode":"FixedAnsi";
     private static string Fit(string text,SqlTypeDescriptor target,bool truncate){
         if(target.Name is "char" or "nchar"&&target.Length is{} fixedLength&&fixedLength>0){
-            return $"{F}.ConversionFunctions.Fixed({text},{fixedLength})";
+            return $"{F}.ConversionFunctions.{FixedName(target)}({text},{fixedLength})";
         }
         if(truncate&&target.Length is{} length&&length>=0){
             if(target.Name=="varchar"&&length>0){return $"{F}.ConversionFunctions.TruncateAnsi({text},{length})";}

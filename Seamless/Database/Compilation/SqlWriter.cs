@@ -15,7 +15,7 @@ internal enum SqlFeature{Rollup,Join,SetOperation,Limit,SqlAggregate,ScalarCall}
 internal abstract class SqlWriter{
     /// <param name="types">列と関数の SQL の型。式の型が要る製品だけが使う。</param>
     internal static SqlWriter Create(SqlVendor vendor,NativeTypeSource? types=null)=>vendor switch{
-        SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(),
+        SqlVendor.SqlServer=>new SqlServer.SqlServerWriter(source:types),
         SqlVendor.MySql=>new MySql.MySqlWriter(types),
         SqlVendor.PostgreSql=>new PostgreSql.PostgreSqlWriter(types??new(null,new("","",[],[]))),
         SqlVendor.Oracle=>new Oracle.OracleWriter(types??new(null,new("","",[],[]))),
@@ -47,6 +47,16 @@ internal abstract class SqlWriter{
     private protected abstract (string Before,string After) RowLimit(string count,bool percent);
     private protected abstract string Conversion(NativeSqlConversion conversion,string? qualifier);
     private protected abstract string Operator(NativeSqlOperator expression,string? qualifier);
+    /// <summary>PostgreSQL の文の流れとしてだけ読めた関数と手続きは、PostgreSQL の書き手だけが書ける。</summary>
+    internal void RequireForm(NativePlpgsql? program){
+        if(program is{IsOnlyForm:true}&&!this.WritesPostgreSql){
+            throw new NotSupportedException((program.Reason is{} reason?reason+" ":"")+"この本体の文(エラーを受ける区間、行の繰り返し、結果の行を足す文など)は、PostgreSQL の文としてだけ読めます。この製品では、同じ動きになるとは限りません。");
+        }
+    }
+    /// <summary>PostgreSQL の決まりで計算する関数を書けるか。</summary>
+    private protected virtual bool WritesPostgreSql=>false;
+    /// <summary>decimal(38,19) の掛け算を、途中で小数の桁を減らさずに計算するか。</summary>
+    private protected virtual bool WritesOpenMultiply=>false;
     /// <summary>文字の比べ方の決まりを、比べる両側へ付ける。書けない決まりは断る。</summary>
     private protected abstract void Compare(NativeBinaryExpression binary,ref string left,ref string right);
     /// <summary>
@@ -67,6 +77,12 @@ internal abstract class SqlWriter{
             _=>false
         };
     }
+    /// <summary>等しい・等しくないの比較を、1つの演算子では書けないときの書き方。無ければ null。</summary>
+    private protected virtual string? Equal(NativeBinaryExpression binary,string left,string right)=>null;
+    /// <summary>問い合わせを書き始める。</summary>
+    private protected virtual void Enter(NativeQuery query){}
+    /// <summary>手続きが1行ずつ使う行を書き始める。</summary>
+    private protected virtual void Enter(NativeProcedureRows rows){}
     /// <summary>空白や大文字・小文字も含めて、同じ文字かどうか。どちらも NULL ではない。</summary>
     private protected abstract string SameText(string left,string right);
     /// <summary>並べ替えと射影を、入れ子にしない1つの SELECT に書くか。</summary>
@@ -77,13 +93,54 @@ internal abstract class SqlWriter{
     private protected virtual string CountFunction(bool big)=>"COUNT";
     private protected virtual string AggregateFunction(string function)=>function;
     /// <summary>集約。operand は集める値で、行を数えるときは無い。text はその書き方。</summary>
-    private protected virtual string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>function+"("+(distinct?"DISTINCT ":"")+text+")";
+    private protected virtual string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>function+"("+(distinct?"DISTINCT ":"")+text+")"+this.Over;
+    /// <summary>集約の関数の後ろに書く OVER。OVER の無い集約では空。</summary>
+    private protected string Over{get;private set;}="";
+    /// <summary>OVER を使う関数。</summary>
+    private protected virtual string Window(NativeWindowFunction window,string? qualifier){
+        var over=" OVER ("+string.Join(" ",new[]{
+            window.Partition.IsEmpty?"":"PARTITION BY "+string.Join(",",window.Partition.Select(key=>this.PartitionKey(key,qualifier))),
+            window.Order.IsEmpty?"":"ORDER BY "+string.Join(",",window.Order.Select(key=>this.OrderKey(key.Expression,qualifier)+(key.Descending?" DESC":"")+this.NullOrder(key.Descending))),
+            window.Frame switch{
+                // 範囲を書かなければ、組の最初から、今の行と同じ順位の行まで。
+                null or{Rows:false,First:null,Last:0}=>"",
+                {} frame=>(frame.Rows?"ROWS":"RANGE")+" BETWEEN "+Edge(frame.First,"UNBOUNDED PRECEDING")+" AND "+Edge(frame.Last,"UNBOUNDED FOLLOWING")
+            }
+        }.Where(static part=>part.Length!=0))+")";
+        string Operand(int index)=>this.Expression(window.Operands[index],qualifier);
+        switch(window.Function){
+            case "ROW_NUMBER" or "RANK" or "DENSE_RANK":return window.Function+"()"+over;
+            case "LAG" or "LEAD":{
+                var missing=Peeled(window.Operands[1]) is NativeConstantExpression{Value:null}?null:this.WindowDefault(window,Operand(1));
+                return window.Function+"("+Operand(0)+(window.Offset==1&&missing is null?"":","+window.Offset.ToString(CultureInfo.InvariantCulture))+(missing is null?"":","+missing)+")"+over;
+            }
+            case "COUNT" or "COUNT_BIG" or "SUM" or "AVG" or "MIN" or "MAX":{
+                var text=window.Operands.IsEmpty?"*":Operand(0);
+                this.Over=over;
+                try{return this.Aggregate(this.AggregateFunction(window.Function),window.Operands.FirstOrDefault(),text,distinct:false);}finally{this.Over="";}
+            }
+            default:throw new NotSupportedException("OVER を使う関数を解決できません。 "+window.Function);
+        }
+
+        static NativeExpression Peeled(NativeExpression value){
+            while(value is NativeSqlConversion conversion){value=conversion.Operand;}
+            return value;
+        }
+        static string Edge(int? edge,string end)=>edge switch{null=>end,0=>"CURRENT ROW",<0 and var before=>(-(long)before).ToString(CultureInfo.InvariantCulture)+" PRECEDING",
+            {} after=>after.ToString(CultureInfo.InvariantCulture)+" FOLLOWING"};
+    }
+    /// <summary>LAG と LEAD で、読む行が無いときの値。</summary>
+    private protected virtual string WindowDefault(NativeWindowFunction window,string text)=>text;
+    /// <summary>OVER で組に分けるキー。</summary>
+    private protected virtual string PartitionKey(NativeExpression key,string? qualifier)=>this.Expression(key,qualifier);
     /// <summary>選ぶ列の値の仕上げ。text は、その式の書き方。</summary>
     private protected virtual string Item(NativeExpression expression,string text)=>text;
     /// <summary>結合のキーが等しいという条件。</summary>
     private protected virtual string KeyEquals(NativeJoinKey key,string left,string right)=>left+" = "+right;
     /// <summary>GROUP BY に書くキー。</summary>
     private protected virtual string GroupKey(NativeExpression key)=>this.Expression(key);
+    /// <summary>ROLLUP の中に書くキー。</summary>
+    private protected virtual string RollupKey(NativeExpression key)=>this.GroupKey(key);
     /// <summary>まとめた結果(射影と HAVING)の式。</summary>
     private protected virtual string GroupValue(NativeExpression expression,NativeGroup? group)=>this.Expression(GroupProjection(expression,group));
     /// <summary>並べ替えのキー。向きは含めない。</summary>
@@ -120,6 +177,7 @@ internal abstract class SqlWriter{
     private protected string ColumnList(IEnumerable<string> columns)=>string.Join(",",columns.Select(this.Quote));
     internal string Query(NativeQuery query)=>this.Query(query,out _);
     private protected string Query(NativeQuery query,out string[] columns){
+        this.Enter(query);
         string sql;
         // 表を読む部分から射影までは、入れ子にしない1つの SELECT に書く。後ろの並べ替えなどは、その外側に付ける。
         var done=query.Stages.Length;
@@ -163,7 +221,7 @@ internal abstract class SqlWriter{
                     if(orders.Any(o=>o.Expression is not NativeColumnExpression c||!select.Columns.Any(p=>p.Name==c.Name&&p.Expression==c))){throw new NotSupportedException("Projection removes an ordering key; order-preserving projection is not implemented.");}
                     sql="SELECT "+string.Join(",",select.Columns.Select(c=>this.Item(c.Expression,this.GroupValue(c.Expression,grouping))+" AS "+this.Quote(c.Name)))+" FROM ("+sql+")"+this.As(row);
                     if(grouping is not null){
-                        var keys=string.Join(",",grouping.Keys.Select(this.GroupKey));
+                        var keys=string.Join(",",grouping.Keys.Select(key=>grouping.Rollup?this.RollupKey(key):this.GroupKey(key)));
                         if(grouping.Rollup&&!this.Supports(SqlFeature.Rollup)){throw new NotSupportedException("ROLLUP の SQL Server 以外への変換は未対応です。");}
                         sql+=" GROUP BY "+(grouping.Rollup?"ROLLUP ("+keys+")":keys);
                         sql+=having;
@@ -279,8 +337,8 @@ internal abstract class SqlWriter{
         if(distinct){end--;}
         var select=end>0?stages[end-1] as NativeSelect:null;
         if(select is not null){end--;}
-        // 集約は、先頭だけを取った後の行を数える。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
-        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression));
+        // 集約と OVER は、先頭だけを取った後の行を見る。1つの SELECT に書くと、集約した後の行から先頭を取ってしまう。
+        var aggregates=select is not null&&select.Columns.Any(static column=>PublishedSqlObjects.HasAggregate(column.Expression)||PublishedSqlObjects.HasWindow(column.Expression));
         var limit=end>0&&!distinct&&!aggregates?stages[end-1] as NativeLimit:null;
         if(limit is not null){end--;}
         var last=end;
@@ -317,7 +375,7 @@ internal abstract class SqlWriter{
                 ?item.Text:item.Text+" AS "+this.Quote(item.Name)));
             var tail=filters.Count==0?"":" WHERE "+string.Join(" AND ",filters);
             if(group is not null){
-                var keys=string.Join(",",group.Keys.Select(this.GroupKey));
+                var keys=string.Join(",",group.Keys.Select(key=>group.Rollup?this.RollupKey(key):this.GroupKey(key)));
                 // まとめたキーが全部出ていれば、同じ行は2つ出ない。
                 if(!group.Rollup&&group.Keys.All(key=>this.GroupValue(key,group) is var text&&items.Any(item=>item.Raw==text))){distinct=false;}
                 tail+=" GROUP BY "+(group.Rollup?"ROLLUP ("+keys+")":keys);
@@ -354,6 +412,7 @@ internal abstract class SqlWriter{
     private protected string Where(NativeExpression? predicate)=>predicate is null?"":" WHERE "+this.Expression(predicate);
     // 行ごとの値と、その行を読む FROM・WHERE・ORDER BY。names は結果の列の名前で、代入や書き込みでは空。
     private protected (string[] Items,string From) Rows(NativeProcedureRows rows,string[] names){
+        this.Enter(rows);
         var source=rows.Source;
         var enclosing=this.appliedColumns;
         try{
@@ -465,8 +524,16 @@ internal abstract class SqlWriter{
                     :throw new NotSupportedException("集約関数を解決できません。");
                 var operand=grouped.Operand is{} value?this.Expression(value,qualifier):"*";
                 return this.Aggregate(this.AggregateFunction(function),grouped.Operand,operand,grouped.IsDistinct);
+            case NativeWindowFunction window:return this.Window(window,qualifier);
             case NativeSqlConversion conversion:return this.Conversion(conversion,qualifier);
-            case NativeSqlOperator sqlOperator:return this.Operator(sqlOperator,qualifier);
+            case NativeSqlOperator sqlOperator:
+                if(!this.WritesPostgreSql&&sqlOperator.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)){
+                    throw new NotSupportedException("PostgreSQL の決まりで計算する関数です。この製品では、同じ答えになるとは限りません。 "+sqlOperator.Operator);
+                }
+                if(!this.WritesOpenMultiply&&sqlOperator.Operator==NativeSqlOperator.OpenMultiply){
+                    throw new NotSupportedException("桁の決まりの無い数(decimal(38,19))の掛け算は、この製品では小数の桁が丸められます。SqlArithmetic.Fit で残す桁を書いてください。");
+                }
+                return this.Operator(sqlOperator,qualifier);
             case NativeScalarQuery scalar:
                 this.outerRows.Add(qualifier??this.RowAlias("q"));
                 var enclosing=this.appliedColumns;
@@ -484,6 +551,7 @@ internal abstract class SqlWriter{
     }
     private protected string Binary(NativeBinaryExpression binary,string? qualifier){
         var left=this.Expression(binary.Left,qualifier);var right=this.Expression(binary.Right,qualifier);
+        if(this.Equal(binary,left,right) is{} compared){return compared;}
         this.Compare(binary,ref left,ref right);
         if(!binary.UsesSqlNullSemantics&&(binary.Left is NativeConstantExpression{Value:null}||binary.Right is NativeConstantExpression{Value:null})){
             var operand=left;if(binary.Left is NativeConstantExpression{Value:null}){operand=right;}

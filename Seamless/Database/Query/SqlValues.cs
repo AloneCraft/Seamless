@@ -68,15 +68,47 @@ internal static class SqlValues{
             }
             CheckDecimalPrecision(number,type);return number;
         }
-        if(type.ClrType==typeof(int)){return checked((int)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
-        if(type.ClrType==typeof(long)){return checked((long)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
-        if(type.ClrType==typeof(short)){return checked((short)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
-        if(type.ClrType==typeof(byte)){return checked((byte)decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture)));}
+        if(type.ClrType==typeof(int)){return (int)Whole(value,int.MinValue,int.MaxValue,"int");}
+        if(type.ClrType==typeof(long)){return (long)Whole(value,long.MinValue,long.MaxValue,"bigint");}
+        if(type.ClrType==typeof(short)){return (short)Whole(value,short.MinValue,short.MaxValue,"smallint");}
+        if(type.ClrType==typeof(byte)){return (byte)Whole(value,byte.MinValue,byte.MaxValue,"tinyint");}
         if(type.ClrType==typeof(float)){var number=Convert.ToSingle(value,CultureInfo.InvariantCulture);if(!float.IsFinite(number)){throw new SqlQueryException("A SQL real cannot contain NaN or infinity.",8114);}return number;}
         if(type.ClrType==typeof(double)){var number=Convert.ToDouble(value,CultureInfo.InvariantCulture);if(!double.IsFinite(number)){throw new SqlQueryException("A SQL float cannot contain NaN or infinity.",8114);}return number;}
         if(type.ClrType==typeof(object)){return value;}
         if(value.GetType()==type.ClrType){return value;}
         throw new SqlQueryException("SQL conversion from '"+value.GetType().Name+"' to '"+type.Name+"' is not supported.",245);
+    }
+    /// <summary>元の型を見て変換する。整数へ入れるとき、money と smallmoney は四捨五入し、ほかの小数は切り捨てる。</summary>
+    internal static object? ConvertTo(object? value,SqlType source,SqlType type,bool explicitConversion=false)=>ConvertTo(RoundMoney(value,source,type),type,explicitConversion);
+    /// <summary>money と smallmoney を整数の型へ入れるときだけ、丸めて範囲を調べる。ほかの値はそのまま返す。</summary>
+    internal static object? RoundMoney(object? value,SqlType source,SqlType type){
+        if(value is not decimal number||source.Name is not("money" or "smallmoney")){return value;}
+        var small=source.Name=="smallmoney";
+        return type.Name switch{
+            "tinyint"=>Rounded(byte.MinValue,byte.MaxValue),
+            "smallint"=>Rounded(short.MinValue,short.MaxValue),
+            "int"=>Rounded(int.MinValue,int.MaxValue),
+            "bigint"=>Rounded(long.MinValue,long.MaxValue),
+            _=>value
+        };
+        object? Rounded(long minimum,long maximum){
+            try{return SqlServer.Functions.ConversionFunctions.MoneyToInteger(number,minimum,maximum,type.Name,small);}
+            catch(SqlServer.Functions.SqlFunctionException error){throw SqlQueryException.FromCalculation(error)!;}
+        }
+    }
+    // 整数の型へ入れる値。範囲を超えたときのエラーは、元の値の種類で決まる。
+    private static decimal Whole(object value,long minimum,long maximum,string name){
+        if(value is double or float){
+            var real=Math.Truncate(Convert.ToDouble(value,CultureInfo.InvariantCulture));
+            // 2の63乗は long に入らないが、double にした long の最大と同じ値になる。
+            if(!(real>=minimum&&real<=maximum)||maximum==long.MaxValue&&real>=9223372036854775808d){
+                throw new SqlQueryException($"Arithmetic overflow error for type {name}, value = {Convert.ToDouble(value,CultureInfo.InvariantCulture).ToString("F6",CultureInfo.InvariantCulture)}.",name=="bigint"?8115:232);
+            }
+            return (long)real;
+        }
+        var number=decimal.Truncate(Convert.ToDecimal(value,CultureInfo.InvariantCulture));
+        return number>=minimum&&number<=maximum?number:throw(value is byte or short or int
+            ?new SqlQueryException(FormattableString.Invariant($"Arithmetic overflow error for data type {name}, value = {number}."),220):IntegerOverflow(name));
     }
     private static long TemporalQuantum(byte? scale){var precision=scale??7;if(precision>7){throw new SqlQueryException("Invalid time precision.",2750);}long quantum=1;for(var index=precision;index<7;index++){quantum*=10;}return quantum;}
     private static long RoundTemporalTicks(long ticks,byte? scale){var quantum=TemporalQuantum(scale);return checked((ticks+quantum/2)/quantum*quantum);}
@@ -208,16 +240,48 @@ internal static class SqlValues{
             if(precision>38){var integral=precision-scale;if(operation is SqlBinaryOperator.Multiply or SqlBinaryOperator.Divide&&integral>=32){if(scale>6){scale=6;}}else{scale=Math.Max(0,Math.Min(scale,38-integral));}precision=38;}
             return new("decimal",typeof(decimal),null,(byte)precision,(byte)scale);
         }
-        if(left.ClrType==typeof(long)||right.ClrType==typeof(long)){return SqlType.BigInt;}
-        return SqlType.Int;
+        // 型の無い NULL は、相手の型として扱う。
+        var (first,second)=(IntegerRank(left),IntegerRank(right));
+        if(left.IsUntypedNull){first=right.IsUntypedNull?4:second;}
+        if(right.IsUntypedNull){second=first;}
+        if(first==0||second==0){return left.ClrType==typeof(long)||right.ClrType==typeof(long)?SqlType.BigInt:SqlType.Int;}
+        if(first==1&&second==1&&OperatorName(operation) is{} symbol){
+            var untyped=left.IsUntypedNull||right.IsUntypedNull;
+            throw !untyped&&operation is SqlBinaryOperator.Multiply or SqlBinaryOperator.Divide?InvalidOperand(symbol)
+                :new SqlQueryException($"The data types bit and {(untyped?"NULL":"bit")} are incompatible in the {symbol} operator.",402);
+        }
+        // 整数どうしの答えは、広い方の型になる。範囲を超えたらエラーになる。
+        return Math.Max(first,second) switch{1=>SqlType.Bit,2=>tinyInt,3=>smallInt,4=>SqlType.Int,_=>SqlType.BigInt};
     }
+    private static readonly SqlType tinyInt=new("tinyint",typeof(byte));
+    private static readonly SqlType smallInt=new("smallint",typeof(short));
+    private static int IntegerRank(SqlType type)=>type.Name switch{"bit"=>1,"tinyint"=>2,"smallint"=>3,"int"=>4,"bigint"=>5,_=>0};
+    // bit どうしで計算できない演算の名前。
+    private static string? OperatorName(SqlBinaryOperator operation)=>operation switch{
+        SqlBinaryOperator.Add=>"add",SqlBinaryOperator.Subtract=>"subtract",SqlBinaryOperator.Multiply=>"multiply",
+        SqlBinaryOperator.Divide=>"divide",SqlBinaryOperator.Modulo=>"modulo",_=>null
+    };
+    private static SqlQueryException InvalidOperand(string name)=>new($"Operand data type bit is invalid for {name} operator.",8117);
+    private static object Integer(Int128 value,SqlType type)=>type.Name switch{
+        "bit"=>value!=0,
+        "tinyint" when value>=byte.MinValue&&value<=byte.MaxValue=>(byte)value,
+        "smallint" when value>=short.MinValue&&value<=short.MaxValue=>(short)value,
+        "bigint" when value>=long.MinValue&&value<=long.MaxValue=>(long)value,
+        "tinyint" or "smallint" or "bigint"=>throw IntegerOverflow(type.Name),
+        _=>value>=int.MinValue&&value<=int.MaxValue?(int)value:throw IntegerOverflow("int")
+    };
+    private static SqlQueryException IntegerOverflow(string name)=>new($"Arithmetic overflow error converting expression to data type {name}.",8115);
+    /// <summary>符号を変えた答えの型。tinyint は負の数を持てないので、smallint になる。</summary>
+    internal static SqlType UnaryType(SqlType type,SqlUnaryOperator operation)=>operation!=SqlUnaryOperator.Negative?type
+        :type.Name=="bit"?throw InvalidOperand("minus"):type.Name=="tinyint"?smallInt:type;
     private static (int Precision,int Scale)DecimalShape(SqlType type){if(type.LiteralPrecision is{}literalPrecision){return(literalPrecision,0);}if(type.ClrType==typeof(decimal)){return(type.Precision??28,type.Scale??6);}if(type.ClrType==typeof(long)){return(19,0);}if(type.ClrType==typeof(short)){return(5,0);}if(type.ClrType==typeof(byte)){return(3,0);}return(10,0);}
-    internal static object?Unary(object?value,SqlUnaryOperator operation){
+    internal static object?Unary(object?value,SqlUnaryOperator operation,SqlType type){
         if(value is null){return null;}
         if(operation==SqlUnaryOperator.Positive){return value;}
         if(operation is not(SqlUnaryOperator.Negative or SqlUnaryOperator.BitwiseNot)){throw new SqlQueryException("Unsupported unary operation.",40515);}
-        if(operation==SqlUnaryOperator.BitwiseNot){if(value is int bitInteger){return ~bitInteger;}if(value is short small){return(short)~small;}if(value is byte tiny){return(byte)~tiny;}return ~Convert.ToInt64(value,CultureInfo.InvariantCulture);}
-        if(value is int integer){return checked(-integer);}if(value is long big){return checked(-big);}if(value is decimal number){return -number;}if(value is double real){return -real;}if(value is float single){return -single;}return -Convert.ToInt32(value,CultureInfo.InvariantCulture);
+        if(operation==SqlUnaryOperator.BitwiseNot){if(value is int bitInteger){return ~bitInteger;}if(value is short small){return(short)~small;}if(value is byte tiny){return(byte)~tiny;}if(value is bool flag){return !flag;}return ~Convert.ToInt64(value,CultureInfo.InvariantCulture);}
+        if(value is decimal number){return -number;}if(value is double real){return -real;}if(value is float single){return -single;}
+        return Integer(-(Int128)Convert.ToInt64(value,CultureInfo.InvariantCulture),type);
     }
     internal static object?Binary(object?left,object?right,SqlBinaryOperator operation,SqlType type){
         if(left is null||right is null){return null;}
@@ -234,7 +298,16 @@ internal static class SqlValues{
             return number;
         }
         if(type.ClrType==typeof(decimal)){return DecimalBinary(Convert.ToDecimal(left,CultureInfo.InvariantCulture),Convert.ToDecimal(right,CultureInfo.InvariantCulture),operation,type);}
-        var first=Convert.ToInt64(left,CultureInfo.InvariantCulture);var second=Convert.ToInt64(right,CultureInfo.InvariantCulture);long result=operation switch{SqlBinaryOperator.Add=>checked(first+second),SqlBinaryOperator.Subtract=>checked(first-second),SqlBinaryOperator.Multiply=>checked(first*second),SqlBinaryOperator.Divide=>first/second,SqlBinaryOperator.Modulo=>first%second,SqlBinaryOperator.BitwiseAnd=>first&second,SqlBinaryOperator.BitwiseOr=>first|second,SqlBinaryOperator.BitwiseXor=>first^second,_=>throw new SqlQueryException("Unsupported integer operation.")};if(type.ClrType==typeof(long)){return result;}return checked((int)result);
+        Int128 first=Convert.ToInt64(left,CultureInfo.InvariantCulture),second=Convert.ToInt64(right,CultureInfo.InvariantCulture);
+        if(second==0&&operation is SqlBinaryOperator.Divide or SqlBinaryOperator.Modulo){throw new SqlQueryException("Divide by zero error encountered.",8134);}
+        // SQL Server は、いちばん小さい数を -1 で割った余りも、あふれとして扱う。
+        if(operation==SqlBinaryOperator.Modulo&&second==-1){_=Integer(-first,type);}
+        return Integer(operation switch{
+            SqlBinaryOperator.Add=>first+second,SqlBinaryOperator.Subtract=>first-second,SqlBinaryOperator.Multiply=>first*second,
+            SqlBinaryOperator.Divide=>first/second,SqlBinaryOperator.Modulo=>first%second,
+            SqlBinaryOperator.BitwiseAnd=>first&second,SqlBinaryOperator.BitwiseOr=>first|second,SqlBinaryOperator.BitwiseXor=>first^second,
+            _=>throw new SqlQueryException("Unsupported integer operation.")
+        },type);
     }
     private static decimal DecimalBinary(decimal left,decimal right,SqlBinaryOperator operation,SqlType type){
         var(a,firstScale)=DecimalParts(left);var(b,secondScale)=DecimalParts(right);BigInteger numerator,denominator;

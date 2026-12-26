@@ -1,6 +1,8 @@
+using System.Globalization;
 using Seamless.Database.Compilation;
 using Seamless.Database.Oracle;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
 
 namespace Database.Verification.Tests;
@@ -75,6 +77,37 @@ public sealed class OracleProcedures(ITestOutputHelper output){
 
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。Oracle は要らない。</summary>
+    /// <summary>途中で値を返す関数と、くり返しのある関数。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task FunctionsLeaveEarly(){
+        NativeScalarFunction[] functions=[
+            // 0 と NULL は、途中で返る。
+            Function("Early",Divide(n,x),new NativeScalarIf(Compare("==",x,Constant(0)),[new NativeScalarReturn(Constant(null))],[]),
+                new NativeScalarIf(Compare("<",x,Constant(0)),[new NativeScalarIf(Compare("<",n,Constant(0)),[new NativeScalarReturn(Constant(-1))],[]),new NativeScalarReturn(Constant(-2))],[])),
+            // 1 から n までを足す。10 を超えたら、くり返しの中から返る。
+            Function("Summed",new NativeParameterExpression("total"),Declare("i"),Declare("total"),Set("i",Constant(0)),Set("total",Constant(0)),
+                new NativeProcedureWhile(Compare("<",new NativeParameterExpression("i"),n),[Set("i",Add(new NativeParameterExpression("i"),Constant(1))),Set("total",Add(new NativeParameterExpression("total"),new NativeParameterExpression("i"))),
+                    new NativeScalarIf(Compare(">",new NativeParameterExpression("total"),Constant(10)),[new NativeScalarReturn(Constant(-9))],[])]))
+        ];
+        (string Name,int? N,int? X,string? Expected)[] calls=[("Early",7,2,"3"),("Early",7,0,null),("Early",-7,-2,"-1"),("Early",7,-2,"-2"),("Early",7,null,null),
+            ("Summed",4,null,"10"),("Summed",0,null,"0"),("Summed",null,null,"0"),("Summed",9,null,"-9")];
+        OracleDefinition[] written=[..functions.Select(static function=>{
+            var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>());
+            string[] statements=[..writer.Scalar(function)];
+            return new OracleDefinition(function.Name,statements,writer.Results,[..function.Parameters]);
+        })];
+        foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
+        await using var server=await OracleServer.CreateAsync(definitions,[],written);
+        Assert.Empty(server.Failures);
+        foreach(var call in calls){
+            var answer=await server.AskAsync(new(call.Name,"","function","",[new(null,new(ValueType:"int"))]),written.Single(item=>item.Name==call.Name),
+                new(){["n"]=call.N?.ToString(CultureInfo.InvariantCulture),["x"]=call.X?.ToString(CultureInfo.InvariantCulture)},new(ValueType:"int"));
+            Assert.True(answer.Error is null&&answer.Value==call.Expected,FormattableString.Invariant($"{call} {answer.Error} {answer.Value}"));
+        }
+
+        static NativeScalarFunction Function(string name,NativeExpression result,params NativeScalarStatement[] statements)=>
+            new("dbo",name,[Input("n","int"),Input("x","int")],"System.Int32","int",result,new("",0,0,0,0)){Statements=[..statements]};
+    }
     [Fact,Trait("Category","Unit")]
     public void ProceduresWithoutTheSameAnswerAreRefused(){
         var insert=Insert(Constant(4),Constant("four"));
@@ -132,11 +165,26 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
     }
+    /// <summary>外した既定値の列を省くと、黙って違う値が入る。その列に値を書く INSERT だけを書く。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void AnInsertWithoutALeftOutDefaultIsRefused(){
+        static ColumnCatalog Column(int ordinal,string name,string type,string? value)=>new(ordinal,name,SqlServerTypeMapper.Map(type,false,(short)(type=="int"?4:8),(byte)(type=="int"?10:27),(byte)(type=="int"?0:7)),false,value){
+            DefaultExpression=value is null?null:SqlServerConstraintExpression.Parse(value,check:false)};
+        var catalog=new DatabaseCatalog("Defaults",[new("dbo",[new("Dated",[Column(0,"Id","int",null),Column(1,"Lost","datetime2","('01/02/2026')"),Column(2,"Kept","int","((7))")],null)])]);
+        var source=new NativeTypeSource(catalog,new("Defaults","",[OracleWriter.Row("dbo",catalog.Schemas[0].Tables[0])],[]));
+        string Text(params string[] columns)=>string.Join("\n",new OracleWriter(source).Object(Procedure("Add",[],new NativeProcedureInsertRows("dbo","Dated",[..columns],[new([..columns.Select(static _=>Constant(null))])],null)),[]));
+        foreach(string[] columns in new string[][]{["Id"],["Id","Kept"]}){
+            var error=Assert.Throws<NotSupportedException>(()=>Text(columns));
+            Assert.Contains("既定値を書き出せなかった列を省く INSERT",error.Message,StringComparison.Ordinal);
+            Assert.EndsWith("Dated.Lost",error.Message,StringComparison.Ordinal);
+        }
+        Assert.Contains("INSERT INTO",Text("Id","Lost"),StringComparison.Ordinal);
+    }
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},Whole("Stock")],["Id"]),
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20},new("Memo","System.String",false){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock")],["Id"]),
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20},new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"])
     ],[]);
     private static readonly string[] definitions=[
         "CREATE TABLE \"dbo\".\"Work\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(10) NOT NULL,\"Stock\" NUMBER(10) NOT NULL)",

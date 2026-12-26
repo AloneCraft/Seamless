@@ -6,7 +6,7 @@ using Seamless.Database.SqlTranslation;
 
 namespace Seamless.Database.MySql;
 
-// 表に付ける式。CHECK、既定値、計算列の中では、MySQL は自分で作った関数を呼べない。補助の関数が要る式は断る。
+// 表に付ける式。CHECK、既定値、計算列の中では、MySQL は自分で作った関数を呼べない。値の範囲はその場の式で確かめ、ほかの補助の関数が要る式は断る。
 internal sealed partial class MySqlWriter{
     // 1/300 秒ごとの時刻。補助の関数 datetime と同じ計算を、その場に書く。NOW は、1つの文の中では変わらない。
     private static string Ticks(string now)=>"DATE_ADD(DATE_SUB("+now+",INTERVAL MICROSECOND("+now+") MICROSECOND),INTERVAL (((MICROSECOND("+now+")*3+5000) DIV 10000)*20+3) DIV 6*1000 MICROSECOND)";
@@ -24,9 +24,32 @@ internal sealed partial class MySqlWriter{
     }
     /// <summary>計算列の式。</summary>
     internal string Computed(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression,SqlTypeDescriptor type)=>
-        this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));
+        // NULL でないことを調べる列は、MySQL の普通の書き方で書く。答えは同じで、もう一度取り込める。
+        type.Name=="bit"&&expression is{Operation:SqlConstraintOperation.Conditional,Left:{Operation:SqlConstraintOperation.IsNull,Left:{Operation:SqlConstraintOperation.Column} tested},
+            Right:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:0}},Alternative:{Operation:SqlConstraintOperation.ConvertBit,Left:{Operation:SqlConstraintOperation.Int32,Integer:1}}}
+            ?this.InTable(schema,table,columns,tested,native=>this.Expression(native)+" IS NOT NULL")
+            :this.InTable(schema,table,columns,expression,native=>this.ConvertTo(native,null,type));
+    /// <summary>列の既定値を MySQL の形で書けない理由。書けるか、既定値が無ければ null。</summary>
+    internal string? DefaultProblem(string schema,TableCatalog table,ColumnCatalog column){
+        if(column.DefaultDefinition is null){return null;}
+        try{
+            // 手続きを書いている途中にも調べるので、型や引数を混ぜない。
+            _=new MySqlWriter(this.source).Default(schema,table.Name,column,this.ColumnType(schema,table.Name,column.Name));
+            return null;
+        }catch(NotSupportedException error){return error.Message;}
+    }
+    /// <summary>既定値を外した列に、値を書かないで行を足す文を断る。黙って違う値が入るのを防ぐ。</summary>
+    private void RefuseLostDefault(string schema,string table,IEnumerable<string> written){
+        if(schema.Length==0||this.TableDefinition(schema,table) is not{} definition){return;}
+        var lost=definition.Columns.FirstOrDefault(column=>column.DefaultDefinition is not null&&!written.Contains(column.Name)&&this.DefaultProblem(schema,definition,column) is not null);
+        if(lost is not null){
+            throw new NotSupportedException($"列 {lost.Name} の既定値 {lost.DefaultDefinition} を MySQL へ書き出せないので、この列に値を書かないで {table} へ行を足すと、元の DB と違う値が入るか、エラーになります。INSERT で {lost.Name} にも値を書くと、書き出せます。");
+        }
+    }
     /// <summary>列の既定値。書いても書かなくても同じ NULL は null を返す。</summary>
-    internal string? Default(string schema,string table,SqlServerConstraintExpression expression,SqlTypeDescriptor type){
+    internal string? Default(string schema,string table,ColumnCatalog column,SqlTypeDescriptor type)=>
+        this.Default(schema,table,column.DefaultExpression??throw new NotSupportedException("既定値の式を読み取れません。"),type);
+    private string? Default(string schema,string table,SqlServerConstraintExpression expression,SqlTypeDescriptor type){
         switch(expression.Operation){
             case SqlConstraintOperation.Null:return null;
             case SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime:{
@@ -65,10 +88,78 @@ internal sealed partial class MySqlWriter{
 
     private string InTable(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression,Func<NativeExpression,string> write){
         this.Begin([]);
-        var native=this.Native(schema,table,columns,expression);
-        this.types.Table(schema,table,columns,[native]);
-        var text=write(native);
-        return text.Contains(MySqlSupport.Prefix,StringComparison.Ordinal)?throw new NotSupportedException("値の範囲を確かめる関数が要る式です。MySQL は、表の式の中から、作った関数を呼べません。"):text;
+        this.tabled=true;
+        try{
+            var native=this.Native(schema,table,columns,expression);
+            this.types.Table(schema,table,columns,[native]);
+            var text=Inline(write(native));
+            if(text.Contains(MySqlSupport.Prefix,StringComparison.Ordinal)){throw new NotSupportedException("補助の関数が要る計算です。MySQL は、表の式の中から、作った関数を呼べません。");}
+            // 式を2回ずつ書くので、重なるほど長くなる。
+            return text.Length<=maximumFormula?text:throw new NotSupportedException("値の範囲を確かめる式が、長くなりすぎます。");
+        }finally{this.tabled=false;}
+    }
+    private const int maximumFormula=16000;
+    // 表の式を書いているところか。
+    private bool tabled;
+    /// <summary>整数の計算の答えが、型の範囲に入るかを確かめる。表の式では、入らない値だけ bigint もあふれる数を掛け、割って戻す。このエラーは sql_mode に依らない。</summary>
+    /// <remarks>MySQL の掛け算は、答えがちょうど -2^63 でもエラーになる。2倍して1を足すと、範囲の両端が正と負で同じ大きさになり、そこに当たらない。</remarks>
+    private string CheckedWhole(SqlTypeDescriptor type,string text)=>!this.tabled?Checked(type,text):type.Name switch{
+        "int"=>"((("+text+"*2+1)*2147483648 DIV 2147483648-1) DIV 2)",
+        "smallint"=>"((("+text+"*2+1)*140737488355328 DIV 140737488355328-1) DIV 2)",
+        "tinyint"=>"((("+text+"*2-255)*36028797018963968 DIV 36028797018963968+255) DIV 2)",
+        _=>Checked(type,text)
+    };
+    // 補助の関数の呼び出しを、同じ答えの式に置き換える。範囲の外では、大きすぎる EXP のエラーになる。このエラーも sql_mode に依らない。
+    private static string Inline(string text){
+        var result=new global::System.Text.StringBuilder();
+        for(var index=0;index<text.Length;){
+            if(text[index] is '\'' or '`'){
+                var end=Quoted(text,index);
+                result.Append(text,index,end-index);
+                index=end;
+                continue;
+            }
+            var open=text.AsSpan(index).StartsWith(MySqlSupport.Prefix,StringComparison.Ordinal)?text.IndexOf('(',index):-1;
+            if(open<0){result.Append(text[index++]);continue;}
+            var close=Closing(text,open);
+            var name=text[(index+MySqlSupport.Prefix.Length)..open];
+            result.Append(Inlined(name,Inline(text[(open+1)..close]))??text[index..(close+1)]);
+            index=close+1;
+            if(result.Length>maximumFormula){throw new NotSupportedException("値の範囲を確かめる式が、長くなりすぎます。");}
+        }
+        return result.ToString();
+    }
+    private static string? Inlined(string name,string value){
+        switch(name){
+            case "tinyint":return Ranged("0","255","SIGNED");
+            case "smallint":return Ranged("-32768","32767","SIGNED");
+            case "int":return Ranged("-2147483648","2147483647","SIGNED");
+            case "bigint":return Ranged("-9223372036854775808","9223372036854775807","SIGNED");
+            case "money":return Ranged("-922337203685477.5808","922337203685477.5807","DECIMAL(19,4)");
+            case "smallmoney":return Ranged("-214748.3648","214748.3647","DECIMAL(10,4)");
+        }
+        if(name.Split('_') is not["decimal",var first,var second]){return null;}
+        var (precision,scale)=(int.Parse(first,CultureInfo.InvariantCulture),int.Parse(second,CultureInfo.InvariantCulture));
+        var most=(precision==scale?"0":new string('9',precision-scale))+(scale==0?"":"."+new string('9',scale));
+        return Ranged("-"+most,most,"DECIMAL("+first+","+second+")");
+
+        string Ranged(string low,string high,string type)=>
+            "(CASE WHEN ROUND("+value+","+(type=="SIGNED"?"0":type.Split(',',')')[1])+") NOT BETWEEN "+low+" AND "+high+" THEN CAST(EXP(1000+ABS("+value+")) AS "+type+") ELSE CAST("+value+" AS "+type+") END)";
+    }
+    // 引用符の中を飛ばして、対応する括弧を探す。
+    private static int Closing(string text,int open){
+        var depth=0;
+        for(var index=open;index<text.Length;index++){
+            if(text[index] is '\'' or '`'){index=Quoted(text,index)-1;}
+            else if(text[index]=='('){depth++;}
+            else if(text[index]==')'&&--depth==0){return index;}
+        }
+        throw new InvalidDataException("表の式の形が正しくありません。");
+    }
+    private static int Quoted(string text,int start){
+        var index=start+1;
+        while(text[index]!=text[start]){index+=text[index]=='\\'&&text[start]=='\''?2:1;}
+        return index+1;
     }
     private NativeExpression Native(string schema,string table,IReadOnlyList<string> columns,SqlServerConstraintExpression expression){
         NativeExpression Of(SqlServerConstraintExpression? operand)=>this.Native(schema,table,columns,operand??throw new InvalidDataException("表の式の形が正しくありません。"));

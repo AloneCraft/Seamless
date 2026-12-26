@@ -37,10 +37,10 @@ internal sealed partial class SqlBinder{
             return node;
         }
         if(call.CallTarget is not null){
-            throw Unsupported(call,"SQLT090",$"{name} の呼び出し先つきの呼び出し(XML のメソッド・ユーザー定義関数は段階3)");
+            throw Unsupported(call,"SQLT090",$"{call.FunctionName.Value} の呼び出し(C# に変換できていない関数か、まだ扱えないメソッドです)");
         }
         if(call.OverClause is not null){
-            throw Unsupported(call,"SQLT091","ウィンドウ関数(段階3)");
+            return this.BindWindow(name,call,call.OverClause,scope,aggregateAllowed);
         }
         if(call.WithinGroupClause is not null){
             throw Unsupported(call,"SQLT092","WITHIN GROUP(段階3)");
@@ -551,7 +551,7 @@ internal sealed partial class SqlBinder{
         return this.DataType(cast.DataType);
     }
     // ---- 集約 ----
-    private BoundExpression BindAggregate(string name,FunctionCall call,BoundScope scope){
+    private BoundAggregate BindAggregate(string name,FunctionCall call,BoundScope scope,bool nested=false){
         var distinct=call.UniqueRowFilter==UniqueRowFilter.Distinct;
         if(name is "COUNT" or "COUNT_BIG"){
             var countType=SqlTypeRules.Int;
@@ -561,7 +561,7 @@ internal sealed partial class SqlBinder{
             if(call.Parameters.Count==1&&call.Parameters[0] is ColumnReferenceExpression{ColumnType:ColumnType.Wildcard}){
                 return new BoundAggregate("COUNT",null,false,null,countType);
             }
-            var counted=this.BindScalar(call.Parameters[0],scope,false);
+            var counted=this.BindScalar(call.Parameters[0],scope,nested);
             if(distinct){this.CollationOf(call,counted);}
             return new BoundAggregate("COUNT",counted,distinct,null,countType);
         }
@@ -569,8 +569,8 @@ internal sealed partial class SqlBinder{
             if(distinct){
                 throw Unsupported(call,"SQLT094","STRING_AGG の DISTINCT");
             }
-            var value=this.BindScalar(call.Parameters[0],scope,false);
-            var separator=this.BindScalar(call.Parameters[1],scope,false);
+            var value=this.BindScalar(call.Parameters[0],scope,nested);
+            var separator=this.BindScalar(call.Parameters[1],scope,nested);
             this.ArgumentCollation(call,[value]);
             var name2="varchar";
             if(SqlTypeRules.IsUnicode(value.Type)){
@@ -579,7 +579,7 @@ internal sealed partial class SqlBinder{
             var text=new SqlTypeDescriptor(name2,-1,null,null,value.Type.Collation??this.catalog.DatabaseCollation);
             return new BoundAggregate("STRING_AGG",this.Convert(value,text,call,0,true),false,this.Convert(separator,text,call,0,true),text);
         }
-        return this.Aggregate(name,this.BindScalar(call.Parameters[0],scope,false),distinct,call);
+        return this.Aggregate(name,this.BindScalar(call.Parameters[0],scope,nested),distinct,call);
     }
     /// <summary>SUM・AVG・MIN・MAX の結果の型を決めて、集約を作る。</summary>
     private BoundAggregate Aggregate(string name,BoundExpression argument,bool distinct,TSqlFragment call){
@@ -646,6 +646,10 @@ internal sealed partial class SqlBinder{
         if(!SqlTypeRules.IsNull(source)&&!CanConvert(source,target)){
             throw Unsupported(at,"SQLT110",$"{source} から {target} への変換");
         }
+        if(target.Name=="time"&&SqlTypeRules.IsString(source)&&style!=-1&&!ConversionFunctions.IsTimeStyle(style)){
+            // 130 と 131 はイスラム暦の日付を読む。ほかの番号は、本物でもエラー 9809 になる。
+            throw Unsupported(at,"SQLT110",$"書式の番号 {style} を付けた、文字から {target} への変換");
+        }
         if(source.Name=="uniqueidentifier"&&SqlTypeRules.IsString(target)&&target.Length is >=0 and <36){
             throw Unsupported(at,"SQLT110",$"36文字より短い {target} への uniqueidentifier の変換(本物ではエラー 8170・8115)");
         }
@@ -668,7 +672,7 @@ internal sealed partial class SqlBinder{
     }
     // ISNULL は、2つ目の値を1つ目の型の長さや桁へ合わせる。
     private static bool Shortens(SqlTypeDescriptor source,SqlTypeDescriptor target)=>SqlTypeRules.IsString(target)||SqlTypeRules.IsBinary(target)
-        ?target.Length is >=0 and var length&&(source.Length is -1||source.Length>length):SqlTypeRules.IsDecimal(target)&&SqlTypeRules.Shape(source).Precision>SqlTypeRules.Shape(target).Precision;
+        ?target.Length is >=0 and var length&&(source.Length is -1||source.Length>length):target.Name=="time"?(source.Scale??7)>(target.Scale??7):SqlTypeRules.IsDecimal(target)&&SqlTypeRules.Shape(source).Precision>SqlTypeRules.Shape(target).Precision;
     private static bool CanConvert(SqlTypeDescriptor source,SqlTypeDescriptor target){
         if(SqlTypeRules.IsString(target)){
             return SqlTypeRules.IsString(source)||SqlTypeRules.IsNumeric(source)||source.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsTemporal(source)||SqlTypeRules.IsBinary(source);
@@ -679,8 +683,8 @@ internal sealed partial class SqlBinder{
         if(SqlTypeRules.IsTemporal(target)){
             return SqlTypeRules.IsTemporal(source)||SqlTypeRules.IsString(source);
         }
-        if(target.Name=="uniqueidentifier"){
-            return source.Name=="uniqueidentifier"||SqlTypeRules.IsString(source);
+        if(target.Name is "uniqueidentifier" or "time"){
+            return source.Name==target.Name||SqlTypeRules.IsString(source);
         }
         if(SqlTypeRules.IsBinary(target)){
             return SqlTypeRules.IsBinary(source)||SqlTypeRules.IsString(source);

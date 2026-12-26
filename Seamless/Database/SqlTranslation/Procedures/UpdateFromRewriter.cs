@@ -3,41 +3,47 @@ using Seamless.Database.Rdbms;
 namespace Seamless.Database.SqlTranslation;
 
 /// <summary>
-/// FROM の付いた UPDATE と、WITH の名前を直す UPDATE を、直す表だけの UPDATE に書き直す。
+/// FROM の付いた UPDATE・DELETE と、WITH の名前を直す UPDATE・DELETE を、直す表だけの文に書き直す。
 /// 相手の行は、条件では EXISTS、値では1つの値を返す副問い合わせで読む。
 /// 1つの行に相手の行が2つ以上あるときは、値が全部同じなら通り、違えば副問い合わせのエラー(512)で止まる。
 /// SQL Server は、どの行の値を使うかを約束していないので、黙ってどれかを選ぶことはしない。
 /// </summary>
 internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDatabase? database,Func<SchemaObjectName,CommonTableExpression?> named,
-    Func<TableReference,IReadOnlyList<string>?> workKey){
+    Func<TableReference,IReadOnlyList<string>?> workKey,Func<TableReference,CatalogRelation?> workTable){
     private const string Outer="__updated";
     private const string Key="__key";
     private static readonly HashSet<string> clocks=new(["GETDATE","GETUTCDATE","SYSDATETIME","SYSUTCDATETIME","SYSDATETIMEOFFSET","NEWID"],StringComparer.OrdinalIgnoreCase);
 
     /// <summary>直す表への参照と、列・値・条件。値は、書き直す前の式も一緒に返す。</summary>
-    internal sealed record Result(NamedTableReference Target,IReadOnlyList<(ColumnReferenceExpression Column,ScalarExpression Value,ScalarExpression Original)> Values,WhereClause? Where);
+    internal sealed record Result(TableReference Target,IReadOnlyList<(ColumnReferenceExpression Column,ScalarExpression Value,ScalarExpression Original)> Values,WhereClause? Where);
     private sealed record Condition(BooleanExpression Test,HashSet<TableReference>? Decides);
 
-    internal Result Rewrite(UpdateSpecification update){
-        if(update.Target is not NamedTableReference{SchemaObject:{} name} written){throw Unsupported(update.Target,"この書き込み先は、まだ変換できません。");}
+    // 訳している文の名前。
+    private string verb="UPDATE";
+
+    /// <summary>DELETE は、値の無い UPDATE と同じに書き直す。相手の行が1つでもあれば、1回だけ消す。</summary>
+    internal Result Rewrite(UpdateDeleteSpecificationBase update){
+        this.verb=update is DeleteSpecification?"DELETE":"UPDATE";
+        if(update.Target is not(NamedTableReference or VariableTableReference)){throw Unsupported(update.Target,"この書き込み先は、まだ変換できません。");}
+        var written=(TableReferenceWithAlias)update.Target;
         var tables=update.FromClause?.TableReferences.ToList()??[];
-        var target=Find(written,name,tables);
+        var target=this.Find(written,tables);
         if(target is null){
             // FROM に書いていない表は、FROM の全部の行と組になる。
             target=written;
-            if(tables.Count==0||named(name) is not null){tables.Add(target);}
+            if(tables.Count==0||Definition(target) is not null){tables.Add(target);}
         }
-        var definition=named(target.SchemaObject);
-        var relation=this.Table(definition is null?target:this.Single(definition));
+        var definition=Definition(target);
+        var relation=definition is null&&workTable(target) is{} work?work:this.Table((NamedTableReference?)(definition is null?target:this.Single(definition))!);
         var inFrom=tables.Any(table=>Contains(table,target));
         List<Condition> conditions=[..Split(update.WhereClause?.SearchCondition).Select(static test=>new Condition(test,null))];
-        var alias=Name(target);
-        var originals=update.SetClauses.Select(clause=>clause is AssignmentSetClause{Column:{} column,Variable:null,NewValue:not DefaultLiteral} assignment
+        var alias=Name(target)!;
+        var originals=((update as UpdateSpecification)?.SetClauses??[]).Select(clause=>clause is AssignmentSetClause{Column:{} column,Variable:null,NewValue:not DefaultLiteral} assignment
             ?(Column:column,Value:ProcedureTranslator.Compound(Qualified(alias,column.MultiPartIdentifier.Identifiers[^1].Value),assignment.AssignmentKind,assignment.NewValue,clause))
             :throw Unsupported(clause,"FROM や WITH を使う UPDATE の中の、変数への代入と DEFAULT は、まだ変換できません。")).ToArray();
 
         if(definition is null&&this.Optional(tables,target,relation,alias,update.WhereClause) is{} optional){
-            return new(Target(relation,alias),[..originals.Select(item=>(item.Column,optional(item.Value,item.Column),item.Value))],update.WhereClause);
+            return new(Target(target,relation,alias),[..originals.Select(item=>(item.Column,optional(item.Value,item.Column),item.Value))],update.WhereClause);
         }
         var outer=alias;
         if(definition is null){
@@ -48,7 +54,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
                 if(rest is not null){others.Add(rest);}
             }
             // FROM に相手の表が無ければ、普通の UPDATE と同じ。
-            if(others is{Count:0}){return new(Target(relation,alias),[..originals.Select(static item=>(item.Column,item.Value,item.Value))],Where(conditions.Select(static item=>item.Test)));}
+            if(others is{Count:0}){return new(Target(target,relation,alias),[..originals.Select(static item=>(item.Column,item.Value,item.Value))],Where(conditions.Select(static item=>item.Test)));}
             if(others is not null){
                 tables=others;
             }else{
@@ -58,11 +64,11 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
             }
         }else{
             outer=Outer;
-            tables=[..tables.Select(table=>Replace(table,target,this.Keyed(target,definition,relation)))];
+            tables=[..tables.Select(table=>Replace(table,target,this.Keyed((NamedTableReference)target,definition,relation)))];
         }
         var separate=outer==alias;
         if(!separate){
-            var key=this.SingleKey(relation)??throw Unsupported(update,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、この形の UPDATE は変換できません。");
+            var key=this.SingleKey(relation,target)??throw Unsupported(update,$"表 {(relation.IsWorkTable?relation.Name:relation.Schema+"."+relation.Name)} の主キー（整数1列）を確かめられないため、この形の {this.verb} は変換できません。");
             conditions.Add(new(new BooleanComparisonExpression{
                 FirstExpression=Qualified(alias,definition is null?key:Key),ComparisonType=BooleanComparisonType.Equals,SecondExpression=Qualified(Outer,key)
             },null));
@@ -87,7 +93,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
             }
         }
         var exists=new ExistsPredicate{Subquery=new(){QueryExpression=Read(tables,inside,new IntegerLiteral{Value="1"},distinct:false)}};
-        return new(Target(relation,outer),values,Where([..own,exists]));
+        return new(Target(target,relation,outer),values,Where([..own,exists]));
     }
 
     private static TranslationUnsupportedException Computed(ScalarExpression value)=>
@@ -101,13 +107,23 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         }
     }
 
-    private string? SingleKey(CatalogRelation relation)=>database?.IntegralKey(relation) is [var key]?key:null;
+    private string? SingleKey(CatalogRelation relation,TableReference reference)=>relation.IsWorkTable
+        ?workKey(reference) is [var own]&&SqlTypeRules.IsInteger(relation.Columns.First(column=>Same(column.Name,own)).Type)?own:null
+        :database?.IntegralKey(relation) is [var key]?key:null;
 
     // ---- 直す表を探す ----
-    private NamedTableReference? Find(NamedTableReference written,SchemaObjectName name,IReadOnlyList<TableReference> tables){
-        List<NamedTableReference> leaves=[];
-        foreach(var table in tables){Leaves(table,leaf=>{if(leaf is NamedTableReference item){leaves.Add(item);}});}
-        if(name.Identifiers.Count==1&&leaves.Where(leaf=>Same(leaf.Alias?.Value,name.BaseIdentifier.Value)).Take(2).ToArray() is [var aliased]){return aliased;}
+    private CommonTableExpression? Definition(TableReference reference)=>reference is NamedTableReference{SchemaObject:{} name}?named(name):null;
+    private TableReferenceWithAlias? Find(TableReferenceWithAlias written,IReadOnlyList<TableReference> tables){
+        List<TableReferenceWithAlias> all=[];
+        foreach(var table in tables){Leaves(table,leaf=>{if(leaf is NamedTableReference or VariableTableReference){all.Add((TableReferenceWithAlias)leaf);}});}
+        if(written is VariableTableReference{Variable.Name:var variable}){
+            return all.Where(leaf=>leaf is VariableTableReference item&&Same(item.Variable.Name,variable)).ToArray() switch{
+                []=>null,[var one]=>one,_=>throw Unsupported(written,"どの表を直すのかが決まりません。")
+            };
+        }
+        var name=((NamedTableReference)written).SchemaObject;
+        if(name.Identifiers.Count==1&&all.Where(leaf=>Same(leaf.Alias?.Value,name.BaseIdentifier.Value)).Take(2).ToArray() is [var aliased]){return aliased;}
+        var leaves=all.OfType<NamedTableReference>();
         var same=leaves.Where(leaf=>Same(leaf.SchemaObject.BaseIdentifier.Value,name.BaseIdentifier.Value)
             &&(named(leaf.SchemaObject) is{} query?ReferenceEquals(query,named(name)):named(name) is null&&Same(leaf.SchemaObject.SchemaIdentifier?.Value??catalog.DefaultSchema,name.SchemaIdentifier?.Value??catalog.DefaultSchema))).ToArray();
         if(same.Where(static leaf=>leaf.Alias is null).ToArray() is [var plain]){return plain;}
@@ -121,6 +137,9 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         var relation=catalog.Find(name.SchemaIdentifier?.Value??catalog.DefaultSchema,name.BaseIdentifier.Value)??throw Unsupported(reference,$"表 {name.BaseIdentifier.Value} が見つかりません。");
         return relation.IsView?throw Unsupported(reference,$"ビュー {relation.Name} への書き込みは変換できません。"):relation;
     }
+    private static TableReference Target(TableReference written,CatalogRelation relation,string alias)=>!relation.IsWorkTable?Target(relation,alias)
+        :written is VariableTableReference{Variable:var variable}?new VariableTableReference{Variable=variable,Alias=new(){Value=alias}}
+        :new NamedTableReference{SchemaObject=((NamedTableReference)written).SchemaObject,Alias=new(){Value=alias}};
     private static NamedTableReference Target(CatalogRelation relation,string alias)=>new(){
         SchemaObject=new(){Identifiers={new(){Value=relation.Schema},new(){Value=relation.Name}}},Alias=new(){Value=alias}
     };
@@ -128,7 +147,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
     // ---- WITH の名前 ----
     // 直す行が分かるように、中の問い合わせへ、元の表の主キーを足す。
     private QueryDerivedTable Keyed(NamedTableReference target,CommonTableExpression definition,CatalogRelation relation){
-        var key=this.SingleKey(relation)??throw Unsupported(target,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、WITH の名前を直す UPDATE は変換できません。");
+        var key=this.SingleKey(relation,target)??throw Unsupported(target,$"表 {relation.Schema}.{relation.Name} の主キー（整数1列）を確かめられないため、WITH の名前を使う {this.verb} は変換できません。");
         var source=(QuerySpecification)definition.QueryExpression;
         var query=new QuerySpecification{
             TopRowFilter=source.TopRowFilter,WhereClause=source.WhereClause,OrderByClause=source.OrderByClause,WindowClause=source.WindowClause
@@ -145,12 +164,12 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
     private NamedTableReference Single(CommonTableExpression definition){
         if(definition.QueryExpression is not QuerySpecification{UniqueRowFilter:not UniqueRowFilter.Distinct,GroupByClause:null,HavingClause:null,OffsetClause:null,ForClause:null,
             FromClause.TableReferences:[NamedTableReference table]}){
-            throw Unsupported(definition,"WITH の名前を直す UPDATE は、中の問い合わせが1つの表を読むだけのときに変換できます。");
+            throw Unsupported(definition,$"WITH の名前を使う {this.verb} は、中の問い合わせが1つの表を読むだけのときに変換できます。");
         }
         var used=new Tables();
         definition.QueryExpression.Accept(used);
         if(used.Found.Any(item=>named(item.SchemaObject) is{} query&&!(ReferenceEquals(item,table)&&ReferenceEquals(query,definition)))){
-            throw Unsupported(definition,"WITH の名前を直す UPDATE で、中の問い合わせがほかの WITH の名前を読む形は、まだ変換できません。");
+            throw Unsupported(definition,$"WITH の名前を使う {this.verb} で、中の問い合わせがほかの WITH の名前を読む形は、まだ変換できません。");
         }
         return table;
     }
@@ -348,7 +367,7 @@ internal sealed class UpdateFromRewriter(TranslationCatalog catalog,SourceDataba
         _=>table
     };
     private static string Name(NamedTableReference table)=>table.Alias?.Value??table.SchemaObject.BaseIdentifier.Value;
-    private static string? Name(TableReference table)=>table is NamedTableReference named?Name(named):(table as TableReferenceWithAlias)?.Alias?.Value;
+    private static string? Name(TableReference table)=>table is NamedTableReference named?Name(named):(table as TableReferenceWithAlias)?.Alias?.Value??(table as VariableTableReference)?.Variable.Name;
     private static bool Same(string? left,string? right)=>left is not null&&string.Equals(left,right,StringComparison.OrdinalIgnoreCase);
     // 式が読む列。副問い合わせがあれば、中の名前を調べきれないので null。
     private static List<ColumnReferenceExpression>? ColumnsOf(TSqlFragment fragment){

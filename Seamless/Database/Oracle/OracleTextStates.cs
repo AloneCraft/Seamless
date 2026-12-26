@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
@@ -27,7 +28,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     private readonly Dictionary<NativeExpression,OracleTextState> states=new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<object,Dictionary<string,OracleTextState>> rows=new(ReferenceEqualityComparer.Instance);
     private readonly List<Dictionary<string,OracleTextState>> outer=[];
-    private readonly HashSet<NativeScalarFunction> calling=[];
+    private HashSet<NativeScalarFunction> calling=[];
     private Dictionary<string,OracleTextState> row=[];
     // まとめた結果の中か。まとまりには必ず行があるので、集めた値が「行が無いための NULL」にならない。
     private bool grouped;
@@ -146,6 +147,16 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                 var state=this.Of(aggregate.Operand);
                 return aggregate.Function is "COUNT" or "COUNT_BIG"?default:aggregate.Function is "MIN" or "MAX"?state with{Null=state.Null||!this.grouped}:Missing;
             }
+            case NativeWindowFunction window:{
+                var values=window.Operands.Select(this.Of).ToArray();
+                foreach(var key in window.Partition.Concat(window.Order.Select(static key=>key.Expression))){_=this.Of(key);}
+                return window.Function switch{
+                    "LAG" or "LEAD"=>Either(values[0],values[1]),
+                    "MIN" or "MAX"=>values[0] with{Null=true},
+                    "SUM" or "AVG"=>Missing,
+                    _=>default
+                };
+            }
             case NativeSqlConversion conversion:{
                 var state=this.Of(conversion.Operand);
                 var to=NativeTypeSource.Parse(conversion.Type);
@@ -166,19 +177,86 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     }
     /// <summary>関数の戻り値。</summary>
     internal OracleTextState Function(NativeScalarFunction function){
-        // 自分を呼ぶ関数の途中では決まらない。どちらの意味もありうるとする。
-        if(!this.calling.Add(function)){return new(true,true);}
-        var enclosing=this.Parameters.ToArray();
-        try{
-            this.Parameters.Clear();
-            foreach(var parameter in function.Parameters){this.Parameters[parameter.Name]=Parameter(parameter);}
-            var state=this.Compute(function.Result);
-            return HoldsText(NativeTypeSource.Parse(function.ReturnSqlType))?state with{Large=false}:state with{Empty=false,Large=false};
-        }finally{
-            this.calling.Remove(function);
-            this.Parameters.Clear();
-            foreach(var (name,state) in enclosing){this.Parameters[name]=state;}
+        var type=NativeTypeSource.Parse(function.ReturnSqlType);
+        // 自分を呼ぶ関数の途中では決まらない。文字を返すときは、どちらの意味もありうるとする。
+        if(!this.calling.Add(function)){return new(true,HoldsText(type));}
+        // 関数の中の引数と変数は、呼ぶ側の物と別である。
+        var inside=new OracleTextStates(source,new(source),filled){calling=this.calling};
+        try{return inside.Returned(function,type);}finally{this.calling.Remove(function);}
+    }
+    private OracleTextState Returned(NativeScalarFunction function,SqlTypeDescriptor type){
+        foreach(var parameter in function.Parameters){
+            types.Variables[parameter.Name]=OracleWriter.ParameterType(parameter);
+            this.Parameters[parameter.Name]=Parameter(parameter);
         }
+        var statements=Steps(function);
+        this.Variables(statements);
+        // 途中の RETURN と、最後の RETURN の、どの値も返りうる。
+        return Held(OracleProcedureFlow.All(statements).OfType<NativeScalarReturn>().Select(static exit=>exit.Value).Append(function.Result).Select(value=>{
+            _=types.Of(value);
+            return this.Of(value);
+        }).Aggregate(Either),type);
+    }
+    /// <summary>型 type の変数や戻り値に入れた後の意味。</summary>
+    internal static OracleTextState Held(OracleTextState state,SqlTypeDescriptor type){
+        if(state.Large){state=state with{Empty=true,Large=false,Long=true};}
+        // 長さの決まった文字は、空白で埋めて持つ。
+        if(!HoldsText(type)||type.Name is "char" or "nchar" or "binary"){state=state with{Empty=false};}
+        return type.Length is>0 and<=OracleCollation.SafeLength?state with{Long=false}:state;
+    }
+    // ---- 変数 ----
+    /// <summary>変数に入りうる値を、すべての代入から集める。値は別の変数からも来るので、変わらなくなるまで繰り返す。</summary>
+    internal void Variables(ImmutableArray<NativeScalarStatement> statements){
+        var all=OracleProcedureFlow.All(statements).ToArray();
+        foreach(var declaration in all.OfType<NativeProcedureDeclare>()){
+            types.Variables[declaration.Name]=NativeTypeSource.Parse(declaration.SqlType);
+            this.Parameters[declaration.Name]=new(!Initialized(statements,declaration.Name),false);
+        }
+        bool changed;
+        do{
+            changed=false;
+            foreach(var statement in all){
+                switch(statement){
+                    case NativeScalarSet assignment:
+                        _=types.Of(assignment.Value);
+                        this.Row([],[assignment.Value]);
+                        Add(assignment.Name,assignment.Value);
+                        break;
+                    case NativeProcedureAssignment assignment:
+                        types.Rows(assignment.Rows.Source,assignment.Rows.Items);
+                        this.Rows(assignment.Rows.Source,assignment.Rows.Items);
+                        for(var index=0;index<assignment.Targets.Length;index++){Add(assignment.Targets[index],assignment.Rows.Items[index]);}
+                        break;
+                }
+            }
+        }while(changed);
+
+        void Add(string name,NativeExpression value){
+            var type=types.Variables[name];
+            var state=Held(this.Get(value),type);
+            var known=this.Parameters[name];
+            var joined=Either(known,state);
+            if(joined!=known){(this.Parameters[name],changed)=(joined,true);}
+        }
+    }
+    // 宣言のすぐ次で、定数を入れているか。それなら、初めの NULL を読むことが無い。
+    private static bool Initialized(ImmutableArray<NativeScalarStatement> statements,string name){
+        var list=statements.Where(static statement=>statement is not NativeProcedurePosition).ToArray();
+        var index=Array.FindIndex(list,statement=>statement is NativeProcedureDeclare declaration&&declaration.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+        return index>=0&&index+1<list.Length&&list[index+1] is NativeScalarSet{Value:NativeConstantExpression or NativeSqlConversion{Operand:NativeConstantExpression}} first&&first.Name.Equals(name,StringComparison.OrdinalIgnoreCase);
+    }
+    /// <summary>関数の文を、手続きの文と同じ並びに直す。</summary>
+    internal static ImmutableArray<NativeScalarStatement> Steps(NativeScalarFunction function){
+        return [..function.Statements.SelectMany(Parts)];
+
+        static IEnumerable<NativeScalarStatement> Parts(NativeScalarStatement statement)=>statement switch{
+            NativeScalarDeclare declaration=>[new NativeProcedureDeclare(declaration.Name,declaration.SqlType),new NativeScalarSet(declaration.Name,declaration.Initial)],
+            NativeScalarSelectAssignment{Query.Stages:[..,NativeSelect select]} assignment=>[new NativeProcedureAssignment(
+                new(assignment.Query,[..select.Columns.Select(static column=>new NativeColumnExpression(column.Name))]),assignment.Targets)],
+            NativeProcedureWhile loop=>[loop with{Body=[..loop.Body.SelectMany(Parts)]}],
+            NativeScalarIf branch=>[branch with{WhenTrue=[..branch.WhenTrue.SelectMany(Parts)],WhenFalse=[..branch.WhenFalse.SelectMany(Parts)]}],
+            _=>[statement]
+        };
     }
     private OracleTextState Operator(NativeSqlOperator operation){
         var name=operation.Operator;

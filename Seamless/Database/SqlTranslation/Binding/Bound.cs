@@ -96,7 +96,10 @@ internal sealed record BoundConvert(BoundExpression Operand,SqlTypeDescriptor Ta
     /// <summary>COLLATE で照合順序を書いたものか。書いた照合順序は、列や定数の照合順序より先に使う。</summary>
     public bool Collate{get;init;}
 }
-internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
+internal sealed record BoundArithmetic(char Operation,BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType){
+    /// <summary>結果を型の桁へ丸めず、C# の decimal の値のまま使うか。</summary>
+    public bool Keeps{get;init;}
+}
 internal sealed record BoundConcat(BoundExpression Left,BoundExpression Right,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
 internal sealed record BoundNegate(BoundExpression Operand):BoundExpression(Operand.Type);
 internal sealed record BoundComparison(string Operation,BoundExpression Left,BoundExpression Right,string? Collation):BoundExpression(SqlTypeRules.Bit);
@@ -129,3 +132,16 @@ internal sealed record BoundCall(string Method,IReadOnlyList<BoundArgument> Argu
 internal sealed record BoundArgument(BoundExpression? Expression,string? Code,string? Cast);
 /// <summary>集約。Argument が null なら COUNT(*)。</summary>
 internal sealed record BoundAggregate(string Kind,BoundExpression? Argument,bool Distinct,BoundExpression? Separator,SqlTypeDescriptor ResultType):BoundExpression(ResultType);
+/// <summary>OVER を使う関数。Frame が null なら、組の全部の行を見る(集計だけ。Order は空)。</summary>
+internal sealed record BoundWindow(string Function,IReadOnlyList<BoundExpression> Arguments,IReadOnlyList<BoundExpression> Partition,
+    IReadOnlyList<(BoundExpression Key,bool Descending)> Order,BoundWindowFrame? Frame,SqlTypeDescriptor ResultType):BoundExpression(ResultType){
+    /// <summary>同じ順位の行があると、答えが1つに決まらないか。</summary>
+    public bool NeedsUniqueOrder=>this.Function=="ROW_NUMBER"||this.Function is "LAG" or "LEAD"&&this.Offset!=0||this.Frame is{Rows:true};
+    /// <summary>LAG と LEAD で、何行離れた行を読むか。</summary>
+    public int Offset{get;init;}
+    public bool Equals(BoundWindow? other)=>other is not null&&(this.Function,this.Offset,this.Frame,this.ResultType)==(other.Function,other.Offset,other.Frame,other.ResultType)
+        &&this.Arguments.SequenceEqual(other.Arguments)&&this.Partition.SequenceEqual(other.Partition)&&this.Order.SequenceEqual(other.Order);
+    public override int GetHashCode()=>HashCode.Combine(this.Function,this.Offset,this.Frame,this.Partition.Count,this.Order.Count);
+}
+/// <summary>OVER の範囲。Rows なら行の数、そうでなければ同じ順位の行のまとまりで数える。0 は今の行、null は組の端。</summary>
+internal sealed record BoundWindowFrame(bool Rows,int? First,int? Last);

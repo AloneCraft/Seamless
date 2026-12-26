@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Seamless.Database.Gateway.Hosting;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Seamless.Transactions;
 using Seamless.Database.Query;
 using Seamless.Database.Gateway.Sql;
@@ -16,6 +17,16 @@ using Seamless.Security;
 namespace Seamless.Database.Gateway.Tests;
 
 public sealed class GatewayGenerationStoreTests{
+    [Fact]
+    public async Task APortInUseIsNamedAndTheServerCanStartAfterItIsFree(){
+        using var first=new NativeQueryServer(new DatabaseRegistry(),0);
+        first.Start();
+        using var second=new NativeQueryServer(new DatabaseRegistry(),first.Port);
+        Assert.Contains($"{first.Port}",Assert.Throws<IOException>(second.Start).Message);
+        await first.StopAsync();
+        second.Start();
+        await second.StopAsync();
+    }
     [Theory,Trait("Category","Integration")]
     [InlineData(false)]
     [InlineData(true)]
@@ -337,6 +348,47 @@ public sealed class GatewayGenerationStoreTests{
             Execute("ALTER TABLE dbo.Computed ADD Clock AS SYSUTCDATETIME()");var first=(DateTime)Assert.Single(engine.Execute("SELECT Clock FROM dbo.Computed",session).Rows)[0]!;await Task.Delay(20);var second=(DateTime)Assert.Single(engine.Execute("SELECT Clock FROM dbo.Computed",session).Rows)[0]!;Assert.True(second>first);
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){var engine=new SqlExecutionEngine(host.Databases);using var session=new SessionContext(119,"a");Assert.Equal(new object?[]{5,10,15},Assert.Single(engine.Execute("SELECT N,Doubled,Stored FROM dbo.Computed",session).Rows));}
+    }
+
+    /// <summary>取り込んだ計算列は、ビューの有る無しで計算のしかたが変わる。どちらでも、DB を開けて、CHECK がその列を読む表へ書けること。</summary>
+    [Theory,Trait("Category","Integration"),InlineData(false),InlineData(true)]
+    public async Task ImportedComputedColumnsWorkWithAndWithoutViews(bool viewed){
+        const string collation="Latin1_General_100_CI_AI_NOPAD";
+        var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
+        var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var text=new DatabaseType(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar"){Collation=collation};
+        ColumnCatalog Computed(int ordinal,string name,DatabaseType type,string formula)=>new(ordinal,name,type,false,ComputedDefinition:formula){ComputedExpression=SqlServerConstraintExpression.ParseComputed(formula)};
+        CheckConstraintCatalog Check(string name,string formula)=>new(name,formula,false){Expression=SqlServerConstraintExpression.Parse(formula,check:true)};
+        const string hasNote="CASE WHEN [Note] IS NULL THEN CONVERT(bit,0) ELSE CONVERT(bit,1) END";
+        var table=new TableCatalog("Words",[new(0,"Id",integer,false),new(1,"Word",text,false),new(2,"N",integer,false),
+            Computed(3,"Joined",text,"CONCAT([Word],N'-',[Word])"),Computed(4,"Twice",integer,"[N]*2"),new(5,"Note",text with{IsNullable=true},false),
+            Computed(6,"HasNote",new(DatabaseTypeKind.Boolean,true,SqlTypeName:"bit"),hasNote)],new("PK_Words",[new("Id",false)]),
+            checkConstraints:[Check("CK_Joined","[Joined]<>N'z-z'"),Check("CK_Twice","[Twice]<100")]);
+        ViewCatalog[] views=viewed?[new("Seen",[new(0,"Id",integer,false)],null,"CREATE VIEW dbo.Seen AS SELECT Id FROM dbo.Words")]:[];
+        var root=Path.Combine(data,"imported-computed-"+Guid.NewGuid().ToString("N"));
+        var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);
+        var options=GatewayVersionedTransactions.Options() with{ManagedMemoryLimitBytes=128<<20};
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("a",[new("dbo",[table],views)]){DefaultCollation=collation}])){
+            var engine=new SqlExecutionEngine(host.Databases);
+            using var session=new SessionContext(171,"a");
+            void Execute(string sql){foreach(var result in engine.ExecuteBatch(sql,session)){foreach(var _ in result.Rows){}}}
+            Execute("INSERT dbo.Words(Id,Word,N,Note) VALUES(1,N'a',4,NULL),(2,N'日本',5,N'')");
+            Execute("BEGIN TRANSACTION; UPDATE dbo.Words SET Word=N'b',N=6 WHERE Id=1; COMMIT TRANSACTION");
+            Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("INSERT dbo.Words(Id,Word,N) VALUES(3,N'z',1)")).Number);
+            Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET Word=N'z' WHERE Id=2")).Number);
+            Assert.Equal(547,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET N=50 WHERE Id=2")).Number);
+            Assert.Equal(271,Assert.Throws<SqlQueryException>(()=>Execute("UPDATE dbo.Words SET Twice=1")).Number);
+            Assert.Equal(new object?[]{"Joined","Twice","HasNote"},engine.Execute("SELECT name FROM sys.computed_columns WHERE object_id=OBJECT_ID('dbo.Words') ORDER BY column_id",session).Rows.Select(static row=>row[0]));
+            Verify(engine,session);
+        }
+        using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
+            using var session=new SessionContext(172,"a");
+            Verify(new SqlExecutionEngine(host.Databases),session);
+        }
+
+        static void Verify(SqlExecutionEngine engine,SessionContext session)=>
+            Assert.Equal(["1|b|6|b-b|12||False","2|日本|5|日本-日本|10||True"],engine.Execute("SELECT * FROM dbo.Words ORDER BY Id",session).Rows.Select(static row=>string.Join('|',row)));
     }
 
     [Fact,Trait("Category","Integration")]

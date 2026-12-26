@@ -15,6 +15,9 @@ public static class PostgreSqlFunctions{
     private static SqlFunctionException OutOfRange()=>new("The result is out of range.",8115);
     private static SqlFunctionException DivideByZero()=>new("Divide by zero error encountered.",8134);
 
+    /// <summary>LIMIT に書いた行の数。NULL は、数を決めない指定。</summary>
+    public static long LimitCount(long? count)=>count is<0?throw new SqlFunctionException("LIMIT must not be negative.",127):count??long.MaxValue;
+
     // ---- 桁の決まった数 ----
     // decimal は、桁が入りきらないと黙って末尾を丸める。小数の桁が減ったら、丸めたと分かる。
     private static decimal Exact(decimal value,int scale)=>value.Scale<scale&&value!=0m?throw OutOfRange():value;

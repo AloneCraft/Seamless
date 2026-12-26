@@ -78,6 +78,15 @@ public sealed class SessionContext:IDisposable{
             this.checks.Add(check);
             if(row is{} pending){(this.rows??=[]).Add(pending);}
         }
+        /// <summary>ここまでに書いた行だけを確かめる。後から書く行は、続けてためる。</summary>
+        internal void ValidateWritten(){
+            var active=session.foreignKeyChecks;
+            this.Validate();
+            this.checks.Clear();
+            this.rows?.Clear();
+            this.memory?.Resize(0);
+            session.foreignKeyChecks=active;
+        }
         internal void Validate(){
             if(ReferenceEquals(session.foreignKeyChecks,this)){session.foreignKeyChecks=previous;}
             using var binding=DatabaseRegistry.EnterSqlSession(session);

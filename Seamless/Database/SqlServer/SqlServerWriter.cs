@@ -8,7 +8,9 @@ using System.Text.RegularExpressions;
 namespace Seamless.Database.SqlServer;
 
 /// <summary>T-SQL を書く。書いた定義は、もう一度取り込むと同じ C# になる。</summary>
-internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):SqlWriter{
+/// <param name="allowTemporalRestore">過去の行を読む指定を書いてよいか。</param>
+/// <param name="source">列の型。ほかの製品から取り込んだ DB で、後ろの空白の違いを区別する文字を見分けるために使う。</param>
+internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false,NativeTypeSource? source=null):SqlWriter{
     internal override string Quote(string name){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         return SqlServerSchemaScript.Quote(name);
@@ -32,8 +34,10 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override string GroupKey(NativeExpression key){
         var text=this.Expression(key);
         // GROUP BY は後ろの空白の違いを無視する。長さも比べると、同じ文字だけがまとまる。
-        return OrdinalKey(key) is{} value?text+",DATALENGTH("+this.Expression(value)+")":text;
+        return this.OrdinalKey(key,"まとめる") is{} value?text+",DATALENGTH("+this.Expression(value)+")":text;
     }
+    // 長さと組にしないと、文字だけでまとめた小計の行が増える。
+    private protected override string RollupKey(NativeExpression key)=>this.OrdinalKey(key,"まとめる") is null?this.GroupKey(key):"("+this.GroupKey(key)+")";
     private protected override string GroupValue(NativeExpression expression,NativeGroup? group){
         if(group is null){return base.GroupValue(expression,group);}
         var keys=new Dictionary<string,string>(StringComparer.Ordinal);
@@ -42,20 +46,28 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         }
         return this.WithGroupKeys(keys,()=>this.Expression(expression));
     }
+    // PARTITION BY も後ろの空白の違いを無視するので、長さでも分ける。
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>
+        this.Expression(key,qualifier)+(this.OrdinalKey(key,"組に分ける") is{} value?",DATALENGTH("+this.Expression(value,qualifier)+")":"");
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct)=>
-        distinct&&operand is not null&&OrdinalKey(operand) is not null
-            ?throw new NotSupportedException("後ろの空白の違いを区別して重複を除く集約は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
-    // = も後ろの空白の違いを無視する。varchar と nvarchar はバイト数が違うので、型をそろえて長さを比べる。
+        operand is not null&&(distinct||function is "MIN" or "MAX")&&this.OrdinalKey(operand,"集約する") is not null
+            ?throw new NotSupportedException("後ろの空白の違いを区別する集約(MIN、MAX、重複を除く集約)は、SQL Server の形で書けません。"):base.Aggregate(function,operand,text,distinct);
+    // = も後ろの空白の違いを無視するので、長さも比べる。Ordinal のキーは、先に nvarchar へそろえてある。
     private protected override string KeyEquals(NativeJoinKey key,string left,string right)=>
-        OrdinalKey(key.Left) is null&&OrdinalKey(key.Right) is null?base.KeyEquals(key,left,right)
-            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH(CONVERT(nvarchar(max),"+left+"))=DATALENGTH(CONVERT(nvarchar(max),"+right+")))";
+        this.OrdinalKey(key.Left,"結合する") is null&&this.OrdinalKey(key.Right,"結合する") is null?base.KeyEquals(key,left,right)
+            :"("+base.KeyEquals(key,left,right)+" AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
     // Ordinal で比べるキーの、比べ方を付ける前の値。
-    private static NativeExpression? OrdinalKey(NativeExpression key)=>
-        key is NativeSqlOperator{Operator:"GroupCollation",Operands:[var value,NativeConstantExpression{Value:"Ordinal"}]}?value:null;
-    // SQL Server での照合順序の名前。
+    private NativeExpression? OrdinalKey(NativeExpression key,string purpose)=>
+        key is NativeSqlOperator{Operator:"GroupCollation"} collated?collated.Operands is [var value,NativeConstantExpression{Value:"Ordinal"}]?value:null
+            :!this.Keeps(key)?null:this.IsOrdinal(this.types!.Get(key))?key:throw NotPadded(purpose);
+    // SQL Server での照合順序の名前。varchar のまま BIN2 にすると、文字コードが変わって文字が失われるので、先に nvarchar へ変える。
     private static string Collation(string name){
-        if(name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)){throw new NotSupportedException("後ろの空白の違いを区別する照合順序は、SQL Server にありません。 "+name);}
-        return name=="Ordinal"?"Latin1_General_100_BIN2":name;
+        if(name=="Ordinal"){return "Latin1_General_100_BIN2";}
+        RequirePadded(name);
+        return name;
+    }
+    private static void RequirePadded(string name){
+        if(name=="Ordinal"||name.EndsWith("_NOPAD",StringComparison.OrdinalIgnoreCase)){throw new NotSupportedException("後ろの空白の違いを区別する照合順序は、SQL Server にありません。 "+name);}
     }
     internal override IEnumerable<string> Schemas(IEnumerable<string> names)=>names.Where(static name=>name!="dbo").Select(name=>
         "IF SCHEMA_ID("+this.Literal(name)+") IS NULL EXEC(N'CREATE SCHEMA "+this.Quote(name).Replace("'","''",StringComparison.Ordinal)+"');");
@@ -64,8 +76,14 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     private protected override (string Before,string After) RowLimit(string count,bool percent)=>("TOP ("+count+") "+(percent?"PERCENT ":""),"");
     private protected override string CountFunction(bool big)=>big?"COUNT_BIG":"COUNT";
     private protected override string SystemTime(NativeExpression time)=>allowTemporalRestore?" FOR SYSTEM_TIME AS OF "+this.Expression(time):base.SystemTime(time);
-    private protected override string SameText(string left,string right)=>
-        "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+    // varchar のままでは、COLLATE で文字コードが変わって文字が失われ、長さも nvarchar の半分になる。先に nvarchar へそろえる。
+    private protected override string SameText(string left,string right){
+        left=Unicode(left);
+        right=Unicode(right);
+        return "("+left+" COLLATE Latin1_General_100_BIN2 = "+right+" COLLATE Latin1_General_100_BIN2 AND DATALENGTH("+left+")=DATALENGTH("+right+"))";
+
+        static string Unicode(string text)=>text.StartsWith("N'",StringComparison.Ordinal)?text:"CONVERT(nvarchar(max),"+text+")";
+    }
     internal override string Type(string type,int? capacity=null){
         if(capacity is not null){return "nvarchar("+capacity.Value.ToString(CultureInfo.InvariantCulture)+")";}
         switch(type){
@@ -99,8 +117,16 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         if(value is double @double&&double.IsFinite(@double)){var digits=@double.ToString("R",CultureInfo.InvariantCulture);return digits.Contains('E',StringComparison.Ordinal)?digits:digits+"E0";}
         throw new NotSupportedException("Exact SQL literal conversion is not implemented for "+value.GetType());
     }
+    private protected override string? Equal(NativeBinaryExpression binary,string left,string right){
+        if(binary.OrdinalText||binary.Operator is not("==" or "!=")||binary.Left is NativeConstantExpression{Value:null}||binary.Right is NativeConstantExpression{Value:null}
+            ||binary.Text is not{IgnoresTrailingSpaces:false,Collation:"Latin1_General_100_BIN2"}){return null;}
+        var same=this.SameText(left,right);
+        return binary.Operator=="=="?same:"(NOT "+same+")";
+    }
     private protected override void Compare(NativeBinaryExpression binary,ref string left,ref string right){
+        if(binary is{SqlCollation:null,Text:null,OrdinalText:false}&&(this.Keeps(binary.Left)||this.Keeps(binary.Right))){throw NotPadded("比べる");}
         if(binary.SqlCollation is{} collation){
+            RequirePadded(collation);
             if(!Regex.IsMatch(collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)){
                 throw new NotSupportedException("文字列比較の SQL Server 照合順序を復元できません。");
             }
@@ -153,7 +179,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
     }
     internal override IReadOnlyList<string> Object(NativeQueryDefinition definition,IEnumerable<NativeQueryDefinition> queries){
         if(Dedicated(definition,queries) is{} dedicated){return [dedicated];}
-        var writer=new SqlServerWriter(allowTemporalRestore:definition is{IsProcedure:true,ExecuteAsOwner:true});
+        var writer=new SqlServerWriter(definition is{IsProcedure:true,ExecuteAsOwner:true},source);
         if(definition.TableFunction is{} function){return [writer.TableFunction(definition,function)];}
         return writer.Routine(definition,writer.SelectOf(definition));
     }
@@ -266,8 +292,8 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             throw new NotSupportedException("SQL Server に対応する引数名がありません。 "+parameter.Name);
         }
         var type=parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)??this.Type(parameter.ClrType);
-        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)){
-            throw new NotSupportedException($"引数 {name} の C# の型と SQL Server の型 {type} を照合できません。");
+        if(parameter.SqlServerType is not null&&!CompatibleType(parameter.ClrType,type)&&!ConversionType.IsMatch(type)&&!TableParameterType.IsMatch(type)){
+            throw Incompatible("引数 "+name,type);
         }
         var defaultValue=parameter.DefaultValue is{} value?" = "+(value.Value switch{
             // 引数の既定値には計算式を書けない。
@@ -309,6 +335,8 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             "System.DateTime"=>type is "datetime" or "smalldatetime" or "datetime2"
                 ||Regex.IsMatch(type,@"\Adatetime2\([0-7]\)\z",RegexOptions.CultureInvariant),
             "System.DateOnly"=>type=="date",
+            "System.TimeOnly"=>type=="time"||Regex.IsMatch(type,@"\Atime\([0-7]\)\z",RegexOptions.CultureInvariant),
+            "Seamless.Database.SqlServer.Types.Bit"=>type=="bit",
             "System.Int32"=>type=="int",
             "System.Int64"=>type=="bigint",
             "System.Int16"=>type=="smallint",
@@ -324,10 +352,13 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
         // CLR decimal で宣言された SQL 型の全範囲を表現できる精度だけを許可する。
         return precision<=28&&scale<=precision;
     }
+    private static NotSupportedException Incompatible(string place,string type)=>new(place+(type.StartsWith("decimal(",StringComparison.Ordinal)||type.StartsWith("numeric(",StringComparison.Ordinal)
+        ?$"の型 {type} は、C# の decimal で全部の値を表せません。28 桁までの型に変えてください。"
+        :$"の C# の型と SQL Server の型 {type} を照合できません。"));
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function)=>[this.ScalarText(function)];
     private string ScalarText(NativeScalarFunction function){
         if(!CompatibleType(function.ReturnClrType,function.ReturnSqlType)){
-            throw new NotSupportedException($"戻り値の C# の型と SQL Server の型 {function.ReturnSqlType} を照合できません。");
+            throw Incompatible("戻り値",function.ReturnSqlType);
         }
         if(function.DiagramFlags is{} diagram){return diagram.ToSql(function.Schema,function.Name);}
         if(function.NativeSnapshotLanguage is{} language){
@@ -345,9 +376,21 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
             (false,true)=>" WITH EXECUTE AS OWNER",
             _=>""
         };
-        return $"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
-            +$"RETURNS {function.ReturnSqlType}{execution} AS BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
+        var head=$"CREATE FUNCTION {this.Relation(function.Schema,function.Name)} ({string.Join(",",function.Parameters.Select(this.ProcedureParameter))}) "
+            +$"RETURNS {function.ReturnSqlType}{execution} AS";
+        if(function.Statements.Any(static statement=>statement is NativeProcedureDeclare||HasFlow(statement))){
+            var text=new ProcedureText();
+            text.Add(head);
+            text.Add("BEGIN");
+            this.Block(text,function.Statements.Add(new NativeScalarReturn(function.Result)));
+            text.Add("END;");
+            return text.ToString();
+        }
+        return $"{head} BEGIN {string.Concat(function.Statements.Select(this.ScalarStatement))}RETURN {this.Expression(function.Result)}; END;";
     }
+    // 途中の RETURN か、くり返しを含む文。
+    private static bool HasFlow(NativeScalarStatement statement)=>statement is NativeProcedureWhile or NativeScalarReturn
+        ||statement is NativeScalarIf branch&&branch.WhenTrue.Concat(branch.WhenFalse).Any(HasFlow);
     internal string TableFunction(NativeQueryDefinition definition,NativeTableFunction function){
         if(function.Columns.IsEmpty||function.Columns.Any(static column=>!CompatibleType(column.ClrType,column.SqlType))){
             throw new NotSupportedException("テーブル値関数の戻り表の列型を復元できません。");
@@ -423,7 +466,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false):S
                 return "("+args[0]+" COLLATE "+name+")";
             case "GroupCollation" when expression.Operands is [_,NativeConstantExpression{Value:string groupCollation}]
                 &&Regex.IsMatch(groupCollation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant):
-                return "("+args[0]+" COLLATE "+Collation(groupCollation)+")";
+                return "("+(groupCollation=="Ordinal"?"CONVERT(nvarchar(max),"+args[0]+")":args[0])+" COLLATE "+Collation(groupCollation)+")";
             case "DataLength" when args.Length==1:return "DATALENGTH("+args[0]+")";
             case "HierarchyAncestor" when expression.Operands is [NativeColumnExpression,_]:
                 return args[0]+".GetAncestor("+args[1]+")";

@@ -22,6 +22,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
     internal const string Support="seamless__";
     private readonly Dictionary<string,MySqlViewRow> views=views.ToDictionary(static view=>view.Name,StringComparer.OrdinalIgnoreCase);
     private readonly MySqlRoutineRow[] routines=[..routines.Where(static routine=>!routine.Name.StartsWith(Support,StringComparison.OrdinalIgnoreCase))];
+    private readonly MySqlRoutineRow[] helpers=[..routines.Where(static routine=>routine.Name.StartsWith(Support,StringComparison.OrdinalIgnoreCase))];
     // 値が null の物は、取り込めない。作っている途中の物は、まだ無い。
     private readonly Dictionary<string,(MySqlRelation Relation,ViewCatalog Catalog)?> doneViews=new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string,(MySqlSignature Signature,RoutineCatalog? Catalog,HashSet<string> Calls)?> doneRoutines=new(StringComparer.OrdinalIgnoreCase);
@@ -31,7 +32,21 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
         var signature=this.Routine(name)?.Signature;
         if(signature is not null){calls?.Add(signature.Name);}
         return signature;
-    });
+    }){Support=this.IsSupport};
+    private readonly Dictionary<string,bool> supports=new(StringComparer.Ordinal);
+    // 補助の関数の、引数、戻り値、設定、本文が、書き出すときの物と同じか。
+    private bool IsSupport(string name){
+        if(this.supports.TryGetValue(name,out var same)){return same;}
+        var row=this.helpers.FirstOrDefault(helper=>helper.Name.Equals(Support+name,StringComparison.OrdinalIgnoreCase)&&helper.Kind=="FUNCTION");
+        const string middle=" DETERMINISTIC NO SQL SQL SECURITY INVOKER ";
+        if(row is{Definition:{} body}&&MySqlSupport.Definition(name)?.Split(middle,2) is [var head,var expected]){
+            var all=parameters[(row.Name,row.Kind)].OrderBy(static parameter=>parameter.Position).ToArray();
+            var written=$"CREATE FUNCTION {Support}{name}({string.Join(",",all.Skip(1).Select(static parameter=>parameter.Name+" "+parameter.Declared))}) RETURNS {all.FirstOrDefault()?.Declared}";
+            same=expected==body&&written==head.Replace(" CHARACTER SET utf8mb4","",StringComparison.Ordinal).Replace(" COLLATE utf8mb4_0900_bin","",StringComparison.Ordinal)
+                &&row.Mode.Split(',').ToHashSet(StringComparer.Ordinal).SetEquals(MySqlSupport.Session.Split('\'')[1].Split(','));
+        }
+        return this.supports[name]=same;
+    }
     private void Note(CompatibilityObjectKind kind,string name,MySqlReader reader){
         foreach(var (code,text) in reader.Notes){issue(kind,name,code,text);}
     }
@@ -98,6 +113,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
             var all=parameters[(row.Name,row.Kind)].OrderBy(static parameter=>parameter.Position).ToArray();
             var signature=new MySqlSignature(row.Name,isFunction,[..all.Where(static parameter=>parameter.Position>0).Select(static parameter=>new MySqlParameter(parameter.Name,parameter.Mode!,parameter.ColumnType))],
                 all.Where(static parameter=>parameter.Position==0).Select(static parameter=>(MySqlColumnType?)parameter.ColumnType).FirstOrDefault());
+            if(!isFunction&&signature.Parameters is [..var given,{Name:"@@return",Mode:"OUT",Type.Name:"int"}]){signature=signature with{Parameters=given,ReturnsStatus=true};}
             var calls=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             // 手続きは、自分を呼べる。
             if(!isFunction){this.doneRoutines[row.Name]=(signature,null,calls);}
@@ -119,47 +135,30 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
     internal CheckConstraintCatalog? Check(string tableName,string name,string definition,bool enforced,out string? reason){
         reason=null;
         try{
-            definition=Decoded(definition);
-            // 目録の条件は、引用符と \ の前に \ を付けた形になっている。
-            var text=new global::System.Text.StringBuilder();
-            for(var index=0;index<definition.Length;index++){
-                if(definition[index]=='\\'&&index+1<definition.Length){index++;}
-                text.Append(definition[index]);
-            }
-            var sql=new MySqlReader(this.Context(),collation).Check(MySqlSyntax.Expression(text.ToString(),default),columns(tableName));
+            var sql=new MySqlReader(this.Context(),collation).Check(MySqlSyntax.Expression(Written(definition),default),columns(tableName));
             if(SqlServerConstraintExpression.Parse(sql,check:true) is{} expression){
-                var words=columns(tableName).Where(static column=>column.Type.Collation is{} text&&MySqlTypes.Collation(text)!="Latin1_General_BIN2").Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                if(Columns(expression).Any(words.Contains)){reason="英数字と記号のほかの文字を含む値を、いつもエラーにします。元の DB では、アクセント記号や全角だけが違う文字を同じとみなして、入れることがあります。"
-                    +(columns(tableName).Any(column=>column.Type.Name=="char"&&words.Contains(column.Name)&&Columns(expression).Contains(column.Name,StringComparer.OrdinalIgnoreCase))?" char の列では、後ろに空白を付けた値もエラーにします。元の DB では、後ろの空白を消してから調べます。":"");}
-                if(!Judges(expression,words)){throw new NotSupportedException("取り込んだ後の制約は、日本語などを含む文字を比べられません。残すと、元の DB に入る行が入らなくなります。");}
+                var spaced=columns(tableName).Where(static column=>column.Type.Name=="char").Select(static column=>column.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                if(expression.ReferencedColumns().Any(spaced.Contains)){reason="char の列に、後ろに空白を付けた値を入れると、エラーになることがあります。元の DB では、後ろの空白を消してから調べます。";}
                 return new(name,sql,!enforced){Expression=expression};
             }
             reason="取り込んだ後の制約に書けない計算が含まれています。";
         }catch(NotSupportedException error){reason=error.Message;}
         return null;
     }
-    // 制約の部品は、英数字と記号だけの文字を比べ、ほかの文字があるとエラーにする。決まった文字のどれかと等しいことだけを求める条件なら、
-    // ほかの文字は元の DB でもほとんど断られるので、残して違いを知らせる。
-    private static bool Judges(SqlServerConstraintExpression condition,HashSet<string> words){
-        if(condition.Operation==SqlConstraintOperation.And){return Judges(condition.Left!,words)&&Judges(condition.Right!,words);}
-        var choices=Choices(condition).ToArray();
-        var texts=choices.Where(static choice=>choice.Operation is not(SqlConstraintOperation.IsNull or SqlConstraintOperation.IsNotNull)).SelectMany(Columns).Where(words.Contains).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        return texts.Length==0||texts is [var text]&&choices.All(choice=>choice switch{
-            {Operation:SqlConstraintOperation.Equal,Left:{} left,Right:{} right}=>(left.Operation,right.Operation) is (SqlConstraintOperation.Column,SqlConstraintOperation.String) or (SqlConstraintOperation.String,SqlConstraintOperation.Column)
-                &&Columns(choice).Contains(text,StringComparer.OrdinalIgnoreCase)&&(left.Literal??right.Literal)!.All(static character=>character is >=' ' and <='~'),
-            {Operation:SqlConstraintOperation.IsNull,Left.Column:{} column}=>column.Equals(text,StringComparison.OrdinalIgnoreCase),
-            _=>false
-        });
-
-        static IEnumerable<SqlServerConstraintExpression> Choices(SqlServerConstraintExpression item)=>item.Operation==SqlConstraintOperation.Or?[..Choices(item.Left!),..Choices(item.Right!)]:[item];
-    }
-    private static IEnumerable<string> Columns(SqlServerConstraintExpression item){
-        if(item.Column is{} column){yield return column;}
-        foreach(var part in new[]{item.Left,item.Right,item.Alternative}.Concat(item.Arguments??[]).OfType<SqlServerConstraintExpression>().SelectMany(Columns)){yield return part;}
-    }
     /// <summary>知らせに書く条件。文字を戻せなければ、目録のまま書く。</summary>
     internal static string Shown(string definition){
         try{return Decoded(definition);}catch(NotSupportedException){return definition;}
+    }
+    /// <summary>目録の条件と計算列の式を、そのまま SQL に書ける形へ戻す。</summary>
+    internal static string Written(string definition){
+        definition=Decoded(definition);
+        // 引用符と \ の前に、\ を付けた形になっている。
+        var text=new global::System.Text.StringBuilder();
+        for(var index=0;index<definition.Length;index++){
+            if(definition[index]=='\\'&&index+1<definition.Length){index++;}
+            text.Append(definition[index]);
+        }
+        return text.ToString();
     }
     /// <summary>目録の条件は、UTF-8 の1バイトを1文字として書いてある。元の文字に戻す。</summary>
     internal static string Decoded(string definition){

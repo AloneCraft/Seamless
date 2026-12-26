@@ -8,26 +8,29 @@ namespace Database.Verification.Tests.MySql;
 
 /// <summary>共通の C# から MySQL の SQL を作り、答えが共通の正解と同じことを確かめる。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
-public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitions definitions):IClassFixture<MySqlAnswers.Definitions>{
+public sealed class MySqlAnswers(ITestOutputHelper output){
+    private static Definitions definitions=>Definitions.Shared;
     // 同じ答えになる書き方が無いか、まだ書けないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["CatchFailure","CursorTryInside","ExplicitNumber","FindText","InsertDefaults","InsertTop","LikePrefixSplits",
-        "NumberLost","NumberOrder","NumberWrong","OrdersOf","ReplaceText","TempNumbered","TempRules","TempUndoneByError","TempUndoneParts","TextToDateFails",
+    private static readonly string[] refused=["CatchFailure","CursorTryInside","FindText","ItemCaller","ItemTotal","LikePrefixSplits",
+        "OrdersOf","ReplaceText","TempRules","TempUndoneByError","TempUndoneParts","TextToDateFails",
         "VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames"];
     // 日時の7桁目を持つ行が答えに出る定義。MySQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
     private static readonly string[] sevenDigits=["AllDates","ExtremeDate"];
     // 呼ぶ側の設定。先頭は MySQL 8.4 の初期の設定。
     private static readonly string[] modes=["ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION","","ANSI,NO_BACKSLASH_ESCAPES,HIGH_NOT_PRECEDENCE,TIME_TRUNCATE_FRACTIONAL"];
     /// <summary>保存してある C# から作った、MySQL の定義。作るのに時間がかかるので、1回だけ作る。</summary>
-    public sealed class Definitions{
+    internal sealed class Definitions{
+        private static readonly Lazy<Definitions> shared=new(static ()=>new([..CrossProductFiles.CSharp().Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables()));
+        internal static Definitions Shared=>shared.Value;
         internal CrossCase[] Cases{get;}=[..CrossProductFiles.Answers().Cases];
         internal IReadOnlyList<(string Name,string[] Statements)> Written{get;}
         internal IReadOnlyList<string> Problems{get;}
         internal NativeTypeSource Types{get;}
-        public Definitions(){
-            var files=CrossProductFiles.CSharp();
-            using var csharp=new CrossProductCSharp([..files.Select(static file=>new GeneratedSourceFile(file.Path,file.Content))],CrossProductFiles.Tables());
+        internal IReadOnlyList<NativeQueryDefinition> Queries{get;}
+        internal Definitions(IReadOnlyList<GeneratedSourceFile> files,CrossTable[] tables){
+            using var csharp=new CrossProductCSharp(files,tables);
             var catalog=PublishedSqlObjects.BindAuthoredTableRules(csharp.DatabaseType,SeamlessCatalogReader.Read(csharp.DatabaseType).Catalog,default);
-            var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("cross-product",files.Select(static file=>new NativeSourceFile(file.Path,file.Content)),[typeof(DatabaseCatalog).Assembly.Location]),
+            var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("cross-product",files.Select(static file=>new NativeSourceFile(file.RelativePath,file.Content)),[typeof(DatabaseCatalog).Assembly.Location]),
                 CrossProductFiles.DatabaseName+"."+GeneratedDatabase.ContainerClassName);
             var problems=analysis.Diagnostics.Where(static item=>item.Severity!=NativeDiagnosticSeverity.Warning).Select(static item=>item.ObjectName+" — "+item.Message).ToList();
             var types=new NativeTypeSource(catalog,analysis.Database);
@@ -37,6 +40,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitio
             this.Written=written;
             this.Problems=problems;
             this.Types=types;
+            this.Queries=[..analysis.Database.Queries];
             void Write(string name,Func<IReadOnlyList<string>> write){
                 try{written.Add((name,[..write()]));}catch(NotSupportedException error){problems.Add(name+" — "+error.Message);}
             }
@@ -50,6 +54,25 @@ public sealed class MySqlAnswers(ITestOutputHelper output,MySqlAnswers.Definitio
         var missing=definitions.Cases.Where(static item=>item.Refused is null).Select(static item=>item.Name).Except(definitions.Written.Select(static item=>item.Name)).Order(StringComparer.Ordinal).ToArray();
         Assert.All(missing,name=>Assert.Contains(definitions.Problems,problem=>problem.Contains(name,StringComparison.Ordinal)));
         Assert.Equal(refused,missing);
+    }
+
+    /// <summary>書き込む表 Work にトリガーがあるときだけ、断る手続きが増えること。トリガーは Orders へ書き込むとする。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void ProceduresWritingToTablesWithTriggersAreRefused(){
+        var fired=new Dictionary<(string Schema,string Table),IReadOnlySet<(string Schema,string Table)>>{[("dbo","Work")]=new global::System.Collections.Generic.HashSet<(string,string)>{("dbo","Orders")},[("dbo","Journal")]=new global::System.Collections.Generic.HashSet<(string,string)>()};
+        var reasons=new Dictionary<string,string>();
+        foreach(var query in definitions.Queries.Where(static query=>query.Name=="CatchFailure"||definitions.Written.Any(item=>item.Name==query.Name))){
+            try{_=new Writer(definitions.Types){Fired=fired}.Object(query,definitions.Queries);}catch(NotSupportedException error){reasons.Add(query.Name,error.Message);}
+        }
+        foreach(var (name,reason) in reasons.OrderBy(static item=>item.Key,StringComparer.Ordinal)){output.WriteLine(name+"|"+reason);}
+        // 書けないままの物は、理由だけが変わる。
+        Assert.Equal(["CatchFailure"],Names("TRY の中でトリガーのある表"));
+        Assert.Equal(["InsertSetsHere","InsertSorted","UpdateFromBroken","UpdateFromComma","UpdateFromGrouped","UpdateFromJoin","UpdateFromSame","UpdateFromThree","WithNames","WithRows"],Names("エラー 1442"));
+        Assert.Equal(["CursorCalls","FunctionSeesWrites","MergeBreaks","MergeGrouped","MergeLeftOver","MergeMovesKeys","MergeNarrowed","MergeNothing","MergeNulls","MergeRows","MergeSameTable","MergeSwap","MergeTable","MergeTemp","MergeTwice","ShiftKeys","UpdateFromAlone"],Names("MERGE か、"));
+        Assert.Equal(["NumberLost"],Names("@@IDENTITY"));
+        Assert.Equal(29,reasons.Count);
+
+        string[] Names(string reason)=>[..reasons.Where(item=>item.Value.Contains(reason,StringComparison.Ordinal)).Select(static item=>item.Key).Order(StringComparer.Ordinal)];
     }
 
     /// <summary>作った定義を実物の MySQL に入れ、呼ぶ側の設定を変えながら答えを比べる。</summary>

@@ -125,6 +125,10 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         this.parameters.Clear();
         this.names.Clear();
         foreach(var input in inputs){
+            // 表の形の引数は、必ず READONLY が付く。
+            if(input.SqlServerType?.EndsWith(" READONLY",StringComparison.Ordinal)==true){
+                throw new NotSupportedException("引数 "+input.Name+" は、表を丸ごと受け取ります。MySQL の手続きには、表を渡す引数がありません。たとえば、3行の表を1回の呼び出しで渡す使い方が、MySQL ではできません。行を普通の表に入れておき、手続きの中でその表を読む形に直してください。");
+            }
             var type=this.ParameterType(input);
             this.types.Variables[input.Name]=type;
             this.names[input.Name]=Raw("p_"+input.Name).ToLowerInvariant();
@@ -141,7 +145,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     };
     private static string Wide(SqlTypeDescriptor type)=>type.Name is "varchar" or "nvarchar"?Text(-1,type.Collation):type.Name=="datetime"?"datetime(6)":Type(type);
     private SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
+        if(NativeTypeSource.Declared(parameter) is{} declared){return declared;}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
             "System.Decimal"=>throw new NotSupportedException("引数の桁が分かりません。 "+parameter.Name),
@@ -184,8 +188,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             var value=this.Text(expression,text);
             return expression is NativeColumnExpression&&value==text||MySqlSupport.Collation(type.Collation??given?.DefaultCollation??"") is not{} rule?value:value+" COLLATE "+rule;
         }
-        // 表や内側の問い合わせの列と、書き出した関数の結果は、もう型が付いている。
-        return expression is NativeColumnExpression or NativeScalarCall?text:Typed(type,text);
+        // 表や内側の問い合わせの列と、書き出した関数の結果は、もう型が付いている。ANY_VALUE は、関数の結果の int を bigint にするので、型を書く。
+        return expression is NativeColumnExpression||expression is NativeScalarCall&&text.StartsWith('`')?text:Typed(type,text);
     }
     /// <summary>文字のほかの値を、その型の列になる形にする。</summary>
     private static string Typed(SqlTypeDescriptor type,string text){

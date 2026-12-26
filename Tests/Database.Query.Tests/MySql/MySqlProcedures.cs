@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
 using Writer=Seamless.Database.MySql.MySqlWriter;
 
@@ -274,6 +275,62 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         }
     }
 
+    /// <summary>同時に動く MERGE が、互いの書き込みを消さないこと。失敗した分は、1行も残らないこと。</summary>
+    [MySqlFact,Trait("Category","LiveMySql")]
+    public async Task MergesFromManyConnectionsLoseNothing(){
+        foreach(var (open,shared) in new[]{(false,false),(false,true),(true,false),(true,true)}){await this.MergeTogether(open,shared);}
+    }
+    // open は、呼ぶ側の取引の中で動かすか。shared は、もうある行も一緒に書き換えるか。無い行だけなら、順番を待たずに足し合う。
+    private async Task MergeTogether(bool open,bool shared){
+        // Journal が指す行の Stock を1増やし、無ければ Stock が1の行を足す。どの行も、成功した回数だけ増える。
+        var item=new NativeSqlOperator(NativeProcedureMerge.Item,[Constant("WorkId")]);
+        var journal=database.Tables.Single(static table=>table.Name=="Journal");
+        var statements=Written(Procedure("Raise",[],new NativeProcedureMerge("dbo","Work",new(journal,[]),Compare("==",Column("Id"),item),
+            [new(true,true,null,"Update",["Stock"],[Add(Column("Stock"),Constant(1))]),new(false,true,null,"Insert",["Id","Code","Stock"],[item,Constant("new"),Constant(1)])])));
+        await using var server=await MySqlServer.CreateAsync(tables,[("Raise",statements)]);
+        Assert.Empty(server.Failures);
+        await using var first=server.Connect();
+        await first.OpenAsync();
+        await Execute(first,"DELETE FROM Journal");
+        await Execute(first,"DELETE FROM Work");
+        await Execute(first,"INSERT INTO Work(Id,Code,Stock,Other) VALUES(1,'one',0,NULL),(2,'two',0,NULL)");
+        if(shared){await Execute(first,"INSERT INTO Journal(Id,WorkId,Memo) VALUES(1,1,''),(2,2,'')");}
+        // 毎回、まだ無い行を1つ増やす。4つの接続が、同じ行を同時に足そうとする。
+        using var barrier=new Barrier(4,turn=>Execute(first,(shared?"":"DELETE FROM Journal;")+FormattableString.Invariant($"INSERT INTO Journal(Id,WorkId,Memo) VALUES({turn.CurrentPhaseNumber+100},{turn.CurrentPhaseNumber+100},'')")).GetAwaiter().GetResult());
+        var results=await Task.WhenAll(Enumerable.Range(0,4).Select(_=>Task.Factory.StartNew(()=>Repeat().GetAwaiter().GetResult(),TaskCreationOptions.LongRunning)));
+        var errors=results.SelectMany(static result=>result).Where(static number=>number!=0).CountBy(static number=>number).ToDictionary();
+        int Done(int from,int count=25)=>results.Sum(result=>result.Skip(from).Take(count).Count(static number=>number==0));
+        output.WriteLine($"取引の中 {open} もうある行も {shared} 成功 {Done(0)} 失敗 {string.Join(",",errors.Select(static pair=>pair.Key+":"+pair.Value))}");
+        // 1062 は同じ行を同時に足した方、1213 は互いに待ち合って取り消された方。
+        Assert.Empty(errors.Keys.Except([1062,1213]));
+        Assert.True(Done(0)>=25);
+        Assert.Equal(string.Join(",",Enumerable.Range(1,2).Select(id=>id+":"+(shared?Done(0):0)).Concat(Enumerable.Range(0,25).Select(turn=>turn+100+":"+(shared?Done(turn):Done(turn,1))))),await Execute(first,"SELECT GROUP_CONCAT(Id,':',Stock ORDER BY Id) FROM Work"));
+
+        async Task<List<int>> Repeat(){
+            await using var connection=server.Connect();
+            await connection.OpenAsync();
+            var numbers=new List<int>();
+            for(var turn=0;turn<25;turn++){
+                barrier.SignalAndWait();
+                try{
+                    if(open){await Execute(connection,"START TRANSACTION");}
+                    await Execute(connection,"CALL Raise()");
+                    if(open){await Execute(connection,"COMMIT");}
+                    numbers.Add(0);
+                }catch(MySqlConnector.MySqlException error){
+                    numbers.Add((int)error.Number);
+                    if(open){await Execute(connection,"ROLLBACK");}
+                }
+            }
+            return numbers;
+        }
+        static async Task<object?> Execute(global::System.Data.Common.DbConnection connection,string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            return await command.ExecuteScalarAsync();
+        }
+    }
+
     // ---- 断る形 ----
     /// <summary>失敗したときに残る行や、返す結果が違ってしまう形を、理由を付けて断ること。MySQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
@@ -324,6 +381,11 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         }
         Assert.True(unexpected.Count==0,string.Join("\n",unexpected));
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
+        // MySQL の TRUNCATE は、一時表でも取引を確定する。DELETE は書ける。
+        foreach(var (schema,table) in new[]{("dbo","Work"),("","#t")}){
+            Assert.Contains($"DELETE FROM {table} に書き換えると",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],Work("#t"),new NativeProcedureTruncate(schema,table)))).Message,StringComparison.Ordinal);
+            Assert.NotEmpty(Written(Procedure("Emptied",[],Work("#t"),new NativeProcedureDelete(schema,table,null))));
+        }
         // 自分を参照する表は、2行以上を1つの文で変えられない。
         ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,new DatabaseType(DatabaseTypeKind.Int32,false){SqlTypeName="int"},false);
         var catalog=new DatabaseCatalog("CrossProduct",[new("dbo",[new("Work",[Number(0,"Id"),Number(1,"Stock")],new("PK",[new("Id",false)]),foreignKeys:[new("FK","dbo","Work",[("Stock","Id")],"NO_ACTION","NO_ACTION")])])],"Latin1_General_CI_AS");
@@ -344,8 +406,8 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},Whole("Stock"),new("Other","System.Int32",true)],["Id"]),
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Memo","System.String",false){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock"),new("Other","System.Int32",true)],["Id"]),
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"])
     ],[]);
     // 呼び出される手続きと関数。
     private static readonly NativeDatabaseDefinition library=database with{
@@ -393,6 +455,22 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
         return await MySqlServer.CreateAsync(tables,written);
     }
+    /// <summary>既定値を外した列を省く INSERT と MERGE を断り、その列に値を書く物は書くこと。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void InsertsThatNeedALostDefaultAreRefused(){
+        static ColumnCatalog Column(string name,string? preset)=>new(1,name,SqlServerTypeMapper.Map(name=="Lost"?"tinyint":"int",false,name=="Lost"?(short)1:(short)4,name=="Lost"?(byte)3:(byte)10,0),false,preset){
+            DefaultExpression=preset is null?null:SqlServerConstraintExpression.Parse(preset,check:false)};
+        var catalog=new DatabaseCatalog("Defaults",[new("dbo",[new("Item",[Column("Id",null),Column("Lost","((300))"),Column("Kept","((7))")],new("PK_Item",[new("Id",false)]))])]);
+        var item=new NativeTable("dbo","Item","Item",[Whole("Id"),Whole("Lost"),Whole("Kept")],["Id"]);
+        var source=new NativeTypeSource(catalog,new("Defaults","",[item],[]));
+        string Text(NativeScalarStatement statement)=>string.Join("\n",new Writer(source).Object(Procedure("Add",[],statement),[]));
+        NativeScalarStatement[] Statements(params string[] columns)=>[new NativeProcedureInsertRows("dbo","Item",[..columns],[new([..columns.Select(static _=>Constant(1))])],null),
+            new NativeProcedureMerge("dbo","Item",new(item,[]),Compare("==",MySqlProcedures.Column("Id"),new NativeSqlOperator(NativeProcedureMerge.Item,[Constant("Id")])),[new(false,true,null,"Insert",[..columns],[..columns.Select(static _=>Constant(1))])])];
+        foreach(string[] columns in new string[][]{["Id"],["Id","Kept"]}){
+            Assert.All(Statements(columns),statement=>Assert.Contains("列 Lost の既定値 ((300)) を MySQL へ書き出せない",Assert.Throws<NotSupportedException>(()=>Text(statement)).Message,StringComparison.Ordinal));
+        }
+        Assert.All(Statements("Id","Lost"),statement=>Assert.Contains("INSERT INTO `Item`",Text(statement),StringComparison.Ordinal));
+    }
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static string[] Written(NativeQueryDefinition definition,DatabaseCatalog? catalog=null)=>[..new Writer(new(catalog,library)).Object(definition,[])];
     private static NativeQueryDefinition Procedure(string name,NativeParameter[] parameters,params NativeScalarStatement[] statements)=>
@@ -415,4 +493,41 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
     private static NativeProcedureResult Result(params NativeExpression[] values)=>Result([..values.Select(static (_,index)=>new NativeProcedureColumn("V"+index,"int"))],values);
     private static NativeProcedureResult Result(NativeProcedureRows rows,string name)=>new(rows,[new(name,"int")]);
     private static NativeProcedureResult Result(NativeProcedureColumn[] columns,params NativeExpression[] values)=>new(new(new(null,[]){Singleton=0},[..values]),[..columns]);
+    /// <summary>途中で値を返す関数と、くり返しのある関数を書き出し、同じ答えになること。取り込みはまだ本体を作らないので、C# の本体を書いて渡す。</summary>
+    [MySqlFact]public async Task FunctionsReturningEarlyGiveTheSameAnswers(){
+        (string Name,string Body,(string Given,string? Answer)[] Calls)[] functions=[
+            ("SafeQuotient","if(b==0){return null;} return a/b;",[("7,2","3"),("-7,2","-3"),("7,0",null),("7,NULL",null)]),
+            ("SumTo","int? i=0; int? total=0; while(i<a){i=checked(i+1); total=checked(total+i);} return total;",[("10,0","55"),("0,0","0"),("NULL,0","0"),("100000,0","エラー")]),
+            ("DoubledTo","int? i=1; while(i<b){if(i>=a){return i;} i=checked(i*2);} return null;",[("5,100","8"),("1,100","1"),("70,200","128"),("70,100",null),("NULL,100",null)])
+        ];
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,true,SqlTypeName:"int");
+        var catalog=new DatabaseCatalog("Early",[new("dbo",[new TableCatalog("Items",[new(0,"Value",integer with{IsNullable=false},false)],new("PK_Items",[new("Value",false)]))],
+            routines:[..functions.Select(item=>new RoutineCatalog("dbo",item.Name,RoutineKind.ScalarFunction,integer,[new(1,"@a",integer,false),new(2,"@b",integer,false)],[],
+                $"CREATE FUNCTION dbo.{item.Name}(@a int,@b int) RETURNS int AS BEGIN IF @b=0 RETURN NULL; RETURN @a; END",false,1,1){SourceObjectType="FN"})])],"Latin1_General_100_CI_AS");
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        var source=Assert.Single(generated.Files,static file=>file.Content.Contains("SafeQuotient(",StringComparison.Ordinal));
+        var text=source.Content;
+        foreach(var (name,body,_) in functions){
+            var missing=$"throw new global::System.NotSupportedException(\"Imported SQL Server scalar function 'dbo.{name}' requires relational-algebra execution.\");";
+            Assert.Contains(missing,text);
+            text=text.Replace(missing,body,StringComparison.Ordinal);
+        }
+        var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("early",[..generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file==source?text:file.Content))]),generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        var types=new NativeTypeSource(catalog,analysis.Database);
+        await using var server=await MySqlServer.CreateAsync([],[("early",[..analysis.Database.ScalarFunctions.SelectMany(function=>new Writer(types).Scalar(function))])]);
+        Assert.Empty(server.Failures);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        foreach(var (name,_,calls) in functions){
+            foreach(var (given,answer) in calls){
+                await using var command=connection.CreateCommand();
+                command.CommandText=$"SELECT `{name}`({given})";
+                string? actual;
+                try{actual=await command.ExecuteScalarAsync() is{} value and not DBNull?Convert.ToString(value,global::System.Globalization.CultureInfo.InvariantCulture):null;}
+                catch(MySqlConnector.MySqlException error) when(error.Number==1264){actual="エラー";}
+                Assert.True(answer==actual,$"{name}({given}) は {answer??"NULL"} のはずが {actual??"NULL"}");
+            }
+        }
+    }
 }

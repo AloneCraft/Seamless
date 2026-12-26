@@ -59,7 +59,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>type switch{
-        "System.String" or "Seamless.Collections.FixedText"=>Type(SqlTypeRules.NVarChar(capacity??-1,null)),
+        "System.String"=>Type(SqlTypeRules.NVarChar(capacity??-1,null)),
         "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>"BOOLEAN",
         "System.Byte"=>"NUMBER(3)",
         "System.SByte" or "System.Int16"=>"NUMBER(5)",
@@ -162,8 +162,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             this.states.Parameters[input.Name]=OracleTextStates.Parameter(input);
         }
     }
-    private static SqlTypeDescriptor ParameterType(NativeParameter parameter){
-        if((parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} declared){return NativeTypeSource.Parse(declared);}
+    internal static SqlTypeDescriptor ParameterType(NativeParameter parameter){
+        if(NativeTypeSource.Declared(parameter) is{} declared){return declared;}
         return parameter.ClrType switch{
             "System.String"=>SqlTypeRules.NVarChar(-1,null),
             "System.Decimal"=>throw new NotSupportedException("引数の桁が分かりません。 "+parameter.Name),
@@ -184,8 +184,10 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         var type=this.types.Variables[input.Name];
         var text=this.Quote(input.Name)+" IN "+Declared(type);
         if(input.DefaultValue is{} value){
-            _=this.types.Of(value);
-            text+=" DEFAULT "+this.ConvertTo(value,null,type);
+            var given=this.types.Of(value);
+            // PL/SQL の CAST には、桁や長さのある型を書けない。数、文字、NULL は、使う所で宣言の型にそろえるので、そのまま渡す。
+            var plain=value.Value is null||given is not null&&(SqlTypeRules.IsNumeric(given)&&SqlTypeRules.IsNumeric(type)||SqlTypeRules.IsString(given)&&SqlTypeRules.IsString(type));
+            text+=" DEFAULT "+(plain?this.Literal(value.Value):this.ConvertTo(value,null,type));
         }
         return text;
     }));
@@ -202,8 +204,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     private static string Quoted(string text)=>"q'{"+text+"}'" is var quoted&&!text.Contains("}'",StringComparison.Ordinal)&&!text.EndsWith('}')?quoted:"'"+text.Replace("'","''",StringComparison.Ordinal)+"'";
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
-        if(!function.Statements.IsEmpty){throw new NotSupportedException("変数や分岐を使う関数は、まだ Oracle の形で書けません。");}
         this.Begin(function.Schema,function.Parameters);
+        if(!function.Statements.IsEmpty){return this.Steps(function);}
         var declarations=new StringBuilder();
         var name=this.Quote(function.Name);
         for(var index=0;index<function.Parameters.Length;index++){
@@ -214,19 +216,20 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             if(type.Name is not ("decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "date")&&!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)){this.parameters[input]=value;}
             else{
                 var local=FormattableString.Invariant($"p{index}");
-                var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):Type(type);
+                var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):VariableType(type);
                 declarations.Append("    "+local+" "+stored+":="+this.Held(this.Quote(input),type)+";\n");
                 this.parameters[input]=name+"."+local;
             }
         }
         _=this.types.Of(function.Result);
         var returns=NativeTypeSource.Parse(function.ReturnSqlType);
-        var state=this.states.Function(function);
+        this.states.Row([],[function.Result]);
+        var state=OracleTextStates.Held(this.states.Get(function.Result),returns);
         if(state.IsAmbiguous){throw Ambiguous(function.Schema+"."+function.Name);}
         this.Results=new Dictionary<string,OracleTextState>{["Value"]=state};
         var result=this.ConvertTo(function.Result,null,returns);
         return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(returns)+" IS\n"
-            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):Type(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
+            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):VariableType(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
     }
 
     // ---- 選ぶ列 ----
@@ -239,7 +242,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
-        return this.Typed(text,type);
+        return IsOpen(type)&&this.Keeps(expression)?text:this.Typed(text,type);
     }
     private string Typed(string text,SqlTypeDescriptor type){
         var name=Type(type);

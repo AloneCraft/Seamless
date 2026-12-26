@@ -15,6 +15,15 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     internal static string BaseCollation{get;}=SqlServer.Functions.SqlCollation.Default.Name;
     internal string DefaultCollation{get;}=catalog?.DefaultCollation??BaseCollation;
     internal DatabaseCatalog? Catalog=>catalog;
+    /// <summary>桁の決まりが無い小数。値ごとに桁が違い、型を変えずにそのまま使う。</summary>
+    internal static SqlTypeDescriptor OpenDecimal{get;}=SqlTypeRules.Decimal(38,20) with{Length=0};
+    /// <summary>PostgreSQL から取り込んだ物を、PostgreSQL へ書くか。小数の桁と文字の長さに、SQL Server の上限が無い。</summary>
+    internal bool? FromPostgreSql{get;set;}
+    /// <summary>目録や署名では、桁の決まりが無い小数を decimal(38,20) と書いてある。</summary>
+    internal SqlTypeDescriptor Settle(SqlTypeDescriptor type)=>this.FromPostgreSql==true&&type is{Name:"decimal",Precision:38,Scale:20}?OpenDecimal:type;
+    /// <summary>2つの型の、共通の型。</summary>
+    internal static SqlTypeDescriptor Common(SqlTypeDescriptor left,SqlTypeDescriptor right)=>
+        left==OpenDecimal&&SqlTypeRules.IsExactNumeric(right)||right==OpenDecimal&&SqlTypeRules.IsExactNumeric(left)?OpenDecimal:SqlTypeRules.Common(left,right);
     /// <summary>書いている手続きの中だけの表。スキーマの名前は空で、DB の表の一覧には無い。</summary>
     internal ImmutableArray<NativeProcedureWorkTable> WorkTables{get;set;}=[];
     private SqlTypeDescriptor? WorkColumn(string table,string column)=>this.WorkTables.FirstOrDefault(item=>item.Name==table)?.Columns.FirstOrDefault(item=>item.Name==column) is{} found
@@ -33,10 +42,11 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
             ||(known.AdditionalIndexes??[]).Any(index=>index.Definition is null or{IsUnique:true}&&index.Definition?.Keys.All(item=>item.Name!=column)!=true);
     }
     internal SqlTypeDescriptor? Column(string schema,string table,NativeColumn column)=>
-        schema.Length==0?this.WorkColumn(table,column.Name):this.columns.TryGetValue((schema,table,column.Name),out var type)?Describe(type,this.DefaultCollation):Describe(column);
+        this.Settled(schema.Length==0?this.WorkColumn(table,column.Name):this.columns.TryGetValue((schema,table,column.Name),out var type)?Describe(type,this.DefaultCollation):Describe(column));
     internal SqlTypeDescriptor? Column(string schema,string table,string column)=>
-        schema.Length==0?this.WorkColumn(table,column):this.columns.TryGetValue((schema,table,column),out var type)?Describe(type,this.DefaultCollation)
-            :database.Tables.FirstOrDefault(item=>item.Schema==schema&&item.Name==table)?.Columns.FirstOrDefault(item=>item.Name==column) is{} native?Describe(native):null;
+        this.Settled(schema.Length==0?this.WorkColumn(table,column):this.columns.TryGetValue((schema,table,column),out var type)?Describe(type,this.DefaultCollation)
+            :database.Tables.FirstOrDefault(item=>item.Schema==schema&&item.Name==table)?.Columns.FirstOrDefault(item=>item.Name==column) is{} native?Describe(native):null);
+    private SqlTypeDescriptor? Settled(SqlTypeDescriptor? type)=>type is null?null:this.Settle(type);
     internal static SqlTypeDescriptor? Describe(DatabaseType type,string collation){
         if(type.SqlTypeName is not{} name){return null;}
         var length=type.MaximumLength;
@@ -47,9 +57,9 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
     private static SqlTypeDescriptor? Describe(NativeColumn column)=>column.FixedDecimalPrecision is{} precision&&column.FixedDecimalScale is{} scale?SqlTypeRules.Decimal(precision,scale)
         :column.SourceSqlTypeName switch{
             "money" or "smallmoney" or "bit" or "datetime" or "smalldatetime" or "date" or "uniqueidentifier"=>Parse(column.SourceSqlTypeName),
-            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+            "varchar"=>SqlTypeRules.VarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
             null or "nvarchar"=>column.ClrType switch{
-                "System.String" or "Seamless.Collections.FixedText"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??column.TextCapacity??-1,column.SourceCollation??BaseCollation),
+                "System.String"=>SqlTypeRules.NVarChar(column.LogicalMaximumLength??-1,column.SourceCollation??BaseCollation),
                 "System.Boolean" or "Seamless.Database.SqlServer.Types.Bit"=>SqlTypeRules.Bit,
                 "System.Byte"=>new("tinyint"),"System.Int16"=>new("smallint"),"System.Int32"=>SqlTypeRules.Int,"System.Int64"=>SqlTypeRules.BigInt,
                 "System.Double"=>SqlTypeRules.Float,"System.Single"=>new("real"),"System.DateOnly"=>SqlTypeRules.Date,"System.Guid"=>SqlTypeRules.UniqueIdentifier,
@@ -58,6 +68,11 @@ internal sealed class NativeTypeSource(DatabaseCatalog? catalog,NativeDatabaseDe
             },
             _=>null
         };
+    /// <summary>引数に書いてある SQL の型。書いてなければ null。表の形の引数は断る。</summary>
+    internal static SqlTypeDescriptor? Declared(NativeParameter parameter){
+        if(parameter.TableType is{} table){throw new NotSupportedException($"表の形の引数は、この製品の形で書けません。 {parameter.Name} {table.SqlName}");}
+        return (parameter.SqlServerType??SqlRoutineSignatures.ScalarSqlType(parameter.ClrType)) is{} type?Parse(type):null;
+    }
     /// <summary>「decimal(9,2)」のような型の書き方を読む。</summary>
     internal static SqlTypeDescriptor Parse(string text,string? collation=null){
         var match=Regex.Match(text,@"\A(\w+)(?:\((max|\d+)(?:,(\d+))?\))?\z",RegexOptions.CultureInvariant);
@@ -184,7 +199,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             }
             case NativeSetOperation set:{
                 var right=this.Query(set.Right);
-                this.row=this.row.ToDictionary(static pair=>pair.Key,pair=>pair.Value is{} type&&right.GetValueOrDefault(pair.Key) is{} other?SqlTypeRules.Common(type,other):null,StringComparer.Ordinal);
+                this.row=this.row.ToDictionary(static pair=>pair.Key,pair=>pair.Value is{} type&&right.GetValueOrDefault(pair.Key) is{} other?NativeTypeSource.Common(type,other):null,StringComparer.Ordinal);
                 break;
             }
             case NativeXmlApply:this.row=[];break;
@@ -214,6 +229,12 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
                 _=this.Of(binary.Right);
                 return binary.Operator is "+" or "-" or "*" or "/"?null:Condition;
             case NativeGroupedAggregate aggregate:return Aggregate(aggregate.Function,aggregate.Operand is{} operand?this.Of(operand):null);
+            case NativeWindowFunction window:{
+                var operands=window.Operands.Select(this.Of).ToArray();
+                foreach(var key in window.Partition){_=this.Of(key);}
+                foreach(var key in window.Order){_=this.Of(key.Expression);}
+                return window.Function is "ROW_NUMBER" or "RANK" or "DENSE_RANK"?SqlTypeRules.BigInt:window.Function is "LAG" or "LEAD"?operands[0]:Aggregate(window.Function,operands.FirstOrDefault());
+            }
             case NativeSqlConversion conversion:
                 var from=this.Of(conversion.Operand);
                 return NativeTypeSource.Parse(conversion.Type,from?.Collation);
@@ -223,7 +244,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             }
             case NativeScalarCall call:
                 foreach(var argument in call.Arguments){_=this.Of(argument);}
-                return source.Function(call.Schema,call.Name) is{} function?NativeTypeSource.Parse(function.ReturnSqlType,source.DefaultCollation):null;
+                return source.Function(call.Schema,call.Name) is{} function?source.Settle(NativeTypeSource.Parse(function.ReturnSqlType,source.DefaultCollation)):null;
             case NativeSqlOperator operation:return this.Operator(operation);
             case NativeLocalExpression local:return this.Of(local.Expression);
             default:return null;
@@ -283,11 +304,14 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             }
         }
         var first=operands.Length>0?operands[0]:null;
+        if(operation.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)){return PostgreSqlOperator(operation,operands);}
         switch(operation.Operator){
             case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands is [{} left,{} right]:
+                if((left==NativeTypeSource.OpenDecimal||right==NativeTypeSource.OpenDecimal)&&operation.Operator is "Add" or "Subtract" or "Multiply"&&SqlTypeRules.IsExactNumeric(left)&&SqlTypeRules.IsExactNumeric(right)){return NativeTypeSource.OpenDecimal;}
                 return SqlTypeRules.IsTemporal(left)||SqlTypeRules.IsTemporal(right)||SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)?null
                     :SqlTypeRules.Arithmetic(left,right,operation.Operator switch{"Add"=>'+',"Subtract"=>'-',"Multiply"=>'*',"Divide"=>'/',_=>'%'});
-            case "Concat" when operands is [{} left,{} right]:return Joined([left,right]);
+            case NativeSqlOperator.OpenMultiply:return SqlTypeRules.Decimal(38,19);
+            case "Concat" when operands is [{} left,{} right]:return source.FromPostgreSql==true?Joined([left,right]) with{Length=-1}:Joined([left,right]);
             case "ConcatStrings" when operands.All(static type=>type is not null):return Joined(operands!);
             case "Round":return first is{Name:"tinyint" or "smallint" or "bit"}?SqlTypeRules.Int:first?.Name=="real"?SqlTypeRules.Float:first;
             case "Substring" or "LTrim" or "RTrim" or "Left" or "Right":return first is null?null:Varying(first);
@@ -320,9 +344,38 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
             var result=SqlTypeRules.Null;
             foreach(var item in items){
                 if(item is null){return null;}
-                result=SqlTypeRules.Common(result,item);
+                result=NativeTypeSource.Common(result,item);
             }
             return result;
+        }
+    }
+    // PostgreSQL の決まりで計算する関数の、答えの型。小数の桁は、値ごとに決まる。
+    private static SqlTypeDescriptor? PostgreSqlOperator(NativeSqlOperator operation,SqlTypeDescriptor?[] operands){
+        var name=operation.Operator[NativeSqlOperator.PostgreSql.Length..];
+        if(operands.Any(static type=>type is null)){return null;}
+        switch(name){
+            case "Read":return operands[2];
+            case "Add" or "Subtract" or "Multiply" or "Divide" or "Negate" or "Truncate":
+                var numbers=operands.Take(name is "Negate" or "Truncate"?1:2).Where(static type=>!SqlTypeRules.IsNull(type!)).ToArray();
+                return numbers.Any(static type=>type!.Name=="float")?SqlTypeRules.Float:numbers.Any(static type=>type!.Name=="real")?new("real"):NativeTypeSource.OpenDecimal;
+            case "Round" or "Sign":return NativeTypeSource.OpenDecimal;
+            case "ToNumeric" when operation.Operands is [_,NativeConstantExpression{Value:int precision},NativeConstantExpression{Value:int scale}]:return SqlTypeRules.Decimal(precision,scale);
+            case "RoundEven" or "SquareRoot" or "ToDouble":return SqlTypeRules.Float;
+            case "ToSingle":return new("real");
+            case "ToInteger" when operation.Operands is [_,NativeConstantExpression{Value:long minimum},_]:return minimum switch{short.MinValue=>new("smallint"),int.MinValue=>SqlTypeRules.Int,_=>SqlTypeRules.BigInt};
+            case "Modulo" or "Greatest" or "Least":
+                var common=NativeTypeSource.Common(operands[0]!,operands[1]!);
+                return common.Name=="decimal"?NativeTypeSource.OpenDecimal:common;
+            case "Length" or "OctetLength" or "Position" or "CompareCodePoints" or "DaysBetween" or "DatePart":return SqlTypeRules.Int;
+            case "StartsWith":return SqlTypeRules.Bit;
+            case "Seconds":return SqlTypeRules.Decimal(8,6);
+            case "AddDays":return SqlTypeRules.Date;
+            case "DateTruncate":return new("datetime2",null,null,6);
+            case "Fit" when operation.Operands is [_,NativeConstantExpression{Value:int length}]:return SqlTypeRules.NVarChar(length,operands[0]!.Collation);
+            case "ToText" or "Concat" or "ConcatWithSeparator":return SqlTypeRules.NVarChar(-1,null);
+            case "Substring" or "Left" or "Right" or "Trim" or "TrimStart" or "TrimEnd" or "Replace" or "PadLeft" or "PadRight" or "Repeat" or "Reverse" or "SplitPart" or "LikePattern":
+                return SqlTypeRules.NVarChar(-1,operands[0]!.Collation);
+            default:return null;
         }
     }
     private static SqlTypeDescriptor Varying(SqlTypeDescriptor type)=>SqlTypeRules.IsString(type)

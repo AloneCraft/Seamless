@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using System.Globalization;
 using System.Numerics;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
@@ -16,7 +17,7 @@ internal sealed partial class OracleWriter{
             NativeUnaryExpression{Operator:"-"} unary=>this.Within(unary,"(-"+this.Number(unary.Operand,qualifier)+")"),
             NativeUnaryExpression unary=>throw new NotSupportedException("この演算子は Oracle の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
-            NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
+            NativeGroupedAggregate or NativeWindowFunction or NativeScalarQuery=>this.Ungrouped(()=>this.Condition(()=>base.Expression(expression,qualifier))),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
@@ -180,17 +181,19 @@ internal sealed partial class OracleWriter{
         if(first.IsAmbiguous||second.IsAmbiguous){throw Ambiguous("");}
         if(first.Large||second.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
         var (a,b)=(this.Ordinal(left,qualifier),this.Ordinal(right,qualifier));
+        // 比べ方は両側に書く。片側だけだと、Oracle が反対側の列を、比べ方の付いた索引の列に置き換えて、比べ方がぶつかったというエラーにすることがある。
+        var rule=right is NativeConstantExpression?"":" COLLATE BINARY";
         // 空の文字列と NULL は、どちらも NULL になるが、等しくない。
         var together=first.Null&&second.Null||first.Empty&&second.Empty;
         var (x,y)=(first.Null||first.Empty,second.Null||second.Empty);
         // 否定の中では、不明を偽と区別しなければならない。
         string Known(string condition)=>this.exact&&(x||y)?"("+condition+" IS TRUE)":condition;
         if(!different){
-            var equal=a+" COLLATE BINARY="+b;
+            var equal=a+" COLLATE BINARY="+b+rule;
             if(together){return Known("("+equal+" OR "+a+" IS NULL AND "+b+" IS NULL)");}
             return Known("("+equal+")");
         }
-        var result=a+" COLLATE BINARY<>"+b;
+        var result=a+" COLLATE BINARY<>"+b+rule;
         if(x&&y){return Known("("+result+" OR "+a+" IS NULL"+(together?" AND "+b+" IS NOT NULL OR "+a+" IS NOT NULL AND ":" OR ")+b+" IS NULL)");}
         return Known("("+result+(x?" OR "+a+" IS NULL":y?" OR "+b+" IS NULL":"")+")");
     }
@@ -215,7 +218,7 @@ internal sealed partial class OracleWriter{
         var plain=SqlTypeRules.IsExactNumeric(first)&&SqlTypeRules.IsExactNumeric(second)||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
         if(plain){return "("+leftText+operation+rightText+")";}
         if(SqlTypeRules.IsString(first)!=SqlTypeRules.IsString(second)&&!SqlTypeRules.IsInteger(common)&&common.Name!="float"
-            &&(SqlTypeRules.IsString(first)?left:right) is not NativeConstantExpression{Value:string}){
+            &&(SqlTypeRules.IsString(first)?left:right) is var word&&word is not NativeConstantExpression{Value:string}&&!(SqlTypeRules.IsTemporal(common)&&Written(word) is not null)){
             throw new NotSupportedException("文字と "+common+" の比較は、文字の読み方が製品で違うため書けません。");
         }
         return "("+this.ConvertValue(left,leftText,first,common,this.states.Get(left))+operation+this.ConvertValue(right,rightText,second,common,this.states.Get(right))+")";
@@ -253,9 +256,10 @@ internal sealed partial class OracleWriter{
             if(!trims){return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+TextLiteral("x"+text,national:true)+")";}
             return "("+this.Filled(a,leftText,value,()=>this.Present(left,qualifier),SqlTypeRules.IsUnicode(first))+rule+operation+TextLiteral(text,national)+")";
         }
-        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+")";}
-        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+")";}
-        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+")";
+        // ここから先は、両側とも定数ではない。比べ方は両側に書く(理由は Same と同じ)。
+        if(trims){return "("+Side(left,leftText,a,first)+rule+operation+Side(right,rightText,b,second)+rule+")";}
+        if(!a.Empty&&!b.Empty){return "("+this.Text(left,leftText)+rule+operation+this.Text(right,rightText)+rule+")";}
+        return "("+this.Prefixed(left,leftText,a,qualifier)+rule+operation+this.Prefixed(right,rightText,b,qualifier)+rule+")";
 
         string Side(NativeExpression expression,string text,OracleTextState state,SqlTypeDescriptor type)=>
             this.Filled(state,text,"RTRIM("+text+")",()=>this.Present(expression,qualifier),SqlTypeRules.IsUnicode(type));
@@ -375,6 +379,24 @@ internal sealed partial class OracleWriter{
         NativeUnaryExpression{Operator:"-"} unary=>IsNonZero(unary.Operand),
         _=>false
     };
+    /// <summary>桁の決まりの無い数か。C# は、変数に入れるだけでは丸めないので、値が型の桁より細かいことがある。</summary>
+    private static bool IsOpen(SqlTypeDescriptor type)=>type is{Name:"decimal",Precision:38,Scale:19};
+    /// <summary>変数の型。桁の決まりの無い数は、桁を決めずに持つ。</summary>
+    private static string VariableType(SqlTypeDescriptor type)=>IsOpen(type)?"NUMBER":Type(type);
+    // 型の桁より細かい値になりうるか。列、変数、集計、関数の答えも、丸めない掛け算の答えを持っていることがある。
+    private bool Keeps(NativeExpression value)=>value switch{
+        NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
+        NativeSqlOperator{Operator:"Add" or "Subtract",Operands:[var left,var right]} operation=>this.Keeps(operation,left,right),
+        NativeSqlOperator{Operator:"Case" or "Coalesce"} operation=>operation.Operands.Any(this.Keeps),
+        NativeUnaryExpression{Operator:"-"} unary=>this.Keeps(unary.Operand),
+        NativeSqlConversion=>false,
+        _=>IsOpen(this.types.Get(value))
+    };
+    // 小数の桁が減る足し引きは、C# に桁を決める変換が書いてある。
+    private bool Keeps(NativeSqlOperator sum,NativeExpression left,NativeExpression right)=>
+        (this.Keeps(left)||this.Keeps(right))&&SqlTypeRules.Shape(this.types.Get(sum)).Scale>=Math.Max(SqlTypeRules.Shape(this.types.Get(left)).Scale,SqlTypeRules.Shape(this.types.Get(right)).Scale);
+    // Oracle の数は、掛け算の途中で小数の桁を減らさない。
+    private protected override bool WritesOpenMultiply=>true;
     private string Arithmetic(string operation,NativeSqlOperator expression,string? qualifier){
         var type=this.types.Get(expression);
         var (left,right)=(expression.Operands[0],expression.Operands[1]);
@@ -382,6 +404,7 @@ internal sealed partial class OracleWriter{
         var approximate=type.Name is "float" or "real";
         if(approximate&&operation=="Modulo"){throw new NotSupportedException("float の余りは、書けません。");}
         var (a,b)=(Side(left),Side(right));
+        if(operation==NativeSqlOperator.OpenMultiply){return "("+a+"*"+b+")";}
         var symbol=operation switch{"Add"=>"+","Subtract"=>"-","Multiply"=>"*","Divide"=>"/",_=>"%"};
         if(approximate){
             // 浮動小数は、0で割っても桁があふれても止まらず、無限大になる。
@@ -404,8 +427,7 @@ internal sealed partial class OracleWriter{
         }
         if(SqlTypeRules.IsMoney(type)){return this.Money(text,type);}
         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
-        return type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
-
+        return type.Precision==38&&!(operation is "Add" or "Subtract"&&this.Keeps(expression,left,right))?"CAST("+text+" AS "+Type(type)+")":text;
         string Side(NativeExpression operand){
             var from=this.types.Get(operand);
             var value=this.Expression(operand,qualifier);
@@ -428,38 +450,39 @@ internal sealed partial class OracleWriter{
         return SqlTypeRules.IsMoney(type)?this.Money(text,type):type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
     }
     private string Finite(string text,SqlTypeDescriptor type)=>this.Support(type.Name=="real"?"finite_real":"finite",text);
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>this.RowKey(key,this.Expression(key,qualifier),"組に分ける");
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){
-            if(operand is null){return "COUNT(*)";}
+            if(operand is null){return "COUNT(*)"+this.Over;}
             var counted=this.states.Get(operand);
             // 空の文字列は NULL になっているので、そのまま数えると抜ける。
             // 後ろの空白を区別する比べ方では、空の文字列は NULL のままになり、数えられない。前に1文字を付けて数える。
             if(distinct&&counted.Empty&&!this.Trims(this.types.Get(operand))&&!counted.Large){return "COUNT(DISTINCT "+this.Marked(operand,text)+" COLLATE "+OracleCollation.Name(this.Collation(this.types.Get(operand)))+")";}
-            return "COUNT("+(distinct?"DISTINCT "+this.RowKey(operand,text,"数える"):!counted.Empty?text:counted.Null?"CASE WHEN "+this.Present(operand)+" THEN 1 END":"*")+")";
+            return "COUNT("+(distinct?"DISTINCT "+this.RowKey(operand,text,"数える"):!counted.Empty?text:counted.Null?"CASE WHEN "+this.Present(operand)+" THEN 1 END":"*")+")"+this.Over;
         }
         var type=this.types.Get(operand!);
         var result=NativeExpressionTypes.Aggregate(function,type)??throw new NotSupportedException("この型は集約できません。 "+type);
         if(function is "MIN" or "MAX"){
             if(type.Name is "bit" or "uniqueidentifier"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、Oracle の形で書けません。 "+type);}
-            if(!SqlTypeRules.IsString(type)){return function+"("+text+")";}
+            if(!SqlTypeRules.IsString(type)){return function+"("+text+")"+this.Over;}
             var state=this.states.Get(operand!);
             if(state.Large){throw new NotSupportedException("長い文字(CLOB)は、Oracle では比べることができません。");}
             if(state.IsAmbiguous){throw Ambiguous(function);}
             text=this.Comparable(state,text,OracleCollation.Name(this.Collation(type)));
-            var extreme="("+function+"("+text+" COLLATE "+OracleCollation.Name(this.Collation(type))+")"+plain+")";
+            var extreme="("+function+"("+text+" COLLATE "+OracleCollation.Name(this.Collation(type))+")"+this.Over+plain+")";
             // 空の文字列は一番小さい。NULL になっているので、そのままの MIN は飛ばして次の値を返す。
-            return function=="MIN"&&state.Empty?"(CASE WHEN COUNT(*)=COUNT("+text+") THEN "+extreme+" END)":extreme;
+            return function=="MIN"&&state.Empty?"(CASE WHEN COUNT(*)"+this.Over+"=COUNT("+text+")"+this.Over+" THEN "+extreme+" END)":extreme;
         }
         if(type.Name=="real"){text="CAST("+text+" AS BINARY_DOUBLE)";}
         var values=(distinct?"DISTINCT ":"")+text;
-        var sum="SUM("+values+")";
+        var (total,count)=("SUM("+values+")"+this.Over,"COUNT("+values+")"+this.Over);
+        var sum=total;
         sum=result.Name switch{"int" or "bigint"=>this.Checked(sum,result),"money"=>this.Money(sum,result),"float"=>this.Finite(sum,result),_=>sum};
         if(function=="SUM"){return sum;}
-        var count="COUNT("+values+")";
         return result.Name switch{
             "int" or "bigint"=>"TRUNC("+sum+"/"+count+")",
             "float"=>"("+sum+"/NULLIF("+count+",0))",
-            _=>this.Quotient("SUM("+values+")",count,(38,type.Scale??4),(19,0),result)
+            _=>this.Quotient(total,count,(38,type.Scale??4),(19,0),result)
         };
     }
 
@@ -467,7 +490,7 @@ internal sealed partial class OracleWriter{
     private protected override string Operator(NativeSqlOperator expression,string? qualifier){
         var operands=expression.Operands;
         switch(expression.Operator){
-            case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
+            case "Add" or "Subtract" or "Multiply" or NativeSqlOperator.OpenMultiply or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
             // Oracle の || は、片方が NULL でももう片方を返す。
             case "Concat" when operands.Length==2:{
                 // 3つ以上をつなぐ形は、1つの並びにする。
@@ -544,6 +567,8 @@ internal sealed partial class OracleWriter{
         // 濁点を別の文字で書いた値などは、Oracle の LIKE では答えが変わる。そういう文字が入りえない値と、番号で比べるときは、調べない。
         var letters=!rules.IsBinary&&(national||rules.CodePage!=1252)&&!this.IsAscii(value);
         var splits=rules.SplitsLastCharacter&&escape is null&&!ansi;
+        // _ が絵文字の全体に合う決まり。NVARCHAR2 の LIKE の _ は、絵文字の半分に合う。LIKE4 も、% や ESCAPE があると半分に合うことがある。
+        var whole=rules is{IsBinary:true,KeepsSurrogatePairs:true}&&national&&!this.IsAscii(value);
         if(pattern is NativeConstantExpression{Value:string constant}){
             // 打ち消しの印は、Oracle では % と _ と印そのものの前にだけ書ける。ほかの文字の前の印は外す。
             var written=new global::System.Text.StringBuilder();
@@ -554,8 +579,10 @@ internal sealed partial class OracleWriter{
             var wild=0;
             var last=' ';
             // 表の決まりだけは、合わない行を断るので、長さの決まった形なら1文字ずつ比べて書ける。
-            var classes=this.constraint&&escape is null&&!state.Large&&constant.Contains('[',StringComparison.Ordinal);
+            var classes=this.constraint&&escape is null&&!state.Large&&HasSet(constant,rules.IsBinary);
             if(classes){(last,blank)=('x',false);}
+            // _ が、絵文字の全体に合うか。
+            var points=false;
             for(var index=classes?constant.Length:0;index<constant.Length;index++){
                 var character=constant[index];
                 if(character==escape){
@@ -586,7 +613,10 @@ internal sealed partial class OracleWriter{
                 }
                 if(character=='['){throw new NotSupportedException("LIKE の [ ] の指定は、Oracle にはありません。");}
                 // 絵文字の数え方の違いは、1文字に合う _ だけに出る。
-                if(character=='_'&&this.constraint){this.RequireUtf16(value,wanted);}
+                if(character=='_'){
+                    if(whole){points=true;}
+                    else if(this.constraint){this.RequireUtf16(value,wanted);}
+                }
                 blank&=character=='%';
                 last=character;
                 // Oracle の LIKE は、% の直後の _ を、合うはずの値にも合わないとすることがある。同じ意味の _% の順にする。
@@ -604,7 +634,7 @@ internal sealed partial class OracleWriter{
                 if(state.Large){throw new NotSupportedException("長い文字(CLOB)と空の LIKE は書けません。");}
                 return this.EmptyComparison("=",value,text,state with{Empty=true},qualifier);
             }
-            var match=classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
+            var match=points?"REGEXP_LIKE("+text+rule+","+Pattern()+",'cn')":classes?Classes(constant,text,rule,national):text+rule+" LIKE "+Form(written.ToString())+Mark();
             if(letters&&!classes&&!blank){
                 if(this.constraint){match=Settled();}
                 else{match=this.Exactly(text,match,Form(written.ToString()),escaped?TextLiteral(mark.ToString(),true):"NULL",wanted,splits,OracleLetters.Joins(constant));}
@@ -617,6 +647,22 @@ internal sealed partial class OracleWriter{
 
             string Form(string characters)=>TextLiteral(characters,national||!constant.All(char.IsAscii));
             string Mark()=>escaped?" ESCAPE "+TextLiteral(mark.ToString(),national):"";
+            // 正規表現の . は、絵文字の全体に合う。$ は最後の改行の前にも合うので、\z を使う。
+            string Pattern(){
+                var form=new global::System.Text.StringBuilder(@"\A");
+                for(var index=0;index<written.Length;index++){
+                    var character=written[index];
+                    if(escaped&&character==mark){character=written[++index];}
+                    else if(character is '%' or '_'){
+                        form.Append(character=='%'?".*":".");
+                        continue;
+                    }
+                    if(@"\.*+?|()[]{}^$".Contains(character,StringComparison.Ordinal)){form.Append('\\');}
+                    form.Append(character);
+                }
+                // Oracle の正規表現は、512 バイトまで。
+                return form.Length<=250?TextLiteral(form.Append(@"\z").ToString(),true):throw new NotSupportedException("長すぎる LIKE の形は、Oracle の形で書けません。");
+            }
             // 表の決まりの中では、補助の関数を呼べない。2つに分けて書いた文字を、1文字の形にまとめてから比べる。まとめられずに決まらない値は、行を断る。
             string Settled(){
                 var composed=written.ToString().Normalize(global::System.Text.NormalizationForm.FormC);
@@ -639,7 +685,9 @@ internal sealed partial class OracleWriter{
         var form=this.states.Get(pattern);
         if(form.Large){throw new NotSupportedException("長い文字(CLOB)は、LIKE の形に使えません。");}
         var given=this.Text(pattern,this.Expression(pattern,qualifier));
-        var simple=text+rule+" LIKE "+(literal?this.Support("like_pattern",given,"1"):this.Support("like_pattern",given));
+        // VARCHAR2 の _ は、絵文字の全体に合う。直した文字が 4000 バイトを超えると、Oracle がエラーにする。
+        var simple=whole&&!state.Large?"TO_CHAR("+text+")"+rule+" LIKE TO_CHAR("+this.Support("like_pattern",given,literal?"1":"0")+")"
+            :text+rule+" LIKE "+(whole?this.Support("like_pattern",given,literal?"1":"0","1"):literal?this.Support("like_pattern",given,"1"):this.Support("like_pattern",given));
         var variable="("+(letters?this.Exactly(text,simple,this.Support("like_pattern",given),"NULL",wanted,splits,false,this.IsAscii(pattern)?null:given):simple);
         if(!state.Empty&&!form.Empty){return variable+")";}
         if(this.exact||state.IsAmbiguous||form.IsAmbiguous){throw new NotSupportedException("空の文字列になりうる値の、定数でない LIKE の否定は書けません。");}
@@ -655,6 +703,8 @@ internal sealed partial class OracleWriter{
         if(variable is not null){special="("+special+" OR "+OracleLetters.Special(variable,pairs)+")";}
         return "(NOT "+special+" AND "+simple+" OR "+special+" AND "+exact+")";
     }
+    // 1文字ずつ比べて書く [ ] があるか。文字の番号で比べるときの、1文字だけの [ ] は、Oracle の LIKE の ESCAPE で同じ答えになる。ほかの比べ方の LIKE は、x に Ⅹ も合わせてしまう。
+    private static bool HasSet(string pattern,bool binary)=>(binary?Regex.Replace(pattern,@"\[[^\^\]]\]","",RegexOptions.CultureInvariant):pattern).Contains('[',StringComparison.Ordinal);
     // [ ] のある、長さの決まった LIKE。1文字ずつ、同じ比べ方で確かめる。
     // SQL Server は、後ろに付く濁点やアクセントを前の文字と合わせて1文字と数える。そういう値は長さが合わず、行を断る側に外れる。
     // 1文字に何でも合う _ と [^ ] は、濁点だけの文字にも合ってしまい、断るべき行を入れるので書かない。

@@ -29,6 +29,7 @@ internal sealed partial class PostgreSqlWriter{
             throw new NotSupportedException("この手続きの形は、まだ PostgreSQL の形で書けません。");
         }
         var name=this.Relation(definition.Schema,definition.Name);
+        if(this.Program(definition.Plpgsql) is{} program){return this.Procedure(definition,name,program);}
         if(definition.ProcedureStatements.IsDefault){
             var limit="";
             // SET ROWCOUNT は、返す行の数だけに効く。0 は、数を決めない指定。
@@ -275,7 +276,8 @@ internal sealed partial class PostgreSqlWriter{
             case NativeProcedureUpdate update:{
                 if(!update.Reads.IsEmpty||update.Output is not null){throw new NotSupportedException("更新前の値を変数や別の表へ入れる UPDATE は、まだ PostgreSQL の形で書けません。");}
                 this.TableRow(update.Schema,update.Table,[..update.Values,..update.Predicate is{} predicate?[predicate]:Array.Empty<NativeExpression>()]);
-                this.RefuseCollidingKeys(update);
+                // PostgreSQL から取り込んだ更新は、元も1行ごとに確かめている。
+                if(!this.isFlow){this.RefuseCollidingKeys(update);}
                 var assignments=" SET "+string.Join(",",update.Columns.Select((column,index)=>this.Quote(column)+"="
                     +this.Stored(update.Values[index],this.Expression(update.Values[index]),this.ColumnType(update.Schema,update.Table,column))));
                 var where=this.Where(update.Predicate);
@@ -291,7 +293,10 @@ internal sealed partial class PostgreSqlWriter{
                 return;
             }
             case NativeProcedureCall call:this.Execute(call);return;
-            default:throw new NotSupportedException("この文は、まだ PostgreSQL の形で書けません。 "+statement.GetType().Name["NativeProcedure".Length..]);
+            case NativeProcedureTypedWorkTable table:throw new NotSupportedException("表の型 "+table.Type+" の変数は、まだ PostgreSQL の形で書けません。 "+table.Name);
+            default:
+                if(this.Flowing(statement,out counts)){return;}
+                throw new NotSupportedException("この文は、まだ PostgreSQL の形で書けません。 "+statement.GetType().Name["NativeProcedure".Length..]);
         }
     }
 

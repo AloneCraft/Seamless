@@ -495,7 +495,7 @@ internal sealed partial class PlpgsqlTranslator{
         used??=this.Binder(this.Text("",new("",next.Start)));
         var select=new BoundSelect(new(null),new BoundUnitFrom());
         select.SelectItems.AddRange(values.Select((item,index)=>new BoundSelectItem("",this.ForColumn(used.Cast(item,this.TypeOf(this.rowTypes[index],"戻り値"),-1).Expression,index))));
-        this.Line($"{Support}Append({Rows},{Fetched(this.emitter.TableRoutineRows(select,this.rowType,this.rowTypes))});");
+        this.Line($"{Support}Append({Rows},{Fetched(this.emitter.ReadTableRoutineRows(select,this.rowType,this.rowTypes))});");
     }
     private BoundExpression ForColumn(BoundExpression value,int index){
         var type=SqlServer.SqlServerRoutineCompiler.ExpressionType(this.rowTypes[index],this.catalog.DatabaseCollation);
@@ -507,7 +507,7 @@ internal sealed partial class PlpgsqlTranslator{
         var binder=this.Binder(text);
         var select=this.Bound(binder,query.Query,()=>binder.Rows(text.Query(),[..this.rowTypes.Select(type=>this.TypeOf(type,"戻り値"))]));
         for(var index=0;index<this.rowTypes.Length;index++){select.SelectItems[index]=select.SelectItems[index] with{Expression=this.ForColumn(select.SelectItems[index].Expression,index)};}
-        this.Counted($"{Support}Append({Rows},{Fetched(this.emitter.TableRoutineRows(select,this.rowType,this.rowTypes))})");
+        this.Counted($"{Support}Append({Rows},{Fetched(this.emitter.ReadTableRoutineRows(select,this.rowType,this.rowTypes))})");
     }
     private bool Raise(PlRaise raise){
         if(raise.Format is not{} format){

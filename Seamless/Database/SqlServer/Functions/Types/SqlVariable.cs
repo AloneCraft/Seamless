@@ -11,9 +11,9 @@ public static class SqlVariable{
     /// <summary>varchar(length)。</summary>
     public static string? VarChar(string? value,int length)=>ConversionFunctions.Truncate(value,length);
     /// <summary>nchar(length)。短ければ空白で埋める。</summary>
-    public static string? NChar(string? value,int length)=>ConversionFunctions.Fixed(value,length);
+    public static string? NChar(string? value,int length)=>ConversionFunctions.FixedUnicode(value,length);
     /// <summary>char(length)。短ければ空白で埋める。</summary>
-    public static string? Char(string? value,int length)=>ConversionFunctions.Fixed(value,length);
+    public static string? Char(string? value,int length)=>ConversionFunctions.FixedAnsi(value,length);
     /// <summary>varbinary(length)。</summary>
     public static byte[]? VarBinary(byte[]? value,int length)=>value is null||length<0||value.Length<=length?value:value[..length];
     /// <summary>binary(length)。短ければ 0 で埋める。</summary>
@@ -37,4 +37,6 @@ public static class SqlVariable{
     public static global::System.DateTime? SmallDateTime(global::System.DateTime? value)=>SqlTemporal.ToSmallDateTime(value);
     /// <summary>datetime2(scale)。</summary>
     public static global::System.DateTime? DateTime2(global::System.DateTime? value,byte scale)=>SqlTemporal.ToDateTime2(value,scale);
+    /// <summary>time(scale)。</summary>
+    public static TimeOnly? Time(TimeOnly? value,byte scale)=>SqlTemporal.ToTime(value,scale);
 }

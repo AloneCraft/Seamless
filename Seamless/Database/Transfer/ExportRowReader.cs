@@ -37,9 +37,8 @@ internal sealed class ExportRowReader(IEnumerable source,IReadOnlyList<ExportCol
         Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography
             =>(object?)SqlServer.Functions.SqlServerUdtBinary.ToBinary(value)??DBNull.Value,
         Enum item=>Value(Convert.ChangeType(item,Enum.GetUnderlyingType(item.GetType()),global::System.Globalization.CultureInfo.InvariantCulture)),
-        // bit(Seamless.Database.SqlServer.Types.Bit)と固定容量の文字列は、SQL の値へ直す。
+        // bit(Seamless.Database.SqlServer.Types.Bit)は、SQL の値へ直す。
         SqlServer.Types.Bit bit=>(bool)bit,
-        global::Seamless.Collections.IFixedText text=>text.ToString(),
         _=>value,
     };
     public override int FieldCount=>columns.Count;

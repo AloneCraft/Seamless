@@ -38,7 +38,7 @@ public sealed class OracleLikes(ITestOutputHelper output){
     }
     private static NativeConstantExpression Constant(object? value)=>new(value);
     private static NativeQueryDefinition Matching(string collation,NativeExpression form)=>new("Matching","dbo",[],new(
-        new NativeTable("dbo","T","",[new("Id","System.Int32",false),..new[]{"A","B"}.Select(name=>new NativeColumn(name,"System.String",true,40){SourceCollation=collation})],["Id"]),
+        new NativeTable("dbo","T","",[new("Id","System.Int32",false),..new[]{"A","B"}.Select(name=>new NativeColumn(name,"System.String",true){LogicalMaximumLength=40,SourceCollation=collation})],["Id"]),
         [new NativeFilter(new NativeSqlOperator("Like",[new NativeColumnExpression("A"),form,Constant(null),Constant(null)])),new NativeSelect([new("Id",new NativeColumnExpression("Id"))])]),new("",0,0,0,0));
 
     [OracleFact,Trait("Category","LiveOracle")]

@@ -106,7 +106,7 @@ public sealed class ExternalImport{
             Assert.Contains("public DatabaseContainer(",schema.Text);
             Assert.Contains("struct Table_1",schema.Text);
             Assert.Contains("struct sysdiagrams",schema.Text);
-            Assert.Contains("struct TextBuffer128",schema.Text);
+            Assert.Contains("DataAnnotations.MaxLength(128)]",schema.Text);
             Assert.Contains("fn_diagramobjects()",schema.Text);
             Assert.Contains("record struct GetEmployees",schema.Text);
             Assert.True(schema.Text.IndexOf("namespace Tables",StringComparison.Ordinal)<schema.Text.IndexOf("namespace Extensions",StringComparison.Ordinal));
@@ -227,7 +227,7 @@ public sealed class ExternalImport{
         Assert.NotEqual(text,irregular);
         var pastDraft=draft.Definition with{Source=draft.Definition.Source with{Files=[file with{Text=irregular}]}};
         Assert.Equal(text,Assert.Single(ExternalTransferService.PrepareImportedDefinition(pastDraft).Source.Files).Text);
-        Assert.Contains("InlineArray(",text);
+        Assert.Contains("DataAnnotations.MaxLength(",text);
         var position=text.IndexOf(" OrganizationLevel=>",StringComparison.Ordinal);
         Assert.True(position>=0);
         var editorCompiler=new Seamless.Management.Server.RuntimeCompiler();
@@ -1580,8 +1580,7 @@ public sealed class ExternalImport{
                 using var receiver=new RoutineReceiverLease(contactAdapter,contactMethod.GetParameters()[0].ParameterType,contactSession.SnapshotTransaction?.Scope,(_,write)=>Assert.False(write));
                 var rows=(global::System.Collections.IEnumerable)contactMethod.Invoke(null,[receiver.Value,input])!;
                 return rows.Cast<object>().Select(row=>{
-                    var values=contactRoutine.ResultColumns.Select(column=>row.GetType().GetProperty(column.Name)!.GetValue(row))
-                        .Select(value=>value is global::Seamless.Collections.IFixedText text?text.ToString():value).ToArray();
+                    var values=contactRoutine.ResultColumns.Select(column=>row.GetType().GetProperty(column.Name)!.GetValue(row)).ToArray();
                     seenRoles.Add((string)values[^1]!);
                     return global::System.Text.Json.JsonSerializer.Serialize(values);
                 }).Order(StringComparer.Ordinal).ToArray();
@@ -1614,7 +1613,8 @@ public sealed class ExternalImport{
         Assert.Equal(expectedLimit.Columns,actualLimit.Columns);
         Assert.Equal(expectedLimit.Rows,actualLimit.Rows);
         Assert.Equal(530,(await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(originalSql,"DECLARE @depth int=3; "+recursiveLimitSql))).Number);
-        Assert.Equal(530,(await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(adventureSql,"EXEC dbo.SeamlessRecursiveLimit @depth=3"))).Number);
+        var exhausted=await Assert.ThrowsAsync<SqlException>(()=>ReadProcedure(adventureSql,"EXEC dbo.SeamlessRecursiveLimit @depth=3"));
+        Assert.True(exhausted.Number==530,exhausted.Number+" "+exhausted.Message);
         const string temporaryOutputRoutine="#SeamlessImportedOutputExample";
         await using(var create=new SqlCommand("CREATE PROCEDURE "+temporaryOutputRoutine+" "+outputBody,originalSql)){
             await create.ExecuteNonQueryAsync();

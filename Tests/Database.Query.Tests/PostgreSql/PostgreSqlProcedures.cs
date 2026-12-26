@@ -1,6 +1,7 @@
 using Seamless.Database.Compilation;
 using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
+using Seamless.Database.SqlServer;
 using Xunit.Abstractions;
 
 namespace Database.Verification.Tests;
@@ -288,6 +289,26 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
     }
 
+    /// <summary>外した既定値の列を省くと、黙って違う値が入る。その列に値を書く INSERT と MERGE だけを書く。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void AnInsertWithoutALeftOutDefaultIsRefused(){
+        static ColumnCatalog Column(int ordinal,string name,string type,string? value)=>new(ordinal,name,SqlServerTypeMapper.Map(type,false,(short)(type=="int"?4:8),(byte)(type=="int"?10:27),(byte)(type=="int"?0:7)),false,value){
+            DefaultExpression=value is null?null:SqlServerConstraintExpression.Parse(value,check:false)};
+        var defaults=new DatabaseCatalog("Defaults",[new("dbo",[new("Dated",[Column(0,"Id","int",null),Column(1,"Lost","datetime2","('01/02/2026')"),Column(2,"Kept","int","((7))")],new("PK_Dated",[new("Id",false)]))])]);
+        NativeTable table=new("dbo","Dated","Dated",[Whole("Id"),new("Lost","System.DateTime",false),Whole("Kept")],["Id"]);
+        var source=new NativeTypeSource(defaults,new("Defaults","",[table],[]));
+        string Text(NativeScalarStatement statement)=>string.Join("\n",new PostgreSqlWriter(source).Object(Procedure("Add",[],statement),[]));
+        NativeExpression[] Values(string[] columns)=>[..columns.Select(static name=>name=="Lost"?(NativeExpression)new NativeSqlOperator("Function",[Constant("SYSDATETIME")]):Constant(1))];
+        NativeScalarStatement Insert(params string[] columns)=>new NativeProcedureInsertRows("dbo","Dated",[..columns],columns.Length==0?[]:[new([..Values(columns)])],null);
+        NativeScalarStatement Put(params string[] columns)=>new NativeProcedureMerge("dbo","Dated",new(table,[]),Compare("==",new NativeColumnExpression("Id"),Item("Id")),[new(false,true,null,"Insert",[..columns],[..Values(columns)])]);
+        foreach(var statement in new[]{Insert(),Insert("Id"),Insert("Id","Kept"),Put("Id","Kept")}){
+            var error=Assert.Throws<NotSupportedException>(()=>Text(statement));
+            Assert.Contains("既定値を書き出せなかった列を省く INSERT",error.Message,StringComparison.Ordinal);
+            Assert.EndsWith("dbo.Dated.Lost",error.Message,StringComparison.Ordinal);
+        }
+        foreach(var statement in new[]{Insert("Id","Lost"),Put("Id","Lost")}){Assert.Contains("INSERT INTO",Text(statement),StringComparison.Ordinal);}
+    }
+
     /// <summary>まとめて書き出す SQL に、書いた文の中で使う補助の物も入ること。PostgreSQL は要らない。</summary>
     [Fact,Trait("Category","Unit")]
     public void GeneratedSqlContainsTheSupportObjects(){
@@ -304,8 +325,8 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
 
     // ---- 意味の並び ----
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
-        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){TextCapacity=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
-        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){TextCapacity=20}],["Id"])
+        new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
+        new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20}],["Id"])
     ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     // 表の決まりを読む目録。

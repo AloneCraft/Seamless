@@ -37,7 +37,6 @@ public sealed record CatalogColumn(string Name,string CSharpName,SqlTypeDescript
     /// <summary>ほかの列から計算する列か。列を書かない INSERT は、この列を飛ばす。</summary>
     internal bool IsComputed{get;init;}
     internal bool IsTypedSqlServerValue{get;init;}
-    internal bool IsFixedText{get;init;}
     internal bool IsXmlValue{get;init;}
 }
 /// <summary>FROM に書ける表またはビュー。</summary>
@@ -57,6 +56,8 @@ public sealed record CatalogRelation(string Schema,string Name,string Access,str
     internal (string Column,string KeyType)? IntegralPrimaryKey{get;init;}
     /// <summary>主キーの列の SQL 上の名前。主キーが無いか、分からなければ空。</summary>
     internal IReadOnlyList<string> PrimaryKey{get;init;}=[];
+    /// <summary>手続きの中だけの表の、同じ値の行が2つ無いと決めてある列の組。NULL どうしも同じ値とみなす。</summary>
+    internal IReadOnlyList<IReadOnlyList<string>> WorkKeys{get;init;}=[];
 }
 /// <summary>
 /// 翻訳に使う目録。表とビューの列と型、生成されるコンテナの名前を持つ。
@@ -87,8 +88,21 @@ public sealed class TranslationCatalog{
     internal string? TemporaryCollation{get;init;}
     /// <summary>表の形の引数と表変数に使う、表の型。</summary>
     internal IReadOnlyList<Rdbms.SqlTableTypeDefinition> TableTypes{get;init;}=[];
-    /// <summary>手続きを置くクラスの中で、もう使っている名前。行の型の名前は、これを避けて付ける。</summary>
-    internal HashSet<string> ProcedureMembers{get;init;}=[];
+    /// <summary>元の型に別の名前を付けた型 (CREATE TYPE … FROM)。</summary>
+    internal IReadOnlyList<Rdbms.SqlAliasType> AliasTypes{get;init;}=[];
+    /// <summary>別の名前を付けた型なら、その型。スキーマを書かない名前が2つ以上あるときは、どれか決まらない。</summary>
+    internal Rdbms.SqlAliasType? AliasType(Microsoft.SqlServer.TransactSql.ScriptDom.UserDataTypeReference reference,out bool ambiguous){
+        ambiguous=false;
+        if(reference.Name is not{BaseIdentifier.Value:var name,DatabaseIdentifier:null,ServerIdentifier:null} written||reference.Parameters.Count!=0){return null;}
+        var found=this.AliasTypes.Where(type=>type.Name.Equals(name,StringComparison.OrdinalIgnoreCase)
+            &&(written.SchemaIdentifier is not{Value:var schema}||type.Schema.Equals(schema,StringComparison.OrdinalIgnoreCase))).ToArray();
+        ambiguous=found.Length>1;
+        return ambiguous?null:found.FirstOrDefault();
+    }
+    /// <summary>スキーマごとの、手続きと行の型を置くクラス。</summary>
+    internal IReadOnlyDictionary<string,ProcedureClass> ProcedureClasses{get;init;}=new Dictionary<string,ProcedureClass>();
+    /// <summary>decimal(38,19) を桁の決まりの無い数とみなし、掛け算の途中で小数の桁を減らさず、C# の decimal で計算するか。</summary>
+    internal bool KeepsDecimals{get;set;}
     /// <summary>スキーマを書かない名前を探すときのスキーマ。</summary>
     public string DefaultSchema{get;init;}="dbo";
     internal IReadOnlyList<CatalogScalarRoutine> ScalarRoutines{get;init;}=[];
@@ -124,3 +138,11 @@ public sealed class TranslationCatalog{
 }
 
 internal sealed record CatalogScalarRoutine(string Schema,string Name,string Access,SqlTypeDescriptor[] Parameters,SqlTypeDescriptor ReturnType);
+
+/// <summary>1つのスキーマの手続きを置くクラス。</summary>
+/// <param name="Path">名前空間から書いた、クラスの名前。</param>
+/// <param name="Members">もう使っている名前。行の型の名前は、これを避けて付ける。</param>
+internal sealed record ProcedureClass(string Path,HashSet<string> Members){
+    /// <summary>このスキーマの表の型ごとに作った、行の型の名前。1つの表の型に1つだけ作る。</summary>
+    internal Dictionary<string,string> TypeRows{get;}=new(StringComparer.Ordinal);
+}

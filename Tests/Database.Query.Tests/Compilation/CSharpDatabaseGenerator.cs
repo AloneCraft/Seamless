@@ -42,6 +42,78 @@ public sealed class CSharpDatabaseGenerator{
         Assert.Contains("CREATE FUNCTION [dbo].[MultiProbe] (@minimum int) RETURNS @",exported.SchemaSql,StringComparison.Ordinal);
     }
 
+    // 文字の計算列の長さは、読む列の長さで決まる。読まない列には、長さを付けない。
+    [Fact]
+    public void TextReadByComputedColumnsKeepsItsLength(){
+        var text=new DatabaseType(DatabaseTypeKind.String,true,MaximumLength:20,SqlTypeName:"nvarchar");
+        var items=new TableCatalog("Items",[
+            new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false),
+            new(1,"Word",text,false),
+            new(2,"Note",text with{MaximumLength=30},false),
+            new(3,"Shown",text with{IsNullable=false,MaximumLength=22},false,ComputedDefinition:"(concat(N'[',[Word],N']'))")
+        ],new("PK_Items",[new("Id",false)]));
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(new("Sized",[new("dbo",[items])],"Latin1_General_100_BIN2"),
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        var source=string.Join("\n",generated.Files.Select(static file=>file.Content));
+        Assert.Contains("MaxLength(20)",source,StringComparison.Ordinal);
+        Assert.DoesNotContain("MaxLength(30)",source,StringComparison.Ordinal);
+        var snapshot=NativeCompilationSnapshot.Create("sized",generated.Files.Select(static file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        foreach(var vendor in new[]{SqlVendor.SqlServer,SqlVendor.MySql,SqlVendor.PostgreSql}){
+            Assert.Empty(new VendorSqlGenerator().Generate(analysis.Database,vendor).Diagnostics);
+        }
+    }
+
+    // 本物の SQL Server で確かめた動き: 長すぎる値は 2628、後ろの空白だけが入らなければ切る、NULL はそのまま。
+    [Fact]
+    public void SizedFunctionColumnsStopTooLongValuesAndKeepTheirSqlWidth(){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var word=new DatabaseType(DatabaseTypeKind.String,true,MaximumLength:20,SqlTypeName:"nvarchar");
+        var items=new TableCatalog("Items",[new(0,"Id",integer,false),new(1,"Word",word,false)],new("PK_Items",[new("Id",false)]));
+        var sized=new RoutineCatalog("dbo","Sized",RoutineKind.TableFunction,null,[new(1,"@id",integer,false)],
+            [new(0,"Id",integer,false),new(1,"Word",word with{MaximumLength=3},false)],"""
+            CREATE FUNCTION dbo.Sized(@id int) RETURNS @rows TABLE (Id int NOT NULL,Word nvarchar(3) NULL) AS BEGIN
+                INSERT INTO @rows SELECT Id,Word FROM dbo.Items WHERE Id=@id;
+                RETURN;
+            END;
+            """,false,1,1){SourceObjectType="TF"};
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(
+            new("SizedFunctions",[new("dbo",[items],routines:[sized])],"Latin1_General_100_BIN2"),
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        Assert.All(generated.Routines,static routine=>Assert.Null(routine.CompilationDiagnostic));
+        Assert.Contains(generated.Files,static file=>file.Content.Contains("DataAnnotations.MaxLength(3)]string? Word",StringComparison.Ordinal));
+        const string probe="""
+            using SizedFunctions.Extensions;
+            public static class Probe{
+                public static string? Run(string? word){
+                    using var db=new SizedFunctions.DatabaseContainer(global::Seamless.Database.DatabaseContainerOptions.InMemory);
+                    db.dbo.Items.Insert(new(new(1),word));
+                    foreach(var row in db.dbo.Sized(1)){return row.Word;}
+                    return "行が無い";
+                }
+            }
+            """;
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext(nameof(SizedFunctionColumnsStopTooLongValuesAndKeepTheirSqlWidth),isCollectible:true);
+        try{
+            var run=global::Database.Verification.Tests.TranslatedViewImport.Compile(context,generated with{Files=[..generated.Files,new("Probe.cs",probe)]})
+                .GetType("Probe",true)!.GetMethod("Run")!.CreateDelegate<Func<string?,string?>>();
+            foreach(var (input,expected) in new(string?,string?)[]{("abc","abc"),("ab     ","ab "),("",""),(null,null)}){Assert.Equal(expected,run(input));}
+            Assert.Equal(2628,Assert.Throws<global::Seamless.Database.SqlServer.Functions.SqlFunctionException>(()=>run("abcd")).Number);
+        }finally{context.Unload();}
+        var analysis=Analyze(static content=>content);
+        Assert.Empty(analysis.Diagnostics);
+        var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
+        Assert.Empty(exported.Diagnostics);
+        Assert.Contains("[Word] nvarchar(3)",exported.SchemaSql,StringComparison.Ordinal);
+        // 列の長さと違う長さで確かめると、C# だけが長い値を通す。違う動きの SQL にはしない。
+        var wider=Analyze(static content=>global::System.Text.RegularExpressions.Regex.Replace(content,@"(FitString\(.+?),3\)","$1,4)"));
+        Assert.Contains(wider.Diagnostics,static diagnostic=>diagnostic.Message.Contains("FitString",StringComparison.Ordinal));
+
+        global::Seamless.Database.Rdbms.NativeAnalysisResult Analyze(Func<string,string> change)=>new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(
+            NativeCompilationSnapshot.Create("sized-functions",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,change(file.Content)))),generated.TypeFullName);
+    }
+
     [Fact]
     public void FunctionsReadViewsAndViewsUseThoseFunctions(){
         var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
@@ -66,6 +138,29 @@ public sealed class CSharpDatabaseGenerator{
         var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
         Assert.Empty(exported.Diagnostics);
         foreach(var name in new[]{"Large","Counted","LargeFrom","LargeCount"}){Assert.Contains($"[dbo].[{name}]",exported.SchemaSql,StringComparison.Ordinal);}
+    }
+
+    /// <summary>手続きから呼ぶスカラー関数は、ビューの有る無しに関わらず、作った C# の中で見つかること。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ProceduresCallImportedScalarFunctions(bool viewed){
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var value=new ColumnCatalog(0,"Value",integer,false);
+        var given=new ParameterCatalog(1,"@given",integer with{IsNullable=true},false);
+        var catalog=new DatabaseCatalog("Callers",[new("dbo",[new TableCatalog("Items",[value],new("PK_Items",[new("Value",false)]))],
+            views:viewed?[new("Large",[value],null,"CREATE VIEW dbo.Large AS SELECT Value FROM dbo.Items WHERE Value>10;")]:[],
+            routines:[
+                new("dbo","CountFrom",RoutineKind.ScalarFunction,integer with{IsNullable=true},[given],[],
+                    "CREATE FUNCTION dbo.CountFrom(@given int) RETURNS int AS BEGIN DECLARE @many int; SELECT @many=COUNT(*) FROM dbo.Items WHERE Value>=@given; RETURN @many; END;",false,1,1){SourceObjectType="FN"},
+                new("dbo","ShowCount",RoutineKind.StoredProcedure,null,[given],[],
+                    "CREATE PROCEDURE dbo.ShowCount @given int AS BEGIN SET NOCOUNT ON; DECLARE @many int; SET @many=dbo.CountFrom(@given); DELETE dbo.Items WHERE Value=@many; END;",false,1,1){SourceObjectType="P"}
+            ])],"Latin1_General_100_CI_AS");
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateManagedImport(catalog,
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        Assert.Contains(generated.Files,static file=>file.Content.Contains("q.Database.dbo.CountFrom(given)",StringComparison.Ordinal));
+        var snapshot=NativeCompilationSnapshot.Create("callers",generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        Assert.Empty(new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName).Diagnostics);
     }
 
     [Theory]
@@ -93,7 +188,7 @@ public sealed class CSharpDatabaseGenerator{
             new(2,"long name",new(DatabaseTypeKind.String,true,MaximumLength:4000,SqlTypeName:"nvarchar"),false),
         ],new PrimaryKeyCatalog("pk",[new("item id",false)]))])]);
         var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.GenerateNative(catalog);
-        Assert.Contains(generated.Files,f=>f.Content.Contains("FixedText<global::Seamless.Collections.TextBuffer32>",StringComparison.Ordinal));
+        Assert.Contains(generated.Files,f=>f.Content.Contains("string?",StringComparison.Ordinal));
         var snapshot=NativeCompilationSnapshot.Create("generated-v1",generated.Files.Select(f=>new NativeSourceFile(f.RelativePath,f.Content)),[typeof(DatabaseCatalog).Assembly.Location]);
         var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
         Assert.Empty(analysis.Diagnostics.Where(d=>d.Severity==NativeDiagnosticSeverity.CompilationError));
@@ -101,9 +196,8 @@ public sealed class CSharpDatabaseGenerator{
         Assert.Equal("sales",table.Schema);
         Assert.Equal("order details",table.Name);
         var column=Assert.Single(table.Columns.Where(c=>c.Name=="short name"));
-        Assert.Equal(32,column.TextCapacity);
         Assert.Equal(20,column.LogicalMaximumLength);
-        Assert.Null(Assert.Single(table.Columns.Where(c=>c.Name=="long name")).TextCapacity);
+        Assert.Equal(4000,Assert.Single(table.Columns.Where(c=>c.Name=="long name")).LogicalMaximumLength);
         Assert.Contains("nvarchar(20)",new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer).SchemaSql);
         Assert.Contains("CONSTRAINT [pk] PRIMARY KEY ([item id] ASC)",new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer).SchemaSql);
         Assert.Contains("[item id] int NOT NULL",new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer).SchemaSql);

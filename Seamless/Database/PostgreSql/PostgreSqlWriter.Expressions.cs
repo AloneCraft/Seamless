@@ -22,7 +22,7 @@ internal sealed partial class PostgreSqlWriter{
             NativeUnaryExpression{Operator:"-"} unary=>"(-"+this.Number(unary.Operand,qualifier)+")",
             NativeUnaryExpression{Operator:not "!"} unary=>throw new NotSupportedException("この演算子は PostgreSQL の形で書けません。 "+unary.Operator),
             NativeBinaryExpression binary=>this.BinaryText(binary,qualifier),
-            NativeGroupedAggregate or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
+            NativeGroupedAggregate or NativeWindowFunction or NativeScalarQuery=>this.Ungrouped(()=>base.Expression(expression,qualifier)),
             NativeScalarCall call=>this.Call(call,qualifier),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"ROWCOUNT"}]}=>this.ReadRowCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
@@ -69,6 +69,10 @@ internal sealed partial class PostgreSqlWriter{
 
     // ---- 比較 ----
     private string BinaryText(NativeBinaryExpression binary,string? qualifier){
+        // 文字の番号の順を 0 と比べる式は、その順での文字どうしの比較。
+        if(binary is{Left:NativeSqlOperator{Operator:NativeSqlOperator.PostgreSql+"CompareCodePoints",Operands:var texts},Right:NativeConstantExpression{Value:0},Operator:"<" or "<=" or ">" or ">=" or "==" or "!="}){
+            return "("+this.CodePoints(texts[0],qualifier)+" "+(binary.Operator switch{"=="=>"=","!="=>"<>",_=>binary.Operator})+" "+this.CodePoints(texts[1],qualifier)+")";
+        }
         var (left,right)=(this.Expression(binary.Left,qualifier),this.Expression(binary.Right,qualifier));
         if(binary.Operator is "&&" or "||"){return "("+left+(binary.Operator=="&&"?" AND ":" OR ")+right+")";}
         if(!binary.UsesSqlNullSemantics&&binary.Operator is "==" or "!="){
@@ -92,7 +96,7 @@ internal sealed partial class PostgreSqlWriter{
         // bit と 0・1 の比較は、boolean どうしの比較にする。
         if(first.Name=="bit"&&Flag(right) is{} flag){return leftText+" "+operation+" "+flag;}
         if(second.Name=="bit"&&Flag(left) is{} other){return other+" "+operation+" "+rightText;}
-        var common=SqlTypeRules.Common(first,second);
+        var common=NativeTypeSource.Common(first,second);
         if(SqlTypeRules.IsBinary(common)||common.Name is "sql_variant" or "xml"){throw new NotSupportedException("比べ方が製品で違うため、比べられません。 "+common);}
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
         RequireSameDigits(left,first,right,second);
@@ -168,7 +172,7 @@ internal sealed partial class PostgreSqlWriter{
         if(SqlTypeRules.IsNull(to)){return text;}
         if(from.Name=="xml"||to.Name=="xml"){return from.Name==to.Name?text:throw new NotSupportedException("xml とほかの型の変換は、文字の書き方が製品で違うため書けません。");}
         if(IsCharacters(to)){return IsCharacters(from)?this.TextToText(expression,text,from,to):this.ToText(text,from,to,style);}
-        if(SqlTypeRules.IsTemporal(to)){return ToTemporal(expression,text,from,to,style);}
+        if(SqlTypeRules.IsTemporal(to)||to.Name=="time"){return ToTemporal(expression,text,from,to,style);}
         if(style is not (null or 0)){throw Unknown();}
         var name=Type(to);
         var plain=text;
@@ -199,8 +203,9 @@ internal sealed partial class PostgreSqlWriter{
                 // PostgreSQL の変換は四捨五入する。SQL Server は切り捨てる。
                 else if(from.Name is "decimal" or "float" or "real"){plain="trunc("+text+")";}
                 return to.Name=="tinyint"?plain+"::smallint::"+name:Cast(plain,name);
+            case "decimal" when to==NativeTypeSource.OpenDecimal&&from.Name is not("float" or "real"):return from.Name=="decimal"?text:Cast(plain,name);
             case "decimal":
-                if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale){return text;}
+                if(from.Name=="decimal"&&from!=NativeTypeSource.OpenDecimal&&from.Precision==to.Precision&&from.Scale==to.Scale){return text;}
                 return (from.Name is "float" or "real"?Support+"to_exact("+text+")":plain)+"::"+name;
             case "money" or "smallmoney" when from.Name is not ("char" or "varchar" or "text" or "nchar" or "nvarchar" or "ntext"):
                 if(from.Name==to.Name||from.Name=="smallmoney"){return text;}
@@ -243,7 +248,7 @@ internal sealed partial class PostgreSqlWriter{
                 (value,longest)=(text+"::text",from.Name switch{"tinyint"=>3,"smallint"=>6,"int"=>11,_=>20});
                 if(from.Name!="bigint"&&!SqlTypeRules.IsUnicode(to)){instead="'*'";}
                 break;
-            case "decimal" when style is null or 0:(value,longest)=(text+"::text",(from.Precision??18)+3);break;
+            case "decimal" when style is null or 0&&from!=NativeTypeSource.OpenDecimal:(value,longest)=(text+"::text",(from.Precision??18)+3);break;
             case "money" or "smallmoney" when style is null or 0 or 2:(value,longest)=(style==2?text+"::text":"round("+text+",2)::text",21);break;
             case "uniqueidentifier" when style is null&&to.Length is -1 or null or>=36:(value,longest)=("upper("+text+"::text)",36);break;
             case "date" or "datetime" or "datetime2" or "smalldatetime":(value,longest)=(DateText(text,from,style),0);break;
@@ -271,8 +276,10 @@ internal sealed partial class PostgreSqlWriter{
     }
     private static string ToTemporal(NativeExpression expression,string text,SqlTypeDescriptor from,SqlTypeDescriptor to,int? style){
         if(IsCharacters(from)&&expression is NativeConstantExpression{Value:string constant}){return DateLiteral(constant,to,style);}
+        if(from.Name=="time"&&to.Name=="time"&&(from.Scale??7)<=(to.Scale??7)){return text;}
         if(!SqlTypeRules.IsTemporal(from)||style is not (null or 0)){throw new NotSupportedException("この値を日付へ変換する書き方が、PostgreSQL にありません。 "+from+" → "+to);}
         if(from.Name==to.Name&&(from.Scale??7)<=(to.Scale??7)){return text;}
+        if(to.Name=="time"){throw new NotSupportedException("この値を時刻へ変換する書き方が、PostgreSQL にありません。 "+from+" → "+to);}
         return to.Name switch{
             "date"=>text+"::date",
             "datetime"=>from.Name=="smalldatetime"?text+"::"+Type(to):Support+"to_datetime("+text+")",
@@ -284,6 +291,9 @@ internal sealed partial class PostgreSqlWriter{
     }
     // 日付の定数は、書くときに読む。読み方が設定で変わる書き方は断る。
     private static string DateLiteral(string text,SqlTypeDescriptor to,int? style){
+        if(to.Name=="time"&&style==126&&TimeOnly.TryParseExact(text,"HH:mm:ss.FFFFFFF",CultureInfo.InvariantCulture,DateTimeStyles.None,out var time)&&time.Ticks%10==0){
+            return "time '"+time.ToString("HH:mm:ss.FFFFFF",CultureInfo.InvariantCulture)+"'";
+        }
         string[] formats=style switch{
             112=>["yyyyMMdd"],
             20 or 120=>["yyyy-MM-dd HH:mm:ss","yyyy-MM-dd"],
@@ -320,7 +330,7 @@ internal sealed partial class PostgreSqlWriter{
         if(SqlTypeRules.IsMoney(type)){return Money(text,type);}
         if(type.Name=="tinyint"){return text+"::"+TinyInt;}
         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
-        return type is{Name:"decimal",Precision:38}?text+"::"+Type(type):text;
+        return type is{Name:"decimal",Precision:38}&&type!=NativeTypeSource.OpenDecimal?text+"::"+Type(type):text;
 
         // 途中の値が、結果の型より小さい型であふれないように、結果の型にそろえる。小数は桁が増えるだけなので、そのままでよい。
         string Side(NativeExpression operand){
@@ -338,9 +348,16 @@ internal sealed partial class PostgreSqlWriter{
         var zeros=new string('0',scale);
         return "(div("+left+"*1"+zeros+","+right+")*0."+zeros[1..]+"1)";
     }
+    private protected override string PartitionKey(NativeExpression key,string? qualifier)=>this.RowKey(key,this.Expression(key,qualifier),"組に分ける");
+    // 前後の行の値を読む関数の結果は、読む値と代わりの値の、広い方の型になる。決まりを付けた型は、元の型に戻る。
+    private protected override string Window(NativeWindowFunction window,string? qualifier)=>base.Window(window,qualifier)
+        +(window.Function is "LAG" or "LEAD"&&this.types.Get(window) is{Name:"tinyint" or "smallint" or "real"} type?"::"+(type.Name=="tinyint"?TinyInt:Type(type)):"");
+    // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
+    private protected override string WindowDefault(NativeWindowFunction window,string text)=>
+        this.types.Get(window.Operands[1]).Name is "char" or "nchar"&&this.types.Get(window.Operands[0]).Name is not("char" or "nchar")?this.Text(window.Operands[1],text):text;
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){
-            var counted="count("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")";
+            var counted="count("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;
             return function=="COUNT"?counted+"::integer":counted;
         }
         var type=this.types.Get(operand!);
@@ -348,18 +365,22 @@ internal sealed partial class PostgreSqlWriter{
         if(function is "MIN" or "MAX"){
             if(type.Name is "bit" or "uniqueidentifier" or "xml"||SqlTypeRules.IsBinary(type)){throw new NotSupportedException("この型の最小と最大は、PostgreSQL の形で書けません。 "+type);}
             // 値は、いちばん前か後ろに並ぶ行から取る。
-            if(this.IsUtf16Order(type)){return "(array_agg("+text+" ORDER BY "+Utf16Order(this.RowKey(type,text,"比べる"))+(function=="MIN"?"":" DESC")+") FILTER (WHERE "+text+" IS NOT NULL))[1]";}
-            var extreme=function.ToLowerInvariant()+"("+text+(IsCharacters(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")";
+            if(this.IsUtf16Order(type)){
+                if(this.Over.Length!=0){throw new NotSupportedException("文字の番号の順で比べる文字の最小と最大は、OVER を付けて PostgreSQL の形で書けません。");}
+                return "(array_agg("+text+" ORDER BY "+Utf16Order(this.RowKey(type,text,"比べる"))+(function=="MIN"?"":" DESC")+") FILTER (WHERE "+text+" IS NOT NULL))[1]";
+            }
+            var extreme=function.ToLowerInvariant()+"("+text+(IsCharacters(type)&&(operand is not NativeColumnExpression||source.Catalog is null)?" COLLATE "+PostgreSqlSupport.Collation(this.Collation(type)):"")+")"+this.Over;
             return type.Name=="tinyint"?extreme+"::"+TinyInt:extreme;
         }
         if(type.Name=="real"){text+="::double precision";}
         var values=(distinct?"DISTINCT ":"")+text;
-        var sum=result.Name switch{"int" or "bigint"=>"sum("+values+")::"+Type(result),"money"=>Money("sum("+values+")",result),_=>"sum("+values+")"};
+        var (total,count)=("sum("+values+")"+this.Over,"count("+values+")"+this.Over);
+        var sum=result.Name switch{"int" or "bigint"=>total+"::"+Type(result),"money"=>Money(total,result),_=>total};
         if(function=="SUM"){return sum;}
         return result.Name switch{
-            "int" or "bigint"=>"("+sum+"/count("+values+"))::"+Type(result),
-            "float"=>"avg("+values+")",
-            _=>Quotient(sum,"count("+values+")",result.Scale??4)
+            "int" or "bigint"=>"("+sum+"/"+count+")::"+Type(result),
+            "float"=>"avg("+values+")"+this.Over,
+            _=>Quotient(sum,count,result.Scale??4)
         };
     }
 
@@ -371,7 +392,7 @@ internal sealed partial class PostgreSqlWriter{
             case "Concat" when operands.Length==2:{
                 var (first,second)=(this.types.Get(operands[0]),this.types.Get(operands[1]));
                 var joined="("+this.Text(operands[0],this.Expression(operands[0],qualifier))+"||"+this.Text(operands[1],this.Expression(operands[1],qualifier))+")";
-                return this.Limited(joined,this.types.Get(expression),first.Length is>0&&second.Length is>0?first.Length.Value+second.Length.Value:first.Length==-1||second.Length==-1?-1:null);
+                return source.FromPostgreSql==true?joined:this.Limited(joined,this.types.Get(expression),first.Length is>0&&second.Length is>0?first.Length.Value+second.Length.Value:first.Length==-1||second.Length==-1?-1:null);
             }
             case "ConcatStrings" when operands.Length>=2:return this.Function("CONCAT",null,operands,expression,qualifier);
             case "Round" or "Substring" or "Len" or "Replicate" or "LTrim" or "RTrim" or "Replace" or "DataLength" or "Left" or "Right" or "Year" or "Month" or "Day" or "GetDate":
@@ -400,9 +421,13 @@ internal sealed partial class PostgreSqlWriter{
                     :"COALESCE("+this.ConvertTo(operands[0],qualifier,type)+","+this.ConvertTo(operands[1],qualifier,type)+")";
             }
             case "Grouping" when operands.Length==1:return "GROUPING("+this.Ungrouped(()=>this.GroupKey(operands[0]))+")::smallint::"+TinyInt;
+            // 元の LIKE の型を、共通の型へ直してから比べている。元の型のまま比べる。
+            case "Like" when operands is [var whole,NativeSqlOperator{Operator:NativeSqlOperator.PostgreSql+"LikePattern",Operands:[var original]},NativeConstantExpression{Value:null or PostgreSqlTypes.TextCollation},NativeConstantExpression{Value:'\\'}]:
+                return "("+this.CodePoints(whole,qualifier)+" LIKE "+this.CodePoints(original,qualifier)+")";
             case "Like" or "AnsiLike" when operands is [var value,var pattern,NativeConstantExpression{Value:null or string} rule,NativeConstantExpression{Value:null or char} escape]:
                 return this.Like(value,pattern,(string?)rule.Value,(char?)escape.Value,expression.Operator=="AnsiLike",qualifier);
-            default:throw new NotSupportedException("この演算は、PostgreSQL の形で書けません。 "+expression.Operator);
+            default:return expression.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)?this.Own(expression,qualifier)
+                :throw new NotSupportedException("この演算は、PostgreSQL の形で書けません。 "+expression.Operator);
         }
     }
     private string Choice(ImmutableArray<NativeExpression> operands,NativeExpression expression,string? qualifier){
@@ -424,7 +449,7 @@ internal sealed partial class PostgreSqlWriter{
         var wanted=collation is null or "DATABASE_DEFAULT"?collation is null?this.Collation(type):source.DefaultCollation:collation;
         var rules=SqlCollation.Get(wanted);
         // 文字の数え方は、比べるときの照合順序で決まる。
-        var utf16=SqlTypeRules.IsUnicode(type)&&!CountsCharacters(wanted);
+        var utf16=SqlTypeRules.IsUnicode(type)&&!CountsCharacters(wanted)&&wanted!=PostgreSqlTypes.TextCollation;
         if(escape is{} mark&&char.IsSurrogate(mark)){throw new NotSupportedException("LIKE の打ち消しの印に、絵文字などの半分は使えません。");}
         // 比べ方が文字の番号だけのときは、PostgreSQL の LIKE と同じ答えになる。ほかは、文字によって答えが変わるので、補助の関数で比べる。
         var native=rules.IsBinary;

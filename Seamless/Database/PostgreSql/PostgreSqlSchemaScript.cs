@@ -149,7 +149,7 @@ internal sealed class PostgreSqlSchemaScript{
         var times=false;
         foreach(var column in table.Columns.OrderBy(static column=>column.Ordinal).Where(column=>types.ContainsKey(column.Name))){
             if(Read($"列 {column.Name}: ",()=>this.Column(schema,table,column,types[column.Name],stored)) is{} line){lines.Add(line);}
-            times|=column.DefaultExpression?.Operation is SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime;
+            times|=column.DefaultExpression?.Operation is SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime&&this.writer.DefaultProblem(schema,table,column) is null;
         }
         if(table.TemporalPeriod is not null){reasons.Add("変更の履歴を自動で残す表(時制の表)は、PostgreSQL にありません。");}
         if(this.catalog.ImportedSqlColumnEncryption?.Columns.Any(column=>column.Schema==schema&&column.Table==table.Name)==true){reasons.Add("暗号化した列は、PostgreSQL へそのまま移せません。");}
@@ -179,10 +179,6 @@ internal sealed class PostgreSqlSchemaScript{
             this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"XML_SCHEMA",$"xml の中身の形の決まり({SchemaXml.SchemaName(binding.Schema)})は、PostgreSQL では確かめません。形に合わない xml も入れられます。");
         }
         if(column.ComputedDefinition is not null){
-            // SQL Server の決まりは、38 桁を超える答えの小数の桁を削る。C# の decimal はその桁も返すので、削ると答えが変わる。
-            if(column.Type is{Kind:DatabaseTypeKind.Decimal,RuntimeType:null}&&type is{Name:"decimal",Precision:38}&&column.ComputedExpression is{} formula&&Digits(formula,table)>type.Scale){
-                throw new NotSupportedException($"計算列の答えの小数は {Digits(formula,table)} 桁になりえますが、書き出す列の型 {type} には入りません。");
-            }
             var value=this.writer.Computed(schema,table.Name,stored,column.ComputedExpression??throw new NotSupportedException("計算式を表す C# の定義がありません。"),type);
             if(value.Contains(PostgreSqlSupport.Schema+".json_property(",StringComparison.Ordinal)){
                 this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"JSON_COLUMN","PostgreSQL は、計算列の値を行の書き込みのときに計算します。JSON の形が正しくない値と、JSON の中の日時の7桁目が 0 でない値は、書き込みがエラーになります。");
@@ -190,18 +186,13 @@ internal sealed class PostgreSqlSchemaScript{
             return text+" GENERATED ALWAYS AS ("+value+") STORED"+required;
         }
         if(column.DefaultDefinition is not null){
-            text+=" DEFAULT "+this.writer.Default(schema,table.Name,column.DefaultExpression??throw new NotSupportedException("既定値を表す C# の定義がありません。"),type);
+            // 書けない既定値は、表ごと断らずに、既定値だけを外して知らせる。
+            if(this.writer.DefaultProblem(schema,table,column) is{} problem){
+                this.Differs(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"DEFAULT","既定値を書き出しません。値を省いて行を足すと、NULL が入るか、エラーになります。元の値: "+column.DefaultDefinition+"。理由: "+problem);
+            }else{text+=" DEFAULT "+this.writer.Default(schema,table.Name,column.DefaultExpression!,type);}
         }
         return text+required;
     }
-    // 式の答えが持ちうる、小数の桁の数。
-    private static int Digits(SqlServerConstraintExpression value,TableCatalog table)=>value.Operation switch{
-        SqlConstraintOperation.Column=>table.Columns.Single(column=>column.Name==value.Column).Type.Scale??0,
-        SqlConstraintOperation.Multiply=>Digits(value.Left!,table)+Digits(value.Right!,table),
-        SqlConstraintOperation.Add or SqlConstraintOperation.Subtract=>Math.Max(Digits(value.Left!,table),Digits(value.Right!,table)),
-        SqlConstraintOperation.ReplaceNull=>Digits(value.Left!,table),
-        _=>value.TryExactDecimal(out var number)?number.Scale:0
-    };
     private string Identity(string schema,TableCatalog table,ColumnCatalog column,SqlTypeDescriptor type){
         // PostgreSQL の番号の列は、整数の型だけ。0から255の型は、範囲を付けた smallint にする。
         var (number,minimum,maximum)=type.Name switch{
@@ -293,6 +284,10 @@ internal sealed class PostgreSqlSchemaScript{
         }
         foreach(var key in table.ForeignKeys){
             read($"外部キー {key.Name}: ",()=>{
+                // 外した既定値の代わりに、黙って NULL が入ってしまう。
+                if(!key.IsDisabled&&(key.DeleteAction=="SET_DEFAULT"||key.UpdateAction=="SET_DEFAULT")&&key.Columns.Select(static pair=>pair.Column).FirstOrDefault(name=>this.writer.DefaultProblem(schema,table,table.Columns.First(column=>column.Name==name)) is not null) is{} lost){
+                    throw new NotSupportedException($"参照先が変わったときに既定値を入れる決まりですが、列 {lost} の既定値を書き出せません。");
+                }
                 var (child,parent)=(string.Join(",",key.Columns.Select(pair=>this.writer.Quote(pair.Column))),string.Join(",",key.Columns.Select(pair=>this.writer.Quote(pair.ReferencedColumn))));
                 this.foreignKeys.Add(new(name,$"ALTER TABLE {relation} ADD CONSTRAINT {this.writer.Quote(this.FreeName(schema,table,key.Name,local))} FOREIGN KEY ({child}) REFERENCES {this.writer.Relation(key.ReferencedSchema,key.ReferencedTable)} ({parent})"
                     +$" ON DELETE {Action(key.DeleteAction)} ON UPDATE {Action(key.UpdateAction)}{State(key.IsDisabled,key.IsNotTrusted)};"));
