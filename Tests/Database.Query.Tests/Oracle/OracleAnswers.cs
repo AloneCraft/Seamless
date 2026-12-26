@@ -32,11 +32,12 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
         ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
-        ["CursorCalls"]="ProcedureCursorOpen",["CursorConverted"]="ProcedureCursorOpen",["CursorHiddenOrder"]="ProcedureCursorOpen",["CursorNested"]="ProcedureCursorOpen",["CursorShortText"]="ProcedureCursorOpen",["CursorStaticRows"]="ProcedureCursorOpen",["CursorSubquery"]="ProcedureCursorOpen",["CursorTryInside"]="ProcedureCursorOpen",["CursorWritesOther"]="ProcedureCursorOpen",
-        ["InsertSets"]="ProcedureWorkTable",["TempInBranch"]="ProcedureWorkTable",["TempInto"]="ProcedureWorkTable",["TempRows"]="ProcedureWorkTable",["TempRules"]="ProcedureWorkTable",["TempTwo"]="ProcedureWorkTable",["VariableRowsCursor"]="ProcedureWorkTable",["VariableRowsRead"]="ProcedureWorkTable",["VariableRowsFailed"]="ProcedureWorkTable",["VariableRowsInLoop"]="ProcedureWorkTable",["VariableRowsJoined"]="ProcedureWorkTable",["VariableRowsKept"]="ProcedureWorkTable",["VariableRowsRules"]="ProcedureWorkTable",["VariableRowsSame"]="ProcedureWorkTable",
-        ["TempCounted"]="ProcedureWorkTable",["TempUndone"]="ProcedureWorkTable",["TempUndoneByError"]="ProcedureWorkTable",["TempUndoneParts"]="ProcedureWorkTable",["MergeTemp"]="ProcedureWorkTable",
-        // 番号の付く一時表と、MERGE。
-        ["ExplicitNumber"]="ProcedureNumberedWorkTable",["InsertDefaults"]="ProcedureNumberedWorkTable",["InsertTop"]="ProcedureNumberedWorkTable",["NumberLost"]="ProcedureNumberedWorkTable",["NumberOrder"]="ProcedureNumberedWorkTable",["NumberWrong"]="ProcedureNumberedWorkTable",["TempNumbered"]="ProcedureNumberedWorkTable",
+        ["CursorCalls"]="ProcedureCall",["CursorTryInside"]="ErrorNumber",["TempRules"]="ErrorNumber",["VariableRowsFailed"]="ErrorNumber",["VariableRowsRules"]="ErrorNumber",["TempUndoneByError"]="TransactionState",["MergeTemp"]="ProcedureMerge",
+        // 繰り返しの中の書き込みが、1周ごとに確定する手続きと、表変数の後の書き込み。
+        ["CursorConverted"]="前の書き込みが SQL Server では残り",["CursorStaticRows"]="前の書き込みが SQL Server では残り",["CursorSubquery"]="前の書き込みが SQL Server では残り",["CursorWritesOther"]="前の書き込みが SQL Server では残り",
+        ["VariableRowsCursor"]="前の書き込みが SQL Server では残り",["VariableRowsJoined"]="前の書き込みが SQL Server では残り",
+        ["TempInBranch"]="返す行の計算が失敗しうる",["VariableRowsSame"]="返す行の計算が失敗しうる",["TempUndoneParts"]="表変数へ書く",["VariableRowsKept"]="表変数へ書く",
+        // MERGE。
         ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
         // 表の形の引数。
         ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",

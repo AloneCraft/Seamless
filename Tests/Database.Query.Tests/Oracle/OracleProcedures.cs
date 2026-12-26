@@ -58,7 +58,35 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             // 空の文字列は、NULL を許さない列なら入る。元が NULL なら、SQL Server と同じく止まる。
             (Procedure("Empty",[],Write(Constant(""))),null,"戻り値 0|Journal 2"),
             (Procedure("Missing",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]=null},"エラー notNull"),
-            (Procedure("Present",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]="a"},"戻り値 0|Journal 2")
+            (Procedure("Present",[Input("code","nvarchar(30)")],Write(code)),new(){["code"]="a"},"戻り値 0|Journal 2"),
+            // 1行ずつの繰り返しは、開いた時の行を読む。読んでいる表へ書いた分は出てこない。
+            (Procedure("CursorWrites",[],[declareN,Declare("x"),Set("x",Constant(0)),begin,..Each("n",[Digits,Update("Stock",Constant(9)),Insert(Add(n,Constant(10)),Constant("more"))]),commit,Result(x)]),null,"行 '123'|Work 6"),
+            // 繰り返しの中で始めた取引と、作った場所なら、取り消しても続きの行を読める。
+            (Procedure("CursorUndone",[],[declareN,Declare("x"),Set("x",Constant(0)),..Each("n",[Digits,begin,new NativeProcedureDelete("dbo","Journal",null),save,new NativeProcedureDelete("dbo","Work",null),undoHalf,rollback]),Result(x)]),null,"行 '123'"),
+            (Procedure("CursorCaught",[],[declareN,Declare("x"),Set("x",Constant(0)),..Each("n",[new NativeProcedureCatch([begin,Insert(Constant(7),Constant("seven")),Insert(n,Constant("same")),commit],[undoOpen,Set("x",n)])]),Result(x)]),null,"行 '3'"),
+            // 1行も無ければ、変数は変わらない。読み終わった後の行数は 0。
+            (Procedure("CursorEmpty",[],[declareN,Declare("x"),Set("n",Constant(5)),Set("x",Constant(8)),..Each("n",[Digits],Compare(">",Column("Id"),Constant(9))),Set("x",rowCount),Result(n,x)]),null,"行 '5'|'0'"),
+            // 一意は、大文字と小文字、後ろの空白を区別しない。空の文字列と空白だけの文字も同じ。NULL は1つだけ。
+            (Procedure("KeyCase",[],text,Work("#t",Constant("a")),Work("#t",Constant("A "))),null,"エラー duplicate"),
+            (Procedure("KeyEmpty",[],text,Work("#t",Constant("")),Work("#t",Constant("  "))),null,"エラー duplicate"),
+            (Procedure("KeyOnce",[],declareN,text,Work("#t",Constant("")),Work("#t",Constant("a")),Count("#t"),Result(n)),null,"行 '2'"),
+            (Procedure("KeyMissing",[Input("code","nvarchar(30)")],text,Work("#t",code)),new(){["code"]=null},"エラー notNull"),
+            (Procedure("KeyLong",[Input("code","nvarchar(30)")],text,Work("#t",code)),new(){["code"]="abcdef"},"エラー tooLong"),
+            (Procedure("KeyNulls",[],whole,Work("#w",Constant(null)),Work("#w",Constant(null))),null,"エラー duplicate"),
+            // 検査は、分からない値を通す。
+            (Procedure("CheckUnknown",[],declareN,whole,Work("#w",Constant(null)),Work("#w",Constant(0)),Count("#w"),Result(n)),null,"行 '2'"),
+            (Procedure("CheckBroken",[],whole,Work("#w",Constant(-1))),null,"エラー check"),
+            // 失敗した文の行は1つも入らない。
+            (Procedure("WorkCaught",[],declareN,whole,Work("#w",Constant(1)),new NativeProcedureCatch([Work("#w",Constant(2),Constant(1))],[]),Count("#w"),Result(n)),null,"行 '1'"),
+            // 全部を消すと、番号は初めに戻る。取り消しでは戻らない。
+            (Procedure("NumberAgain",[],declareN,numbers,Work("#n",Constant(1),Constant(2)),new NativeProcedureLocal(new NativeProcedureTruncate("","#n")),begin,Work("#n",Constant(3)),rollback,Work("#n",Constant(4)),Set("n",lastNumber),Result(n)),null,"行 '13'"),
+            // 番号を自分で書いた行を読んで入れても、続きの番号は、その先からになる。
+            (Procedure("NumberCopied",[],declareN,numbers,new NativeProcedureExplicitNumbers("","#n",true),
+                new NativeProcedureInsertRows("","#n",["No","V"],[],new(new(database.Tables[0],[]),[Add(Column("Id"),Constant(20)),Column("Stock")])),new NativeProcedureExplicitNumbers("","#n",false),
+                Work("#n",Constant(4)),Read("#n","No","MAX"),Result(n)),null,"行 '26'"),
+            // 並べた順に番号を付ける。0行なら、最後の番号は変わらない。
+            (Procedure("NumberSorted",[],declareN,Declare("x"),numbers,new NativeProcedureInsertRows("","#n",["V"],[],new(new(database.Tables[0],[]),[Column("Id")]){Order=[new(0,true)]}),
+                new NativeProcedureInsertRows("","#n",["V"],[],new(new(database.Tables[0],[new NativeFilter(Compare("<",Column("Id"),Constant(0)))]),[Column("Id")])),Set("x",lastNumber),Read("#n","V","MAX",Compare("==",Column("No"),Constant(16))),Result(n,x)),null,"行 '1'|'16'")
         ];
         await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);
@@ -70,6 +98,9 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             else if(answer.Results is{Length:>0} sets){parts.AddRange(sets.SelectMany(static set=>set.Rows).Select(static row=>"行 "+CrossValue.Row(row)));}
             else{parts.Add("戻り値 "+answer.Returned);}
             foreach(var (table,count) in new[]{("Work",3),("Journal",1)}){if(answer.Tables![table].Length!=count){parts.Add($"{table} {answer.Tables[table].Length}");}}
+            // 同じ接続でもう一度呼んでも、前の呼び出しの行は残っていない。
+            var again=await server.CallAsync(new(definition.Name,"","procedure","",[]),Written(definition),arguments,new([]),tables);
+            if(CrossProductFiles.Difference(answer,again) is{} difference){different.Add(definition.Name+"\n  2回目 "+difference);}
             if(string.Join("|",parts)!=expected){different.Add(definition.Name+"\n  期待 "+expected+"\n  Oracle "+string.Join("|",parts));}
         }
         Assert.True(different.Count==0,string.Join("\n",different));
@@ -149,7 +180,24 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("必ず値の要る文字の列",[new NativeProcedureInsertRows("dbo","Journal",["Id","WorkId"],[new([Constant(2),Constant(1)])],null)]),
             ("見分けられない",[new NativeProcedureDeclare("t","nvarchar(5)"),new NativeScalarIf(Compare("==",Constant(1),Constant(1)),[Set("t",Constant(""))],[]),
                 Result([new("T","nvarchar(5)")],new NativeParameterExpression("t"))]),
-            ("CLOB",[new NativeProcedureDeclare("t","nvarchar(3000)")])
+            ("CLOB",[new NativeProcedureDeclare("t","nvarchar(3000)")]),
+            // 1行ずつの繰り返しと、手続きの中だけの表。
+            ("続きの行を読めなくなります",[declareN,begin,..Each("n",[new NativeScalarIf(Compare("==",n,Constant(2)),[rollback,new NativeProcedureExit(null)],[])]),commit]),
+            ("続きの行を読めなくなります",[declareN,begin,save,..Each("n",[undoHalf]),commit]),
+            ("前の書き込みが",[declareN,..Each("n",[insert])]),
+            ("前の書き込みが",[declareN,insert,new NativeProcedureDeclare("s","smallint"),..Each("s",[])]),
+            ("何行目まで進んで",[declareN,new NativeProcedureCatch([..Each("n",[],Compare("==",Divide(Constant(1),Column("Id")),Constant(1)))],[])]),
+            ("@@ROWCOUNT",[declareN,..Each("n",[new NativeProcedureLoopExit(false)]),Set("n",rowCount)]),
+            ("表変数へ書く",[variable,begin,Work("@v",Constant(1)),rollback]),
+            ("表変数へ書く",[variable,begin,save,Work("@v",Constant(1)),undoHalf,commit]),
+            ("表変数へ書く",[variable,new NativeProcedureCatch([begin,Work("@v",Constant(1)),commit],[undoOpen])]),
+            ("TRY の中で作る一時表",[new NativeProcedureCatch([whole],[])]),
+            ("繰り返しか",[declareN,new NativeProcedureWhile(Compare("==",n,Constant(1)),[whole])]),
+            ("失敗した後の番号",[numbers,new NativeProcedureCatch([Work("#n",Constant(1))],[])]),
+            ("@@IDENTITY",[declareN,numbers,new NativeScalarIf(Compare("==",n,Constant(1)),[Work("#n",Constant(1))],[]),Set("n",new NativeSqlOperator("GlobalVariable",[Constant("IDENTITY")]))]),
+            ("番号の列があるか",[declareN,insert,Set("n",lastNumber)]),
+            ("SET IDENTITY_INSERT",[new NativeProcedureExplicitNumbers("dbo","Work",true)]),
+            ("この文は",[new NativeProcedureTruncate("dbo","Work")])
         ];
         var unexpected=new List<string>();
         foreach(var (reason,statements) in items){
@@ -161,6 +209,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         // 書き込みは成り立つが、トリガーのある表へ書くと、失敗したときに取り消す範囲が変わる。
         var continued=Procedure("Refused",[],new NativeProcedureCatch([insert],[]));
         _=Written(continued);
+        // 書く途中で使う印と同じ文字が、定数の文字にあっても消えない。
+        Assert.Contains("'\u0002a\u0002'",Written(Procedure("Marks",[],insert,Insert(Constant(8),Constant("\u0002a\u0002")))).Statements[^1],StringComparison.Ordinal);
         Assert.Contains("トリガーのある表へ",Assert.Throws<NotSupportedException>(()=>Written(continued,("dbo","Work"))).Message,StringComparison.Ordinal);
         Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[Input("a","int") with{IsOutput=true,DefaultValue=Constant(1)}],insert))).Message,StringComparison.Ordinal);
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Written(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
@@ -194,6 +244,21 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         new("Work",["Id"],[new("Id","int","",false),new("Code","string","",false),new("Stock","int","",false)],[["1","one","10"],["2","two","5"],["3","three","0"]]),
         new("Journal",["Id"],[new("Id","int","",false),new("WorkId","int","",false),new("Note","string","",true),new("Memo","string","",true)],[["1","1","first","m"]])
     ];
+    // 手続きの中だけの表。
+    private static readonly NativeProcedureWorkTable text=new("#t",[new("Code","nvarchar(5)",false,null)],[new(["Code"])],[]),
+        whole=new("#w",[new("V","int",true,null)],[new(["V"])],[Compare("<",Column("V"),Constant(0))]),variable=new("@v",[new("V","int",false,null)],[],[]);
+    private static readonly NativeProcedureNumberedWorkTable numbers=new(new("#n",[new("No","int",false,null),new("V","int",false,null)],[],[]),"No",10,3);
+    private static readonly NativeSqlOperator lastNumber=new("Function",[Constant("SCOPE_IDENTITY")]);
+    private static readonly NativeScalarSet Digits=Set("x",Add(new NativeSqlOperator("Multiply",[x,Constant(10)]),n));
+    private static NativeProcedureLocal Work(string table,params NativeExpression[] values)=>new(new NativeProcedureInsertRows("",table,[table=="#t"?"Code":"V"],[..values.Select(static value=>new NativeProcedureValues([value]))],null));
+    private static NativeProcedureLocal Read(string table,string column,string function,NativeExpression? predicate=null)=>new(new NativeProcedureAssignment(
+        new(new(new("",table,table,[..new[]{column,"No"}.Distinct().Select(static name=>new NativeColumn(name,"System.Int32",name!="No"))],[]),[..predicate is null?Array.Empty<NativeQueryStage>():[new NativeFilter(predicate)],
+            new NativeSelect([new("Value",new NativeGroupedAggregate(function,function=="COUNT"?null:Column(column),false))])]),[Column("Value")]),["n"]));
+    private static NativeProcedureLocal Count(string table)=>Read(table,"V","COUNT");
+    /// <summary>表 Work の Id を、番号の順に1行ずつ変数へ読む。</summary>
+    private static NativeScalarStatement[] Each(string target,NativeScalarStatement[] body,NativeExpression? predicate=null)=>[
+        new NativeProcedureCursorOpen("c",new(new(database.Tables[0],predicate is null?[]:[new NativeFilter(predicate)]),[Column("Id")]){Order=[new(0,false)]},1,false),
+        new NativeProcedureWhile(Compare("==",Constant(1),Constant(1)),[new NativeProcedureCursorFetch("c",[target]),..body]),new NativeProcedureCursorClose("c")];
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static OracleDefinition Written(NativeQueryDefinition definition,params (string Schema,string Table)[] triggered){
         var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};

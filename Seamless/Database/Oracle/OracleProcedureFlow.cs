@@ -11,7 +11,9 @@ namespace Seamless.Database.Oracle;
 /// 手続きの中で受け止めたエラーなら、失敗した文だけが取り消され、前の書き込みは SQL Server と同じく残る。
 /// </summary>
 /// <param name="triggered">書き込むとトリガーが動く表。</param>
-internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleTextStates states,IReadOnlySet<(string Schema,string Table)> triggered){
+/// <param name="numbers">行を足す表のうち、番号の列がある表と、その列の型。</param>
+internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleTextStates states,IReadOnlySet<(string Schema,string Table)> triggered,IReadOnlyDictionary<string,SqlTypeDescriptor> numbers){
+    private readonly Dictionary<string,NativeProcedureCursorOpen> cursors=new(StringComparer.Ordinal);
     // 中のエラーを受け取る TRY。TRY の外では null。
     private Guard? guard;
     // 繰り返しの1周が終わった所の状態。繰り返しの外では null。
@@ -28,18 +30,24 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
     /// <param name="Depth">開いている取引の数。</param>
     /// <param name="Returned">開いている取引の中で、行を返した。</param>
     /// <param name="Late">返した行の計算が、読むときに失敗しうる。</param>
-    private record struct State(bool Kept,bool Pending,int Depth,bool Returned,bool Late);
+    /// <param name="Variables">開いている取引の中で、表変数へ書いた。</param>
+    /// <param name="Cursors">開いているカーソルの数。</param>
+    /// <param name="Early">開いている取引は、最後に開いたカーソルより前に始めた。</param>
+    /// <param name="Points">最後に開いたカーソルより後に作った、取り消す場所。</param>
+    private record struct State(bool Kept,bool Pending,int Depth,bool Returned,bool Late,bool Variables,int Cursors,bool Early,ImmutableHashSet<string>? Points);
 
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
     /// <summary>0 でない戻り値を返すことがあるか。</summary>
     internal static bool ReturnsStatus(ImmutableArray<NativeScalarStatement> statements)=>All(statements).Any(static statement=>statement is NativeProcedureExit{Value:{} value}&&!IsZero(value));
     /// <summary>入れ子の中まで、すべての文。</summary>
-    internal static IEnumerable<NativeScalarStatement> All(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>(statement switch{
+    internal static IEnumerable<NativeScalarStatement> All(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>statement is NativeProcedureLocal local?All([local.Statement]):(statement switch{
         NativeScalarIf branch=>All(branch.WhenTrue).Concat(All(branch.WhenFalse)),
         NativeProcedureWhile loop=>All(loop.Body),
         NativeProcedureCatch guarded=>All(guarded.Body).Concat(All(guarded.Handler)),
         _=>[]
     }).Prepend(statement));
+    /// <summary>何もしない印。元の行の番号と、次の文が読む表。</summary>
+    internal static bool IsMark(NativeScalarStatement statement)=>statement is NativeProcedurePosition or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}};
     // CATCH の最初で、取引の全体を取り消しているか。
     private static Rollback StartsWithRollback(ImmutableArray<NativeScalarStatement> handler)=>handler.FirstOrDefault(static statement=>statement is not NativeProcedurePosition) switch{
         NativeProcedureTransaction{Action:NativeTransactionAction.Rollback}=>Rollback.Always,
@@ -73,7 +81,8 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
     // 続きの文へ進むなら true。
     private bool Run(ImmutableArray<NativeScalarStatement> list,int start,ref State state){
         for(var index=start;index<list.Length;index++){
-            if(state.Late&&list[index] is not (NativeProcedurePosition or NativeProcedureOption or NativeProcedureExit{Value:null or NativeConstantExpression})){
+            if(IsMark(list[index])){continue;}
+            if(state.Late&&list[index] is not (NativeProcedureOption or NativeProcedureExit{Value:null or NativeConstantExpression})){
                 throw new NotSupportedException("返す行の計算が失敗しうるとき、その後にも文がある手続きは、Oracle の形で書けません。Oracle では、手続きが終わって行を読むときに失敗します。");
             }
             if(!this.Run(list[index],ref state)){return false;}
@@ -82,10 +91,32 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
     }
     private bool Run(NativeScalarStatement statement,ref State state){
         switch(statement){
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare:return true;
+            case NativeProcedureOption or NativeProcedureDeclare or NativeProcedureExplicitNumbers:return true;
+            case NativeProcedureLocal local:return this.Run(local.Statement,ref state);
+            case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:
+                if(this.loop is not null||this.guard is not null){throw new NotSupportedException("繰り返しか TRY の中で作る一時表は、Oracle の形で書けません。手続きの初めで作ってください。");}
+                return true;
+            case NativeProcedureCursorOpen open:
+                this.cursors[open.Name]=open;
+                if(!this.IsSafe(open.Rows)){
+                    this.Fail(state);
+                    if(this.guard is not null){throw new NotSupportedException("TRY の中で、計算の失敗しうる行を1行ずつ読む手続きは、Oracle の形で書けません。何行目まで進んでから失敗するかが違います。");}
+                }
+                state=state with{Cursors=state.Cursors+1,Early=state.Depth!=0,Points=[]};
+                return true;
+            case NativeProcedureCursorFetch fetch:{
+                this.Repeat(state);
+                var rows=this.cursors[fetch.Name].Rows;
+                // Oracle は、行を読むときに計算する。
+                if(!this.IsSafe(rows)||fetch.Targets.Where((target,index)=>!this.Fits(rows.Items[index],types.Variables[target])).Any()){this.Fail(state);}
+                return true;
+            }
+            case NativeProcedureCursorClose:
+                state=state with{Cursors=state.Cursors-1};
+                return true;
             case NativeScalarSet assignment:
                 this.Use(state,assignment.Value);
-                if(!this.Fits(types.Get(assignment.Value),types.Variables[assignment.Name])){this.Fail(state);}
+                if(!this.Fits(assignment.Value,types.Variables[assignment.Name])){this.Fail(state);}
                 return true;
             case NativeScalarIf branch:{
                 this.Use(state,branch.Condition);
@@ -114,11 +145,11 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
             case NativeProcedureExit exit:
                 if(exit.Value is{} value){
                     this.Use(state,value);
-                    if(!this.Fits(types.Get(value),SqlTypeRules.Int)){this.Fail(state);}
+                    if(!this.Fits(value,SqlTypeRules.Int)){this.Fail(state);}
                 }
                 End(state);
                 return false;
-            case NativeProcedureTransaction transaction:Run(transaction.Action,ref state);return true;
+            case NativeProcedureTransaction transaction:Run(transaction,ref state);return true;
             case NativeProcedureThrow:
                 this.Fail(state);
                 return false;
@@ -126,15 +157,22 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
             case NativeProcedureResult result:
                 // 開いたままの問い合わせの数には、DB の設定で決まる上限がある。
                 if(this.loop is not null){throw new NotSupportedException("繰り返しの中で行を返す手続きは、Oracle の形で書けません。返せる結果の数に上限があります。");}
-                if(!this.IsSafe(result.Rows)||result.Columns.Where((column,index)=>!this.Fits(types.Get(result.Rows.Items[index]),NativeTypeSource.Parse(column.SqlType))).Any()){
+                if(!this.IsSafe(result.Rows)||result.Columns.Where((column,index)=>!this.Fits(result.Rows.Items[index],NativeTypeSource.Parse(column.SqlType))).Any()){
                     if(this.guard is not null){throw new NotSupportedException("TRY の中で、計算の失敗しうる行を返す手続きは、Oracle の形で書けません。手続きが終わって行を読むときに失敗するので、CATCH が動きません。");}
                     state=state with{Late=true};
                 }
                 state=state with{Returned=state.Returned||state.Depth!=0};
                 return true;
             case NativeProcedureAssignment assignment:
-                if(!this.IsSafe(assignment.Rows)||assignment.Targets.Where((target,index)=>!this.Fits(types.Get(assignment.Rows.Items[index]),types.Variables[target])).Any()){this.Fail(state);}
+                if(!this.IsSafe(assignment.Rows)||assignment.Targets.Where((target,index)=>!this.Fits(assignment.Rows.Items[index],types.Variables[target])).Any()){this.Fail(state);}
                 return true;
+            case NativeProcedureInsertRows{Schema:"",Table:var name}:
+                // SQL Server は、失敗した追加でも番号を使う。
+                if(this.guard is not null&&numbers.ContainsKey(name)){throw new NotSupportedException("番号の列がある一時表か表変数へ TRY の中で行を足す手続きは、失敗した後の番号が違うため、Oracle の形で書けません。");}
+                return this.WriteWork(name,ref state);
+            case NativeProcedureUpdate{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
+            case NativeProcedureDelete{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
+            case NativeProcedureTruncate{Schema:"",Table:var name}:return this.WriteWork(name,ref state);
             case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:
                 // SQL Server は、トリガーが失敗すると取引の全体を取り消す。CATCH が続けると、呼んだ側は、前の書き込みが残っていることに気付けない。
                 if(this.guard is{Rollback:Rollback.None}&&triggered.Contains(statement switch{
@@ -150,34 +188,50 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
             default:throw new InvalidOperationException(statement.GetType().Name);
         }
     }
-    private static void Run(NativeTransactionAction action,ref State state){
-        switch(action){
+    // 手続きの中だけの表へ書く文に来た。手続きが失敗すれば読めなくなるので、確定した書き込みには数えない。
+    private bool WriteWork(string name,ref State state){
+        this.Fail(state);
+        if(name.StartsWith('@')&&state.Depth!=0){
+            if(this.guard is not null){throw Kept();}
+            state=state with{Variables=true};
+        }
+        return true;
+    }
+    private static NotSupportedException Kept()=>new("取り消すことのある取引の中で表変数へ書く手続きは、SQL Server では行が残り、Oracle では消えるため書けません。");
+    private static void Run(NativeProcedureTransaction transaction,ref State state){
+        switch(transaction.Action){
             case NativeTransactionAction.Begin:
                 if(state.Depth!=0){throw new NotSupportedException("取引の中で、もう一度取引を始める手続きは、Oracle の形で書けません。");}
-                state=state with{Depth=1,Pending=false};
+                state=state with{Depth=1,Pending=false,Early=false,Points=[]};
                 return;
             case NativeTransactionAction.Commit:
                 if(state.Depth!=1){throw Unmatched();}
-                state=state with{Depth=0,Kept=state.Kept||state.Pending,Pending=false,Returned=false};
+                state=state with{Depth=0,Kept=state.Kept||state.Pending,Pending=false,Returned=false,Variables=false};
                 return;
             case NativeTransactionAction.Save:
                 if(state.Depth!=1){throw Unmatched();}
+                state=state with{Points=(state.Points??[]).Add(transaction.Savepoint!)};
                 return;
             case NativeTransactionAction.RollbackToSavepoint:
                 if(state.Depth!=1){throw Unmatched();}
                 if(state.Returned){throw Invalidated();}
+                if(state.Variables){throw Kept();}
+                if(state.Cursors!=0&&state.Points?.Contains(transaction.Savepoint!)!=true){throw Closed();}
                 return;
             default:
                 if(state.Depth!=1){throw Unmatched();}
                 if(state.Returned){throw Invalidated();}
+                if(state.Variables){throw Kept();}
+                if(state.Cursors!=0&&state.Early){throw Closed();}
                 state=state with{Depth=0,Pending=false};
                 return;
         }
+        static NotSupportedException Closed()=>new("行を1行ずつ読む繰り返しの中で、繰り返しより前に始めた取引を取り消す手続きは、Oracle の形で書けません。続きの行を読めなくなります。");
         static NotSupportedException Unmatched()=>new("始めた取引と、確定か取り消しをする取引が対応しない手続きは、Oracle の形で書けません。");
     }
     private void Repeat(State state)=>this.loop=Join(this.loop!.Value,state);
     private static State Join(State left,State right)=>left.Depth==right.Depth
-        ?new(left.Kept||right.Kept,left.Pending||right.Pending,left.Depth,left.Returned||right.Returned,left.Late||right.Late)
+        ?new(left.Kept||right.Kept,left.Pending||right.Pending,left.Depth,left.Returned||right.Returned,left.Late||right.Late,left.Variables||right.Variables,Math.Max(left.Cursors,right.Cursors),left.Early||right.Early,left.Points?.Intersect(right.Points??[]))
         :throw new NotSupportedException("場合によって取引を開いたり閉じたりする手続きは、Oracle の形で書けません。");
     private bool Guarded(NativeProcedureCatch guarded,ref State state){
         if(this.guard is not null||state.Depth!=0){throw new NotSupportedException("取引か TRY の中にある TRY は、まだ Oracle の形で書けません。");}
@@ -210,15 +264,23 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
     private bool IsSafe(NativeExpression expression)=>expression switch{
         NativeConstantExpression or NativeParameterExpression or NativeColumnExpression=>true,
         NativeUnaryExpression{Operator:"!"} not=>this.IsSafe(not.Operand),
+        NativeLocalExpression local=>this.IsSafe(local.Expression),
+        _ when ReadsIdentity(expression)=>true,
         NativeBinaryExpression{Operator:"&&" or "||"} both=>this.IsSafe(both.Left)&&this.IsSafe(both.Right),
         // 文字と数を比べると、文字を数に変換する所で失敗しうる。長い文字どうしは、比べられずにエラーになることがある。
         NativeBinaryExpression binary=>this.IsSafe(binary.Left)&&this.IsSafe(binary.Right)&&types.Find(binary.Left) is{} left&&types.Find(binary.Right) is{} right
             &&(SqlTypeRules.IsString(left)==SqlTypeRules.IsString(right)||SqlTypeRules.IsNull(left)||SqlTypeRules.IsNull(right))&&!(states.Get(binary.Left).Long&&states.Get(binary.Right).Long),
-        NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&types.Find(conversion.Operand) is{} from&&types.Find(conversion) is{} to&&this.Fits(from,to),
+        NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&types.Find(conversion.Operand) is not null&&types.Find(conversion) is{} to&&this.Fits(conversion.Operand,to),
         NativeSqlOperator{Operator:"GlobalVariable"}=>true,
         NativeSqlOperator{Operator:"IsNull"} missing=>missing.Operands.All(this.IsSafe),
         _=>false
     };
+    private static bool ReadsIdentity(NativeExpression expression)=>expression is NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}
+        or NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}
+        // 番号は整数なので、丸めても変わらない。
+        ||expression is NativeSqlOperator{Operator:"Round",Operands:[var rounded,..]}&&ReadsIdentity(rounded);
+    // 最後に付けた番号の型は decimal(38,0) でも、値は番号の列の型に入っている。
+    private bool Fits(NativeExpression value,SqlTypeDescriptor to)=>ReadsIdentity(value)?numbers.Values.All(type=>this.Fits(type,to)):this.Fits(types.Get(value),to);
     // from の値が、必ず to に入るか。
     private bool Fits(SqlTypeDescriptor from,SqlTypeDescriptor to){
         if(SqlTypeRules.IsNull(from)){return true;}
@@ -227,9 +289,10 @@ internal sealed class OracleProcedureFlow(NativeExpressionTypes types,OracleText
             return (SqlTypeRules.IsUnicode(to)||!SqlTypeRules.IsUnicode(from))&&from.Length is>0&&from.Length<=OracleWriter.Capacity(to);
         }
         if(from.Name==to.Name&&from.Name!="decimal"){return !SqlTypeRules.IsBinary(from)&&(from.Scale??7)<=(to.Scale??7);}
-        return Digits(from) is{} digits&&Digits(to) is{} limit&&digits<=limit||from.Name=="decimal"&&to.Name=="decimal"&&Whole(from)<=Whole(to)&&from.Scale<=to.Scale;
+        return Digits(from) is{} digits&&Digits(to) is{} limit&&digits<=limit||to.Name=="decimal"&&(from.Name=="decimal"?Whole(from)<=Whole(to)&&from.Scale<=to.Scale:Places(from)<=Whole(to));
 
         static int? Digits(SqlTypeDescriptor type)=>type.Name switch{"bit"=>0,"tinyint"=>1,"smallint"=>2,"int"=>3,"bigint"=>4,_=>null};
+        static int? Places(SqlTypeDescriptor type)=>type.Name switch{"bit"=>1,"tinyint"=>3,"smallint"=>5,"int"=>10,"bigint"=>19,_=>null};
         static int Whole(SqlTypeDescriptor type)=>(type.Precision??18)-(type.Scale??0);
     }
 }

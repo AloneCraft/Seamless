@@ -195,6 +195,9 @@ internal sealed class OracleServer:IAsyncDisposable{
         -1722=>"conversion",
         -1427=>"manyRows",
         -1=>"duplicate",
+        // 番号の列へ値を書けるときの違反は、SQL Server と同じ番号で起こす。
+        OracleWriter.Thrown when error.Message.Contains("Number 544, ",StringComparison.Ordinal)=>"numberGiven",
+        OracleWriter.Thrown when error.Message.Contains("Number 545, ",StringComparison.Ordinal)=>"numberMissing",
         OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",
