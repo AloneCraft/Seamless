@@ -101,8 +101,8 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             (Procedure("MessageLong",[],declareN,new NativeProcedureCatch([Throw(new string('あ',600)+"END")],[Set("n",new NativeSqlOperator("Len",[errorMessage]))]),Result(n)),null,"行 '603'"),
             // 文の決まっているエラー。
             (Procedure("MessageDivide",[],declareN,told,new NativeProcedureCatch([Set("n",Divide(Constant(1),Constant(0)))],[Set("m",errorMessage)]),Words(m)),null,"行 'Divide by zero error encountered.'"),
-            // DB が付ける文は、製品で違う。ほかの文字とつないでも止まり、外側の CATCH も受け止めない。
-            (Procedure("MessageOther",[],told,new NativeProcedureCatch([new NativeProcedureCatch([duplicate],[Set("m",Concat(Constant("m="),errorMessage))])],[Set("m",Constant("a"))]),Words(m)),null,"エラー refused"),
+            // DB が付ける文は、製品で違う。利用者の決定により、Oracle の文を返す。
+            (Procedure("MessageOther",[],told,new NativeProcedureCatch([duplicate],[Set("m",Concat(Constant("m="),new NativeSqlOperator("Left",[errorMessage,Constant(18)])))]),Words(m)),null,"行 'm=ORA-00001: unique'"),
             // 空の文は、必ず何かの文字とつなぐときだけ読める。
             (Procedure("MessageEmpty",[],told,new NativeProcedureCatch([Throw("")],[Set("m",Concat(Constant("m="),errorMessage))]),Words(m)),null,"行 'm='"),
             (Procedure("MessageEmptyAlone",[],told,new NativeProcedureCatch([Throw("")],[Set("m",errorMessage)]),Words(m)),null,"エラー refused"),

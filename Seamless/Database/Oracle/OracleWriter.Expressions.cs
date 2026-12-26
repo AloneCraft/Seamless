@@ -543,7 +543,8 @@ internal sealed partial class OracleWriter{
     }
     // つなぐ文字の種類を、結果にそろえる。
     private string Joinable(NativeExpression operand,string? qualifier,SqlTypeDescriptor result,bool filled){
-        if(filled&&IsErrorText(operand)){return this.ErrorText("1");}
+        // 文が空のとき、Oracle では NULL になる。必ず何かの文字とつなぐ所だけは、空のままでも同じ答えになる。
+        if(filled&&IsErrorText(operand)){return this.ReadError("ErrorMessage");}
         var type=this.types.Get(operand);
         var text=this.Text(operand,this.Expression(operand,qualifier));
         return !SqlTypeRules.IsUnicode(result)&&operand is NativeConstantExpression{Value:string or char} constant?TextLiteral(constant.Value.ToString()!,national:false)

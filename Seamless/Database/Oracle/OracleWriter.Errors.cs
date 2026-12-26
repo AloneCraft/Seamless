@@ -26,9 +26,7 @@ internal sealed partial class OracleWriter{
         return this.ErrorVariable(field switch{"ErrorNumber"=>"error","ErrorState"=>"state",_=>"text"});
     }
     // 番号そのものが要る所。決まらなければ、読むときに止める。
-    private string ErrorValue(string field)=>field=="ErrorMessage"?this.ErrorText("0"):this.Support("known_error",this.ReadError(field));
-    // 文が空のとき、Oracle では NULL になる。必ず何かの文字とつなぐ所(joined が 1)だけは、空のままでも同じ答えになる。
-    private string ErrorText(string joined)=>this.Support("known_text",this.ReadError("ErrorMessage"),joined);
+    private string ErrorValue(string field)=>this.Support(field=="ErrorMessage"?"known_text":"known_error",this.ReadError(field));
     private static bool IsFilled(NativeExpression expression)=>expression is NativeConstantExpression{Value:string{Length:>0}};
     private static bool IsErrorText(NativeExpression expression)=>expression is NativeLocalExpression local?IsErrorText(local.Expression):expression is NativeSqlOperator{Operator:"ErrorMessage"};
     private static bool IsErrorNumber(NativeExpression expression)=>expression switch{

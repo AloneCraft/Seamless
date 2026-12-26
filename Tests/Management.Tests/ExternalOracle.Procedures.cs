@@ -173,8 +173,12 @@ public sealed partial class ExternalOracle{
         // まだ書けない手続きは、外して書き出す。
         request=request with{ExcludedViews=[..failures.Select(static failure=>failure.Object!)]};
         failures.Clear();
-        vendor.Exporter.Prepare(exported,request,database,failures,default);
+        var plan=vendor.Exporter.Prepare(exported,request,database,failures,default);
         Assert.Empty(failures);
+        // エラーの番号と文の違いは、使う手続きだけに知らせる。
+        Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_NUMBER"&&item.Name=="CODED_WORDS");
+        Assert.Contains(plan.Differences,static item=>item.Code=="ORACLE_ERROR_MESSAGE"&&item.Name=="TOLD_INSIDE");
+        Assert.DoesNotContain(plan.Differences,static item=>item.Code is "ORACLE_ERROR_NUMBER" or "ORACLE_ERROR_MESSAGE"&&item.Name=="SAVED_OR_CHANGED");
         await vendor.Exporter.ExportAsync(database,exported,request,null,null,default);
 #pragma warning restore SDB010
         var schema=target.Name+"_dbo";
