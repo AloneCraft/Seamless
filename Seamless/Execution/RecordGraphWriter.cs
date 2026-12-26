@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Seamless.Execution;
 
@@ -17,7 +18,7 @@ internal ref struct RecordGraphWriter(Span<byte> destination,RecordGraphState st
     private int position;
     internal int Length=>this.position;
 
-    internal void Header<T>(){this.Bytes("SRG1"u8);this.Bytes(RecordGraphPolicy.Get(typeof(T)).Schema);}
+    internal void Header<T>(){this.Bytes(Codecs.RecordGraphFormat.Mark);this.Bytes(RecordGraphPolicy.Get(typeof(T)).Schema);}
     internal void Byte(byte value){var bytes=this.Take(1);if(!this.measuring){bytes[0]=value;}}
     internal void Int32(int value){var bytes=this.Take(4);if(!this.measuring){BinaryPrimitives.WriteInt32LittleEndian(bytes,value);}}
     internal void UInt64(ulong value){var bytes=this.Take(8);if(!this.measuring){BinaryPrimitives.WriteUInt64LittleEndian(bytes,value);}}
@@ -72,6 +73,11 @@ internal ref struct RecordGraphWriter(Span<byte> destination,RecordGraphState st
         policy.WriteFields(instance,ref this);
     }
 
+    private void Name(string value){
+        var bytes=Encoding.UTF8.GetBytes(value);
+        this.Unsigned(bytes.Length);this.Bytes(bytes);
+    }
+
     private void Type(Type type){
         RuntimeHelpers.EnsureSufficientExecutionStack();
         if(this.state.WrittenTypes.TryGetValue(type,out var previous)){this.Unsigned(previous);return;}
@@ -82,8 +88,8 @@ internal ref struct RecordGraphWriter(Span<byte> destination,RecordGraphState st
             if(type.IsSZArray){this.Byte(2);}else{this.Byte(3);this.Unsigned(type.GetArrayRank());}
             this.Type(type.GetElementType()!);
         }else{
-            this.Byte(1);Span<byte> module=stackalloc byte[16];type.Module.ModuleVersionId.TryWriteBytes(module);this.Bytes(module);
-            this.Int32(type.MetadataToken);
+            var identity=RecordGraphType.Of(type);
+            this.Byte(1);this.Name(identity.Assembly);this.Name(identity.Name);
             var arguments=type.GenericTypeArguments;this.Unsigned(arguments.Length);
             foreach(var argument in arguments){this.Type(argument);}
         }

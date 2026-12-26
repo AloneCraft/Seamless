@@ -18,6 +18,10 @@ public sealed partial class SavedFormat{
     public readonly record struct Renamed(byte First,long Second,DateTimeOffset Third,decimal? Fourth):IRecord<byte>{
         public byte Key{get=>this.First;init=>this.First=value;}
     }
+    public readonly record struct Swapped(byte Flag,long Value,DateTimeOffset At,decimal? Price,int Left,int Right);
+    public readonly record struct SwappedBack(byte Flag,long Value,DateTimeOffset At,decimal? Price,int Right,int Left);
+    public class Parent{private int value=1;public int First=>this.value;}
+    public sealed class Derived:Parent{private int value=2;public int Second=>this.value;}
     public readonly record struct Changed(byte Flag,int Value,DateTimeOffset At,decimal? Price);
     [MemoryPackable]public readonly partial record struct Address(string? City,int Number);
     [MemoryPackable]public sealed partial record Tree(int Id,Tree? Left,Tree?[]? Others);
@@ -26,7 +30,7 @@ public sealed partial class SavedFormat{
         WithStore(directory=>{
             //記録する内容
             var saved=Read(directory)["Saved"]!;
-            Assert.Equal(1,(int)saved["Number"]!);
+            Assert.Equal(2,(int)saved["Number"]!);
             Assert.Equal(Environment.Version.Major,(int)saved["Dotnet"]!);
             Assert.Equal([Environment.Version.ToString()],saved["Runtimes"]!.AsArray().Select(static item=>(string)item!));
             Assert.Equal(["1.22.0"],saved["Libraries"]!["MemoryPack"]!.AsArray().Select(static item=>(string)item!));
@@ -51,8 +55,8 @@ public sealed partial class SavedFormat{
         });
         WithStore(directory=>{
             //保存形式の番号と、記録のない保存
-            Edit(directory,static root=>root["Saved"]!["Number"]=2);
-            Assert.Contains("保存形式は 2",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
+            Edit(directory,static root=>root["Saved"]!["Number"]=1);
+            Assert.Contains("保存形式は 1",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
             Edit(directory,static root=>root.AsObject().Remove("Saved"));
             Assert.Contains("作り直してください",RefuseUnchanged(directory,()=>StoreType.Open(directory)));
         });
@@ -96,7 +100,7 @@ public sealed partial class SavedFormat{
             }));
         });
         WithStore(directory=>{
-            //行の型が違う。名前だけの違いは、列の番号ができるまで比べない
+            //行の型が違う。列は並んだ順の番号で見分けるので、名前だけの違いは読める
             Assert.Contains("列 Value が System.Int64",RefuseUnchanged(directory,()=>{
                 using var store=StoreType.Open(directory);
                 store.CreateTsavorite<byte,Changed>("plain");
@@ -129,6 +133,16 @@ public sealed partial class SavedFormat{
             bytes[2]=bytes[3]=0;
             var old=WithSample(shape,2,bytes);
             Assert.Contains("見本の値 2",old.Difference(shape));
+        }
+        {
+            //同じ型の列の入れ替えは、配列や集合の中でも見つける。改名は読める
+            Assert.Contains("列 .Left の並ぶ順",RowShapeType.Of<Swapped>().Difference(RowShapeType.Of<SwappedBack>()));
+            Assert.Contains("列 <0>[].Left の並ぶ順",RowShapeType.Of<List<Swapped[]>>().Difference(RowShapeType.Of<List<SwappedBack[]>>()));
+            Assert.Contains("列 <0>.Left の並ぶ順",RowShapeType.Of<FieldSet<Swapped>>().Difference(RowShapeType.Of<FieldSet<SwappedBack>>()));
+            Assert.Null(RowShapeType.Of<Plain>().Difference(RowShapeType.Of<Renamed>()));
+            //継承元と同じ名前の列があっても、自分とは同じ形
+            Assert.Null(RowShapeType.Of<Derived>().Difference(RowShapeType.Of<Derived>()));
+            Assert.Equal([".Id",".Left",".Others"],RowSamples.ColumnNames(typeof(Tree)));
         }
         {
             //すき間だけの違いは、同じ形とみなす

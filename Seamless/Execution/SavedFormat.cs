@@ -19,7 +19,7 @@ namespace Seamless.Execution;
 /// <param name="SampleRule">見本の作り方の番号。</param>
 /// <param name="Rows">子資源の名前と、その行の形。行の型が分からない子資源は入れない。</param>
 internal sealed record SavedFormat(int Number,int Dotnet,string[] Runtimes,string[] Cpus,Dictionary<string,string[]> Libraries,int SampleRule,Dictionary<string,RowShape> Rows){
-    internal const int CurrentNumber=1;
+    internal const int CurrentNumber=2;
     private const string MemoryPackName="MemoryPack";
     private static readonly string Runtime=Environment.Version.ToString();
     private static readonly string Cpu=RuntimeInformation.ProcessArchitecture.ToString();

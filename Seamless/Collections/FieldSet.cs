@@ -18,9 +18,9 @@ namespace Seamless.Collections;
 /// </summary>
 [MemoryPackable][CollectionBuilder(typeof(FieldSet),nameof(FieldSet.Create))]
 public readonly partial struct FieldSet<TKey,T>:ISet<TKey,T>,IEquatable<FieldSet<TKey,T>> where T:IRecord<TKey>{
-    /// <summary>件数と行を書き出したもの。0件なら null。</summary>
+    /// <summary>形の番号、件数、行の順に書き出したもの。0件なら null。</summary>
     [MemoryPackInclude]private readonly byte[]? bytes;
-    /// <summary>読み戻したバイトは、件数と長さが合うかだけを調べる。並び順までは調べない。</summary>
+    /// <summary>読み戻したバイトは、形の番号と、件数と長さが合うかだけを調べる。並び順までは調べない。</summary>
     [MemoryPackConstructor]internal FieldSet(byte[]? bytes){
         if(bytes is not null){
             FieldRows<TKey,T>.Operations.Check(bytes);
@@ -33,7 +33,7 @@ public readonly partial struct FieldSet<TKey,T>:ISet<TKey,T>,IEquatable<FieldSet
             if(this.bytes is null){
                 return 0;
             }else{
-                return BinaryPrimitives.ReadInt32LittleEndian(this.bytes);
+                return BinaryPrimitives.ReadInt32LittleEndian(this.bytes.AsSpan(FieldFormat.Bytes));
             }
         }
     }
@@ -93,7 +93,7 @@ public readonly partial struct FieldSet<T>:ISet<T>,IEquatable<FieldSet<T>>{
     [MemoryPackInclude]private readonly byte[]? bytes;
     [MemoryPackConstructor]internal FieldSet(byte[]? bytes){
         this.bytes=bytes;
-        // 本体が、件数と長さを調べる
+        // 本体が、形の番号と、件数と長さを調べる
         _=new FieldSet<T,ValueRow<T>>(bytes);
     }
     /// <summary>どちらもバイトの列を1つだけ持つので、調べ直さずに本体として使える。</summary>

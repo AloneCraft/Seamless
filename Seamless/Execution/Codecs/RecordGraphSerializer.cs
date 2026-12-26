@@ -8,9 +8,15 @@ using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 namespace Seamless.Execution.Codecs;
 
+/// <summary>形の番号。バイトの形を変えたら増やす。</summary>
+internal static class RecordGraphFormat{
+    internal const string Name="seamless-record-graph-v2";
+    internal static ReadOnlySpan<byte> Mark=>"SRG2"u8;
+}
+
 /// <summary>正規化と参照構造の保持を行う版付き形式。既存の保存形式とは別に選択する。</summary>
 public readonly struct RecordGraphSerializer<T>:IResourceSerializer<T>{
-    public static string FormatId=>"seamless-record-graph-v1|"+Convert.ToHexString(RecordGraphPolicy.Get(typeof(T)).Schema);
+    public static string FormatId=>RecordGraphFormat.Name+"|"+Convert.ToHexString(RecordGraphPolicy.Get(typeof(T)).Schema);
     public static IAdapter<T> CreateCodec(ResourceBudget budget)=>new RecordGraphCodec<T>(budget);
 
     public static ReadOnlySpan<byte> Serialize(ref T value)=>Serialize(value);

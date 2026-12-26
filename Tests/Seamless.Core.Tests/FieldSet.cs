@@ -365,7 +365,7 @@ public partial class FieldSet{
         var raw=new RawOption(false,0x77777777);
         Assert.Null(Unsafe.As<RawOption,int?>(ref raw));
         var numbers=global::Seamless.Collections.FieldSet.Create<int?>(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<RawOption,int?>(ref raw),1));
-        Assert.Equal(new byte[8],Content(numbers)!.AsSpan(4).ToArray());
+        Assert.Equal(new byte[8],Body(numbers).AsSpan(4).ToArray());
         Assert.True(numbers.Contains(null));
         Assert.Same(Content(numbers),Content(numbers.Add(null)));
         Assert.Same(Content(numbers),Content(numbers.Add(Unsafe.As<RawOption,int?>(ref raw))));
@@ -584,37 +584,41 @@ public partial class FieldSet{
         {
             // 件数、行の順。byte の後ろの3バイトは、すき間
             FieldSet<int,Small> rows=[new(1,2),new(256,0xFF)];
-            Assert.Equal("02000000 00010000 FF000000 01000000 02000000",Hex(Content(rows)!));
+            Assert.Equal("02000000 00010000 FF000000 01000000 02000000",Hex(Body(rows)));
             FieldSet<short> shorts=[-2,1];
-            Assert.Equal("02000000 0100FEFF",Hex(Content(shorts)!));
+            Assert.Equal("02000000 0100FEFF",Hex(Body(shorts)));
             FieldSet<double> doubles=[-0.0,-double.NaN];
-            Assert.Equal("02000000 00000000 00000000 00000000 0000F87F",Hex(Content(doubles)!));
-            // MemoryPack の、列の数と長さが前に付く
-            Assert.Equal("01080000 00020000 000100FE FF",Hex(Bytes(shorts)));
+            Assert.Equal("02000000 00000000 00000000 00000000 0000F87F",Hex(Body(doubles)));
+            // 前に、形の番号が1バイトで付く
+            Assert.Equal("01020000 000100FE FF",Hex(Content(shorts)!));
+            FieldSet<DateTimeOffset> times=[new(2026,12,26,1,2,3,TimeSpan.FromHours(-5))];
+            Assert.Equal("01010000 00000000 00000000 0080FF2E C31563DF 08",Hex(Content(times)!));
+            // さらに、MemoryPack の、列の数と長さが前に付く
+            Assert.Equal("01090000 00010200 00000100 FEFF",Hex(Bytes(shorts)));
             Assert.Equal("01FFFFFF FF",Hex(Bytes(default(FieldSet<short>))));
         }
         {
             // 件数、行ごとの終わり、行の順。行は、長さの決まった列、文字列ごとの長さ、文字列の中身
             FieldSet<string,Person> rows=[new("b",1,"あ"),new("a",-1,null)];
-            Assert.Equal("02000000 0D000000 1D000000 FFFFFFFF 01000000 FFFFFFFF 61"+"010000 00010000 00030000 0062E381 82",Hex(Content(rows)!));
+            Assert.Equal("02000000 0D000000 1D000000 FFFFFFFF 01000000 FFFFFFFF 61"+"010000 00010000 00030000 0062E381 82",Hex(Body(rows)));
             // 文字列だけの集合は、中身だけ
             FieldSet<string> texts=["あ","","a"];
-            Assert.Equal("03000000 00000000 01000000 04000000 61E38182",Hex(Content(texts)!));
+            Assert.Equal("03000000 00000000 01000000 04000000 61E38182",Hex(Body(texts)));
         }
         {
             // 宣言した順に、すき間なく置く。メモリの中の順ではない。入れ子の構造体も、その場で開く
             FieldSet<int,Declared> rows=[new(1,0x02030405,"a",new(6,0x0708),"b",new("c",9),10)];
-            Assert.Equal("01000000 23000000 01050403 02060807 09000000 0A000000 00000000 01000000 01000000 01000000 616263",Hex(Content(rows)!));
+            Assert.Equal("01000000 23000000 01050403 02060807 09000000 0A000000 00000000 01000000 01000000 01000000 616263",Hex(Body(rows)));
         }
         {
             // クラスの行も同じ。継承元の列が先
             FieldSet<int,Document> rows=[new(5,"a",[1,2])];
-            Assert.Equal("01000000 0F000000 05000000 01000000 02000000 610102",Hex(Content(rows)!));
+            Assert.Equal("01000000 0F000000 05000000 01000000 02000000 610102",Hex(Body(rows)));
             // 配列。参照を含まない要素は続けて置き、含む要素は、件数、要素ごとの終わり、要素の順
             FieldSet<int,Holding<short[]?>> numbers=[new(1,[1,-1]),new(2,[]),new(3,null)];
-            Assert.Equal("03000000 0C000000 14000000 1C000000 01000000 04000000 0100FFFF 02000000 00000000 03000000 FFFFFFFF",Hex(Content(numbers)!));
+            Assert.Equal("03000000 0C000000 14000000 1C000000 01000000 04000000 0100FFFF 02000000 00000000 03000000 FFFFFFFF",Hex(Body(numbers)));
             FieldSet<int,Holding<string?[]?>> texts=[new(1,["a",null]),new(2,[]),new(3,null)];
-            Assert.Equal("03000000 1D000000 29000000 31000000 01000000 15000000 02000000 05000000 09000000 01000000 61FFFFFF FF020000 00040000 00000000 00030000 00FFFFFF FF",Hex(Content(texts)!));
+            Assert.Equal("03000000 1D000000 29000000 31000000 01000000 15000000 02000000 05000000 09000000 01000000 61FFFFFF FF020000 00040000 00000000 00030000 00FFFFFF FF",Hex(Body(texts)));
         }
     }
     [Fact,Trait("Category","Unit")]public void ReadBack(){
@@ -636,19 +640,24 @@ public partial class FieldSet{
         Broken<FieldSet<Color>>(Content(colors)!,static bytes=>new(bytes));
         Broken<FieldSet<int,Document>>(Content(documents)!,static bytes=>new(bytes));
         var whole=Bytes(lines);
-        whole[5]++;
+        whole[6]++;
         Assert.Throws<InvalidDataException>(()=>MemoryPackSerializer.Deserialize<FieldSet<int,Line>>(whole));
         static void Broken<T>(byte[] bytes,Func<byte[],T> create){
             create(bytes);
             Assert.Throws<InvalidDataException>(()=>create([]));
-            Assert.Throws<InvalidDataException>(()=>create([1,0,0]));
-            Assert.Throws<InvalidDataException>(()=>create([0,0,0,0]));
+            Assert.Throws<InvalidDataException>(()=>create([1]));
+            Assert.Throws<InvalidDataException>(()=>create([1,1,0,0]));
+            Assert.Throws<InvalidDataException>(()=>create([1,0,0,0,0]));
+            // 形の番号のないバイトと、違う番号
+            Assert.Throws<InvalidDataException>(()=>create(bytes[1..]));
+            byte[] other=[2,..bytes[1..]];
+            Assert.Contains("format number",Assert.Throws<InvalidDataException>(()=>create(other)).Message);
             Assert.Throws<InvalidDataException>(()=>create(bytes[..^1]));
             Assert.Throws<InvalidDataException>(()=>create([..bytes,0]));
-            foreach(var count in new[]{-1,0,int.MinValue,int.MaxValue,1<<30,BinaryPrimitives.ReadInt32LittleEndian(bytes)+1}){
-                var other=bytes.ToArray();
-                BinaryPrimitives.WriteInt32LittleEndian(other,count);
-                Assert.Throws<InvalidDataException>(()=>create(other));
+            foreach(var count in new[]{-1,0,int.MinValue,int.MaxValue,1<<30,BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(1))+1}){
+                var counted=bytes.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(counted.AsSpan(1),count);
+                Assert.Throws<InvalidDataException>(()=>create(counted));
             }
         }
     }
@@ -1045,6 +1054,12 @@ public partial class FieldSet{
     private static byte[]? Content<T>(T set) where T:struct{
         Assert.Equal(Unsafe.SizeOf<nint>(),Unsafe.SizeOf<T>());
         return Unsafe.As<T,byte[]?>(ref set);
+    }
+    /// <summary>形の番号を確かめて除いた、件数と行。</summary>
+    private static byte[] Body<T>(T set) where T:struct{
+        var bytes=Content(set)!;
+        Assert.Equal(1,bytes[0]);
+        return bytes[1..];
     }
     private static string Hex(byte[] bytes)=>string.Join(' ',Convert.ToHexString(bytes).Chunk(8).Select(static part=>new string(part)));
     // ---- 要素 ----

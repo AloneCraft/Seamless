@@ -261,9 +261,28 @@ internal static class FieldRows<TKey,T> where T:IRecord<TKey>{
         return columns;
     }
 }
+/// <summary>集合のバイトの先頭に、1バイトで置く形の番号。置き方を変えたら増やす。番号の違うバイトは読まない。</summary>
+internal static class FieldFormat{
+    internal const byte Number=1;
+    internal const int Bytes=1;
+    /// <summary>番号の後ろの、件数と行。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]internal static ReadOnlySpan<byte> Body(ReadOnlySpan<byte> set){
+        if(set.IsEmpty){
+            return default;
+        }else{
+            return set[Bytes..];
+        }
+    }
+    /// <summary>番号だけを書いた、新しい入れ物。</summary>
+    internal static byte[] Allocate(int bodyBytes){
+        var set=GC.AllocateUninitializedArray<byte>(checked(Bytes+bodyBytes));
+        set[0]=Number;
+        return set;
+    }
+}
 /// <summary>行を探し、足し、除く処理。要素の型ごとに1つ作る。</summary>
 internal abstract class FieldOperations<TKey,T> where T:IRecord<TKey>{
-    /// <summary>件数と長さが合わないバイトを断る。</summary>
+    /// <summary>形の番号が違うバイトと、件数と長さが合わないバイトを断る。</summary>
     internal abstract void Check(ReadOnlySpan<byte> set);
     internal abstract byte[]? Create(ReadOnlySpan<T> items);
     internal abstract bool Contains(ReadOnlySpan<byte> set,T item);
@@ -281,6 +300,11 @@ internal abstract class FieldOperations<TKey,T> where T:IRecord<TKey>{
 internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperations<TKey,T> where T:IRecord<TKey> where TPlaces:struct,IRowPlaces where TRow:struct,IFieldRow<T> where TOrder:struct,IRowOrder{
     private const int StackBytes=256;
     internal override void Check(ReadOnlySpan<byte> set){
+        if(!set.IsEmpty&&set[0]!=FieldFormat.Number){
+            throw new InvalidDataException($"The format number of a FieldSet is {set[0]}, but this version reads only {FieldFormat.Number}.");
+        }else{
+        }
+        set=FieldFormat.Body(set);
         if(set.Length<4||Count(set)<=0||!TPlaces.Fits(set,Count(set))){
             throw new InvalidDataException("The bytes of a FieldSet are broken. The number of rows does not match the length.");
         }else{
@@ -323,32 +347,33 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
             }
         }
         var header=TPlaces.Header(count);
-        var set=GC.AllocateUninitializedArray<byte>(checked(header+length));
+        var written=FieldFormat.Allocate(checked(header+length));
+        var set=written.AsSpan(FieldFormat.Bytes);
         BinaryPrimitives.WriteInt32LittleEndian(set,count);
         var end=0;
         for(var i=0;i<count;i++){
             var row=rows.AsSpan(starts[order[i]]..starts[order[i]+1]);
-            row.CopyTo(set.AsSpan(header+end));
+            row.CopyTo(set[(header+end)..]);
             end+=row.Length;
             TPlaces.SetEnd(set,i,end);
         }
-        return set;
+        return written;
     }
     [SkipLocalsInit]internal override bool Contains(ReadOnlySpan<byte> set,T item){
         FieldRows<TKey,T>.Verify(ref item);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        Search(set,row.Bytes,out var same);
+        Search(FieldFormat.Body(set),row.Bytes,out var same);
         return same;
     }
     [SkipLocalsInit]internal override bool ContainsKey(ReadOnlySpan<byte> set,TKey key){
         var item=FieldRows<TKey,T>.FromKey(key);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        return Search(set,row.Bytes,out _)>=0;
+        return Search(FieldFormat.Body(set),row.Bytes,out _)>=0;
     }
     [SkipLocalsInit]internal override bool TryGetValue(ReadOnlySpan<byte> set,TKey key,[MaybeNullWhen(false)]out T value){
         var item=FieldRows<TKey,T>.FromKey(key);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        var at=Search(set,row.Bytes,out _);
+        var at=Search(FieldFormat.Body(set),row.Bytes,out _);
         if(at>=0){
             value=this.Read(set,at);
             return true;
@@ -360,9 +385,9 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
     [SkipLocalsInit]internal override byte[]? Add(byte[]? set,T item){
         FieldRows<TKey,T>.Verify(ref item);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        var at=Search(set,row.Bytes,out var same);
+        var at=Search(FieldFormat.Body(set),row.Bytes,out var same);
         if(at<0){
-            return Splice(set,~at,0,row.Bytes,1);
+            return Splice(FieldFormat.Body(set),~at,0,row.Bytes,1);
         }else if(same){
         }else{
             RefuseDuplicate(item);
@@ -372,26 +397,26 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
     [SkipLocalsInit]internal override byte[]? Replace(byte[]? set,T item){
         FieldRows<TKey,T>.Verify(ref item);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        var at=Search(set,row.Bytes,out var same);
+        var at=Search(FieldFormat.Body(set),row.Bytes,out var same);
         if(at<0){
             throw new KeyNotFoundException($"The key '{item.Key}' was not found.");
         }else if(same){
             return set;
         }else{
-            return Splice(set,at,1,row.Bytes,1);
+            return Splice(FieldFormat.Body(set),at,1,row.Bytes,1);
         }
     }
     [SkipLocalsInit]internal override byte[]? Remove(byte[]? set,TKey key){
         var item=FieldRows<TKey,T>.FromKey(key);
         using var row=Encode(ref item,stackalloc byte[StackBytes]);
-        var at=Search(set,row.Bytes,out _);
+        var at=Search(FieldFormat.Body(set),row.Bytes,out _);
         if(at<0){
             return set;
         }else{
-            return Splice(set,at,1,default,0);
+            return Splice(FieldFormat.Body(set),at,1,default,0);
         }
     }
-    internal override T Read(ReadOnlySpan<byte> set,int index)=>TRow.Read(Row(set,index));
+    internal override T Read(ReadOnlySpan<byte> set,int index)=>TRow.Read(Row(FieldFormat.Body(set),index));
     private static void RefuseDuplicate(T item)=>throw new PrimaryKeyViolationException(item.Key!,$"An item with key '{item.Key}' has different values.");
     private static int Count(ReadOnlySpan<byte> set){
         if(set.IsEmpty){
@@ -411,7 +436,7 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
         TRow.Normalize(row.Bytes);
         return row;
     }
-    /// <summary>同じキーの行の番号。なければ、入る場所を反転した数。<paramref name="same"/> は、行の全体が同じか。<paramref name="row"/> はそろえた行。</summary>
+    /// <summary><paramref name="set"/> は、形の番号を除いた集合。同じキーの行の番号。なければ、入る場所を反転した数。<paramref name="same"/> は、行の全体が同じか。<paramref name="row"/> はそろえた行。</summary>
     private static int Search(ReadOnlySpan<byte> set,ReadOnlySpan<byte> row,out bool same){
         var low=0;
         var high=Count(set)-1;
@@ -431,7 +456,7 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
         same=false;
         return ~low;
     }
-    /// <summary><paramref name="at"/> からの <paramref name="removed"/> 件（0か1）を、<paramref name="added"/> 件（0か1）のそろえた行に差し替える。前と後ろは、まとめて写す。</summary>
+    /// <summary><paramref name="set"/> は、形の番号を除いた集合。<paramref name="at"/> からの <paramref name="removed"/> 件（0か1）を、<paramref name="added"/> 件（0か1）のそろえた行に差し替える。前と後ろは、まとめて写す。</summary>
     private static byte[]? Splice(ReadOnlySpan<byte> set,int at,int removed,ReadOnlySpan<byte> row,int added){
         var before=Count(set);
         var count=before-removed+added;
@@ -447,18 +472,19 @@ internal sealed class FieldOperations<TKey,T,TPlaces,TRow,TOrder>:FieldOperation
         var start=TPlaces.End(set,at-1);
         var rest=TPlaces.End(set,at-1+removed);
         var header=TPlaces.Header(count);
-        var result=GC.AllocateUninitializedArray<byte>(checked(header+rows.Length-(rest-start)+row.Length));
+        var written=FieldFormat.Allocate(checked(header+rows.Length-(rest-start)+row.Length));
+        var result=written.AsSpan(FieldFormat.Bytes);
         BinaryPrimitives.WriteInt32LittleEndian(result,count);
         TPlaces.CopyEnds(set,result,at,at+removed,before,at+added,start+row.Length-rest);
         if(added!=0){
             TPlaces.SetEnd(result,at,start+row.Length);
         }else{
         }
-        var to=result.AsSpan(header);
+        var to=result[header..];
         rows[..start].CopyTo(to);
         row.CopyTo(to[start..]);
         rows[rest..].CopyTo(to[(start+row.Length)..]);
-        return result;
+        return written;
     }
     /// <summary>書き出した行を、番号で並べる。</summary>
     private sealed class Written(byte[] rows,int[] starts):IComparer<int>{

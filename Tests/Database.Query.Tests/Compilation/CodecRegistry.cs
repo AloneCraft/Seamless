@@ -34,8 +34,8 @@ public sealed class CodecRegistry{
     [Theory]
     [InlineData("010102000000012A01FF010185FF0000",null,null)]
     [InlineData("010102000000012A01FF010185FF010107000000010200000061000000",7,"a\0")]
-    public void DecodeCanonicalV1ReadOnlyFields(string payload,int? number,string? text){
-        const string prefix="seamless-binary-v1:";
+    public void DecodeCanonicalReadOnlyFields(string payload,int? number,string? text){
+        const string prefix="seamless-binary-v2:";
         var codec=new global::Seamless.Execution.CodecRegistry().Get<StoredRow>();
         Assert.StartsWith(prefix,codec.FormatId);
         var bytes=Convert.FromHexString(codec.FormatId[prefix.Length..]+payload);
@@ -52,7 +52,7 @@ public sealed class CodecRegistry{
 
     [Fact]
     public void CanonicalValueWithExplicitConstructorKeepsItsEvaluation(){
-        const string prefix="seamless-binary-v1:";
+        const string prefix="seamless-binary-v2:";
         var codec=new global::Seamless.Execution.CodecRegistry().Get<ConstructorRow>();
         var bytes=Convert.FromHexString(codec.FormatId[prefix.Length..]+"010107000000");
         var calls=ConstructorRow.Calls;
@@ -63,8 +63,8 @@ public sealed class CodecRegistry{
     }
 
     [Fact]
-    public void DecodeCanonicalV1ScalarFieldsAndRejectInvalidMarkers(){
-        const string prefix="seamless-binary-v1:";
+    public void DecodeCanonicalScalarFieldsAndRejectInvalidMarkers(){
+        const string prefix="seamless-binary-v2:";
         const string payload="01010000008001FEFFFFFFFFFFFF7F01351CDCDF020000000000000000000480013FBF9CD3C138DC0801";
         var codec=new global::Seamless.Execution.CodecRegistry().Get<ScalarRow>();
         Assert.StartsWith(prefix,codec.FormatId);
@@ -97,8 +97,8 @@ public sealed class CodecRegistry{
     }
 
     [Fact]
-    public void DecodeCanonicalV1NestedFieldsAndProperties(){
-        const string prefix="seamless-binary-v1:";
+    public void DecodeCanonicalNestedFieldsAndProperties(){
+        const string prefix="seamless-binary-v2:";
         const string payload="0101010700000001012A000000";
         var codec=new global::Seamless.Execution.CodecRegistry().Get<NestedRow>();
         Assert.StartsWith(prefix,codec.FormatId);

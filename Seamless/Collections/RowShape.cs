@@ -32,14 +32,14 @@ internal sealed record RowShape(RowPart Key,RowPart? Row){
         }
     }
 }
-/// <summary>列1つ。場所と長さは、メモリの並びのまま書く型だけに入れる。列には変わらない番号がまだないので、名前の違いは比べない。</summary>
+/// <summary>列1つ。場所と長さは、メモリの並びのまま書く型だけに入れる。列の番号は、並んだ順に1から数える。改名しても読めるので、名前の違いは比べない。</summary>
 internal sealed record RowColumn(string Name,string Type,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]int? At=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]int? Bytes=null);
 /// <summary>見本の値を1つ書き出したもの。書き出せない値では <paramref name="Bytes"/> が null。<paramref name="Reads"/> は、読み戻すと元の値になるか。</summary>
 internal sealed record RowSample(string? Bytes,bool Reads);
-/// <summary>キーか行の、書き方と列と見本。</summary>
-internal sealed record RowPart(string Encoding,RowColumn[] Columns,RowSample[] Samples){
+/// <summary>キーか行の、書き方と列と見本。<paramref name="Names"/> は、配列や集合の中の列まで開いた名前。列の入れ替えを見つけるために使う。</summary>
+internal sealed record RowPart(string Encoding,RowColumn[] Columns,string[] Names,RowSample[] Samples){
     /// <summary>2つのバイトを今の版で読むと同じ値になるか。目録から読んだものでは null。</summary>
     [JsonIgnore]internal Func<byte[],byte[],bool>? ReadsSame{get;init;}
     internal string? Difference(RowPart current){
@@ -54,6 +54,17 @@ internal sealed record RowPart(string Encoding,RowColumn[] Columns,RowSample[] S
             var after=current.Columns[i];
             if(before with{Name=after.Name}!=after){
                 return $"列 {after.Name} が {Describe(before)} から {Describe(after)} に変わりました。";
+            }else{
+            }
+        }
+        if(this.Names.Length!=current.Names.Length){
+            return $"中まで開いた列の数が {this.Names.Length} から {current.Names.Length} に変わりました。";
+        }else{
+        }
+        for(var i=0;i<this.Names.Length;i++){
+            // 同じ型の列を入れ替えると、形は同じなのに値が入れ替わる。前からある名前が別の番号に移っていれば、改名でなく入れ替えとみなす
+            if(this.Names[i]!=current.Names[i]&&Array.IndexOf(current.Names,this.Names[i])>=0){
+                return $"列 {this.Names[i]} の並ぶ順が変わりました。";
             }else{
             }
         }
@@ -91,7 +102,7 @@ internal sealed record RowPart(string Encoding,RowColumn[] Columns,RowSample[] S
 }
 /// <summary>今の版での、型1つの形。型と書き方ごとに1回だけ作る。</summary>
 internal static class RowPart<T,TStrategy> where TStrategy:IStrategy<T>{
-    internal static readonly RowPart Current=new(Encoding(),Columns(),Samples()){ReadsSame=ReadsSame};
+    internal static readonly RowPart Current=new(Encoding(),Columns(),RowSamples.ColumnNames(typeof(T)),Samples()){ReadsSame=ReadsSame};
     private static string Encoding(){
         if(typeof(TStrategy)!=typeof(Auto<T>)){
             return typeof(TStrategy).Name.Split('`')[0];
@@ -282,7 +293,7 @@ internal static class RowSamples{
     /// <summary>中の列を開く、利用者の構造体。参照を含むものは、MemoryPack が列ごとに書く型だけを開く。</summary>
     internal static bool IsOpened(Type type)=>type.IsValueType&&!IsSingle(type)&&(!Padding.ContainsReferences(type)||IsPackable(type));
     private static bool IsCollection(Type type)=>type.IsGenericType&&Collections.ContainsKey(type.GetGenericTypeDefinition());
-    private static bool IsTuple(Type type)=>type.IsValueType&&(typeof(ITuple).IsAssignableFrom(type)||type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(KeyValuePair<,>));
+    internal static bool IsTuple(Type type)=>type.IsValueType&&(typeof(ITuple).IsAssignableFrom(type)||type.IsGenericType&&type.GetGenericTypeDefinition()==typeof(KeyValuePair<,>));
     private static bool IsPackable(Type type)=>!type.IsAbstract&&type.GetCustomAttribute<global::MemoryPack.MemoryPackableAttribute>() is {GenerateType:global::MemoryPack.GenerateType.Object or global::MemoryPack.GenerateType.VersionTolerant or global::MemoryPack.GenerateType.CircularReference};
     /// <summary>全部のフィールド。継承元の列が先で、同じ型の中は宣言した順。</summary>
     internal static IEnumerable<FieldInfo> Fields(Type type){
@@ -301,6 +312,29 @@ internal static class RowSamples{
             return field.Name[1..end];
         }else{
             return field.Name;
+        }
+    }
+    /// <summary>中の列の名前を、配列の要素や型引数の中まで開いて、書く順に並べたもの。</summary>
+    internal static string[] ColumnNames(Type type){
+        var names=new List<string>();
+        AddNames(names,"",type,[]);
+        return [..names];
+    }
+    private static void AddNames(List<string> names,string outerName,Type type,Type[] outer){
+        if(type.IsArray){
+            AddNames(names,outerName+"[]",type.GetElementType()!,outer);
+        }else if(type.IsGenericType&&(FieldTypes.IsSystem(type)||IsCollection(type))){
+            var arguments=type.GetGenericArguments();
+            for(var i=0;i<arguments.Length;i++){
+                AddNames(names,outerName+"<"+i+">",arguments[i],outer);
+            }
+        }else if(IsSingle(type)||outer.Contains(type)){
+        }else{
+            foreach(var field in Fields(type)){
+                var name=outerName+"."+ColumnName(field);
+                names.Add(name);
+                AddNames(names,name,field.FieldType,[..outer,type]);
+            }
         }
     }
     /// <summary>型の名前。利用者の型は名前でなく中身で書くので、型の名前だけを変えても同じになる。</summary>

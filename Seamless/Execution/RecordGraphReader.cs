@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
+using System.Text;
 
 namespace Seamless.Execution;
 
@@ -21,7 +22,7 @@ internal ref partial struct RecordGraphReader(ReadOnlySpan<byte> source,RecordGr
     internal bool AtEnd=>this.position==this.source.Length;
 
     internal void Header<T>(){
-        if(!this.Bytes(4).SequenceEqual("SRG1"u8)||!this.Bytes(32).SequenceEqual(RecordGraphPolicy.Get(typeof(T)).Schema)){
+        if(!this.Bytes(4).SequenceEqual(Codecs.RecordGraphFormat.Mark)||!this.Bytes(32).SequenceEqual(RecordGraphPolicy.Get(typeof(T)).Schema)){
             throw new InvalidDataException("Record graph format or type contract differs.");
         }
     }
@@ -124,6 +125,13 @@ internal ref partial struct RecordGraphReader(ReadOnlySpan<byte> source,RecordGr
         try{this.ValidationNode();return this.ReadType();}finally{this.typeDepth--;}
     }
 
+    private string Name(){
+        var length=this.Unsigned();
+        if(length is 0 or >RecordGraphType.MaximumNameBytes){throw new InvalidDataException("Invalid graph type name.");}
+        this.state.Reserve(checked(32L+length*2L));
+        return Encoding.UTF8.GetString(this.Bytes(length));
+    }
+
     private Type ReadType(){
         this.state.Check();RuntimeHelpers.EnsureSufficientExecutionStack();
         var id=this.Unsigned();
@@ -135,9 +143,7 @@ internal ref partial struct RecordGraphReader(ReadOnlySpan<byte> source,RecordGr
             var rank=1;if(kind==3){rank=this.Unsigned();if(rank<1||rank>32){throw new InvalidDataException("Invalid graph array rank.");}}
             var element=this.Type();type=kind==2?element.MakeArrayType():element.MakeArrayType(rank);
         }else if(kind==1){
-            var module=this.state.ResolveModule(new Guid(this.Bytes(16)));var token=this.Int32();
-            if((token&unchecked((int)0xff000000))!=0x02000000){throw new InvalidDataException("Invalid graph type token.");}
-            try{type=module.ResolveType(token);}catch(Exception error)when(error is ArgumentException or TypeLoadException or BadImageFormatException){throw new InvalidDataException("Invalid graph type token.",error);}
+            var assembly=this.Name();type=this.state.ResolveType(assembly,this.Name());
             var count=this.Unsigned();var expected=type.IsGenericTypeDefinition?type.GetGenericArguments().Length:0;
             if(count!=expected){throw new InvalidDataException("Invalid graph generic arity.");}
             if(count!=0){

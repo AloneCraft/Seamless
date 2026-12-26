@@ -47,13 +47,11 @@ internal sealed class RecordGraphState:IDisposable{
         var owner=new OwnedValue<T>(value,this.output);this.output=null;return owner;
     }
 
-    internal Module ResolveModule(Guid id){
-        // 型名による assembly load は行わず、root の文脈と共有 runtime から同じ版を探す。
-        foreach(var assembly in this.loadContext.Assemblies){foreach(var module in assembly.Modules){if(module.ModuleVersionId==id){return module;}}}
-        if(this.loadContext!=AssemblyLoadContext.Default){
-            foreach(var assembly in AssemblyLoadContext.Default.Assemblies){foreach(var module in assembly.Modules){if(module.ModuleVersionId==id){return module;}}}
-        }
-        throw new InvalidDataException("The record graph references an unavailable module version.");
+    internal Type ResolveType(string assembly,string name){
+        // 新しい DLL は読み込まない。root の文脈と共有の文脈に、すでにある DLL の中だけを探す。
+        return RecordGraphType.Find(this.loadContext,assembly,name)
+            ??(this.loadContext==AssemblyLoadContext.Default?null:RecordGraphType.Find(AssemblyLoadContext.Default,assembly,name))
+            ??throw new InvalidDataException("The record graph references an unavailable type.");
     }
 
     public void Dispose(){try{this.output?.Dispose();}finally{this.memory.Dispose();}}

@@ -79,6 +79,86 @@ public sealed class CodecRegistry{
             Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<object>());
         }
     }
+    /// <summary>保存した値を読めなくしないため、バイトの並びそのものを固定の値で確かめる。</summary>
+    [Fact,Trait("Category","Unit")]public void Format(){
+        {
+            //.NET の中の持ち方を使わない型。前に、値があるかの印が1バイトで付く
+            Fixed("0180FF2EC31563DF08D4FE",new DateTimeOffset(2026,12,26,1,2,3,TimeSpan.FromHours(-5)));
+            Fixed("0100000000000000000000",default(DateTimeOffset));
+            Fixed("01FF3F37F47528CA2B0000",DateTimeOffset.MaxValue);
+            Fixed("01874A0B00",new DateOnly(2026,12,26));
+            Fixed("0180B714AB08000000",new TimeOnly(1,2,3));
+            Fixed("01FFFFFFFFFFFFFFFF",TimeSpan.FromTicks(-1));
+            Fixed("01003E",(Half)1.5);
+            Fixed("01FEFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF",(Int128)(-2));
+            Fixed("0102000000000000000100000000000000",new UInt128(1,2));
+            Fixed("00",(DateTimeOffset?)null);
+        }
+        {
+            //列は宣言した順。名前の順でもメモリの順でもない
+            Fixed("01"+"0103"+"0100000000000000000000"+"0101000000"+"010100000061"+"00"+"00",new Declared(3,default,1,"a",null));
+            Fixed("01"+"0101000000"+"0102000000",(1,2));
+        }
+    }
+    [Fact,Trait("Category","Unit")]public void FormatId(){
+        {
+            //列の名前と生成器の名前だけが違う型は、中の構造体としても、同じ形になる
+            var before=new Registry().Get<Pack<Before>>();
+            var after=new Registry().Get<Pack<After>>();
+            Assert.Equal(Bytes(before,new(new Before(1,"a")))[32..],Bytes(after,new(new After(1,"a")))[32..]);
+            Assert.StartsWith("seamless-binary-v2:",before.FormatId);
+            //型の指紋は、列の番号と型だけから作る
+            const string schema="seamless-binary-v2|Seamless.Core.Tests:Execution.Tests.CodecRegistry+Before{1:System.Int32;2:System.String}";
+            Assert.Equal("seamless-binary-v2:"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(schema))),new Registry().Get<Before>().FormatId);
+        }
+        {
+            //中の持ち方を Seamless が決めていない .NET の型は、勝手に開かない
+            Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<System.Numerics.Complex>());
+            Assert.Throws<Seamless.Execution.CodecUnavailableException>(()=>new Registry().Get<Pack<System.Text.Rune>>());
+            Assert.False(new Registry().CanUseParallelCodec<System.Numerics.Complex>());
+            Assert.True(new Registry().CanUseParallelCodec<(DateTimeOffset,Int128)>());
+        }
+    }
+    [Fact,Trait("Category","Unit")]public void Decode(){
+        {
+            //時差と、範囲の端
+            foreach(var value in new[]{DateTimeOffset.MinValue,DateTimeOffset.MaxValue,new DateTimeOffset(DateTime.MinValue.AddHours(14),TimeSpan.FromHours(14)),new DateTimeOffset(DateTime.MaxValue.AddHours(-14),TimeSpan.FromHours(-14)),new DateTimeOffset(1900,1,1,0,0,0,TimeSpan.FromMinutes(-1))}){
+                var codec=new Registry().Get<(DateTimeOffset,DateTimeOffset?)>();
+                var decoded=codec.Decode(Bytes(codec,(value,value)));
+                Assert.True(value.EqualsExact(decoded.Item1)&&value.EqualsExact(decoded.Item2!.Value));
+            }
+            var times=new Registry().Get<(DateOnly,TimeOnly,TimeSpan,Half,Int128,UInt128)>();
+            foreach(var value in new[]{(DateOnly.MinValue,TimeOnly.MinValue,TimeSpan.MinValue,Half.MinValue,Int128.MinValue,UInt128.MinValue),(DateOnly.MaxValue,TimeOnly.MaxValue,TimeSpan.MaxValue,Half.MaxValue,Int128.MaxValue,UInt128.MaxValue)}){
+                Assert.Equal(value,times.Decode(Bytes(times,value)));
+            }
+        }
+        {
+            //範囲を外れた値
+            Refuse<DateTimeOffset>("01FFFFFFFFFFFFFFFF0000");
+            Refuse<DateTimeOffset>("0100000000000000004903");
+            Refuse<DateTimeOffset>("010000000000000000FFFF");
+            Refuse<DateOnly>("01FFFFFFFF");
+            Refuse<TimeOnly>("0100C0692AC9000000");
+        }
+    }
+    private static void Refuse<T>(string body){
+        var codec=new Registry().Get<T>();
+        Assert.Throws<InvalidDataException>(()=>codec.Decode([..Convert.FromHexString(codec.FormatId.Split(':')[1]),..Convert.FromHexString(body)]));
+    }
+    private static void Fixed<T>(string body,T value){
+        var codec=new Registry().Get<T>();
+        var bytes=Bytes(codec,value);
+        Assert.Equal(codec.FormatId.Split(':')[1]+body,Convert.ToHexString(bytes));
+        Assert.Equal(value,codec.Decode(bytes));
+    }
+    private readonly record struct Declared(byte Zone,DateTimeOffset At,int Amount,string Text,DateOnly? Day);
+    private readonly record struct Before(int Id,string Name);
+    private readonly struct After(int number,string title){
+        private readonly int _number=number;
+        private readonly string _title=title;
+        public override string ToString()=>this._number+this._title;
+    }
+    private readonly record struct Pack<T>(T Value);
     private static void Roundtrip<T>(Registry registry,T value){
         var codec=registry.Get<T>();
         var bytes=Bytes(codec,value);

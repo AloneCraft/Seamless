@@ -5,7 +5,7 @@ using Tsavorite.core;
 
 namespace Seamless.Collections.Tsavorite;
 
-/// <summary>Canonical V1 のスカラーキーを共有の比較規則へ渡す。一時ストア専用。</summary>
+/// <summary>Canonical のスカラーキーを共有の比較規則へ渡す。一時ストア専用。</summary>
 internal readonly struct CanonicalWorkKeyComparer<T>:IKeyComparer{
     private readonly byte[] header;
     private readonly SerializedWorkKeyKind kind;
@@ -14,7 +14,7 @@ internal readonly struct CanonicalWorkKeyComparer<T>:IKeyComparer{
         this.kind=typeof(T)==typeof(int)?SerializedWorkKeyKind.Int32:
             typeof(T)==typeof(string)?SerializedWorkKeyKind.OrdinalString:
             throw new NotSupportedException("The key type has no serialized comparison.");
-        this.header=Convert.FromHexString(new CodecRegistry().Get<T>().FormatId["seamless-binary-v1:".Length..]);
+        this.header=Convert.FromHexString(new CodecRegistry().Get<T>().FormatId[(CodecRegistry.CanonicalFormat.Length+1)..]);
     }
 
     public long GetHashCode64<TKey>(TKey key) where TKey:IKey,allows ref struct{
