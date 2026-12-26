@@ -216,7 +216,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
             if(type.Name is not ("decimal" or "money" or "smallmoney" or "datetime" or "datetime2" or "smalldatetime" or "date")&&!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)){this.parameters[input]=value;}
             else{
                 var local=FormattableString.Invariant($"p{index}");
-                var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):Type(type);
+                var stored=IsLarge(type)?throw new NotSupportedException("長い文字(CLOB)の引数は書けません。 "+input):VariableType(type);
                 declarations.Append("    "+local+" "+stored+":="+this.Held(this.Quote(input),type)+";\n");
                 this.parameters[input]=name+"."+local;
             }
@@ -228,7 +228,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         this.Results=new Dictionary<string,OracleTextState>{["Value"]=state};
         var result=this.ConvertTo(function.Result,null,returns);
         return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(returns)+" IS\n"
-            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):Type(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
+            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):VariableType(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
     }
 
     // ---- 選ぶ列 ----
@@ -241,7 +241,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
-        return this.Typed(text,type);
+        return IsOpen(type)&&this.Keeps(expression)?text:this.Typed(text,type);
     }
     private string Typed(string text,SqlTypeDescriptor type){
         var name=Type(type);

@@ -379,6 +379,24 @@ internal sealed partial class OracleWriter{
         NativeUnaryExpression{Operator:"-"} unary=>IsNonZero(unary.Operand),
         _=>false
     };
+    /// <summary>桁の決まりの無い数か。C# は、変数に入れるだけでは丸めないので、値が型の桁より細かいことがある。</summary>
+    private static bool IsOpen(SqlTypeDescriptor type)=>type is{Name:"decimal",Precision:38,Scale:19};
+    /// <summary>変数の型。桁の決まりの無い数は、桁を決めずに持つ。</summary>
+    private static string VariableType(SqlTypeDescriptor type)=>IsOpen(type)?"NUMBER":Type(type);
+    // 型の桁より細かい値になりうるか。列、変数、集計、関数の答えも、丸めない掛け算の答えを持っていることがある。
+    private bool Keeps(NativeExpression value)=>value switch{
+        NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
+        NativeSqlOperator{Operator:"Add" or "Subtract",Operands:[var left,var right]} operation=>this.Keeps(operation,left,right),
+        NativeSqlOperator{Operator:"Case" or "Coalesce"} operation=>operation.Operands.Any(this.Keeps),
+        NativeUnaryExpression{Operator:"-"} unary=>this.Keeps(unary.Operand),
+        NativeSqlConversion=>false,
+        _=>IsOpen(this.types.Get(value))
+    };
+    // 小数の桁が減る足し引きは、C# に桁を決める変換が書いてある。
+    private bool Keeps(NativeSqlOperator sum,NativeExpression left,NativeExpression right)=>
+        (this.Keeps(left)||this.Keeps(right))&&SqlTypeRules.Shape(this.types.Get(sum)).Scale>=Math.Max(SqlTypeRules.Shape(this.types.Get(left)).Scale,SqlTypeRules.Shape(this.types.Get(right)).Scale);
+    // Oracle の数は、掛け算の途中で小数の桁を減らさない。
+    private protected override bool WritesOpenMultiply=>true;
     private string Arithmetic(string operation,NativeSqlOperator expression,string? qualifier){
         var type=this.types.Get(expression);
         var (left,right)=(expression.Operands[0],expression.Operands[1]);
@@ -386,6 +404,7 @@ internal sealed partial class OracleWriter{
         var approximate=type.Name is "float" or "real";
         if(approximate&&operation=="Modulo"){throw new NotSupportedException("float の余りは、書けません。");}
         var (a,b)=(Side(left),Side(right));
+        if(operation==NativeSqlOperator.OpenMultiply){return "("+a+"*"+b+")";}
         var symbol=operation switch{"Add"=>"+","Subtract"=>"-","Multiply"=>"*","Divide"=>"/",_=>"%"};
         if(approximate){
             // 浮動小数は、0で割っても桁があふれても止まらず、無限大になる。
@@ -408,8 +427,7 @@ internal sealed partial class OracleWriter{
         }
         if(SqlTypeRules.IsMoney(type)){return this.Money(text,type);}
         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
-        return type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
-
+        return type.Precision==38&&!(operation is "Add" or "Subtract"&&this.Keeps(expression,left,right))?"CAST("+text+" AS "+Type(type)+")":text;
         string Side(NativeExpression operand){
             var from=this.types.Get(operand);
             var value=this.Expression(operand,qualifier);
@@ -471,7 +489,7 @@ internal sealed partial class OracleWriter{
     private protected override string Operator(NativeSqlOperator expression,string? qualifier){
         var operands=expression.Operands;
         switch(expression.Operator){
-            case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
+            case "Add" or "Subtract" or "Multiply" or NativeSqlOperator.OpenMultiply or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
             // Oracle の || は、片方が NULL でももう片方を返す。
             case "Concat" when operands.Length==2:{
                 // 3つ以上をつなぐ形は、1つの並びにする。
