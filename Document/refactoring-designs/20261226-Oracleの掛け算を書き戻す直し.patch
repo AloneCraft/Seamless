@@ -1,0 +1,328 @@
+diff --git a/Seamless/Database/Compilation/NativeDatabaseCompiler.PlainExpressions.cs b/Seamless/Database/Compilation/NativeDatabaseCompiler.PlainExpressions.cs
+index e6f0888e..20eb71f9 100644
+--- a/Seamless/Database/Compilation/NativeDatabaseCompiler.PlainExpressions.cs
++++ b/Seamless/Database/Compilation/NativeDatabaseCompiler.PlainExpressions.cs
+@@ -5,6 +5,7 @@ using Microsoft.CodeAnalysis.CSharp;
+ using Microsoft.CodeAnalysis.CSharp.Syntax;
+ using Seamless.Database.Rdbms;
+ using Seamless.Database.SqlTranslation;
++using Shared.Database.Generation;
+ 
+ namespace Seamless.Database.Compilation;
+ 
+@@ -587,12 +588,51 @@ public sealed partial class NativeDatabaseCompiler{
+         }
+         // SQL が計算の結果に付ける型。片方が整数の定数なら、もう片方の型に合わせて桁数を数える。
+         private SqlTypeDescriptor? ResultOf(string operation,ExpressionSyntax left,ExpressionSyntax right){
++            if(operation=="Multiply"&&this.IsOpenMultiply(left,right)){return openNumber;}
+             if(this.TypeOf(left) is not{} a||this.TypeOf(right) is not{} b||!SqlTypeRules.IsNumeric(a)||!SqlTypeRules.IsNumeric(b)){return null;}
+             return SqlTypeRules.Arithmetic(Literal(left,a,b),Literal(right,b,a),ArithmeticSymbol(operation));
+ 
+             SqlTypeDescriptor Literal(ExpressionSyntax value,SqlTypeDescriptor type,SqlTypeDescriptor other)=>type.Name=="int"&&other.Name=="decimal"&&this.ConstantOf(this.Plain(value)) is int number
+                 ?SqlTypeRules.Decimal(Math.Abs((long)number).ToString(CultureInfo.InvariantCulture).Length,0):type;
+         }
++        // C# の a*b は小数の桁を減らさない。桁の決まりの無い数では、同じように計算する製品がある。
++        private bool IsOpenMultiply(ExpressionSyntax left,ExpressionSyntax right){
++            return Open(left)&&Width(this.Number(right))!=0||Open(right)&&Width(this.Number(left))!=0;
++
++            // 引数とローカル変数の型は、掛け算を分けるためだけに見る。
++            bool Open(ExpressionSyntax value)=>IsOpen(this.TypeOf(value))||this.Origin(value) switch{
++                ConditionalExpressionSyntax choice=>Open(choice.WhenTrue)||Open(choice.WhenFalse),
++                BinaryExpressionSyntax{RawKind:(int)SyntaxKind.CoalesceExpression} fallback=>Open(fallback.Left)||Open(fallback.Right),
++                PrefixUnaryExpressionSyntax{RawKind:(int)SyntaxKind.UnaryMinusExpression} minus=>Open(minus.Operand),
++                CastExpressionSyntax cast=>Open(cast.Expression),
++                IdentifierNameSyntax name=>this.Symbol(name) switch{
++                    ILocalSymbol local=>this.scalarLocals.GetValueOrDefault(local) is{} held&&this.IsOpen(held),
++                    IParameterSymbol parameter=>this.openParameters.Contains(parameter.Name),
++                    _=>false
++                },
++                _=>false
++            };
++        }
++        private static readonly SqlTypeDescriptor openNumber=SqlTypeRules.Decimal(38,19);
++        private static bool IsOpen(SqlTypeDescriptor? type)=>type is{Name:"decimal",Precision:38,Scale:19};
++        // 読んでいる関数の、桁の決まりの無い数の引数。
++        private readonly HashSet<string> openParameters=new(StringComparer.OrdinalIgnoreCase);
++        internal void DeclareOpenParameters(ImmutableArray<NativeParameter> parameters){
++            this.openParameters.Clear();
++            this.openParameters.UnionWith(parameters.Where(static parameter=>IsOpen(ReadType(parameter.SqlServerType))).Select(static parameter=>parameter.Name));
++        }
++        private bool IsOpen(NativeExpression value)=>value switch{
++            NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
++            NativeSqlConversion conversion=>IsOpen(ReadType(conversion.Type)),
++            NativeParameterExpression parameter=>this.openParameters.Contains(parameter.Name),
++            _=>false
++        };
++        // 桁の決まりの無い数を返す呼び出しの型。
++        private SqlTypeDescriptor? OpenCall(InvocationExpressionSyntax call){
++            if(this.Function(call,"SqlArithmetic") is{Name:"Multiply",Arguments:[var left,var right]}){return this.IsOpenMultiply(left,right)?openNumber:null;}
++            return this.Symbol(call) is IMethodSymbol{ContainingType:{IsExtension:true,ExtensionParameter.Type:{} receiver}} method&&DatabaseSqlNames.ReceiverSchema(receiver) is{} schema&&DatabaseSqlNames.Of(method) is var name
++                &&(this.RoutineSignature(schema,name)??ScalarSignature(method,schema,name))?.ReturnSqlType is{} type&&IsOpen(ReadType(type))?openNumber:null;
++        }
+         // 広げるだけの変換を外す。SQL は、計算の相手に合わせて自分で広げる。
+         private ExpressionSyntax Narrow(ExpressionSyntax value){
+             while(true){
+@@ -640,6 +680,7 @@ public sealed partial class NativeDatabaseCompiler{
+                 return Fit(new NativeSqlOperator(name,[a,this.Expression(right)]));
+             }
+             var sql=new NativeSqlOperator(name,[this.Operand(left),this.Operand(right)]);
++            if(fitted is null&&name=="Multiply"&&this.IsOpenMultiply(left,right)){return sql with{Operator=NativeSqlOperator.OpenMultiply};}
+             if(fitted is null&&result is not null&&this.TypeOf(left) is{} first&&this.TypeOf(right) is{} second){
+                 var (s1,s2)=(SqlTypeRules.Shape(first).Scale,SqlTypeRules.Shape(second).Scale);
+                 if(SqlTypeRules.Shape(result).Scale<(name=="Multiply"?s1+s2:Math.Max(s1,s2))){
+@@ -957,6 +998,7 @@ public sealed partial class NativeDatabaseCompiler{
+                     if(this.Symbol(call) is IMethodSymbol method&&IsVariableFunction(method)){return ReadType(this.VariableType(call,method));}
+                     if(this.Function(call,"SqlArithmetic") is{Name:"Fit",Arguments:[_,var precision,var digits]}&&this.ConstantOf(precision) is int p&&this.ConstantOf(digits) is int s){return SqlTypeRules.Decimal(p,s);}
+                     if(this.Function(call,"ConversionFunctions") is{Name:"ToMoney",Arguments:[_,var small]}){return new(this.ConstantOf(small) is true?"smallmoney":"money");}
++                    if(this.OpenCall(call) is{} open){return open;}
+                     break;
+             }
+             // C# の型だけで決まるもの。decimal と日付は、いくつかの型があるので決められない。
+diff --git a/Seamless/Database/Compilation/NativeDatabaseCompiler.StatementProcedures.cs b/Seamless/Database/Compilation/NativeDatabaseCompiler.StatementProcedures.cs
+index f5339227..0636a6fb 100644
+--- a/Seamless/Database/Compilation/NativeDatabaseCompiler.StatementProcedures.cs
++++ b/Seamless/Database/Compilation/NativeDatabaseCompiler.StatementProcedures.cs
+@@ -1078,19 +1078,24 @@ public sealed partial class NativeDatabaseCompiler{
+                     if(this.Function(value,"ConversionFunctions") is{Name:"StringToDecimal" or "ToDecimal",Arguments:[var read,..]}){return To(type,this.Expression(read));}
+                     value=this.Unwiden(value,SpecialType.System_Decimal);
+                     if(this.Function(value,"ConversionFunctions") is{Name:"BitToInteger",Arguments:[var bit]}){value=bit;}
++                    // 桁を決めた掛け算は、SQL の型の決まりで計算する。
++                    if(this.Function(value,"SqlArithmetic") is{Name:"Multiply",Arguments:[var first,var second]}){return To(type,Calculated("Multiply",first,second));}
+                     return To(type,this.Expression(value));
+                 }
+                 case "FitTruncated":
+                     return To(this.NumberOf(arguments[1])==10?"smallmoney":"money",Call("ROUND",this.Expression(arguments[0]),new NativeConstantExpression(4),new NativeConstantExpression(1)));
+-                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":{
+-                    // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
+-                    var (left,right)=(this.WidenedInteger(arguments[0]),this.WidenedInteger(arguments[1]));
+-                    if(left is not null&&right is not null){(left,right)=(null,null);}
+-                    return new NativeSqlOperator(method.Name,[this.Expression(left??arguments[0]),this.Expression(right??arguments[1])]);
+-                }
++                case "Multiply" when this.IsOpenMultiply(arguments[0],arguments[1]):return Calculated(NativeSqlOperator.OpenMultiply,arguments[0],arguments[1]);
++                case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo":return Calculated(method.Name,arguments[0],arguments[1]);
+                 case "Negate":return new NativeUnaryExpression("-",this.Expression(arguments[0]));
+                 default:return null;
+             }
++
++            NativeSqlOperator Calculated(string name,ExpressionSyntax a,ExpressionSyntax b){
++                // 整数と decimal の計算では、SQL が整数を decimal へ広げる。両方が広げた形なら、もともと decimal と書かれていた。
++                var (left,right)=(this.WidenedInteger(a),this.WidenedInteger(b));
++                if(left is not null&&right is not null){(left,right)=(null,null);}
++                return new(name,[this.Expression(left??a),this.Expression(right??b)]);
++            }
+         }
+         private ExpressionSyntax? WidenedInteger(ExpressionSyntax value){
+             if(this.Function(value,"SqlArithmetic") is not{Name:"Fit",Arguments:[var input,var precision,_]}||this.NumberOf(precision)!=38){return null;}
+diff --git a/Seamless/Database/Compilation/NativeDatabaseCompiler.cs b/Seamless/Database/Compilation/NativeDatabaseCompiler.cs
+index 5bfdb372..ed52c1c8 100644
+--- a/Seamless/Database/Compilation/NativeDatabaseCompiler.cs
++++ b/Seamless/Database/Compilation/NativeDatabaseCompiler.cs
+@@ -172,6 +172,7 @@ public sealed partial class NativeDatabaseCompiler{
+                 var routine=declaredSignature;
+                 if(routine is null&&member is IMethodSymbol methodSignature){routine=ScalarSignature(methodSignature,schema,name);}
+                 ExpressionSyntax body;ImmutableArray<NativeParameter> parameters=[];
++                binding.DeclareOpenParameters(parameters);
+                 try{
+                     if(member is IMethodSymbol scalar&&syntax is MethodDeclarationSyntax scalarSyntax
+                         &&routine?.ReturnSqlType is string returnSqlType){
+@@ -183,6 +184,7 @@ public sealed partial class NativeDatabaseCompiler{
+                             continue;
+                         }
+                         var definition=binding.ScalarDefinition(scalar)??scalarSyntax;
++                        binding.DeclareOpenParameters(parameters);
+                         var program=binding.ScalarFlow(definition);
+                         NativeExpression scalarResult;
+                         ImmutableArray<NativeScalarStatement> statements;
+@@ -227,6 +229,7 @@ public sealed partial class NativeDatabaseCompiler{
+                     if(member is IMethodSymbol inline&&syntax is MethodDeclarationSyntax inlineSyntax
+                         &&(routine??binding.InferInlineFunction(inline,schema,name)) is {IsInlineTableFunction:true} inlineSignature){
+                         parameters=FunctionParameters(inline,inlineSyntax,inlineSignature,schema,owner);
++                        binding.DeclareOpenParameters(parameters);
+                         var functionQuery=binding.InlineTableFunctionQuery(inlineSyntax,inline);
+                         queries.Add(new(name,schema,parameters,functionQuery,Location(inlineSyntax.GetLocation())!){
+                             IsInlineTableFunction=true,IsSchemaBound=inlineSignature.IsSchemaBound,IsNativeTableFunction=inlineSignature.IsNativeTableFunction,
+@@ -2481,7 +2484,8 @@ public sealed partial class NativeDatabaseCompiler{
+                         return coalesce with{Operator="IsNullValue"};
+                     }
+                     if(method.Name is "Add" or "Subtract" or "Multiply" or "Divide" or "Concat"&&args.Count==2){
+-                        return new NativeSqlOperator(method.Name,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
++                        var operation=method.Name=="Multiply"&&this.IsOpenMultiply(args[0].Expression,args[1].Expression)?NativeSqlOperator.OpenMultiply:method.Name;
++                        return new NativeSqlOperator(operation,[this.Expression(args[0].Expression),this.Expression(args[1].Expression)]);
+                     }
+                     if(method.Name=="FitTruncated"&&args is [var input,var precision,var scale]
+                         &&Integer(precision.Expression) is{} p&&Integer(scale.Expression) is{} s&&p is >=1 and <=38&&s>=0&&s<=p){
+diff --git a/Seamless/Database/Compilation/NativeExpressionTypes.cs b/Seamless/Database/Compilation/NativeExpressionTypes.cs
+index 7ad7f34d..3a227861 100644
+--- a/Seamless/Database/Compilation/NativeExpressionTypes.cs
++++ b/Seamless/Database/Compilation/NativeExpressionTypes.cs
+@@ -304,6 +304,7 @@ internal sealed class NativeExpressionTypes(NativeTypeSource source){
+                 if((left==NativeTypeSource.OpenDecimal||right==NativeTypeSource.OpenDecimal)&&operation.Operator is "Add" or "Subtract" or "Multiply"&&SqlTypeRules.IsExactNumeric(left)&&SqlTypeRules.IsExactNumeric(right)){return NativeTypeSource.OpenDecimal;}
+                 return SqlTypeRules.IsTemporal(left)||SqlTypeRules.IsTemporal(right)||SqlTypeRules.IsString(left)&&SqlTypeRules.IsString(right)?null
+                     :SqlTypeRules.Arithmetic(left,right,operation.Operator switch{"Add"=>'+',"Subtract"=>'-',"Multiply"=>'*',"Divide"=>'/',_=>'%'});
++            case NativeSqlOperator.OpenMultiply:return SqlTypeRules.Decimal(38,19);
+             case "Concat" when operands is [{} left,{} right]:return source.FromPostgreSql==true?Joined([left,right]) with{Length=-1}:Joined([left,right]);
+             case "ConcatStrings" when operands.All(static type=>type is not null):return Joined(operands!);
+             case "Round":return first is{Name:"tinyint" or "smallint" or "bit"}?SqlTypeRules.Int:first?.Name=="real"?SqlTypeRules.Float:first;
+diff --git a/Seamless/Database/Compilation/SqlWriter.cs b/Seamless/Database/Compilation/SqlWriter.cs
+index f0ebe189..141233f5 100644
+--- a/Seamless/Database/Compilation/SqlWriter.cs
++++ b/Seamless/Database/Compilation/SqlWriter.cs
+@@ -55,6 +55,8 @@ internal abstract class SqlWriter{
+     }
+     /// <summary>PostgreSQL の決まりで計算する関数を書けるか。</summary>
+     private protected virtual bool WritesPostgreSql=>false;
++    /// <summary>decimal(38,19) の掛け算を、途中で小数の桁を減らさずに計算するか。</summary>
++    private protected virtual bool WritesOpenMultiply=>false;
+     /// <summary>文字の比べ方の決まりを、比べる両側へ付ける。書けない決まりは断る。</summary>
+     private protected abstract void Compare(NativeBinaryExpression binary,ref string left,ref string right);
+     /// <summary>
+@@ -478,6 +480,9 @@ internal abstract class SqlWriter{
+                 if(!this.WritesPostgreSql&&sqlOperator.Operator.StartsWith(NativeSqlOperator.PostgreSql,StringComparison.Ordinal)){
+                     throw new NotSupportedException("PostgreSQL の決まりで計算する関数です。この製品では、同じ答えになるとは限りません。 "+sqlOperator.Operator);
+                 }
++                if(!this.WritesOpenMultiply&&sqlOperator.Operator==NativeSqlOperator.OpenMultiply){
++                    throw new NotSupportedException("桁の決まりの無い数(decimal(38,19))の掛け算は、この製品では小数の桁が丸められます。SqlArithmetic.Fit で残す桁を書いてください。");
++                }
+                 return this.Operator(sqlOperator,qualifier);
+             case NativeScalarQuery scalar:
+                 this.outerRows.Add(qualifier??this.RowAlias("q"));
+diff --git a/Seamless/Database/Rdbms/NativeDatabaseDefinition.cs b/Seamless/Database/Rdbms/NativeDatabaseDefinition.cs
+index fca4518b..b3e601ed 100644
+--- a/Seamless/Database/Rdbms/NativeDatabaseDefinition.cs
++++ b/Seamless/Database/Rdbms/NativeDatabaseDefinition.cs
+@@ -212,6 +212,8 @@ internal sealed record NativeGroupedAggregate(string Function,NativeExpression?
+ internal sealed record NativeSqlOperator(string Operator,ImmutableArray<NativeExpression> Operands):NativeExpression{
+     /// <summary>PostgreSQL の関数か演算の、名前の頭。後ろは、取り込んだ C# が呼ぶ関数の名前。</summary>
+     internal const string PostgreSql="PostgreSql.";
++    /// <summary>桁の決まりの無い数(decimal(38,19))の、途中で小数の桁を減らさない掛け算。</summary>
++    internal const string OpenMultiply="OpenMultiply";
+ }
+ internal sealed record NativeSqlConversion(string Type,NativeExpression Operand,int? Style=null):NativeExpression;
+ internal sealed record NativeScalarQuery(NativeQuery Query):NativeExpression;
+diff --git a/Tests/Database.Query.Tests/Verification/OpenMultiplications.cs b/Tests/Database.Query.Tests/Verification/OpenMultiplications.cs
+new file mode 100644
+index 00000000..2c06fae1
+--- /dev/null
++++ b/Tests/Database.Query.Tests/Verification/OpenMultiplications.cs
+@@ -0,0 +1,121 @@
++using System.Runtime.Loader;
++using System.Text.RegularExpressions;
++using Seamless.Database.Compilation;
++using Seamless.Database.Rdbms;
++using Seamless.Database.SqlServer;
++using Seamless.Database.Transfer;
++
++namespace Database.Verification.Tests;
++
++/// <summary>桁の決まりの無い数(decimal(38,19))を、丸めずに掛ける C# を、書き出すときの扱い。</summary>
++public sealed class OpenMultiplications{
++    internal sealed record Result(SqlVendor Vendor,string[] Written,List<string> Errors);
++    internal const string functions="global::Seamless.Database.SqlServer.Functions.SqlArithmetic.";
++    private static readonly DatabaseType open=new(DatabaseTypeKind.Decimal,true,Precision:38,Scale:19,SqlTypeName:"decimal");
++    // SQL Server へは、C# の decimal に入る28桁までの戻り値だけを書く。
++    private static readonly DatabaseType returned=new(DatabaseTypeKind.Decimal,true,Precision:28,Scale:8,SqlTypeName:"decimal");
++    private static readonly ColumnCatalog id=new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false);
++    private static readonly TableCatalog pairs=new("Pairs",[id,Number(1,"A"),Number(2,"B")],new("PK_Pairs",[new("Id",false)]));
++    private static ColumnCatalog Number(int ordinal,string name)=>new(ordinal,name,open,true);
++
++    /// <summary>掛け算の途中で小数の桁を減らす製品へは、理由を出して書かない。</summary>
++    [Theory]
++    [InlineData("{0}")]
++    [InlineData("{0}*2m")]
++    [InlineData("{0}+x1.A")]
++    [InlineData("-({0})")]
++    [InlineData(functions+"Multiply(x1.A,x1.B)")]
++    [InlineData(functions+"Multiply("+functions+"Multiply(x1.A,x1.B),x1.B)")]
++    public void ProductsThatRoundAreNotWritten(string code)=>Refused(Write(code));
++    private static void Refused(List<Result> results){
++        foreach(var result in results){
++            // Oracle は、桁を減らさない。
++            if(result.Vendor==SqlVendor.Oracle){continue;}
++            Assert.Empty(result.Written);
++            Assert.Contains("小数の桁が丸められます",Assert.Single(result.Errors),StringComparison.Ordinal);
++        }
++    }
++    /// <summary>桁を決めた掛け算は、SQL Server へはそのまま書く。Oracle は途中の桁が違うので断る。</summary>
++    [Theory]
++    [InlineData(functions+"Fit({0},38,6)")]
++    [InlineData(functions+"Fit("+functions+"Multiply(x1.A,x1.B),38,6)")]
++    public void FittedProductsFollowSqlServer(string code){
++        foreach(var result in Write(code)){
++            if(result.Vendor==SqlVendor.SqlServer){
++                Assert.Empty(result.Errors);
++                Assert.Contains("([A]*[B])",Regex.Replace(Assert.Single(result.Written),@"\[\w+\]\.(?=\[)",""),StringComparison.Ordinal);
++            }
++            if(result.Vendor==SqlVendor.Oracle){Assert.Contains("掛け算の途中の桁が多すぎる",Assert.Single(result.Errors),StringComparison.Ordinal);}
++        }
++    }
++    /// <summary>関数の引数を、桁を決めずに掛けた C# も、黙って丸めた SQL にしない。</summary>
++    [Theory]
++    [InlineData("a*b")]
++    [InlineData("(a??0m)*b")]
++    [InlineData(functions+"Multiply(a,b)")]
++    public void FunctionsAreNotWritten(string code)=>Refused(Parameters(code,new("dbo","Product",RoutineKind.ScalarFunction,returned,[new(1,"@a",open,false),new(2,"@b",open,false)],[],
++        "CREATE FUNCTION dbo.Product(@a decimal(38,19),@b decimal(38,19)) RETURNS decimal(28,8) AS BEGIN RETURN @a*@b END",false,0,0){SourceObjectType="FN"}));
++    /// <summary>表の関数の引数も、同じに扱う。</summary>
++    [Fact]
++    public void TableFunctionsAreNotWritten()=>Refused(Parameters("a*b",new("dbo","Product",RoutineKind.TableFunction,null,[new(1,"@a",open,false),new(2,"@b",open,false)],[id,Number(1,"P")],
++        "CREATE FUNCTION dbo.Product(@a decimal(38,19),@b decimal(38,19)) RETURNS TABLE AS RETURN SELECT Id,@a*@b AS P FROM dbo.Pairs",false,1,0){SourceObjectType="IF"}));
++    private static List<Result> Parameters(string code,RoutineCatalog routine){
++        var generated=CSharpDatabaseGenerator.GenerateManagedImport(new("Numbers",[new("dbo",[pairs],[],[Prepare(routine)])],"Latin1_General_100_CI_AS"),new ViewImportOptions(new SqlServerViewTranslator()));
++        var changed=0;
++        generated=generated with{Files=[..generated.Files.Select(file=>file with{Content=Regex.Replace(file.Content,@"[\w.:]*SqlArithmetic\.Fit\((?:[\w.:]*SqlArithmetic\.Multiply\([^()]*\)|[^,()]*\*[^,()]*),38,6\)",_=>{
++            changed++;
++            return code;
++        })})]};
++        Assert.True(changed>0,string.Join("\n",generated.Files.Where(static file=>file.Content.Contains("Product",StringComparison.Ordinal)).Select(static file=>file.Content)));
++        return Each(generated,[],[("dbo","Product")]);
++    }
++    /// <summary>桁の決まりの無い引数の扱いは、その関数の中だけで使う。後の関数の、同じ名前の引数には使わない。</summary>
++    [Fact]
++    public void LaterFunctionsUseTheirOwnParameters(){
++        var number=new DatabaseType(DatabaseTypeKind.Decimal,true,Precision:10,Scale:2,SqlTypeName:"decimal");
++        var product=new DatabaseType(DatabaseTypeKind.Decimal,true,Precision:21,Scale:4,SqlTypeName:"decimal");
++        var catalog=new DatabaseCatalog("Numbers",[new("dbo",[pairs],[],[
++            Prepare(new("dbo","First",RoutineKind.ScalarFunction,returned,[new(1,"@a",open,false),new(2,"@b",open,false)],[],
++                "CREATE FUNCTION dbo.First(@a decimal(38,19),@b decimal(38,19)) RETURNS decimal(28,8) AS BEGIN RETURN @a+@b END",false,0,0){SourceObjectType="FN"}),
++            Prepare(new("dbo","Later",RoutineKind.TableFunction,null,[new(1,"@a",number,false),new(2,"@b",number,false)],[id,new(1,"P",product,true)],
++                "CREATE FUNCTION dbo.Later(@a decimal(10,2),@b decimal(10,2)) RETURNS TABLE AS RETURN SELECT Id,@a*@b AS P FROM dbo.Pairs",false,1,0){SourceObjectType="IF"})
++        ])],"Latin1_General_100_CI_AS");
++        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
++        foreach(var result in Each(generated,[],[("dbo","First"),("dbo","Later")])){
++            if(result.Vendor is SqlVendor.SqlServer or SqlVendor.Oracle){
++                Assert.Empty(result.Errors);
++                Assert.Equal(2,result.Written.Length);
++            }
++            Assert.DoesNotContain(result.Errors,static error=>error.Contains("小数の桁が丸められます",StringComparison.Ordinal));
++        }
++    }
++    private static RoutineCatalog Prepare(RoutineCatalog routine)=>
++        SqlServerRoutineCatalogReader.PrepareRoutine(routine,analyzeRoutines:true,retainUnsupportedRoutines:true,"Latin1_General_100_CI_AS");
++    internal static List<Result> Write(string code){
++        var catalog=new DatabaseCatalog("Numbers",[new("dbo",[pairs],
++            [new("Products",[id,Number(1,"P")],null,"CREATE VIEW dbo.Products AS SELECT Id,A*B AS P FROM dbo.Pairs WHERE A IS NOT NULL AND B IS NOT NULL")])],"Latin1_General_100_CI_AS");
++        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()));
++        var changed=0;
++        generated=generated with{Files=[..generated.Files.Select(file=>file with{Content=Regex.Replace(file.Content,@"[\w.:]*SqlArithmetic\.Fit\((?<product>[^,()]*\*[^,()]*),38,6\)",match=>{
++            changed++;
++            return code.Replace("{0}",match.Groups["product"].Value,StringComparison.Ordinal);
++        })})]};
++        Assert.True(changed==1,string.Join("\n",generated.Files.Where(static file=>file.Content.Contains("Products",StringComparison.Ordinal)).Select(static file=>file.Content)));
++        return Each(generated,[("dbo","Products")],[]);
++    }
++    private static List<Result> Each(GeneratedDatabase generated,IReadOnlyList<(string Schema,string Name)> views,IReadOnlyList<(string Schema,string Name)> routines){
++        var context=new AssemblyLoadContext(nameof(OpenMultiplications),isCollectible:true);
++        try{
++            var results=new List<Result>();
++            var type=TranslatedViewImport.Compile(context,generated).GetType(generated.TypeFullName,true)!;
++            var restored=SeamlessCatalogReader.Read(type).Catalog;
++            foreach(var vendor in Enum.GetValues<SqlVendor>()){
++                var errors=new List<string>();
++                var written=PublishedSqlObjects.ReadObjects(type,restored,views,routines,default,null,errors,vendor);
++                string[] texts=[..written.Select(static item=>item.Definition.Definition)];
++                results.Add(new(vendor,texts,errors));
++            }
++            return results;
++        }finally{context.Unload();}
++    }
++}

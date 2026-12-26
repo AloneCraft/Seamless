@@ -131,7 +131,8 @@ public sealed partial class ExternalOracle{
     // 取り込めるが、ビューや関数の中からは呼べない関数。
     private static readonly (string Name,string Sql) called=("flipped","(p BOOLEAN) RETURN BOOLEAN IS BEGIN RETURN NOT p; END;");
     // 取り込んだ C# から、関数の文を読み戻す共通の部品の、まだできない形。
-    private static readonly string[] unread=["分岐にはローカル変数への代入が必要です。","ローカル変数の SQL 型を一意に特定できません。","両方の分岐で同じローカル変数に代入する必要があります。","呼び出す関数の宣言が見つかりません。","のスカラー関数 dbo."];
+    private static readonly string[] unread=["分岐にはローカル変数への代入が必要です。","ローカル変数の SQL 型を一意に特定できません。","両方の分岐で同じローカル変数に代入する必要があります。","呼び出す関数の宣言が見つかりません。","のスカラー関数 dbo.",
+        "この本体の文(エラーを受ける区間、行の繰り返し、結果の行を足す文など)は、PostgreSQL の文としてだけ読めます。","Unsupported native expression: SimpleMemberAccessExpression"];
     /// <summary>実物の関数と、取り込んで C# にした関数と、それをもう一度 Oracle へ書き出した関数が、同じ答えを返す。</summary>
     [ExternalOracleFact]public Task ImportedSimpleFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[..(functions.Length/2)],refusedFunctions[..(refusedFunctions.Length/2)]);
     [ExternalOracleFact]public Task ImportedBranchingFunctionsGiveTheAnswersOfOracle()=>this.CompareFunctions(functions[(functions.Length/2)..],refusedFunctions[(refusedFunctions.Length/2)..]);

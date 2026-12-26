@@ -1,0 +1,221 @@
+diff --git a/Seamless/Database/Oracle/OracleDefinitionReader.cs b/Seamless/Database/Oracle/OracleDefinitionReader.cs
+index 1d8e4511..17adcbc3 100644
+--- a/Seamless/Database/Oracle/OracleDefinitionReader.cs
++++ b/Seamless/Database/Oracle/OracleDefinitionReader.cs
+@@ -45,7 +45,7 @@ internal sealed class OracleDefinitionReader(string owner,Func<string,OracleRela
+             var parameters=row.Parameters.Zip(signature.Parameters).Select((item,index)=>(item.First,item.Second,Output:row.IsProcedure&&signature.Parts[index].Mode!="IN")).Where(static item=>item.Second.Kind!=OracleKind.Null);
+             var catalog=SqlServerRoutineCatalogReader.PrepareRoutine(new("dbo",name,row.IsProcedure?RoutineKind.StoredProcedure:RoutineKind.ScalarFunction,row.IsProcedure?null:OracleReader.Type(signature.Returns),
+                 [..parameters.Select(static (item,index)=>new ParameterCatalog(index+1,OracleReader.Variable(item.First.Name),OracleReader.Type(item.Second),item.Output))],
+-                [],definition,false,0,0){SourceObjectType=row.IsProcedure?"P":"FN"},analyzeRoutines:true,retainUnsupportedRoutines:true,"Ordinal");
++                [],definition,false,0,0){SourceObjectType=row.IsProcedure?"P":"FN"},analyzeRoutines:true,retainUnsupportedRoutines:true,"Ordinal",keepsDecimals:true);
+             foreach(var (code,text) in reader.Notes){issue(kind,name,code,text);}
+             return this.functions[name]=(signature,catalog);
+         }catch(NotSupportedException error){
+diff --git a/Seamless/Database/Oracle/OracleReader.cs b/Seamless/Database/Oracle/OracleReader.cs
+index 16bebd47..7bed4487 100644
+--- a/Seamless/Database/Oracle/OracleReader.cs
++++ b/Seamless/Database/Oracle/OracleReader.cs
+@@ -413,10 +413,10 @@ internal sealed partial class OracleReader(OracleContext context){
+         this.Notes["NUMBER_CALCULATION"]="桁を書かない NUMBER の計算は、C# の decimal(28桁)で行います。元の DB は約38桁まで計算するので、28桁を超える値では、端の桁が変わるか、エラーになります。";
+         var whole=left.Scale==0&&right.Scale==0;
+         var notNull=left.NotNull&&right.NotNull;
+-        if(operation=="*"&&!whole){
++        if(operation=="*"&&!whole&&!left.IsUnsized&&!right.IsUnsized){
+             (left,right)=(Halved(left),Halved(right));
+             var (places,scale)=(left.Whole+right.Whole,left.Scale+right.Scale);
+-            if(left.IsUnsized||right.IsUnsized||places+scale>=38||scale>half){throw Refuse("桁を書かない数(NUMBER)を掛けています。途中の小数の桁が減って、答えが変わることがあります。ROUND で桁を決めるか、桁を書いた変数(NUMBER(9,2) など)に入れるか、引数の型を 表.列%TYPE にしてください。");}
++            if(places+scale>=38||scale>half){return this.Rough("*",Widened(left,false),right);}
+             if(left.SqlType!="decimal"&&right.SqlType!="decimal"){left=Typed(left,"decimal");}
+             return Unsized(false) with{Sql=$"CAST(({left.Sql}*{right.Sql}) AS decimal(38,19))",NotNull=notNull};
+         }
+diff --git a/Seamless/Database/Oracle/OracleViewTranslator.cs b/Seamless/Database/Oracle/OracleViewTranslator.cs
+index 24b070f9..11d1a429 100644
+--- a/Seamless/Database/Oracle/OracleViewTranslator.cs
++++ b/Seamless/Database/Oracle/OracleViewTranslator.cs
+@@ -12,14 +12,18 @@ internal sealed class OracleViewTranslator:IViewTranslator{
+     private IViewTranslator Translator=>this.translator;
+     // 直し方を変えたら上げる。
+     public string Version=>"OracleReader-2|"+this.translator.Version;
+-    public ViewTranslationResult Translate(ViewTranslationRequest request)=>this.translator.Translate(request);
++    public ViewTranslationResult Translate(ViewTranslationRequest request)=>this.translator.Translate(request with{KeepsDecimals=true});
+     public Query.SqlDialect Dialect=>Query.SqlDialect.Oracle;
+-    public TranslatedScalarFunction ScalarFunction(RoutineCatalog routine,TranslationCatalog catalog)=>this.Translator.ScalarFunction(routine,catalog);
+-    public string? StandaloneScalarBody(RoutineCatalog routine,string collation)=>this.Translator.StandaloneScalarBody(routine,collation);
++    public TranslatedScalarFunction ScalarFunction(RoutineCatalog routine,TranslationCatalog catalog)=>this.Translator.ScalarFunction(routine,Keeping(catalog));
++    public string? StandaloneScalarBody(RoutineCatalog routine,string collation)=>null;
+     public TranslatedTableFunction TableFunction(RoutineCatalog routine,IReadOnlyList<ColumnCatalog> columns,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,string rowType)=>
+-        this.Translator.TableFunction(routine,columns,catalog,parameterNames,rowType);
++        this.Translator.TableFunction(routine,columns,Keeping(catalog),parameterNames,rowType);
+     public TranslatedProcedure? Procedure(RoutineCatalog routine,TranslationCatalog catalog,IReadOnlyDictionary<string,string> parameterNames,bool observed,out string reason)=>
+-        this.Translator.Procedure(routine,catalog,parameterNames,observed,out reason);
++        this.Translator.Procedure(routine,Keeping(catalog),parameterNames,observed,out reason);
++    private static TranslationCatalog Keeping(TranslationCatalog catalog){
++        catalog.KeepsDecimals=true;
++        return catalog;
++    }
+     public string OmittedProcedureReason(RoutineCatalog routine,string reason)=>"C# に変換できない処理があるため、取り込みません。理由: "+reason;
+     public HashSet<(string Schema,string Name)> ObservedProcedures(DatabaseCatalog catalog)=>this.Translator.ObservedProcedures(catalog);
+     public IEnumerable<(string Code,string Difference)> ProcedureDifferences(RoutineCatalog routine)=>[];
+diff --git a/Seamless/Database/Oracle/OracleWriter.Expressions.cs b/Seamless/Database/Oracle/OracleWriter.Expressions.cs
+index 9b41b7c9..f2694a12 100644
+--- a/Seamless/Database/Oracle/OracleWriter.Expressions.cs
++++ b/Seamless/Database/Oracle/OracleWriter.Expressions.cs
+@@ -379,6 +379,15 @@ internal sealed partial class OracleWriter{
+         NativeUnaryExpression{Operator:"-"} unary=>IsNonZero(unary.Operand),
+         _=>false
+     };
++    // 丸めない掛け算の答えは、型の桁より細かい。足し引きしても、選んでも、C# は丸めない。
++    private static bool Keeps(NativeExpression value)=>value switch{
++        NativeSqlOperator{Operator:NativeSqlOperator.OpenMultiply}=>true,
++        NativeSqlOperator{Operator:"Add" or "Subtract" or "Case" or "Coalesce"} operation=>operation.Operands.Any(Keeps),
++        NativeUnaryExpression{Operator:"-"} unary=>Keeps(unary.Operand),
++        _=>false
++    };
++    // Oracle の数は、掛け算の途中で小数の桁を減らさない。
++    private protected override bool WritesOpenMultiply=>true;
+     private string Arithmetic(string operation,NativeSqlOperator expression,string? qualifier){
+         var type=this.types.Get(expression);
+         var (left,right)=(expression.Operands[0],expression.Operands[1]);
+@@ -386,6 +395,7 @@ internal sealed partial class OracleWriter{
+         var approximate=type.Name is "float" or "real";
+         if(approximate&&operation=="Modulo"){throw new NotSupportedException("float の余りは、書けません。");}
+         var (a,b)=(Side(left),Side(right));
++        if(operation==NativeSqlOperator.OpenMultiply){return "("+a+"*"+b+")";}
+         var symbol=operation switch{"Add"=>"+","Subtract"=>"-","Multiply"=>"*","Divide"=>"/",_=>"%"};
+         if(approximate){
+             // 浮動小数は、0で割っても桁があふれても止まらず、無限大になる。
+@@ -408,8 +418,7 @@ internal sealed partial class OracleWriter{
+         }
+         if(SqlTypeRules.IsMoney(type)){return this.Money(text,type);}
+         // 38桁に入らない分は、SQL Server が小数の桁を減らす。
+-        return type.Precision==38?"CAST("+text+" AS "+Type(type)+")":text;
+-
++        return type.Precision==38&&!Keeps(left)&&!Keeps(right)?"CAST("+text+" AS "+Type(type)+")":text;
+         string Side(NativeExpression operand){
+             var from=this.types.Get(operand);
+             var value=this.Expression(operand,qualifier);
+@@ -471,7 +480,7 @@ internal sealed partial class OracleWriter{
+     private protected override string Operator(NativeSqlOperator expression,string? qualifier){
+         var operands=expression.Operands;
+         switch(expression.Operator){
+-            case "Add" or "Subtract" or "Multiply" or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
++            case "Add" or "Subtract" or "Multiply" or NativeSqlOperator.OpenMultiply or "Divide" or "Modulo" when operands.Length==2:return this.Arithmetic(expression.Operator,expression,qualifier);
+             // Oracle の || は、片方が NULL でももう片方を返す。
+             case "Concat" when operands.Length==2:{
+                 // 3つ以上をつなぐ形は、1つの並びにする。
+diff --git a/Seamless/Database/Oracle/OracleWriter.cs b/Seamless/Database/Oracle/OracleWriter.cs
+index 0b6a38e2..13f72100 100644
+--- a/Seamless/Database/Oracle/OracleWriter.cs
++++ b/Seamless/Database/Oracle/OracleWriter.cs
+@@ -228,7 +228,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
+         this.Results=new Dictionary<string,OracleTextState>{["Value"]=state};
+         var result=this.ConvertTo(function.Result,null,returns);
+         return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+(function.Parameters.IsEmpty?"":"("+this.ParameterList(function.Parameters)+")")+" RETURN "+Declared(returns)+" IS\n"
+-            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):Type(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
++            +declarations+"    result "+(IsLarge(returns)?throw new NotSupportedException("長い文字(CLOB)を返す関数は書けません。"):Keeps(function.Result)&&returns is{Name:"decimal",Precision:38,Scale:19}?"NUMBER":Type(returns))+";\nBEGIN\n    SELECT "+result+" INTO result FROM dual;\n    RETURN result;\nEND;"];
+     }
+ 
+     // ---- 選ぶ列 ----
+@@ -241,7 +241,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
+         }
+         var type=this.types.Get(expression);
+         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
+-        return this.Typed(text,type);
++        return type is{Name:"decimal",Precision:38,Scale:19}&&Keeps(expression)?text:this.Typed(text,type);
+     }
+     private string Typed(string text,SqlTypeDescriptor type){
+         var name=Type(type);
+diff --git a/Tests/Database.Query.Tests/Oracle/OracleOpenMultiplications.cs b/Tests/Database.Query.Tests/Oracle/OracleOpenMultiplications.cs
+new file mode 100644
+index 00000000..fec3e493
+--- /dev/null
++++ b/Tests/Database.Query.Tests/Oracle/OracleOpenMultiplications.cs
+@@ -0,0 +1,22 @@
++using System.Text.RegularExpressions;
++using Seamless.Database.Rdbms;
++
++namespace Database.Verification.Tests;
++
++/// <summary>桁の決まりの無い数(decimal(38,19))を丸めずに掛ける C# は、Oracle へそのまま書く。</summary>
++public sealed class OracleOpenMultiplications{
++    [Theory]
++    [InlineData("{0}","(\"A\"*\"B\")")]
++    [InlineData("{0}*2m","((\"A\"*\"B\")*2)")]
++    [InlineData("{0}+x1.A","((\"A\"*\"B\")+\"A\")")]
++    [InlineData("-({0})","(-(\"A\"*\"B\"))")]
++    [InlineData(OpenMultiplications.functions+"Multiply(x1.A,x1.B)","(\"A\"*\"B\")")]
++    [InlineData(OpenMultiplications.functions+"Multiply("+OpenMultiplications.functions+"Multiply(x1.A,x1.B),x1.B)","((\"A\"*\"B\")*\"B\")")]
++    public void OracleKeepsTheDigits(string code,string expected){
++        var written=OpenMultiplications.Write(code).Single(static result=>result.Vendor==SqlVendor.Oracle);
++        Assert.Empty(written.Errors);
++        var sql=Regex.Replace(Assert.Single(written.Written),@"""\w+""\.(?="")","");
++        Assert.Contains(expected,sql,StringComparison.Ordinal);
++        Assert.DoesNotContain("38,19",sql,StringComparison.Ordinal);
++    }
++}
+diff --git a/Tests/Management.Tests/ExternalOracle.Functions.cs b/Tests/Management.Tests/ExternalOracle.Functions.cs
+index 39475c62..8f8db003 100644
+--- a/Tests/Management.Tests/ExternalOracle.Functions.cs
++++ b/Tests/Management.Tests/ExternalOracle.Functions.cs
+@@ -60,6 +60,22 @@ public sealed partial class ExternalOracle{
+         ("kept_steps","(a NUMBER,b NUMBER) RETURN NUMBER IS v NUMBER:=0; w NUMBER(12,1); BEGIN v:=v+a; v:=v-b; IF v>5 THEN v:=v/4; END IF; w:=v; RETURN v+w; END;","CAST(kept_steps(m,n) AS NUMBER(24,8))"),
+         ("whole_steps","(a INTEGER,b INTEGER,c calls.m%TYPE) RETURN NUMBER IS v NUMBER; BEGIN v:=a*b+a; v:=v-c; RETURN v; END;","CAST(whole_steps(n,k,m) AS NUMBER(24,8))"),
+         ("compared","(a NUMBER,b NUMBER) RETURN VARCHAR2 IS BEGIN RETURN CASE WHEN a-b>0 THEN 'more' WHEN a+0.5<b THEN 'less' ELSE 'near' END; END;","compared(m,n)"),
++        ("product","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b; END;","CAST(product(m,k) AS NUMBER(28,8))"),
++        ("with_tax","(p NUMBER) RETURN NUMBER IS BEGIN RETURN p*1.08; END;","CAST(with_tax(m) AS NUMBER(24,8))"),
++        ("line_total","(p_price NUMBER,p_count NUMBER,p_off NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(p_price*p_count*(1-p_off/100),2); END;","CAST(line_total(m,k,2.5) AS NUMBER(28,8))"),
++        ("small_parts","(a NUMBER,b NUMBER) RETURN NUMBER IS v NUMBER; BEGIN v:=a*0.0001234; v:=v*b; RETURN v/0.5; END;","CAST(small_parts(m,m) AS NUMBER(28,12))"),
++        ("scaled_share","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(a*100/NULLIF(b,0),1); END;","CAST(scaled_share(m,k) AS NUMBER(24,8))"),
++        ("chained","(a NUMBER,b NUMBER,c NUMBER) RETURN NUMBER IS BEGIN RETURN a*b*c; END;","CAST(chained(m,k,0.0333) AS NUMBER(28,12))"),
++        ("product_added","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b+b*0.125-a; END;","CAST(product_added(m,k) AS NUMBER(28,8))"),
++        ("product_negated","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN -(a*b)*(-1.5); END;","CAST(product_negated(m,k) AS NUMBER(28,8))"),
++        ("product_rounded","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN ROUND(a*b*0.000123,6)+TRUNC(a*b*0.000123,6)+ROUND(a*b,-1); END;","CAST(product_rounded(m,k) AS NUMBER(28,8))"),
++        ("product_chosen","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN CASE WHEN a*b>20 THEN a*b WHEN a*b IS NULL THEN 0 ELSE a*0.5 END; END;","CAST(product_chosen(m,k) AS NUMBER(28,8))"),
++        ("product_rest","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN MOD(a*b,7); END;","CAST(product_rest(m,k) AS NUMBER(28,8))"),
++        ("product_mixed","(a NUMBER,p calls.w%TYPE) RETURN NUMBER IS BEGIN RETURN a*p*2; END;","CAST(product_mixed(k,n) AS NUMBER(28,8))"),
++        ("product_fine","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*0.0000001234567; END;","CAST(product_fine(k) AS NUMBER(24,19))"),
++        ("product_tiny","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*0.00000001234567*0.00000001234567+1; END;","CAST(product_tiny(k) AS NUMBER(28,26))"),
++        ("in_views","(a NUMBER) RETURN NUMBER IS BEGIN RETURN a*2; END;","CAST(in_views(m)*k*0.0125+1 AS NUMBER(28,12))"),
++        ("floored","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN FLOOR(a/NULLIF(b,0)); END;","CAST(floored(m,k) AS NUMBER(24,8))"),
+         // 変数
+         ("with_local","(p calls.m%TYPE) RETURN NUMBER IS v NUMBER(12,3); r NUMBER; BEGIN v:=p*1.075; r:=v+1; RETURN r; END;","with_local(m)"),
+         ("many_steps","(p calls.n%TYPE) RETURN NUMBER IS v NUMBER:=0; BEGIN v:=v+1; v:=v+p; v:=v*2; RETURN v; END;","many_steps(n)"),
+@@ -101,7 +117,6 @@ public sealed partial class ExternalOracle{
+     ];
+     // 同じにならないので、理由を付けて断る関数。
+     private static readonly (string Name,string Sql,string Reason)[] refusedFunctions=[
+-        ("bad_product","(a NUMBER,b NUMBER) RETURN NUMBER IS BEGIN RETURN a*b; END;","%TYPE"),
+         ("bad_loop","(p NUMBER) RETURN NUMBER IS v NUMBER(9):=0; BEGIN FOR i IN 1..3 LOOP v:=v+i; END LOOP; RETURN v; END;","繰り返し"),
+         ("bad_missing","(p NUMBER) RETURN NUMBER IS v NUMBER(9,2); BEGIN SELECT price INTO v FROM prices WHERE code='a'; RETURN v; END;","NO_DATA_FOUND"),
+         ("bad_many","(p NUMBER) RETURN NUMBER IS w NUMBER(9); BEGIN SELECT v INTO w FROM loose WHERE id=p; RETURN w; EXCEPTION WHEN NO_DATA_FOUND THEN RETURN 0; END;","2つ以上"),
+@@ -145,6 +160,7 @@ public sealed partial class ExternalOracle{
+         await using(var server=await Created(chosen,[])){
+             using var imported=await Imported.CreateAsync(server);
+             refused=(await imported.GoesOutAgain()).Problems;
++            foreach(var line in refused){output.WriteLine("断る "+line[..Math.Min(260,line.Length)]);}
+         }
+         // 1つでも書けない物があると、書き出し全体が止まる。書ける関数だけで、もう一度確かめる。
+         var unexpected=refused.Where(static problem=>!problem.StartsWith("書き出し dbo.",StringComparison.Ordinal)||!unread.Any(reason=>problem.Contains(reason,StringComparison.Ordinal))).ToArray();
+diff --git a/Tests/Management.Tests/ExternalOracle.Procedures.cs b/Tests/Management.Tests/ExternalOracle.Procedures.cs
+index 9478c4d4..7ebcfe7d 100644
+--- a/Tests/Management.Tests/ExternalOracle.Procedures.cs
++++ b/Tests/Management.Tests/ExternalOracle.Procedures.cs
+@@ -109,6 +109,9 @@ public sealed partial class ExternalOracle{
+         ("summed_up","(p_step NUMBER,p_total OUT NUMBER) IS v NUMBER:=0; BEGIN FOR r IN (SELECT total FROM orders WHERE id<100 ORDER BY id) LOOP v:=v+NVL(r.total,0)-p_step; END LOOP; p_total:=v; END;",["0.125,@","-3,@"]),
+         ("totals_moved","(p_add NUMBER,p_total OUT NUMBER,p_average OUT NUMBER) IS BEGIN SELECT SUM(total+p_add),ROUND(AVG(total-p_add),2) INTO p_total,p_average FROM orders WHERE id<100; END;",["0.001,@,@","NULL,@,@"]),
+         ("shared_out","(p_amount NUMBER,p_parts NUMBER) IS v_each NUMBER(10,2); v_done NUMBER:=0; BEGIN v_each:=TRUNC(p_amount/p_parts,2); FOR i IN 1..p_parts LOOP IF i=p_parts THEN v_each:=p_amount-v_done; END IF; INSERT INTO logs(what,amount) VALUES('part '||i,v_each); v_done:=v_done+v_each; END LOOP; END;",["100,3","0.05,4","1,0"]),
++        ("interest_added","(p_rate NUMBER,p_total OUT NUMBER) IS BEGIN UPDATE customers SET balance=balance+balance*p_rate/100 WHERE balance>0; SELECT SUM(balance*p_rate) INTO p_total FROM customers; END;",["1.25,@","0.333333333333,@","NULL,@"]),
++        ("exchanged","(p_amount NUMBER,p_rate NUMBER,p_result OUT NUMBER,p_exact OUT NUMBER) IS BEGIN p_exact:=p_amount*p_rate; p_result:=ROUND(p_exact,2); INSERT INTO logs(what,amount) VALUES('exchange',p_amount*p_rate); END;",["1234567.89,0.00678912,@,@","100,151.2345678,@,@","0.005,1,@,@"]),
++        ("grown","(p_start NUMBER,p_rate NUMBER,p_years NUMBER,p_end OUT NUMBER) IS v NUMBER; BEGIN v:=p_start; FOR i IN 1..p_years LOOP v:=ROUND(v*(1+p_rate),4); END LOOP; p_end:=v; END;",["1000,0.035,10,@"]),
+         ("moved_both","(p IN OUT NUMBER,p_by NUMBER) IS BEGIN p:=p-p_by; p:=p/8; END;",["@10.5,0.1","@NULL,1"]),
+     ];
+     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
+@@ -126,7 +129,7 @@ public sealed partial class ExternalOracle{
+         ("bad_caught_call","IS BEGIN BEGIN add_log('x'); EXCEPTION WHEN OTHERS THEN NULL; END; END;","ADD_LOG"),
+         ("bad_commit_call","IS BEGIN DELETE FROM logs; kept_work(1); END;","確定"),
+         ("bad_value_error","IS v NUMBER(2); BEGIN v:=1; EXCEPTION WHEN VALUE_ERROR THEN NULL; END;","VALUE_ERROR"),
+-        ("bad_unsized","(p NUMBER) IS BEGIN UPDATE customers SET balance=balance*p; END;","掛けて"),
++        ("bad_unsized","(p NUMBER,p_out OUT NUMBER) IS BEGIN p_out:=p/3; END;","割り算"),
+         ("bad_bulk","IS TYPE t IS TABLE OF NUMBER; v t; BEGIN SELECT id BULK COLLECT INTO v FROM customers; END;","宣言"),
+         ("bad_update_of","IS CURSOR c IS SELECT id FROM customers FOR UPDATE; BEGIN FOR r IN c LOOP UPDATE customers SET balance=0 WHERE CURRENT OF c; END LOOP; END;","FOR UPDATE"),
+         ("bad_two_opens","(p OUT SYS_REFCURSOR) IS BEGIN OPEN p FOR SELECT 1 n FROM dual; OPEN p FOR SELECT 2 n FROM dual; END;","2回"),
