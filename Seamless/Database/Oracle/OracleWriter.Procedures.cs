@@ -185,7 +185,16 @@ internal sealed partial class OracleWriter{
     private string Value(NativeExpression expression,SqlTypeDescriptor type){
         _=this.types.Of(expression);
         this.states.Row([],[expression]);
-        return this.ConvertTo(expression,null,type);
+        return this.Enlarged(expression,this.ConvertTo(expression,null,type),type,null);
+    }
+    // 長い文字の変数か列へ入れる値。長い文字は、NULL と長さ0を別に持てる。短い文字では NULL になっている空の文字列を、長さ0に戻す。
+    private string Enlarged(NativeExpression expression,string text,SqlTypeDescriptor type,string? qualifier){
+        var state=this.states.Get(expression);
+        if(!IsLarge(type)||state.Large||SqlTypeRules.IsNull(this.types.Get(expression))){return text;}
+        var convert=SqlTypeRules.IsUnicode(type)?"TO_NCLOB(":"TO_CLOB(";
+        if(!state.Empty){return convert+text+")";}
+        var filled="COALESCE("+convert+text+"),"+convert+"EMPTY_CLOB()))";
+        return state.Null&&this.Present(expression,qualifier) is{} present?"(CASE WHEN "+present+" THEN "+filled+" END)":filled;
     }
     private void Return(string select){
         this.Declare(cursor+" SYS_REFCURSOR;");
@@ -199,7 +208,7 @@ internal sealed partial class OracleWriter{
             case NativeProcedureOption:return;
             case NativeProcedureDeclare declaration:{
                 var type=this.types.Variables[declaration.Name];
-                if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
+                if(IsLarge(type)&&!SqlTypeRules.IsString(type)){throw new NotSupportedException("長いバイト列(BLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
                 this.parameters[declaration.Name]=this.Variable(declaration.Name);
                 this.Declare(this.Variable(declaration.Name)+" "+VariableType(type)+";");
                 return;
@@ -328,10 +337,12 @@ internal sealed partial class OracleWriter{
         }
     }
     private void Throw(NativeExpression number,NativeExpression message,NativeExpression state){
-        var type=this.types.Of(message);
-        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage:type is{Length:>0}&&type.Length*3<=maximumMessage;
-        if(!fits){throw new NotSupportedException("長くなりうるエラーの文は、Oracle では途中で切れるため書けません。");}
-        var parts=string.Join("||",TextLiteral("Number ",false),"TO_CHAR("+this.Value(number,SqlTypeRules.Int)+")",TextLiteral(", State ",false),"TO_CHAR("+this.Value(state,SqlTypeRules.Int)+")",TextLiteral(": ",false),"TO_CHAR("+this.Value(message,SqlTypeRules.NVarChar(2000,null))+")");
+        _=this.types.Of(message);
+        var type=this.types.Get(message);
+        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage:type.Length>0&&type.Length*3<=maximumMessage;
+        // 長くなりうる文は、実行したときに長さを調べる。
+        if(!fits&&message is NativeConstantExpression){throw new NotSupportedException("長いエラーの文は、Oracle では途中で切れるため書けません。");}
+        var parts=string.Join("||",TextLiteral("Number ",false),"TO_CHAR("+this.Value(number,SqlTypeRules.Int)+")",TextLiteral(", State ",false),"TO_CHAR("+this.Value(state,SqlTypeRules.Int)+")",TextLiteral(": ",false),fits?"TO_CHAR("+this.Value(message,SqlTypeRules.NVarChar(2000,null))+")":this.Support("thrown_text",this.Value(message,type)));
         const string variable="\"@@message\"";
         this.Declare(variable+" VARCHAR2(2000);");
         this.Line("SELECT "+parts+" INTO "+variable+" FROM dual;");
@@ -375,7 +386,7 @@ internal sealed partial class OracleWriter{
         var types=assignment.Targets.Select(target=>this.types.Variables[target]).ToArray();
         // 名前を囲むと、取り込みの文法が FOR … IN (SELECT …) を読めない。Oracle での意味は同じ。
         string[] names=[..targets.Select(static (_,index)=>FormattableString.Invariant($"V{index+1}"))];
-        var select=this.Lines(assignment.Rows,types,names,(expression,text,type)=>this.ConvertValue(expression,text,this.types.Get(expression),type,this.states.Get(expression)));
+        var select=this.Lines(assignment.Rows,types,names,(expression,text,type)=>this.Enlarged(expression,this.ConvertValue(expression,text,this.types.Get(expression),type,this.states.Get(expression)),type,null));
         // SQL Server は1行ごとに変数を書き換えながら進む。Oracle は、初めの値のまま全部の行を読む。
         if(targets.Any(target=>select.Contains(target,StringComparison.Ordinal))){throw new NotSupportedException("代入する変数を、同じ文の中で読む SELECT は、Oracle の形で書けません。");}
         // 行が無ければ変数は変わらず、行が多ければ最後の行の値になる。
@@ -440,18 +451,29 @@ internal sealed partial class OracleWriter{
         var from=this.types.Get(expression);
         var state=this.states.Get(expression);
         var target=this.states.Columns(this.Table(schema,table))[column];
-        if(IsLarge(type)!=state.Large&&SqlTypeRules.IsString(type)||IsLarge(type)&&SqlTypeRules.IsBinary(type)){throw new NotSupportedException("長い文字(CLOB)の列へ書く手続きは、まだ Oracle の形で書けません。 "+table+"."+column);}
+        if(IsLarge(type)&&!SqlTypeRules.IsString(type)){throw new NotSupportedException("長いバイト列(BLOB)の列へ書く手続きは、まだ Oracle の形で書けません。 "+table+"."+column);}
         if(SqlTypeRules.IsBinary(type)&&!SqlTypeRules.IsNull(from)&&type.Length is>0&&(type.Name!="varbinary"||from.Length is not>0||from.Length>type.Length)){
             throw new NotSupportedException("長さの決まったバイト列の列へは、長すぎる値のエラーを同じにできないため書けません。 "+table+"."+column);
         }
         if(SqlTypeRules.IsString(type)&&SqlTypeRules.IsString(from)){
             var limit=type.Length;
             var padded=type.Name is "char" or "nchar";
+            var shortened=state.Large;
             if(padded&&(from.Length is not>0||from.Length>limit)&&!(expression is NativeConstantExpression{Value:string text0}&&text0.Length<=limit)){
                 throw new NotSupportedException("長さの決まった文字の列へは、長すぎる値のエラーを同じにできないため書けません。 "+table+"."+column);
             }
-            text=this.ConvertValue(expression,text,from,padded?type:type with{Length=from.Length is>0?Math.Max(from.Length.Value,Capacity(type)):-1},state);
-            if(!padded&&limit is>0&&(from.Length is not>0||from.Length>limit)&&expression is not NativeConstantExpression){text=Returned(this.Support("to_length",text,limit.Value.ToString(CultureInfo.InvariantCulture)),type);}
+            if(state.Large){
+                // 長い文字は、列に入りきるかを先に調べる。CLOB の列は長さを持てないので、長い列へ入れるときも調べる。
+                if(padded){throw new NotSupportedException("長い文字(CLOB)を、長さの決まった文字の列へ書く手続きは、Oracle の形で書けません。 "+table+"."+column);}
+                if(SqlTypeRules.IsUnicode(from)&&!SqlTypeRules.IsUnicode(type)){throw new NotSupportedException("長い文字(NCLOB)を varchar の列へ書く書き方が、Oracle にありません。 "+table+"."+column);}
+                var size=(limit is>0?limit.Value:0).ToString(CultureInfo.InvariantCulture);
+                if(IsLarge(type)){return SqlTypeRules.IsUnicode(from)==SqlTypeRules.IsUnicode(type)&&(limit is not>0||from.Length is>0&&from.Length<=limit)?text:SqlTypeRules.IsUnicode(type)?this.Support("to_large",text,size):"TO_CLOB("+this.Support("to_large",text,size)+")";}
+                text=Returned(this.Support("to_short",text,size),type);
+                state=OracleTextStates.Shortened(state);
+            }else{text=this.ConvertValue(expression,text,from,padded?type:type with{Length=from.Length is>0?Math.Max(from.Length.Value,Capacity(type)):-1},state);}
+            // 短い文字は、長い文字の列に必ず入る。
+            if(IsLarge(type)){return this.Enlarged(expression,text,type,null);}
+            if(!state.Large&&!shortened&&!padded&&limit is>0&&(from.Length is not>0||from.Length>limit)&&expression is not NativeConstantExpression){text=Returned(this.Support("to_length",text,limit.Value.ToString(CultureInfo.InvariantCulture)),type);}
             if(padded){state=state with{Empty=false};}
         }else{text=this.ConvertValue(expression,text,from,type,state);}
         if(!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)){return text;}

@@ -269,9 +269,11 @@ internal sealed partial class OracleWriter{
         for(var index=0;index<row.Length;index++){
             var name=Fetched(open.Name,index);
             var state=this.states.Get(open.Rows.Items[index]);
-            if(state.Large){throw new NotSupportedException("長い文字(CLOB)を1行ずつ読む繰り返しは、まだ Oracle の形で書けません。 "+open.Name);}
+            if(state.Large&&!SqlTypeRules.IsString(row[index])){throw new NotSupportedException("長いバイト列(BLOB)を1行ずつ読む繰り返しは、まだ Oracle の形で書けません。 "+open.Name);}
             // 読んだ値は、そのまま持つ。代入する変数の型には、1行ごとに直す。
             this.Declare(this.Quote(name)+" "+row[index].Name switch{
+                "nvarchar" or "ntext" when state.Large=>"NCLOB",
+                "varchar" or "text" when state.Large=>"CLOB",
                 "null"=>VariableType(row[index]),
                 "nchar" or "char"=>Type(row[index]),
                 "nvarchar" or "ntext"=>FormattableString.Invariant($"NVARCHAR2({maximumNational})"),

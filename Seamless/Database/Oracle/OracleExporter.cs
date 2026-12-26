@@ -64,14 +64,14 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var objects=written.Write(candidates,out var problems);
         var script=new OracleSchemaScript(target,candidates,owners,problems);
         if(!options.SchemaOnly&&problems.Count==0&&failures.Count==0){
-            var wide=new List<(string Schema,string Table,string Column,int Length)>();
+            var wide=new HashSet<(string Schema,string Table,string Column)>();
             using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
                     var rows=new OracleExportRows(target,table);
                     foreach(var problem in rows.Problems(read,token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
                     candidates.RemoveWhere(item=>item.Schema==table.Schema&&item.Table==table.Name&&rows.Empties.Contains(item.Column));
-                    wide.AddRange(rows.Longest.Select(item=>(table.Schema,table.Name,item.Key,item.Value)));
+                    wide.UnionWith(rows.Longest.Select(item=>(table.Schema,table.Name,item)));
                 }
             }
             if(wide.Count>0){
@@ -91,6 +91,7 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         CompatibilityIssue[] notices=[
             ..Using("like_pattern","ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。"),
             ..Using("known_error","ORACLE_ERROR_NUMBER","ERROR_NUMBER() か ERROR_STATE() の値を使います。桁あふれか変換の失敗のときは、SQL Server のどの番号になるかが Oracle では決まらないため、実行したときにエラーで止めます。"),
+            ..Using("thrown_text","ORACLE_LONG_ERROR","長くなりうる文でエラーを起こします。Oracle では1,850バイトを超える文が途中で切れるため、超えたときは別のエラーで止めます。TRY の中でも受け止めません。"),
             ..Using("error_text","ORACLE_ERROR_MESSAGE","ERROR_MESSAGE() を使います。THROW などで付けた文は同じですが、DB が付ける文は、Oracle の文(ORA-番号: 文)になります。文を比べたり切り出したりする所を確かめてください。空の文は NULL と見分けられないため、そのまま読むとエラーで止めます。")];
         return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions);
 
@@ -115,9 +116,9 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             where !column.Type.IsNullable&&column.ComputedDefinition is null&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
     }
     // 長さの決まっていない列のうち、短い文字の型に入らない値のある列を、長い値の入る型にする。
-    private static DatabaseCatalog Widened(DatabaseCatalog catalog,List<(string Schema,string Table,string Column,int Length)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
-        Columns=[..table.Columns.Select(column=>wide.FirstOrDefault(item=>item.Schema==schema.Name&&item.Table==table.Name&&item.Column==column.Name) is{Length:>0} found
-            ?column with{Type=column.Type with{MaximumLength=found.Length}}:column)]})]})]};
+    private static DatabaseCatalog Widened(DatabaseCatalog catalog,HashSet<(string Schema,string Table,string Column)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
+        Columns=[..table.Columns.Select(column=>wide.Contains((schema.Name,table.Name,column.Name))
+            ?column with{Type=column.Type with{SqlTypeName=column.Type.SqlTypeName switch{"varchar"=>"text","varbinary"=>"image",_=>"ntext"},MaximumLength=null}}:column)]})]})]};
     /// <summary>使われる物が先になる順に並べ、補助の関数と、ほかの利用者の物を使う許可を足す。トリガーは、使う物が全部そろう最後に作る。</summary>
     private static OracleStatement[] Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,IReadOnlyList<ExportSourceDefinition> triggers,DatabaseCatalog catalog,IReadOnlyDictionary<string,string> owners){
         // 書いた文の中の名前は、利用者の名前になっている。
