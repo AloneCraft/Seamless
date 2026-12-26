@@ -35,7 +35,7 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
     <PackageReference Include="Microsoft.SqlServer.Types" Version="160.1000.6" />
-    <PackageReference Include="MemoryPack" Version="1.*" />
+    <PackageReference Include="MemoryPack" Version="1.22.0" />
     <PackageReference Include="Lucene.Net.Analysis.Kuromoji" Version="4.8.0-beta00018" GeneratePathProperty="true" />
     <PackageReference Include="SqlParserCS" Version="0.6.5" />
   </ItemGroup>

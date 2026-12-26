@@ -125,7 +125,7 @@
         <RootNamespace>PartitionedTable</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.*" />
+        <PackageReference Include="MemoryPack" Version="1.22.0" />
         <ProjectReference Include="../../Seamless/Database/Database.csproj" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
         <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
@@ -163,7 +163,7 @@
         <RootNamespace>ColumnUpdates</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.*" />
+        <PackageReference Include="MemoryPack" Version="1.22.0" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -182,7 +182,7 @@
         <RootNamespace>LockModes</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.*" />
+        <PackageReference Include="MemoryPack" Version="1.22.0" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -201,7 +201,7 @@
         <RootNamespace>IndexPlacements</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.*" />
+        <PackageReference Include="MemoryPack" Version="1.22.0" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>
@@ -220,7 +220,7 @@
         <RootNamespace>StoredRows</RootNamespace>
       </PropertyGroup>
       <ItemGroup>
-        <PackageReference Include="MemoryPack" Version="1.*" />
+        <PackageReference Include="MemoryPack" Version="1.22.0" />
         <ProjectReference Include="../../Seamless/Runtime.csproj" />
       </ItemGroup>
       <ItemGroup>

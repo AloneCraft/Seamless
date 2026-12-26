@@ -14,7 +14,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Benchmark.Tpc.Tests" />
-    <PackageReference Include="MemoryPack" Version="1.*" />
+    <PackageReference Include="MemoryPack" Version="1.22.0" />
     <PackageReference Include="System.IO.Hashing" Version="10.0.13" />
   </ItemGroup>
   <ItemGroup>

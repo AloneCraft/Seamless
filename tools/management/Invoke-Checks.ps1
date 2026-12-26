@@ -58,16 +58,15 @@ if($PackageFallbackRoot){
 }
 $env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $repository ('Seamless/Database/Generator/bin/'+$Configuration+'/net10.0/Seamless.Database.Generator.dll')
 if($isolated){$env:SEAMLESS_TEST_GENERATOR_ASSEMBLY=Join-Path $work ('artifacts/bin/Generator/'+$Configuration.ToLowerInvariant()+'/Seamless.Database.Generator.dll')}
-function Get-LatestMemoryPackGenerator([string]$PackageRoot){
-    $root=Join-Path $PackageRoot 'memorypack.generator'
-    if(-not(Test-Path -LiteralPath $root)){return $null}
-    $latest=Get-ChildItem -LiteralPath $root -Directory|Where-Object{$_.Name -match '^\d+\.\d+\.\d+$'}|Sort-Object{[version]$_.Name} -Descending|Select-Object -First 1
-    if($null -eq $latest){return $null}
-    return $latest.FullName
+# 生成器は、csproj で固定した MemoryPack と同じ版を使う。
+$memoryPackVersion=([xml](Get-Content -LiteralPath (Join-Path $repository 'Seamless/Runtime.csproj') -Raw)).SelectSingleNode("//PackageReference[@Include='MemoryPack']").Version
+function Get-MemoryPackGenerator([string]$PackageRoot){
+    $root=Join-Path $PackageRoot ('memorypack.generator/'+$memoryPackVersion)
+    if(Test-Path -LiteralPath $root -PathType Container){return $root}
+    return $null
 }
-# MemoryPack は 1.* で常に最新を使うので、生成器も置き場にある一番新しい版を使う。
-$generatorPackage=Get-LatestMemoryPackGenerator $packages
-if($null -eq $generatorPackage -and $PackageFallbackRoot){$generatorPackage=Get-LatestMemoryPackGenerator $PackageFallbackRoot}
+$generatorPackage=Get-MemoryPackGenerator $packages
+if($null -eq $generatorPackage -and $PackageFallbackRoot){$generatorPackage=Get-MemoryPackGenerator $PackageFallbackRoot}
 if($generatorPackage){$env:SEAMLESS_TEST_MEMORYPACK_GENERATOR_ASSEMBLY=Join-Path $generatorPackage 'analyzers/dotnet/cs/MemoryPack.Generator.dll'}
 if(!$env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY){
     $env:SEAMLESS_TEST_FLINQ_GENERATOR_ASSEMBLY=if($isolated){

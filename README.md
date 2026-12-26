@@ -150,7 +150,7 @@ dict.Add(7, "seven");
 参照を含む型を格納する場合は `[MemoryPackable]` を付けてください。その際は `MemoryPack` を**自分で参照に加える**必要があります。推移依存では MemoryPack のランタイムしか来ず、`[MemoryPackable]` を処理するソースジェネレータは含まれないためです。
 
 ```xml
-<PackageReference Include="MemoryPack" Version="1.*" />
+<PackageReference Include="MemoryPack" Version="1.22.0" />
 ```
 
 ### Tsavorite backed のコレクション（旧 API）

@@ -5,7 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../Database/MultiProjectTemplate.Database.csproj" />
     <PackageReference Include="Seamless" Version="[$(SeamlessPackageVersion)]" />
-    <PackageReference Include="MemoryPack" Version="1.*" />
+    <PackageReference Include="MemoryPack" Version="1.22.0" />
   </ItemGroup>
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
