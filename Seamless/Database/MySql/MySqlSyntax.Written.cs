@@ -41,6 +41,8 @@ internal sealed record MySqlStagedRule(string Action,MySqlMatch Match,MySqlExpre
 internal sealed record MySqlStaged(string Table,MySqlInsert? Source,MySqlExpression? On,MySqlStagedRule[] Rules,MySqlRefresh[] Copies):MySqlStatement{
     /// <summary>値を求めておく表。</summary>
     internal required string Stage{get;init;}
+    /// <summary>元からあった行のキーを入れる表。決まりが2つ以上ある MERGE だけにある。</summary>
+    internal string? Found{get;init;}
     /// <summary>書き直した行を入れる表。元の行を消して入れ直すときだけある。</summary>
     internal string? Rows{get;init;}
     /// <summary>Rows へ入れて、書く表へ戻す列。</summary>
@@ -334,13 +336,28 @@ internal sealed partial class MySqlSyntax{
             names=new(StringComparer.Ordinal){["?source"]=source.Table};
             this.NeedWritten("DELETE FROM `?stage`;",names);
         }
+        var chosen=source is not null&&IsSymbol(this.Ahead(3),"(")&&this.Ahead(4).Text=="@@k1";
+        var whole=false;
         var (rules,on)=(new List<(MySqlMatch Match,int[] Numbers,MySqlExpression[] Values,MySqlExpression? Test,string? TestText)>(),((MySqlExpression Value,string Text)?)null);
         var keys=0;
+        // 前の版の書き出しには、この文が無い。
+        if(chosen){
+            names["?found"]=names["?stage"];
+            names.Remove("?stage");
+            this.NeedWritten("INSERT INTO `?found`",names);
+            keys=this.Names().Length;
+            this.NeedWritten("SELECT "+Listed(static number=>FormattableString.Invariant($"q.`?k{number}`"),",")+" FROM `?target` AS q",names);
+            whole=!this.TakeWritten("JOIN `?source` AS s ON",names);
+            if(!whole){on=this.Sliced(this.Value);}
+            this.NeedWritten("FOR UPDATE OF q; DELETE FROM `?stage`;",names);
+        }
+        string Listed(Func<int,string> text,string between)=>string.Join(between,Enumerable.Range(1,keys).Select(text));
         while(true){
             this.Refreshes(copies);
             if(!this.TakeWritten("INSERT INTO `?stage` (`@@rule`",names)){break;}
             rules.Add(this.StagedRule(names,rules,ref on,ref keys));
         }
+        if(chosen&&(rules.Count<2||whole!=rules.Any(static rule=>rule.Match==MySqlMatch.OnlyTarget))){throw this.Unread();}
         if(rules.Count==0||keys==0&&rules.Any(static rule=>rule.Match!=MySqlMatch.OnlySource)){throw this.Unread();}
         string[] actions=[..rules.Select(static rule=>rule.Match==MySqlMatch.OnlySource?"Insert":rule.Numbers.Length==0?"Delete":"Update")];
         string Numbers(string action)=>string.Join(",",Enumerable.Range(1,rules.Count).Where(number=>actions[number-1]==action));
@@ -375,7 +392,7 @@ internal sealed partial class MySqlSyntax{
         while(stops&&this.At("IF")){references.Add(this.Referenced(names,keys));}
         this.NeedWritten("END; IF `@@alone`=1 THEN COMMIT; ELSE RELEASE SAVEPOINT `seamless__write`; END IF");
         var staged=new MySqlStaged(names["?target"],source,on?.Value,[..rules.Select((rule,index)=>new MySqlStagedRule(actions[index],rule.Match,rule.Test,[..rule.Numbers.Zip(rule.Values,(number,value)=>(names["?c"+Text(number)],value))]))],[..copies]){
-            Stage=names["?stage"],Rows=names.GetValueOrDefault("?rows"),Remade=remade,Keys=[..Enumerable.Range(1,keys).Select(number=>names["?k"+Text(number)])],DeletesUnchecked=late,Checked=[..references],
+            Stage=names["?stage"],Found=names.GetValueOrDefault("?found"),Rows=names.GetValueOrDefault("?rows"),Remade=remade,Keys=[..Enumerable.Range(1,keys).Select(number=>names["?k"+Text(number)])],DeletesUnchecked=late,Checked=[..references],
             Columns=[..Enumerable.Range(1,rules.SelectMany(static rule=>rule.Numbers).DefaultIfEmpty().Max()).Select(number=>names.GetValueOrDefault("?c"+Text(number))??throw this.Unread())]
         };
         var count=deletes.Length==0?"COUNT(*)":"COUNT(DISTINCT CASE WHEN `@@rule` IN ("+deletes+") THEN `@@k1` END"+string.Concat(Enumerable.Range(2,keys-1).Select(static number=>FormattableString.Invariant($",`@@k{number}`")))+")+COALESCE(SUM(`@@rule` NOT IN ("+deletes+")),0)";
@@ -403,11 +420,13 @@ internal sealed partial class MySqlSyntax{
             this.NeedSymbol(",");
             return this.Value();
         }).ToArray();
+        // 元からあった行だけを見る条件。
+        var chosen=names.ContainsKey("?found")?string.Join(" AND ",Enumerable.Range(1,keys).Select(static number=>FormattableString.Invariant($"k.`@@k{number}`=q.`?k{number}`"))):null;
         MySqlMatch match;
         MySqlExpression? test=null;
         string? text=null;
         if(this.TakeWritten("FROM `?target` AS q JOIN `?source` AS s ON",names)){match=MySqlMatch.Both;}
-        else if(this.TakeWritten("FROM `?source` AS s WHERE NOT EXISTS(SELECT 1 FROM `?target` AS q WHERE",names)){match=MySqlMatch.OnlySource;}
+        else if(this.TakeWritten("FROM `?source` AS s WHERE NOT EXISTS(SELECT 1 FROM `?target` AS q"+(chosen is null?"":" JOIN `?found` AS k ON "+chosen)+" WHERE",names)){match=MySqlMatch.OnlySource;}
         else if(names.ContainsKey("?source")&&this.TakeWritten("FROM `?target` AS q WHERE NOT EXISTS(SELECT 1 FROM `?source` AS s WHERE",names)){match=MySqlMatch.OnlyTarget;}
         else{
             this.NeedWritten("FROM `?target` AS q",names);
@@ -420,9 +439,11 @@ internal sealed partial class MySqlSyntax{
             on??=matches;
             if(on.Value.Text!=matches.Text){throw new NotSupportedException("Seamless の書き出した MERGE に似ていますが、行を突き合わせる条件が決まりごとに違うため、意味が分かりません。");}
             if(match!=MySqlMatch.Both){this.NeedSymbol(")");}
+            var narrowed=chosen is not null&&match!=MySqlMatch.OnlySource;
+            if(narrowed){this.NeedWritten((match==MySqlMatch.Both?"WHERE":"AND")+" EXISTS(SELECT 1 FROM `?found` AS k WHERE "+chosen+")",names);}
             // 同じ種類の決まりは、先に書いた物から1つだけが当たる。
             var tests=new List<(MySqlExpression Value,string Text)>();
-            while(this.Take(match==MySqlMatch.Both&&tests.Count==0?"WHERE":"AND")){tests.Add(this.Sliced(this.Negated));}
+            while(this.Take(match==MySqlMatch.Both&&tests.Count==0&&!narrowed?"WHERE":"AND")){tests.Add(this.Sliced(this.Negated));}
             string[] before=[..earlier.Where(rule=>rule.Match==match&&rule.Test is not null).Select(static rule=>rule.TestText+" IS NOT TRUE")];
             if(tests.Count-before.Length is not(0 or 1)||!before.SequenceEqual(tests.Take(before.Length).Select(static item=>item.Text),StringComparer.Ordinal)){
                 throw new NotSupportedException("Seamless の書き出した MERGE に似ていますが、決まりの順番が読めないため、意味が分かりません。");

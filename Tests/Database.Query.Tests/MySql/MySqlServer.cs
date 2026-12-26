@@ -173,13 +173,20 @@ internal sealed partial class MySqlServer(string? existing=null):IAsyncDisposabl
         command.CommandText="CALL "+Quote(item.Name)+"("+string.Join(",",names.Select(name=>outputs.Contains(name)?"@"+Quote(name):this.Input(item.Name,name,arguments)))+")";
         var results=new List<CrossResult>();
         try{
+            // 準備した文でないと、FLOAT が6桁の文字で返る。出力引数に使う @名前 は、準備した文に書けない。
+            if(outputs.Length==0){await command.PrepareAsync();}
             await using var reader=await command.ExecuteReaderAsync();
             do{
                 if(reader.FieldCount==0){continue;}
-                var columns=Enumerable.Range(0,reader.FieldCount).Select(index=>(Name:reader.GetName(index),Type:reader.GetDataTypeName(index).ToLowerInvariant())).ToArray();
+                // 型の名前には、符号の有無と bit の幅が入らない。値の型と、列の大きさで見分ける。
+                var columns=reader.GetColumnSchema().Select(static column=>(Name:column.ColumnName,Type:column.DataTypeName!.ToLowerInvariant() switch{
+                    "tinyint" when column.DataType==typeof(byte)=>"tinyint unsigned",
+                    "bit"=>"bit("+column.ColumnSize+")",
+                    var type=>type
+                })).ToArray();
                 var rows=new List<string?[]>();
                 while(await reader.ReadAsync()){
-                    rows.Add([..columns.Select((column,index)=>reader.IsDBNull(index)?null:Neutral(column.Type)=="decimal"?Read(reader.GetMySqlDecimal(index).ToString(),column.Type):CrossValue.Text(reader.GetValue(index),Neutral(column.Type)))]);
+                    rows.Add([..columns.Select((column,index)=>reader.IsDBNull(index)?null:Neutral(column.Type)=="decimal"?Read(reader.GetMySqlDecimal(index).ToString(),column.Type):column.Type=="bit(1)"?reader.GetUInt64(index)!=0?"true":"false":CrossValue.Text(reader.GetValue(index),Neutral(column.Type)))]);
                 }
                 results.Add(new([..columns.Select(static column=>new CrossResultColumn(column.Name,Neutral(column.Type),column.Type,true))],ordered,[..rows]));
             }while(await reader.NextResultAsync());

@@ -27,6 +27,15 @@ internal sealed record MySqlCollate(MySqlExpression Operand,string Collation):My
 internal sealed record MySqlDateMove(MySqlExpression Operand,MySqlExpression Amount,string Unit,bool Subtract):MySqlExpression;
 /// <param name="Unit">EXTRACT や TIMESTAMPDIFF の、日付の単位。</param>
 internal sealed record MySqlCall(string Name,MySqlExpression[] Arguments,bool Distinct=false,string? Unit=null,string? Schema=null):MySqlExpression;
+/// <summary>OVER の付いた関数。</summary>
+internal sealed record MySqlOver(MySqlCall Call,MySqlWindow Window):MySqlExpression;
+/// <param name="Name">元にする、WINDOW 句の名前。</param>
+/// <param name="Frame">null なら、範囲を書いていない。</param>
+internal sealed record MySqlWindow(string? Name,MySqlExpression[] Partition,MySqlOrder[] Order,MySqlFrame? Frame);
+/// <param name="Rows">行の数で数えるか。false なら RANGE。</param>
+internal sealed record MySqlFrame(bool Rows,MySqlEdge First,MySqlEdge Last);
+/// <param name="Place">UNBOUNDED PRECEDING、PRECEDING、CURRENT ROW、FOLLOWING、UNBOUNDED FOLLOWING のどれか。</param>
+internal sealed record MySqlEdge(string Place,MySqlExpression? Count=null);
 
 /// <summary>書かれた型。符号や照合順序も持つ。</summary>
 internal sealed record MySqlDeclaredType(string Name,long? Length=null,int? Scale=null,bool Unsigned=false,string? CharacterSet=null,string? Collation=null);
@@ -39,7 +48,10 @@ internal abstract record MySqlQuery{
     internal MySqlExpression? Count{get;init;}
     internal string[] Into{get;init;}=[];
 }
-internal sealed record MySqlSelect(bool Distinct,MySqlItem[] Items,MySqlSource? From,MySqlExpression? Where,MySqlExpression[] GroupBy,MySqlExpression? Having):MySqlQuery;
+internal sealed record MySqlSelect(bool Distinct,MySqlItem[] Items,MySqlSource? From,MySqlExpression? Where,MySqlExpression[] GroupBy,MySqlExpression? Having):MySqlQuery{
+    /// <summary>WINDOW 句の、名前の付いた窓。</summary>
+    internal (string Name,MySqlWindow Window)[] Windows{get;init;}=[];
+}
 /// <param name="Operator">UNION、INTERSECT、EXCEPT のどれか。</param>
 internal sealed record MySqlSetQuery(string Operator,bool All,MySqlQuery Left,MySqlQuery Right):MySqlQuery;
 /// <param name="IsRecursive">RECURSIVE と書いてあるか。</param>
@@ -547,11 +559,39 @@ internal sealed partial class MySqlSyntax{
         var distinct=this.Take("DISTINCT");
         return this.Closed(new(name,this.List(this.Value),distinct));
     }
-    private MySqlCall Closed(MySqlCall call){
+    private MySqlExpression Closed(MySqlCall call){
         this.NeedSymbol(")");
         return this.Finished(call);
     }
-    private MySqlCall Finished(MySqlCall call)=>this.At("OVER")?throw new NotSupportedException("ウィンドウ関数(OVER)は、まだ変換できません。"):call;
+    private MySqlExpression Finished(MySqlCall call){
+        // RESPECT NULLS は、書かないときと同じ。IGNORE NULLS は、MySQL が受け付けない。
+        this.Take("RESPECT","NULLS");
+        if(!this.Take("OVER")){return call;}
+        return new MySqlOver(call,this.TakeSymbol("(")?this.Window():new(this.Name(),[],[],null));
+    }
+    // 始めの括弧の次から、終わりの括弧まで。
+    private MySqlWindow Window(){
+        var name=this.At("PARTITION","BY")||this.At("ORDER","BY")||this.At("ROWS")||this.At("RANGE")||this.Current is{Kind:TokenKind.Symbol}?null:this.Name();
+        var partition=this.Take("PARTITION","BY")?this.List(this.Value):[];
+        var order=this.Take("ORDER","BY")?this.List(this.Order):[];
+        MySqlFrame? frame=null;
+        if(this.At("ROWS")||this.At("RANGE")){
+            var rows=this.Take("ROWS");
+            if(!rows){this.Need("RANGE");}
+            var between=this.Take("BETWEEN");
+            var first=this.Edge();
+            if(between){this.Need("AND");}
+            frame=new(rows,first,between?this.Edge():new("CURRENT ROW"));
+        }
+        this.NeedSymbol(")");
+        return new(name,partition,order,frame);
+    }
+    private MySqlEdge Edge(){
+        if(this.Take("CURRENT","ROW")){return new("CURRENT ROW");}
+        var count=this.Take("UNBOUNDED")?null:this.At("INTERVAL")?throw new NotSupportedException("OVER の範囲を、日付の間隔(INTERVAL)で書く形は、まだ変換できません。"):this.Simple();
+        var place=this.Take("PRECEDING")?"PRECEDING":this.Take("FOLLOWING")?"FOLLOWING":throw this.Unread();
+        return new(count is null?"UNBOUNDED "+place:place,count);
+    }
     private MySqlDeclaredType Type(){
         var name=this.Name().ToLowerInvariant();
         if(name is "national"){throw this.Unread();}
@@ -676,19 +716,25 @@ internal sealed partial class MySqlSyntax{
             if(this.At("WITH","ROLLUP")){throw new NotSupportedException("GROUP BY … WITH ROLLUP は、まだ変換できません。");}
         }
         var having=this.Take("HAVING")?this.Value():null;
-        if(this.At("WINDOW")){throw new NotSupportedException("ウィンドウ関数(OVER)は、まだ変換できません。");}
-        MySqlQuery select=new MySqlSelect(distinct,items,from,where,keys,having){Into=into};
+        (string,MySqlWindow)[] windows=this.Take("WINDOW")?this.List(()=>{
+            var name=this.Name();
+            this.Need("AS");
+            this.NeedSymbol("(");
+            return (name,this.Window());
+        }):[];
+        MySqlQuery select=new MySqlSelect(distinct,items,from,where,keys,having){Into=into,Windows=windows};
         // UNION の途中の SELECT には、括弧が無ければ ORDER BY も LIMIT も付かない。付いていれば、全体の物である。
         return select;
     }
+    private MySqlOrder Order(){
+        var key=this.Value();
+        var descending=this.Take("DESC");
+        if(!descending){this.Take("ASC");}
+        return new(key,descending);
+    }
     private MySqlQuery Tail(MySqlQuery query){
         if(this.Take("ORDER","BY")){
-            query=query with{Order=this.List(()=>{
-                var key=this.Value();
-                var descending=this.Take("DESC");
-                if(!descending){this.Take("ASC");}
-                return new MySqlOrder(key,descending);
-            })};
+            query=query with{Order=this.List(this.Order)};
         }
         if(this.Take("LIMIT")){
             var first=this.Simple();

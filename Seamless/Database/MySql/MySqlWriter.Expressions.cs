@@ -198,7 +198,9 @@ internal sealed partial class MySqlWriter{
                 var (wanted,digits)=SqlTypeRules.Shape(to);
                 if(from.Name=="decimal"&&(precision,scale)==(wanted,digits)&&to.Name=="decimal"){return text;}
                 if(to.Name=="decimal"&&digits>=scale&&wanted-digits>=precision-scale||to.Name=="money"&&from.Name=="smallmoney"){return Cast(text,Type(to));}
-                return scale<=MySqlSupport.MaximumScale?Checked(to,text):throw Unknown();
+                if(scale<=MySqlSupport.MaximumScale){return Checked(to,text);}
+                // 関数に渡せる桁で切り捨てても、残す桁がそれより少なければ、四捨五入の答えは変わらない。
+                return digits<MySqlSupport.MaximumScale?Checked(to,FormattableString.Invariant($"TRUNCATE({text},{MySqlSupport.MaximumScale})")):throw Unknown();
             }
             case "float":return "CAST("+text+" AS DOUBLE)";
             case "real":return Checked(to,text);
@@ -372,6 +374,9 @@ internal sealed partial class MySqlWriter{
     // 番号は符号の無い整数になり、そのまま引くと、0 より小さい答えがエラーになる。
     private protected override string Window(NativeWindowFunction window,string? qualifier)=>
         base.Window(window,qualifier) is var text&&window.Function is "ROW_NUMBER" or "RANK" or "DENSE_RANK"?"CAST("+text+" AS SIGNED)":text;
+    // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
+    private protected override string WindowDefault(NativeWindowFunction window,string text)=>
+        this.types.Get(window.Operands[1]).Name is "char" or "nchar"&&this.types.Get(window.Operands[0]).Name is not("char" or "nchar")?this.Text(window.Operands[1],text):text;
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){return "COUNT("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;}
         var type=this.types.Get(operand!);
