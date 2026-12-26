@@ -356,7 +356,7 @@ public sealed class ExternalPostgreSqlProcedures{
             return error.Number==50000?"エラー "+error.Message:"エラー";
         }
         async Task Tables(string after){
-            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late")}){
+            foreach(var (table,columns) in new[]{("items","id,name,price,day,active"),("log","no,note,amount,code"),("pairs","a,b,t"),("empty","id,v,word,day,at,late"),("films","id,made,title")}){
                 var expected=new List<string>();
                 await using(var command=connection.CreateCommand()){
                     command.CommandText=$"SELECT {columns} FROM app.{table}";

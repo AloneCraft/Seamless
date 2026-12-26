@@ -13,6 +13,8 @@ internal sealed partial class PostgreSqlWriter{
         var operands=expression.Operands;
         var first=operands[0];
         switch(name){
+            // LIMIT NULL は、行の数を決めない指定になる。NULL は書き出す側で断られるので、一番大きい数にする。
+            case "LimitCount":return "COALESCE(("+Any(0)+")::bigint,9223372036854775807)";
             case "Add" or "Subtract" or "Multiply":return "("+Number(0)+(name=="Add"?"+":name=="Subtract"?"-":"*")+Number(1)+")";
             case "Divide" when operands.Length==2:return "("+Number(0)+"/"+Number(1)+")";
             // 答えの桁は、左と右の表示の桁で決まる。
