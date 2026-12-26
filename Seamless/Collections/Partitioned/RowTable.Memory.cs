@@ -44,10 +44,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }
         for(;this.evictBlock<p.Top;this.evictBlock++){
             ref var block=ref p.Blocks[this.evictBlock];
-            if(block.Memory==null||block.Pinned||this.evictBlock==p.Current&&!current){
+            if(block.Memory==null||block.Pinned){
                 continue;
             }else if(block.Hot){
                 block.Hot=false;
+            }else if(this.evictBlock==p.Current&&!current){
+                continue;
             }else{
                 this.Spill(p,this.evictBlock);
                 if(this.budget.AvailableMemoryBytes>=goal){
@@ -70,6 +72,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
         }else{
         }
         this.memory.Resize(this.memory.Bytes-block.Size);
+        // 全件を消した後の区画は、いまの表に含めない
+        if(this.partitions[p.Number]==p){
+            this.spilledBytes+=block.Used-block.DeadBytes;
+        }else{
+        }
     }
     // ---- 読み始めた時点 ----
     /// <summary>開いている列挙のどれかが、この行をこれから読むか。</summary>
@@ -179,6 +186,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>{
             NativeMemory.AlignedFree(p.Index);
             p.Index=null;
             this.memory.Resize(this.memory.Bytes-(p.Mask+1L)*8);
+            this.indexBytes-=(p.Mask+1L)*8;
         }else{
         }
     }

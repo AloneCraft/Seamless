@@ -71,6 +71,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
     private readonly ResourceBudget budget;
     private readonly ResourceReservation memory;
     private readonly SpillFile? spill;
+    private readonly PrefetchMode prefetch;
     private Partition[] partitions;
     /// <summary>全件を消した後も、開いている列挙が読む区画。</summary>
     private readonly List<Partition[]> cleared=[];
@@ -90,11 +91,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
     private bool inUse;
     internal bool IsDisposed{get;private set;}
     public string Name{get;}
-    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount){
+    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch){
         ArgumentOutOfRangeException.ThrowIfNegative(expectedCount);
         this.Name=name;
         this.budget=budget;
         this.owner=owner;
+        this.prefetch=prefetch;
         this.memory=budget.ReserveMemory(0);
         try{
             if(spillDirectory is not null){
@@ -205,6 +207,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         }
         var offset=(int)(address&0xFFFF)*8;
         this.loadedPartition=null;
+        this.fileReads++;
         if(TStrategy.Size!=0){
             this.EnsureLoaded(Round(TStrategy.Size));
             this.spill!.Read(this.loaded,Round(TStrategy.Size),block.File+offset);
@@ -323,7 +326,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
         var hash=HashOf(ref key,bytes);
-        return this.Find(this.partitions[hash&(PartitionCount-1)],hash,ref key,bytes,out _,out _,out _);
+        var p=this.partitions[hash&(PartitionCount-1)];
+        if(this.Find(p,hash,ref key,bytes,out var slot,out var address,out var at)){
+            if(p.Blocks[(int)(address>>16)].Memory==null){
+                this.Promote(p,slot,hash,address,at);
+            }else{
+            }
+            return true;
+        }else{
+            return false;
+        }
     }
     // ---- 書く ----
     /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
@@ -498,6 +510,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         }
         this.partitions=NewPartitions();
         this.count=0;
+        this.liveBytes=0;
+        this.spilledBytes=0;
         this.evictPartition=0;
         this.evictBlock=0;
     }
@@ -561,6 +575,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
             // ファイルを読めなかった。前の索引に戻せば、表は変わっていない
             NativeMemory.AlignedFree(p.Index);
             this.memory.Resize(this.memory.Bytes-(p.Mask+1L)*8);
+            this.indexBytes-=(p.Mask+1L)*8;
             p.Index=before;
             p.Mask=(int)(beforeBytes/8)-1;
             p.UsedSlots=this.CountSlots(p);
@@ -568,6 +583,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         }
         NativeMemory.AlignedFree(before);
         this.memory.Resize(this.memory.Bytes-beforeBytes);
+        this.indexBytes-=beforeBytes;
     }
     private int CountSlots(Partition p){
         var used=0;
@@ -583,6 +599,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         var bytes=slots*8L;
         this.MakeRoom(bytes,SpareBytes);
         this.memory.Resize(this.memory.Bytes+bytes);
+        this.indexBytes+=bytes;
         p.Index=(ulong*)NativeMemory.AlignedAlloc((nuint)bytes,64);
         NativeMemory.Clear(p.Index,(nuint)bytes);
         p.Mask=slots-1;
@@ -616,6 +633,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         var offset=block.Used;
         block.Used=offset+size;
         p.LiveBytes+=size;
+        this.liveBytes+=size;
         address=(long)number<<16|(uint)offset>>3;
         return block.Memory+offset;
     }
@@ -680,6 +698,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
         block.DeadBytes+=size;
         p.LiveBytes-=size;
         p.DeadBytes+=size;
+        this.liveBytes-=size;
+        if(block.Memory==null){
+            this.spilledBytes-=size;
+        }else{
+        }
     }
     private void FreeBlock(Partition p,int number){
         ref var block=ref p.Blocks[number];
@@ -771,6 +794,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy>:IStoreC
             return block.Memory;
         }else{
             this.Grow(ref buffer,ref capacity,block.Used);
+            this.fileReads++;
             this.spill!.Read(buffer,block.Used,block.File);
             return buffer;
         }

@@ -28,6 +28,14 @@ public class HashSet<T>:global::System.Collections.Generic.ISet<T>,Seamless.Coll
     public bool Add(T item)=>this.Table.Add(item,item);
     void ICollection<T>.Add(T item)=>this.Add(item);
     public bool Contains(T item)=>this.Table.Contains(item);
+    /// <summary>
+    /// 複数の値があるかどうかをまとめて調べる。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
+    /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。
+    /// </summary>
+    /// <returns>見つかった値の数。</returns>
+    public int Contains(ReadOnlySpan<T> items,Span<bool> found,LookupMethod? method=null)=>this.Table.Find(items,default,found,method);
+    /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
+    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
     public bool Remove(T item)=>this.Table.Remove(item);
     public void Clear()=>this.Table.Clear();
     public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);

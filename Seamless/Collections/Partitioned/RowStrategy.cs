@@ -11,6 +11,8 @@ namespace Seamless.Collections.Partitioned;
 /// </summary>
 internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract int Size{get;}
+    /// <summary>キーのほかに返すものがあるか。ない型では、まとめて引くときに有無だけを答える。</summary>
+    static abstract bool HasRow{get;}
     static abstract bool Matches(ref byte row,ref TKey key);
     static abstract ulong Hash(ref byte row);
     static abstract void Write(ref byte to,ref TKey key,ref TRow row);
@@ -23,6 +25,7 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
 }
 /// <summary>行の全体がキー。<see cref="HashSet{T}"/> が使う。</summary>
 internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
+    public static bool HasRow=>false;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
             if(RuntimeHelpers.IsReferenceOrContainsReferences<T>()){
@@ -44,6 +47,7 @@ internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
 }
 /// <summary>キーを含む行。キーは行の中に1回だけ置く。<see cref="Set{TKey,TRecord}"/> が使う。</summary>
 internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TRecord> where TRecord:IRecord<TKey>{
+    public static bool HasRow=>true;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
             if(RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()||RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()){
@@ -73,6 +77,7 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
 }
 /// <summary>キーの後ろに値を続けた行。<see cref="Dictionary{TKey,TValue}"/> が使う。</summary>
 internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValuePair<TKey,TValue>>{
+    public static bool HasRow=>true;
     public static int Size{
         [MethodImpl(MethodImplOptions.AggressiveInlining)]get{
             if(RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()||RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){

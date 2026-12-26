@@ -61,6 +61,20 @@ public sealed class Dictionary<TKey,TValue>:global::System.Collections.Generic.I
     public bool Contains(TKey key)=>this.Table.Contains(key);
     public bool Contains(KeyValuePair<TKey,TValue> item)=>this.Table.TryGet(item.Key,out var value)&&EqualityComparer<TValue>.Default.Equals(value,item.Value);
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.TryGet(key,out value);
+    /// <summary>
+    /// 複数のキーをまとめて引く。表の件数、キーの数、ファイルへ溢れた割合を見て、速い処理を選ぶ。どの処理でも結果は同じ。
+    /// <paramref name="method"/> を渡すと、その処理に固定する。選んだ処理と統計は <see cref="LastLookup"/> で確かめられる。
+    /// </summary>
+    /// <returns>見つかったキーの数。</returns>
+    public int TryGetValues(ReadOnlySpan<TKey> keys,Span<TValue> values,Span<bool> found,LookupMethod? method=null){
+        if(values.Length<keys.Length){
+            throw new ArgumentException("The result is shorter than the keys.",nameof(values));
+        }else{
+        }
+        return this.Table.Find(keys,values,found,method);
+    }
+    /// <summary>直前にまとめて引いたときの、区切りごとの処理と統計。</summary>
+    public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup;
     public bool Remove(TKey key)=>this.Table.Remove(key);
     public bool Remove(TKey key,[MaybeNullWhen(false)]out TValue value)=>this.Table.Remove(key,out value);
     public bool Remove(KeyValuePair<TKey,TValue> item)=>this.Contains(item)&&this.Table.Remove(item.Key);

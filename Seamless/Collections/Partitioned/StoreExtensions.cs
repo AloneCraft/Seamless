@@ -30,22 +30,23 @@ public sealed class DictionaryStore<TKey,TValue>:IDisposable{
 /// <summary>
 /// 共通ストア(<see cref="Store"/>)から、独自の保存先のコレクションを作る。使い方は Tsavorite 版と同じ。
 /// 行はメモリに置き、ストアのメモリの上限に達したら、使っていない行から一時ファイルへ移す。メモリだけのストアでは、上限で例外になる。
+/// <c>prefetch</c> は、まとめて引くときにメモリの先読みを使うかの設定。
 /// 保存と開き直しにはまだ対応していないので、永続ストアでは作れない。
 /// </summary>
 public static class StoreExtensions{
-    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,long expectedCount=0)=>CreatePartitioned<TKey,TValue>(store,TemporaryName(),expectedCount);
-    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,string name,long expectedCount=0)=>
-        new(CreateTable<TKey,TValue,global::System.Collections.Generic.KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>>(store,name,expectedCount));
-    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,long expectedCount=0)=>CreatePartitionedHashSet<T>(store,TemporaryName(),expectedCount);
-    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,string name,long expectedCount=0)=>new(CreateTable<T,T,T,WholeKeyRow<T>>(store,name,expectedCount));
-    public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,long expectedCount=0) where TRecord:IRecord<TKey>{
-        return CreatePartitionedSet<TKey,TRecord>(store,TemporaryName(),expectedCount);
+    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto)=>CreatePartitioned<TKey,TValue>(store,TemporaryName(),expectedCount,prefetch);
+    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto)=>
+        new(CreateTable<TKey,TValue,global::System.Collections.Generic.KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>>(store,name,expectedCount,prefetch));
+    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto)=>CreatePartitionedHashSet<T>(store,TemporaryName(),expectedCount,prefetch);
+    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto)=>new(CreateTable<T,T,T,WholeKeyRow<T>>(store,name,expectedCount,prefetch));
+    public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey>{
+        return CreatePartitionedSet<TKey,TRecord>(store,TemporaryName(),expectedCount,prefetch);
     }
-    public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,string name,long expectedCount=0) where TRecord:IRecord<TKey>{
-        return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>>(store,name,expectedCount));
+    public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey>{
+        return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>>(store,name,expectedCount,prefetch));
     }
     private static string TemporaryName()=>"work-"+Guid.NewGuid().ToString("N");
-    private static RowTable<TKey,TRow,TItem,TStrategy> CreateTable<TKey,TRow,TItem,TStrategy>(Store store,string name,long expectedCount) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem>{
+    private static RowTable<TKey,TRow,TItem,TStrategy> CreateTable<TKey,TRow,TItem,TStrategy>(Store store,string name,long expectedCount,PrefetchMode prefetch) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem>{
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         string? directory;
@@ -56,7 +57,7 @@ public static class StoreExtensions{
         }else{
             directory=store.GetComponentDirectory(name);
         }
-        var table=new RowTable<TKey,TRow,TItem,TStrategy>(name,store.Budget,directory,store,expectedCount);
+        var table=new RowTable<TKey,TRow,TItem,TStrategy>(name,store.Budget,directory,store,expectedCount,prefetch);
         try{
             return store.Register(table);
         }catch{
@@ -68,7 +69,7 @@ public static class StoreExtensions{
     internal static HashSet<T> CreateOwnedHashSet<T>(){
         var store=Store.CreateTemporary();
         try{
-            return new(CreateTable<T,T,T,WholeKeyRow<T>>(store,TemporaryName(),0),store);
+            return new(CreateTable<T,T,T,WholeKeyRow<T>>(store,TemporaryName(),0,PrefetchMode.Auto),store);
         }catch{
             store.Dispose();
             throw;
@@ -77,7 +78,7 @@ public static class StoreExtensions{
     internal static Set<TKey,TRecord> CreateOwnedSet<TKey,TRecord>() where TRecord:IRecord<TKey>{
         var store=Store.CreateTemporary();
         try{
-            return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>>(store,TemporaryName(),0),store);
+            return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>>(store,TemporaryName(),0,PrefetchMode.Auto),store);
         }catch{
             store.Dispose();
             throw;
