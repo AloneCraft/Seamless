@@ -40,7 +40,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         // MERGE。
         ["MergeBreaks"]="ProcedureMerge",["MergeGrouped"]="ProcedureMerge",["MergeLeftOver"]="ProcedureMerge",["MergeMovesKeys"]="ProcedureMerge",["MergeNarrowed"]="ProcedureMerge",["MergeNothing"]="ProcedureMerge",["MergeNulls"]="ProcedureMerge",["MergeRows"]="ProcedureMerge",["MergeSameTable"]="ProcedureMerge",["MergeSwap"]="ProcedureMerge",["MergeTable"]="ProcedureMerge",["MergeTwice"]="ProcedureMerge",
         // 表の形の引数。
-        ["ItemTotal"]="表の形の引数は",["ItemCaller"]="ProcedureTypedWorkTable",
+        ["ItemTotal"]="表の形の引数は",["ItemCaller"]="呼び出す手続き dbo.ItemTotal を書き出せません。 表の形の引数は",
         ["WithFamily"]="ProcedureWith",["WithRecursion"]="ProcedureWith",["WithRecursionNames"]="ProcedureWith"
     };
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText","NeighborTexts"),Trait("Category","Unit")]
