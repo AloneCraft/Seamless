@@ -36,11 +36,14 @@ public sealed partial class SqlQueryEngine{
     }
     [Fact]
     public void FirstRowsDoNotKeepTheWholeInput(){
-        var budget=new ResourceBudget(32768,16<<20);
-        var rows=new Seamless.Database.Query.SqlQueryEngine(new LargeCatalog()).Prepare("SELECT TOP (7) Id,Clock FROM dbo.Data ORDER BY Clock,Id DESC","Original DB")
-            .Execute(options:new(){ParentBudget=budget,MemoryLimitBytes=32768,TemporaryStorageLimitBytes=16<<20}).Rows;
-        Assert.Equal(7,rows.Count());
-        Assert.Equal(0,budget.TemporaryWrittenBytes);
+        const string sql="SELECT TOP (7) Id,Clock FROM dbo.Data ORDER BY Clock,Id DESC";
+        var engine=new Seamless.Database.Query.SqlQueryEngine(new LargeCatalog());
+        foreach(var plan in (SqlQueryPlan[])[engine.Prepare(sql,"Original DB"),engine.PrepareBasic(sql,"Original DB",SqlDialect.SqlServer)]){
+            var budget=new ResourceBudget(32768,16<<20);
+            var rows=plan.Execute(options:new(){ParentBudget=budget,MemoryLimitBytes=32768,TemporaryStorageLimitBytes=16<<20}).Rows;
+            Assert.Equal([1999,1998,1997,1996,1995,1994,1993],rows.Select(static row=>(int)row[0]!));
+            Assert.Equal(0,budget.TemporaryWrittenBytes);
+        }
     }
     [Theory,InlineData(0),InlineData(1),InlineData(3),InlineData(50),InlineData(1000)]
     public void SqlTopMatchesTheFullOrder(int count){

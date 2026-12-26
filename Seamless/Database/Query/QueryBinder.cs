@@ -128,22 +128,21 @@ internal sealed partial class QueryBinder{
             ?this.specializeProjection?CompiledSqlProjection.ForBound(hasCompiledFilter,projections,order.Select(item=>item.Value).ToArray(),this.compileProjectionCode)
                 :CompiledSqlProjection.For(hasCompiledFilter,observe)
             :null;
-        // 単純なキー列と行件数だけなら、元の行を並べずキー別に数えられる。
-        var compactCounts=集計式一覧.Count>0&&集計の対応付け.Count>0&&
-            query.GroupByClause!.GroupingSpecifications.All(item=>item is ExpressionGroupingSpecification{Expression:ColumnReferenceExpression})&&
-            集計の対応付け.All(item=>item is {Name:"COUNT" or "COUNT_BIG", Value:null, Distinct:false});
         var groupSite=this.DiagnoseGroupBy&&query.GroupByClause is{} clause
             ?clause.StartOffset.ToString(global::System.Globalization.CultureInfo.InvariantCulture):null;
         if(groupSite is not null&&query.GroupByClause is{} groupClause){(this.GroupByNodes??=[]).Add((groupClause.StartOffset,groupClause.FragmentLength));}
         var groupDomain=groupSite is not null&&集計式一覧.Count==1&&集計式一覧[0].Type==SqlType.Int
             ?this.ProveGroupByDomain(query,captured,集計式一覧[0]):null;
-        var profileEligible=root&&groupDomain.HasValue&&compactCounts&&order.Count==1&&!order[0].Descending
+        var profileEligible=root&&groupDomain.HasValue&&order.Count==1&&!order[0].Descending
             &&ReferenceEquals(order[0].Value.Origin,集計式一覧[0].Origin)&&query.SelectElements.Count==2
             &&query.UniqueRowFilter==UniqueRowFilter.NotSpecified&&having is null&&top is null&&offset is null
-            &&集計の対応付け.Count==1&&集計の対応付け[0].Name=="COUNT_BIG";
+            &&query.GroupByClause!.GroupingSpecifications is [ExpressionGroupingSpecification{Expression:ColumnReferenceExpression}]
+            &&集計の対応付け is [{Name:"COUNT_BIG",Value:null,Distinct:false}];
         var 直接キー列=profileEligible&&集計式一覧[0].Origin is{} 参照元
             ?Array.FindIndex(captured.Columns.ToArray(),列=>ReferenceEquals(列.Column,参照元)):-1;
-        var コンパイル済みの集計=compileProjection&&grouped&&!compactCounts?CompiledSqlGrouping.For(observe):null;
+        // 集計の途中の値だけを持てばよいなら、元の行を並べない。
+        var 行を持たない集計=集計式一覧.Count>0&&SqlGroups.CanRead(集計の対応付け);
+        var コンパイル済みの集計=compileProjection&&grouped&&!行を持たない集計?CompiledSqlGrouping.For(observe):null;
         var 値の読取処理一覧=compiled is null?[]:projections.Select(static 項目=>項目.Value).ToArray();
         var sortReaders=compiled is null?[]:order.Select(static item=>item.Value.Value).ToArray();
         var existence=述語 is null&&!grouped&&top is null&&offset is null&&order.Count==0
@@ -195,7 +194,8 @@ internal sealed partial class QueryBinder{
                 var 既知の入力行数=captured.ReadKnownRowCount?.Invoke();
                 var 校正設定=captured.DB校正設定を読む?.Invoke();
                 var 校正=this.整数グループ集計の校正;
-                var 基準方式=compactCounts?"Tree":"Sort";
+                var 基準方式="Sort";
+                if(行を持たない集計){基準方式="GroupStates";}
                 var 診断理由=校正 is null?"MissingCalibration":直接キー列<0?"RangeProofUnavailable":
                     校正.適用できない理由を取得する(groupDomain,既知の入力行数,captured.グループ集計のストア条件,execution.Scope,校正設定?.許容遅延率??0);
                 var 選択方式=診断理由 is null?"DirectHash":基準方式;
@@ -218,8 +218,8 @@ internal sealed partial class QueryBinder{
                 if(実行方式=="DirectHash")
                     return SqlCountGroups.ReadDirectHash(直接キー列,rows,execution,outerRow,比較器,集計の対応付け,ProjectFrame);
             }
-            if(compactCounts){
-                return SqlCountGroups.Read(rows,execution,outerRow,ReadKey,比較器,集計の対応付け,ProjectFrame);
+            if(行を持たない集計){
+                return SqlGroups.Read(rows,execution,outerRow,ReadKey,集計式一覧.Select(static 項目=>項目.Type).ToArray(),集計の対応付け,ProjectFrame);
             }
             var ordered=集計式一覧.Count==0?rows:SqlBoundedOperators.Sort(execution,rows,row=>ReadKey(new(row,outerRow,execution)),比較器);
             var frames=ordered.Select(row=>new EvalFrame(row,outerRow,execution));
@@ -229,7 +229,11 @@ internal sealed partial class QueryBinder{
                     static (state,frame)=>state.Add(frame),Finish,ProjectFrame)
                 :GroupInterpreted();
 
-            object?[] ReadKey(EvalFrame frame)=>集計式一覧.Select(x=>x.Value(frame)).ToArray();
+            object?[] ReadKey(EvalFrame frame){
+                var key=new object?[集計式一覧.Count];
+                for(var index=0;index<key.Length;index++){key[index]=集計式一覧[index].Value(frame);}
+                return key;
+            }
             AggregateState[] Begin()=>集計の対応付け.Select(binding=>new AggregateState(binding,execution.Scope,execution.Options)).ToArray();
             static EvalFrame Finish(EvalFrame first,AggregateState[] states)=>first with{Aggregates=states.Select(state=>state.Finish()).ToArray()};
             IEnumerable<(object?[],object?[])>GroupInterpreted(){

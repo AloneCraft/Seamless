@@ -49,7 +49,8 @@ internal sealed partial class QueryBinder{
         }
         CompiledSqlProjection? compiled=null;
         if(compileProjection&&!grouped){compiled=CompiledSqlProjection.ForBound(predicate is not null,values,order.Select(item=>item.Value).ToArray());}
-        var compiledGroup=compileProjection&&grouped?CompiledSqlGrouping.For(observe:null):null;
+        var rowless=groups.Length>0&&SqlGroups.CanRead(aggregates);
+        var compiledGroup=compileProjection&&grouped&&!rowless?CompiledSqlGrouping.For(observe:null):null;
         var valueReaders=values.Select(value=>value.Value).ToArray();
         var orderReaders=order.Select(item=>item.Value.Value).ToArray();
         var comparer=new SqlRowComparer(order.Select(item=>item.Descending).ToArray(),order.Select(item=>item.Value.Type).ToArray(),order.Select(item=>item.NullsFirst).ToArray());
@@ -76,6 +77,10 @@ internal sealed partial class QueryBinder{
             foreach(var row in rows){var frame=new EvalFrame(row,null,execution);yield return(values.Select(value=>value.Value(frame)).ToArray(),order.Select(item=>item.Value.Value(frame)).ToArray());}
         }
         IEnumerable<(object?[],object?[])>GroupRows(IEnumerable<object?[]>rows,QueryExecution execution){
+            if(rowless){
+                foreach(var result in SqlGroups.Read(rows,execution,null,Key,groups.Select(static group=>group.Type).ToArray(),aggregates,ProjectFrame)){yield return result;}
+                yield break;
+            }
             var groupComparer=new SqlRowComparer(types:groups.Select(group=>group.Type).ToArray());
             var ordered=groups.Length==0?rows:SqlBoundedOperators.Sort(execution,rows,row=>Key(new(row,null,execution)),groupComparer);
             if(compiledGroup is not null){
@@ -98,7 +103,11 @@ internal sealed partial class QueryBinder{
                 if(states is null&&groups.Length==0){BeginGroup(new object?[source.Columns.Count]);}
                 if(states is not null){var result=Finish();if(result is{}completed){yield return completed;}}
             }finally{if(states is not null){DisposeBasicAggregates(states);states=null;}}
-            object?[] Key(EvalFrame frame)=>groups.Select(group=>group.Value(frame)).ToArray();
+            object?[] Key(EvalFrame frame){
+                var key=new object?[groups.Length];
+                for(var index=0;index<key.Length;index++){key[index]=groups[index].Value(frame);}
+                return key;
+            }
             AggregateState[] Begin()=>aggregates.Select(aggregate=>new AggregateState(aggregate,execution.Scope,execution.Options)).ToArray();
             EvalFrame FinishFrame(EvalFrame frame,AggregateState[] current)=>
                 new(frame.Row,null,execution,current.Select(state=>state.Finish()).ToArray());
