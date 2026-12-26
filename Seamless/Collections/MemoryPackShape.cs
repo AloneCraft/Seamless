@@ -19,6 +19,15 @@ internal static class MemoryPackShape{
         }else{
         }
     }
+    /// <summary>書き方が MemoryPack を使うときだけ調べる。登録した変換や、利用者が渡した書き方は、要素を全部書けるので調べない。</summary>
+    internal static void ThrowIfTruncated<T,TSerializer>(){
+        var serializer=typeof(TSerializer);
+        if(serializer==typeof(Serializers.Auto<T>)||serializer==typeof(Serializers.MemoryPack<T>)
+            ||serializer.IsGenericType&&serializer.GetGenericTypeDefinition()==typeof(Serializers.KeyedRecord<,>)){
+            ThrowIfTruncated<T>();
+        }else{
+        }
+    }
     private static class Cache<T>{
         internal static readonly Type? Truncated=Find(typeof(T),[]);
     }

@@ -27,6 +27,7 @@ public class SequentialList<T, TSerializer>:IEnumerable<T>, IDisposable
     public SequentialList(string path,long initialDataCapacity = 4096,StorageTuning? tuning = null) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         StoredValue<T>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T,TSerializer>();
         if(initialDataCapacity<1) {
             throw new ArgumentOutOfRangeException(nameof(initialDataCapacity));
         }

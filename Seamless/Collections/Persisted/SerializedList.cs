@@ -35,6 +35,7 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
 
     internal SerializedList(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning,IPersistedKeyPolicy? keyPolicy,IPersistedStorageQuota? quota):base(path){
         StoredValue<T>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T,TSerializer>();
         this.keyPolicy=keyPolicy;
         this.StorageQuota=quota;
         if(initialCapacity<1)

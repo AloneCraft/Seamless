@@ -100,6 +100,10 @@ public sealed partial class StoreSerializer{
         Refused(()=>store.CreateTsavoriteSet<int,HasNames>());
         Refused(()=>store.CreateTsavorite<int,HasNames>().Create());
         Refused(()=>store.CreateTsavorite<Names,int>().BeginParallel());
+        var path=Path.Combine(TestPath.Directory(typeof(StoreSerializer),Guid.NewGuid().ToString("N")),"refused");
+        Refused(()=>new global::Seamless.Collections.SerializedList<HasNames>(path));
+        Refused(()=>new global::Seamless.Collections.Persisted.SequentialList<HasNames>(path));
+        Refused(()=>global::Seamless.Collections.Persisted.HashDictionary<int,HasNames>.CreateWithSerializers<global::Seamless.Collections.Serializers.Auto<int>,global::Seamless.Collections.Serializers.Auto<HasNames>>(path));
         //書かない列と、メモリのまま全部書く列は断らない
         using var data=store.CreateTsavoriteSet<int,SkipsNames>();
         using var rows=data.Create();

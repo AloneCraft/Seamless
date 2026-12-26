@@ -43,6 +43,7 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
         ArgumentNullException.ThrowIfNull(owner);
         StoredValue<T>.ThrowIfRefused();
         StoredValue<TKey>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T,global::Seamless.Collections.Serializers.Auto<T>>();
         if(owner.Kind==StoreKind.Memory){throw new NotSupportedException("Persisted work collections require a file-backed Store.");}
         this.owner=owner;this.Name=name;this.kind=kind;this.key=key;this.distinct=distinct;
         if(comparer is null){

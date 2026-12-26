@@ -151,6 +151,8 @@ internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueS
     private static string Checked(string path) {
         StoredValue<TKey>.ThrowIfRefused();
         StoredValue<TValue>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<TKey,TKeySerializer>();
+        MemoryPackShape.ThrowIfTruncated<TValue,TValueSerializer>();
         return path;
     }
 

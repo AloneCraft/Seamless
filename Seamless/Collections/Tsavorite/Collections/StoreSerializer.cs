@@ -33,16 +33,13 @@ namespace Seamless.Collections.Tsavorite;
 /// <summary>操作オブジェクトとコールバックで同じ所有ストアの予算を使う。</summary>
 internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Seamless.Collections.Serializers.IStrategy<T>{
     private static readonly Func<ResourceBudget,IAdapter<T>>? Factory=CreateFactory();
-    // 登録した変換や、利用者が渡した書き方は、要素を全部書けるので調べない
-    private static readonly bool IsMemoryPack=typeof(TStrategy)==typeof(global::Seamless.Collections.Serializers.Auto<T>)||typeof(TStrategy)==typeof(global::Seamless.Collections.Serializers.MemoryPack<T>)
-        ||typeof(TStrategy).IsGenericType&&typeof(TStrategy).GetGenericTypeDefinition()==typeof(global::Seamless.Collections.Serializers.KeyedRecord<,>);
     private readonly ResourceBudget? budget;
     private readonly IAdapter<T>? codec;
 
     internal StoreSerializer(ResourceBudget? budget){
         this.budget=budget;this.codec=null;
         StoredValue<T>.ThrowIfRefused();
-        if(IsMemoryPack){MemoryPackShape.ThrowIfTruncated<T>();}
+        MemoryPackShape.ThrowIfTruncated<T,TStrategy>();
         if(budget is not null&&Factory is not null){this.codec=Factory(budget);}
     }
 
