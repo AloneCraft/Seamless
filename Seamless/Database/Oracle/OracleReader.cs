@@ -413,10 +413,10 @@ internal sealed partial class OracleReader(OracleContext context){
         this.Notes["NUMBER_CALCULATION"]="桁を書かない NUMBER の計算は、C# の decimal(28桁)で行います。元の DB は約38桁まで計算するので、28桁を超える値では、端の桁が変わるか、エラーになります。";
         var whole=left.Scale==0&&right.Scale==0;
         var notNull=left.NotNull&&right.NotNull;
-        if(operation=="*"&&!whole){
+        if(operation=="*"&&!whole&&!left.IsUnsized&&!right.IsUnsized){
             (left,right)=(Halved(left),Halved(right));
             var (places,scale)=(left.Whole+right.Whole,left.Scale+right.Scale);
-            if(left.IsUnsized||right.IsUnsized||places+scale>=38||scale>half){throw Refuse("桁を書かない数(NUMBER)を掛けています。途中の小数の桁が減って、答えが変わることがあります。ROUND で桁を決めるか、桁を書いた変数(NUMBER(9,2) など)に入れるか、引数の型を 表.列%TYPE にしてください。");}
+            if(places+scale>=38||scale>half){return this.Rough("*",Widened(left,false),right);}
             if(left.SqlType!="decimal"&&right.SqlType!="decimal"){left=Typed(left,"decimal");}
             return Unsized(false) with{Sql=$"CAST(({left.Sql}*{right.Sql}) AS decimal(38,19))",NotNull=notNull};
         }
