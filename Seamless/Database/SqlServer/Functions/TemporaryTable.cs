@@ -46,6 +46,17 @@ public sealed class TemporaryTable<TRow>:SqlServerWorkRows<TRow> where TRow:stru
         this.BeforeWrite();
         return this.DeleteRows(predicate);
     }
+    /// <summary>TRUNCATE TABLE。行を全部消し、番号を最初の値に戻す。手続きの Complete に渡せるように、行数の 0 を返す。</summary>
+    public int Truncate(){
+        if(this.removed){throw new SqlFunctionException($"Cannot find the object \"{this.Name}\" because it does not exist or you do not have permissions.",4701);}
+        this.BeforeWrite();
+        return this.TruncateRows();
+    }
+    /// <summary>相手の行と照合して書く。続けて相手と決まりを書き、最後に Execute を呼ぶ。</summary>
+    public MergeTarget<TRow> Merge()=>new(new Merger(merge=>{
+        this.BeforeWrite();
+        return this.MergeRows(merge);
+    }),"",this.Name);
 
     private void EnsureExists(){
         if(this.removed){throw new SqlFunctionException($"Invalid object name '{this.Name}'.",208);}
@@ -56,6 +67,13 @@ public sealed class TemporaryTable<TRow>:SqlServerWorkRows<TRow> where TRow:stru
             throw new SqlFunctionException("The current transaction cannot be committed and cannot support operations that write to the log file. Roll back the transaction.",3930);
         }
         this.KeepsReplaced=this.Sql.TransactionCount>0;
-        if(this.KeepsReplaced){this.Sql.RestoreOnRollback(this,this.Remember());}
+        if(this.KeepsReplaced){
+            var restore=this.Remember();
+            // 行数が同じまま中身が戻ることもあるので、キーはいつも作り直す。
+            this.Sql.RestoreOnRollback(this,()=>{
+                restore();
+                this.ForgetKeys();
+            });
+        }
     }
 }

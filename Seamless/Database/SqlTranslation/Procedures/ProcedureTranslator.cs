@@ -444,6 +444,10 @@ internal sealed partial class ProcedureTranslator{
             case SetIdentityInsertStatement setting:
                 this.ExplicitNumbers(setting,position);
                 return false;
+            case TruncateTableStatement{TableName.BaseIdentifier.Value:['#',..] name,PartitionRanges.Count:0} truncate:
+                // 行数の知らせは出ない。
+                this.Line($"{Window}.Complete({this.FindWork(name,truncate).Local}.Truncate());");
+                return false;
             case SelectStatement select:
                 this.Named(select,()=>this.Select(select,position));
                 return false;
@@ -518,7 +522,7 @@ internal sealed partial class ProcedureTranslator{
         SetTransactionIsolationLevelStatement=>"取引の分離レベルの指定は、まだ変換できません。",
         ExecuteAsStatement or RevertStatement=>"実行する利用者の切り替えは変換できません。",
         UpdateStatisticsStatement=>"統計情報の更新は SeamlessDB に無い処理です。",
-        TruncateTableStatement=>"TRUNCATE TABLE は、まだ変換できません。",
+        TruncateTableStatement=>"一時表のほかの表の TRUNCATE TABLE と、パーティションを選ぶ TRUNCATE TABLE は、まだ変換できません。",
         _=>$"この文 ({statement.GetType().Name.Replace("Statement","",StringComparison.Ordinal)}) は変換できません。"
     };
 

@@ -172,7 +172,10 @@ internal sealed class SourceDatabase(DatabaseCatalog catalog){
         public override void Visit(OpenRowsetTableReference node)=>this.UnknownRead=true;
         public override void Visit(OpenQueryTableReference node)=>this.UnknownRead=true;
         public override void Visit(AdHocTableReference node)=>this.UnknownRead=true;
-        public override void Visit(TruncateTableStatement node)=>this.UnknownWrite=true;
+        public override void Visit(TruncateTableStatement node){
+            if(node.TableName is{BaseIdentifier.Value:['#',..]} name){this.Written.Add((name,false));}
+            else{this.UnknownWrite=true;}
+        }
         public override void Visit(ExecuteSpecification node){
             if(node.ExecutableEntity is ExecutableProcedureReference{ProcedureReference:{ProcedureVariable:null,ProcedureReference.Name:{} name}}&&node.LinkedServer is null){this.Called.Add(name);}
             else{this.UnknownWrite=this.UnknownCall=true;}
