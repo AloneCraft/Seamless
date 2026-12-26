@@ -7,6 +7,15 @@ public sealed class ConversionFunctions{
     private static DateTime D(string text)=>DateTime.Parse(text,CultureInfo.InvariantCulture,DateTimeStyles.RoundtripKind);
     private static (string,Func<object?>) Style(int style,string text,SqlTemporalType type,string sqlType,byte scale=7)=>
         ($"CONVERT(varchar(40),CAST('{text}' AS {sqlType}),{style})",()=>F.DateTimeToString(D(text),type,style,scale));
+    /// <summary>文字から time への変換が、どの書式の番号でも、本物と同じ答えかエラーになること。</summary>
+    [SqlServerFact,Trait("Category","SqlServer")]public void TimesWithStylesMatchSqlServer(){
+        string[] texts=["12:34","1:02:03.1234567 PM","25:00","","2024-02-29","2024 - 2 - 29 1:02","2024/02/29 3PM","2/29/2024","29.02.2024 12:34:56:789","02/29/24","29-2-24 1:02","24/2/29","1/2/3","13/13/2024",
+            "2024/2","20240229 1:02","240229","0229","2024-2-29T12:34:56.5","2024-02-29 T12:34:56Z","2024-2-29+09:00","2024-02-29 +09:00","02-29-2024T12:34:56","2024/02/29Z","1/2/3/4 1:02",
+            "29 Feb 24","Feb 29, 24 1PM","29-Feb-2024","2024/February/29","2024 29 feb","29 24 Feb","29 23 Feb","Feb 2024","2024 Feb 1:02","Feb,29 2024","Feb 30 2024","Feb 30","Feb 30 1:02","Sept 1 2024","noon"];
+        int[] styles=[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,20,21,22,23,24,25,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,120,121,126,127];
+        Check([..styles.SelectMany(style=>texts.Select(text=>($"CONVERT(varchar(20),CONVERT(time(7),N'{text}',{style}))",(Func<object?>)(()=>F.StringToTime(text,7,style)?.ToString("HH:mm:ss.fffffff",CultureInfo.InvariantCulture))))),
+            ..new[]{-1,15,19,26,99,115,125,128,132}.Select(static style=>($"CONVERT(time,'12:34',{style})",(Func<object?>)(()=>F.StringToTime("12:34",7,style))))]);
+    }
     [SqlServerFact,Trait("Category","SqlServer")]public void MatchesSqlServer(){
         var styles=new[]{0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,20,21,22,23,24,25,100,101,102,103,104,105,106,107,108,109,110,111,112,113,114,120,121,126,127};
         var cases=new List<(string,Func<object?>)>();
