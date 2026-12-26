@@ -396,7 +396,7 @@ public sealed class GatewayHttpAuthorization{
                 if(expectReady){
                     while(!File.Exists(ready)&&!process.HasExited){await Task.Delay(50,timeout.Token);}
                     if(process.HasExited){Assert.Fail((await output)+(await error));}
-                    using var record=JsonDocument.Parse(await File.ReadAllTextAsync(ready,timeout.Token));
+                    using var record=JsonDocument.Parse(StartupFile.Read(ready)!);
                     Assert.Equal(process.Id,record.RootElement.GetProperty("Pid").GetInt32());
                     ProcessStartTime.AssertSame(created,record.RootElement.GetProperty("CreatedUtc").GetDateTime());
                     await inspect!(record.RootElement);await File.WriteAllTextAsync(stop,"stop",timeout.Token);

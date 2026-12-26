@@ -88,10 +88,16 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         foreach(var problem in problems){failures.Add(problem);}
         IReadOnlyList<OracleStatement> definitions=[];
         try{definitions=Ordered(objects,triggers.Definitions,target,owners);}catch(Exception error)when(error is InvalidDataException or NotSupportedException){failures.Add(new(null,error.Message));}
-        IEnumerable<CompatibilityIssue> patterns=objects.Where(static item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(static sql=>sql.Contains("."+OracleSupport.Package+".like_pattern(",StringComparison.Ordinal)))
-            .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。",[]));
-        return new(tables,issues,[..script.Differences,..triggers.Differences,..patterns],target,owners,script,definitions);
+        CompatibilityIssue[] notices=[
+            ..Using("like_pattern","ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。"),
+            ..Using("known_error","ORACLE_ERROR_NUMBER","ERROR_NUMBER() か ERROR_STATE() の値を使います。桁あふれか変換の失敗のときは、SQL Server のどの番号になるかが Oracle では決まらないため、実行したときにエラーで止めます。"),
+            ..Using("error_text","ORACLE_ERROR_MESSAGE","ERROR_MESSAGE() を使います。THROW などで付けた文は同じですが、DB が付ける文は、Oracle の文(ORA-番号: 文)になります。文を比べたり切り出したりする所を確かめてください。空の文は NULL と見分けられないため、そのまま読むとエラーで止めます。")];
+        return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions);
 
+        // 補助の関数を使う定義を、下見に出す。
+        IEnumerable<CompatibilityIssue> Using(string function,string code,string notice)=>objects
+            .Where(item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(sql=>sql.Contains("."+OracleSupport.Package+"."+function+"(",StringComparison.Ordinal)))
+            .Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,code,notice,[]));
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){
             foreach(var key in table.ForeignKeys.Where(Lost)){

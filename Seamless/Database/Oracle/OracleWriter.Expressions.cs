@@ -23,7 +23,7 @@ internal sealed partial class OracleWriter{
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"IDENTITY"}]}=>this.ReadIdentity(true),
             NativeSqlOperator{Operator:"Function",Operands:[NativeConstantExpression{Value:"SCOPE_IDENTITY"}]}=>this.ReadIdentity(false),
-            NativeSqlOperator{Operator:"ErrorNumber" or "ErrorState"} error=>this.ErrorValue(error.Operator),
+            NativeSqlOperator{Operator:"ErrorNumber" or "ErrorState" or "ErrorMessage"} error=>this.ErrorValue(error.Operator),
             NativeLocalExpression local=>this.Expression(local.Expression,qualifier),
             _=>base.Expression(expression,qualifier)
         };
@@ -500,7 +500,7 @@ internal sealed partial class OracleWriter{
             case "Concat" when operands.Length==2:{
                 // 3つ以上をつなぐ形は、1つの並びにする。
                 var parts=Parts(expression).ToArray();
-                return this.Guarded(parts,"("+string.Join("||",parts.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression))))+")",qualifier);
+                return this.Guarded(parts,"("+string.Join("||",parts.Select(operand=>this.Joinable(operand,qualifier,this.types.Get(expression),parts.Any(IsFilled))))+")",qualifier);
 
                 static IEnumerable<NativeExpression> Parts(NativeExpression value)=>value is NativeSqlOperator{Operator:"Concat",Operands.Length:2} both?both.Operands.SelectMany(Parts):[value];
             }
@@ -542,7 +542,9 @@ internal sealed partial class OracleWriter{
         }
     }
     // つなぐ文字の種類を、結果にそろえる。
-    private string Joinable(NativeExpression operand,string? qualifier,SqlTypeDescriptor result){
+    private string Joinable(NativeExpression operand,string? qualifier,SqlTypeDescriptor result,bool filled){
+        // 文が空のとき、Oracle では NULL になる。必ず何かの文字とつなぐ所だけは、空のままでも同じ答えになる。
+        if(filled&&IsErrorText(operand)){return this.ReadError("ErrorMessage");}
         var type=this.types.Get(operand);
         var text=this.Text(operand,this.Expression(operand,qualifier));
         return !SqlTypeRules.IsUnicode(result)&&operand is NativeConstantExpression{Value:string or char} constant?TextLiteral(constant.Value.ToString()!,national:false)
@@ -801,7 +803,7 @@ internal sealed partial class OracleWriter{
                 return this.Guarded(operands,"NVL(INSTR("+Searched(1,this.Joined(operands[0],operands[1]))+","+Characters(0)+start+"),0)",qualifier);
             }
             case "CONCAT" when operands.Length>=2:
-                return "("+string.Join("||",operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?this.Joinable(operand,qualifier,type)
+                return "("+string.Join("||",operands.Select((operand,index)=>SqlTypeRules.IsString(Of(index))||SqlTypeRules.IsNull(Of(index))?this.Joinable(operand,qualifier,type,operands.Any(IsFilled))
                     :this.ToText(Value(index),Of(index),SqlTypeRules.IsUnicode(type)?SqlTypeRules.NVarChar(-1,null):SqlTypeRules.VarChar(-1,null),null)))+")";
             case "ABS" when operands.Length==1:return this.Magnitude("ABS",operands[0],type,qualifier);
             case "FLOOR" when operands.Length==1:return this.Magnitude("FLOOR",operands[0],type,qualifier);
@@ -830,7 +832,7 @@ internal sealed partial class OracleWriter{
             default:throw new NotSupportedException("関数 "+name+" は、まだ Oracle の形で書けません。");
         }
         // 探す側と文字の種類をそろえる。
-        string Matching(int index)=>this.Joinable(operands[index],qualifier,Of(0));
+        string Matching(int index)=>this.Joinable(operands[index],qualifier,Of(0),filled:false);
     }
     // 補助の関数で切り出すか繰り返す。長い文字は、NVARCHAR2 の引数に入りきらない。
     private string Cut(string name,NativeExpression operand,params string[] arguments)=>this.states.Get(operand).Large

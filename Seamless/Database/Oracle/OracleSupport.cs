@@ -561,6 +561,26 @@ internal static partial class OracleSupport{
                 END;
             END;
             """),
+        // SQL Server のエラーの文。DB が付ける文は製品で違うので、文の決まっている物のほかは、Oracle の文を返す。
+        ("error_text","(code NUMBER,message VARCHAR2,given VARCHAR2) RETURN NVARCHAR2","""
+            BEGIN
+                RETURN CASE
+                    WHEN code=-20998 THEN TO_NCHAR(REGEXP_REPLACE(given,'^Number -?[0-9]+, State [0-9]+: ?','',1,1))
+                    WHEN code=-1476 THEN N'Divide by zero error encountered.'
+                    WHEN code=-1427 THEN N'Subquery returned more than 1 value. This is not permitted when the subquery follows =, !=, <, <= , >, >= or when the subquery is used as an expression.'
+                    WHEN code=-20997 THEN TO_NCHAR(given)
+                    ELSE TO_NCHAR('ORA-'||LPAD(-code,5,'0')||': '||given)
+                END;
+            END;
+            """),
+        ("known_text","(value NVARCHAR2) RETURN NVARCHAR2","""
+            BEGIN
+                IF value IS NULL THEN
+            """+" "+refuse+"""
+            'エラーの文が空です。Oracle では、NULL と見分けられません。'); END IF;
+                RETURN value;
+            END;
+            """),
         ("known_error","(value NUMBER) RETURN NUMBER","""
             BEGIN
                 IF value<0 THEN

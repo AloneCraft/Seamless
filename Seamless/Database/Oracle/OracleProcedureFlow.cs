@@ -324,7 +324,7 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
             &&(SqlTypeRules.IsString(left)==SqlTypeRules.IsString(right)||SqlTypeRules.IsNull(left)||SqlTypeRules.IsNull(right))&&!(states.Get(binary.Left).Long&&states.Get(binary.Right).Long),
         NativeSqlConversion{Style:null} conversion=>this.IsSafe(conversion.Operand)&&types.Find(conversion.Operand) is not null&&types.Find(conversion) is{} to&&this.Fits(conversion.Operand,to),
         // 番号が決まらずに止まるのは、SQL Server では起きないエラー。CATCH も受け止めない。
-        NativeSqlOperator{Operator:"GlobalVariable" or "ErrorNumber" or "ErrorState"}=>true,
+        NativeSqlOperator{Operator:"GlobalVariable" or "ErrorNumber" or "ErrorState" or "ErrorMessage"}=>true,
         NativeSqlOperator{Operator:"IsNull"} missing=>missing.Operands.All(this.IsSafe),
         _=>false
     };

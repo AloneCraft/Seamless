@@ -22,8 +22,8 @@ internal sealed partial class OracleWriter{
     private const string beginning="\"@@begin\"";
     // THROW で出したエラーの番号。元の番号は -20000 から -20999 までに入らないので、文の先頭に入れる。
     internal const int Thrown=-20998;
-    // エラーの文は、呼んだ側へ2047バイトまでしか届かない。
-    private const int maximumMessage=2000;
+    // エラーの文は、呼んだ側へは2047バイトまで、CATCH へは番号と状態を合わせて1887バイトまでしか届かない。
+    private const int maximumMessage=1850;
     private readonly List<string> declarations=[];
     private readonly List<string> body=[];
     private readonly Dictionary<string,OracleTextState> procedureResults=new(StringComparer.Ordinal);
@@ -329,7 +329,7 @@ internal sealed partial class OracleWriter{
     }
     private void Throw(NativeExpression number,NativeExpression message,NativeExpression state){
         var type=this.types.Of(message);
-        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage-60:type is{Length:>0}&&type.Length*3<=maximumMessage-60;
+        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage:type is{Length:>0}&&type.Length*3<=maximumMessage;
         if(!fits){throw new NotSupportedException("長くなりうるエラーの文は、Oracle では途中で切れるため書けません。");}
         var parts=string.Join("||",TextLiteral("Number ",false),"TO_CHAR("+this.Value(number,SqlTypeRules.Int)+")",TextLiteral(", State ",false),"TO_CHAR("+this.Value(state,SqlTypeRules.Int)+")",TextLiteral(": ",false),"TO_CHAR("+this.Value(message,SqlTypeRules.NVarChar(2000,null))+")");
         const string variable="\"@@message\"";

@@ -269,7 +269,7 @@ public sealed class GatewaySubjectStatus{
             try{
                 while(!File.Exists(ready)&&!process.HasExited){await Task.Delay(50,token);}
                 if(process.HasExited){Assert.Fail((await output)+(await errors));}
-                using var document=JsonDocument.Parse(await File.ReadAllTextAsync(ready,token));
+                using var document=JsonDocument.Parse(StartupFile.Read(ready)!);
                 var record=document.RootElement;
                 Assert.Equal(process.Id,record.GetProperty("Pid").GetInt32());
                 ProcessStartTime.AssertSame(created,record.GetProperty("CreatedUtc").GetDateTime());
