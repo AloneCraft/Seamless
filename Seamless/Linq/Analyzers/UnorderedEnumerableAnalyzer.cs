@@ -42,9 +42,10 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         context.RegisterOperationAction(AnalyzeAssignment,OperationKind.SimpleAssignment);
     }
 
-    internal static bool ShouldAnalyze(OperationAnalysisContext context){
-        var options=context.Options.AnalyzerConfigOptionsProvider;
-        if(options.GetOptions(context.Operation.Syntax.SyntaxTree).TryGetValue("build_metadata.Compile.SeamlessLinqAnalysis",out var local)&&!string.IsNullOrWhiteSpace(local)){
+    internal static bool ShouldAnalyze(OperationAnalysisContext context)=>ShouldAnalyze(context.Options,context.Operation.Syntax.SyntaxTree);
+    internal static bool ShouldAnalyze(AnalyzerOptions analyzerOptions,SyntaxTree tree){
+        var options=analyzerOptions.AnalyzerConfigOptionsProvider;
+        if(options.GetOptions(tree).TryGetValue("build_metadata.Compile.SeamlessLinqAnalysis",out var local)&&!string.IsNullOrWhiteSpace(local)){
             return !string.Equals(local,"false",StringComparison.OrdinalIgnoreCase);
         }
         if(options.GlobalOptions.TryGetValue("build_property.SeamlessLinqAnalysis",out var global)){
