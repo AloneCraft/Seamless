@@ -8,6 +8,8 @@ namespace Seamless.Database.Oracle;
 
 internal sealed partial class OracleWriter{
     private protected override string Conversion(NativeSqlConversion conversion,string? qualifier)=>
+        // 桁を決める変換は、型が同じでも、型の桁より細かい値を丸める。
+        IsOpen(this.types.Get(conversion))&&this.Keeps(conversion.Operand)?"CAST("+this.Expression(conversion.Operand,qualifier)+" AS "+Type(this.types.Get(conversion))+")":
         this.ConvertValue(conversion.Operand,this.Expression(conversion.Operand,qualifier),this.types.Get(conversion.Operand),this.types.Get(conversion),this.states.Get(conversion.Operand),conversion.Style,qualifier);
     private string ConvertTo(NativeExpression expression,string? qualifier,SqlTypeDescriptor to)=>
         this.ConvertValue(expression,this.Expression(expression,qualifier),this.types.Get(expression),to,this.states.Get(expression),null,qualifier);
@@ -49,7 +51,7 @@ internal sealed partial class OracleWriter{
                 return this.Checked((SqlTypeRules.IsMoney(from)?"ROUND(":"TRUNC(")+(approximate?this.Support("to_exact",text):text)+")",to);
             }
             case "decimal":
-                if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale){return text;}
+                if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale&&(IsOpen(to)||!this.Keeps(expression))){return text;}
                 return "CAST("+(approximate?this.Support("to_exact",text):text)+" AS "+Type(to)+")";
             case "money" or "smallmoney":return from.Name=="smallmoney"?text:this.Money(approximate?this.Support("to_exact",text):text,to);
             case "float":return "CAST("+text+" AS BINARY_DOUBLE)";

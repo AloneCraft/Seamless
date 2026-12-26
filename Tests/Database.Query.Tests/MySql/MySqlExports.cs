@@ -500,11 +500,11 @@ public sealed class MySqlExports(ITestOutputHelper output){
     }
     /// <summary>取り込んだ計算列を書き戻しても、元の桁と値のままで、もう一度取り込めること。</summary>
     [MySqlFact]public async Task ImportedComputedColumnsGoBack(){
-        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED)"])]);
+        await using var server=await MySqlServer.CreateAsync([],[("schema",["CREATE TABLE line(id int PRIMARY KEY,a decimal(8,2),i int,w varchar(5) COLLATE utf8mb4_0900_ai_ci NOT NULL,same decimal(9,2) AS(a+1),wide decimal(20,4) AS(a+1) STORED,joined varchar(12) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)),n int AS(i+1),m int AS(i+2) STORED,filled bit(1) AS(a IS NOT NULL),exact varchar(11) COLLATE utf8mb4_0900_ai_ci AS(CONCAT(w,'-',w)))"])]);
         Assert.Empty(server.Failures);
         var catalog=await MySqlCatalogReader.ReadAsync((sql,_)=>server.ReadText(sql));
         foreach(var issue in catalog.ImportIssues){output.WriteLine(issue.Code+" "+issue.Name+" "+issue.Difference);}
-        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["line"]=[Row(("id",1),("a",1.25m),("i",5),("w","日本"),("same",2.25m),("wide",2.25m),("joined","日本-日本"),("n",6),("m",7)),Row(("id",2),("a",null),("i",null),("w",""),("same",null),("wide",null),("joined","-"),("n",null),("m",null))]};
+        Dictionary<string,Dictionary<string,object?>[]> rows=new(){["line"]=[Row(("id",1),("a",1.25m),("i",5),("w","日本"),("same",2.25m),("wide",2.25m),("joined","日本-日本"),("n",6),("m",7),("filled",true),("exact","日本-日本")),Row(("id",2),("a",null),("i",null),("w",""),("same",null),("wide",null),("joined","-"),("n",null),("m",null),("filled",false),("exact","-"))]};
         using var sample=new Sample(catalog,tables=>new Rows(tables,rows));
         var failures=new List<ExportFailure>();
         var name=NewName();
@@ -514,11 +514,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
         await Export(exporter,sample.Database,sample.Catalog,Options(name),null,null,default);
         await using var connection=target.Connect();
         await connection.OpenAsync();
-        // 文字の計算列の長さは、C# の DB に残らない。
-        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined longtext","n int","m int"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
-        Assert.Equal(["2.25|2.2500|日本-日本|6|7","NULL|NULL|-|NULL|NULL"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m` FROM `line` ORDER BY `id` LIMIT 99"));
+        Assert.Equal(["same decimal(9,2)","wide decimal(20,4)","joined varchar(12)","n int","m int","filled bit(1)","exact varchar(11)"],await Texts(connection,"SELECT CONCAT(column_name,' ',column_type) AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND generation_expression<>'' ORDER BY ordinal_position LIMIT 99"));
+        Assert.Equal(["2.25|2.2500|日本-日本|6|7|1|日本-日本","NULL|NULL|-|NULL|NULL|0|-"],await Texts(connection,"SELECT `same`,`wide`,`joined`,`n`,`m`,`filled`+0,`exact` FROM `line` ORDER BY `id` LIMIT 99"));
+        // 文字の列の長さも残る。
+        Assert.Equal(["varchar(5)"],await Texts(connection,"SELECT column_type AS t FROM information_schema.columns WHERE table_schema=DATABASE() AND column_name='w' LIMIT 99"));
         var again=await MySqlCatalogReader.ReadAsync((sql,_)=>target.ReadText(sql));
-        Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));
+        Assert.Equal(["([a]+(1))","([a]+(1))","CONCAT([w],N'-',[w])","([i]+(1))","([i]+(2))","(CASE WHEN ([a] IS NULL) THEN CONVERT(bit,(0)) ELSE CONVERT(bit,(1)) END)","CONCAT([w],N'-',[w])"],Assert.Single(Assert.Single(again.Schemas).Tables).Columns.Where(static column=>column.ComputedDefinition is not null).Select(static column=>column.ComputedDefinition));
     }
     private sealed class Progress(Action<GeneratedTableLoadProgress> report):IProgress<GeneratedTableLoadProgress>{
         public void Report(GeneratedTableLoadProgress value)=>report(value);

@@ -415,4 +415,41 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
     private static NativeProcedureResult Result(params NativeExpression[] values)=>Result([..values.Select(static (_,index)=>new NativeProcedureColumn("V"+index,"int"))],values);
     private static NativeProcedureResult Result(NativeProcedureRows rows,string name)=>new(rows,[new(name,"int")]);
     private static NativeProcedureResult Result(NativeProcedureColumn[] columns,params NativeExpression[] values)=>new(new(new(null,[]){Singleton=0},[..values]),[..columns]);
+    /// <summary>途中で値を返す関数と、くり返しのある関数を書き出し、同じ答えになること。取り込みはまだ本体を作らないので、C# の本体を書いて渡す。</summary>
+    [MySqlFact]public async Task FunctionsReturningEarlyGiveTheSameAnswers(){
+        (string Name,string Body,(string Given,string? Answer)[] Calls)[] functions=[
+            ("SafeQuotient","if(b==0){return null;} return a/b;",[("7,2","3"),("-7,2","-3"),("7,0",null),("7,NULL",null)]),
+            ("SumTo","int? i=0; int? total=0; while(i<a){i=checked(i+1); total=checked(total+i);} return total;",[("10,0","55"),("0,0","0"),("NULL,0","0"),("100000,0","エラー")]),
+            ("DoubledTo","int? i=1; while(i<b){if(i>=a){return i;} i=checked(i*2);} return null;",[("5,100","8"),("1,100","1"),("70,200","128"),("70,100",null),("NULL,100",null)])
+        ];
+        var integer=new DatabaseType(DatabaseTypeKind.Int32,true,SqlTypeName:"int");
+        var catalog=new DatabaseCatalog("Early",[new("dbo",[new TableCatalog("Items",[new(0,"Value",integer with{IsNullable=false},false)],new("PK_Items",[new("Value",false)]))],
+            routines:[..functions.Select(item=>new RoutineCatalog("dbo",item.Name,RoutineKind.ScalarFunction,integer,[new(1,"@a",integer,false),new(2,"@b",integer,false)],[],
+                $"CREATE FUNCTION dbo.{item.Name}(@a int,@b int) RETURNS int AS BEGIN IF @b=0 RETURN NULL; RETURN @a; END",false,1,1){SourceObjectType="FN"})])],"Latin1_General_100_CI_AS");
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        var source=Assert.Single(generated.Files,static file=>file.Content.Contains("SafeQuotient(",StringComparison.Ordinal));
+        var text=source.Content;
+        foreach(var (name,body,_) in functions){
+            var missing=$"throw new global::System.NotSupportedException(\"Imported SQL Server scalar function 'dbo.{name}' requires relational-algebra execution.\");";
+            Assert.Contains(missing,text);
+            text=text.Replace(missing,body,StringComparison.Ordinal);
+        }
+        var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create("early",[..generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file==source?text:file.Content))]),generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        var types=new NativeTypeSource(catalog,analysis.Database);
+        await using var server=await MySqlServer.CreateAsync([],[("early",[..analysis.Database.ScalarFunctions.SelectMany(function=>new Writer(types).Scalar(function))])]);
+        Assert.Empty(server.Failures);
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        foreach(var (name,_,calls) in functions){
+            foreach(var (given,answer) in calls){
+                await using var command=connection.CreateCommand();
+                command.CommandText=$"SELECT `{name}`({given})";
+                string? actual;
+                try{actual=await command.ExecuteScalarAsync() is{} value and not DBNull?Convert.ToString(value,global::System.Globalization.CultureInfo.InvariantCulture):null;}
+                catch(MySqlConnector.MySqlException error) when(error.Number==1264){actual="エラー";}
+                Assert.True(answer==actual,$"{name}({given}) は {answer??"NULL"} のはずが {actual??"NULL"}");
+            }
+        }
+    }
 }

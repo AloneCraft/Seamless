@@ -103,12 +103,18 @@ internal sealed partial class MySqlWriter{
     internal const string RefusesOpenTransaction="SIGNAL SQLSTATE '25001' SET MESSAGE_TEXT='この手続きは、開いている取引の中からは呼べません。';";
     private string FunctionBody(NativeScalarFunction function){
         this.BeginBody(function.Parameters,function.Statements);
+        this.answers=NativeTypeSource.Parse(function.ReturnSqlType);
         this.indent=0;
         this.Statements(function.Statements);
         this.indent=1;
-        _=this.types.Of(function.Result);
-        this.Line("RETURN "+this.ConvertTo(function.Result,null,NativeTypeSource.Parse(function.ReturnSqlType))+";");
+        this.Return(function.Result);
         return this.Body([]);
+    }
+    // 書いている関数の、戻り値の型。
+    private SqlTypeDescriptor answers=SqlTypeRules.Int;
+    private void Return(NativeExpression value){
+        _=this.types.Of(value);
+        this.Line("RETURN "+this.ConvertTo(value,null,this.answers)+";");
     }
     private string Body(List<string> start){
         var text=new StringBuilder("BEGIN\n");
@@ -312,6 +318,8 @@ internal sealed partial class MySqlWriter{
                 return;
             }
             case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
+            // 関数を、途中で値を返して終える。
+            case NativeScalarReturn exit:this.Return(exit.Value);return;
             case NativeProcedureWorkTable table:
                 // 手続きの初めに作ってある。繰り返しの中では、回ごとに空の表から始める。
                 if(this.loops.Count>0){

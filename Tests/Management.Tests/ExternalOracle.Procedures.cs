@@ -65,6 +65,15 @@ public sealed partial class ExternalOracle{
         ("swallowed","(p_qty NUMBER) IS BEGIN UPDATE orders SET qty=1 WHERE id=1; UPDATE orders SET qty=p_qty WHERE id=2; EXCEPTION WHEN OTHERS THEN NULL; END;",["2","5000"]),
         ("no_case","(p_n NUMBER,p_out OUT VARCHAR2) IS BEGIN CASE p_n WHEN 1 THEN p_out:='one'; WHEN 2 THEN NULL; END CASE; EXCEPTION WHEN CASE_NOT_FOUND THEN p_out:='none'; IF p_n>5 THEN RAISE; END IF; END;",["1,@","2,@","3,@","6,@","NULL,@"]),
         ("inner_again","(p_n NUMBER,p_out IN OUT VARCHAR2) IS BEGIN BEGIN IF p_n=1 THEN RAISE NO_DATA_FOUND; ELSIF p_n=2 THEN RAISE_APPLICATION_ERROR(-20005,'deep'||p_out); END IF; p_out:=p_out||'-ok'; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=p_out||'-inner'; RAISE; END; p_out:=p_out||'-end'; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=p_out||'-outer'; END;",["0,@'a'","1,@'b'","2,@'c'","1,@NULL"]),
+        // 受け止めたエラーの文。自分で付けた文は、元と同じになる。
+        ("told","(p_n PLS_INTEGER,p_out OUT VARCHAR2) IS e_coded EXCEPTION; PRAGMA EXCEPTION_INIT(e_coded,-20010); BEGIN IF p_n=1 THEN RAISE_APPLICATION_ERROR(-20001,'在庫が足りません '||p_n); ELSIF p_n=2 THEN RAISE e_coded; ELSIF p_n=3 THEN RAISE_APPLICATION_ERROR(-20999,NULL); ELSIF p_n=4 THEN RAISE_APPLICATION_ERROR(-20000,'"+new string('x',600)+"'); END IF; p_out:='fine'; EXCEPTION WHEN OTHERS THEN p_out:=SQLERRM; END;",["0,@","1,@","2,@","3,@","4,@"]),
+        ("coded","(p_n PLS_INTEGER,p_out OUT NUMBER) IS e_coded EXCEPTION; PRAGMA EXCEPTION_INIT(e_coded,-20010); e_own EXCEPTION; v NUMBER(5,2); w VARCHAR2(3 CHAR); BEGIN IF p_n=1 THEN RAISE_APPLICATION_ERROR(-20001,'a'); ELSIF p_n=2 THEN RAISE e_coded; ELSIF p_n=3 THEN RAISE e_own; ELSIF p_n=4 THEN RAISE NO_DATA_FOUND; ELSIF p_n=5 THEN SELECT id INTO v FROM customers; ELSIF p_n=6 THEN INSERT INTO customers(id,name) VALUES(1,'same'); ELSIF p_n=7 THEN CASE p_n WHEN 1 THEN NULL; END CASE; ELSIF p_n=8 THEN w:=p_n||'abcdef'; ELSE v:=1/p_n; END IF; p_out:=v; EXCEPTION WHEN OTHERS THEN p_out:=SQLCODE; END;",["0,@","1,@","2,@","3,@","4,@","5,@","6,@","7,@","8,@","9,@"]),
+        ("coded_in_logs","(p_name VARCHAR2) IS BEGIN INSERT INTO customers(id,name) VALUES(1,p_name); EXCEPTION WHEN OTHERS THEN IF SQLCODE=-1 THEN INSERT INTO logs(what,amount) VALUES('code',1); ELSIF SQLCODE<0 THEN INSERT INTO logs(what) VALUES('other code'); RAISE; END IF; END;",["'a'","NULL"]),
+        ("coded_words","(p_out OUT VARCHAR2) IS v PLS_INTEGER; BEGIN RAISE_APPLICATION_ERROR(-20007,'words'); EXCEPTION WHEN OTHERS THEN v:=SQLCODE; BEGIN RAISE NO_DATA_FOUND; EXCEPTION WHEN NO_DATA_FOUND THEN p_out:=SQLCODE||'/'; END; p_out:=p_out||v||'/'||SQLCODE||':'||SQLERRM; END;",["@"]),
+        ("told_in_logs","(p_id PLS_INTEGER) IS v VARCHAR2(512); BEGIN INSERT INTO logs(what) VALUES('start'); IF p_id>5 THEN RAISE_APPLICATION_ERROR(-20001,'id '||p_id); END IF; EXCEPTION WHEN OTHERS THEN v:=SQLERRM; INSERT INTO logs(what) VALUES(SUBSTR(v,12)); END;",["1","6"]),
+        ("told_twice","(p_n NUMBER) IS BEGIN BEGIN RAISE_APPLICATION_ERROR(-20003,'first'); EXCEPTION WHEN OTHERS THEN RAISE_APPLICATION_ERROR(-20004,'second '||SQLERRM); END; END;",["1"]),
+        ("told_inside","(p_out OUT VARCHAR2) IS BEGIN RAISE_APPLICATION_ERROR(-20001,'outer'); EXCEPTION WHEN OTHERS THEN BEGIN p_out:=SQLERRM||';'; RAISE NO_DATA_FOUND; EXCEPTION WHEN OTHERS THEN p_out:=p_out||'inner;'; END; p_out:=p_out||SQLERRM; END;",["@"]),
+        ("told_by_database","(p_n NUMBER,p_out OUT VARCHAR2) IS v NUMBER(5,2); BEGIN IF p_n=1 THEN INSERT INTO customers(id,name) VALUES(1,'same'); ELSIF p_n=2 THEN RAISE NO_DATA_FOUND; END IF; v:=1/p_n; EXCEPTION WHEN OTHERS THEN p_out:=CASE WHEN LENGTH(SQLERRM)>0 THEN 'text' ELSE 'none' END; END;",["0,@","1,@","2,@"]),
         ("too_long","(p_text VARCHAR2,p_out OUT VARCHAR2) IS v VARCHAR2(5 CHAR); BEGIN v:=p_text; p_out:=v||'!'; END;",["'12345',@","'123456',@","'abcd  ',@","NULL,@"]),
         ("required","(p_text VARCHAR2,p_out OUT VARCHAR2) IS v VARCHAR2(30 CHAR) NOT NULL:='start'; BEGIN v:=SUBSTR(p_text,1,10); p_out:=v; END;",["'x',@","NULL,@"]),
     ];
@@ -109,12 +118,16 @@ public sealed partial class ExternalOracle{
         ("summed_up","(p_step NUMBER,p_total OUT NUMBER) IS v NUMBER:=0; BEGIN FOR r IN (SELECT total FROM orders WHERE id<100 ORDER BY id) LOOP v:=v+NVL(r.total,0)-p_step; END LOOP; p_total:=v; END;",["0.125,@","-3,@"]),
         ("totals_moved","(p_add NUMBER,p_total OUT NUMBER,p_average OUT NUMBER) IS BEGIN SELECT SUM(total+p_add),ROUND(AVG(total-p_add),2) INTO p_total,p_average FROM orders WHERE id<100; END;",["0.001,@,@","NULL,@,@"]),
         ("shared_out","(p_amount NUMBER,p_parts NUMBER) IS v_each NUMBER(10,2); v_done NUMBER:=0; BEGIN v_each:=TRUNC(p_amount/p_parts,2); FOR i IN 1..p_parts LOOP IF i=p_parts THEN v_each:=p_amount-v_done; END IF; INSERT INTO logs(what,amount) VALUES('part '||i,v_each); v_done:=v_done+v_each; END LOOP; END;",["100,3","0.05,4","1,0"]),
+        ("interest_added","(p_rate NUMBER,p_total OUT NUMBER) IS BEGIN UPDATE customers SET balance=balance+balance*p_rate/100 WHERE balance>0; SELECT SUM(balance*p_rate) INTO p_total FROM customers; END;",["1.25,@","0.333333333333,@","NULL,@"]),
+        ("exchanged","(p_amount NUMBER,p_rate NUMBER,p_result OUT NUMBER,p_exact OUT NUMBER) IS BEGIN p_exact:=p_amount*p_rate; p_result:=ROUND(p_exact,2); INSERT INTO logs(what,amount) VALUES('exchange',p_amount*p_rate); END;",["1234567.89,0.00678912,@,@","100,151.2345678,@,@","0.005,1,@,@"]),
+        ("grown","(p_start NUMBER,p_rate NUMBER,p_years NUMBER,p_end OUT NUMBER) IS v NUMBER; BEGIN v:=p_start; FOR i IN 1..p_years LOOP v:=ROUND(v*(1+p_rate),4); END LOOP; p_end:=v; END;",["1000,0.035,10,@"]),
         ("moved_both","(p IN OUT NUMBER,p_by NUMBER) IS BEGIN p:=p-p_by; p:=p/8; END;",["@10.5,0.1","@NULL,1"]),
     ];
     private static readonly (string Name,string Sql,string Reason)[] refusedProcedures=[
         ("bad_dynamic","IS BEGIN EXECUTE IMMEDIATE 'DELETE FROM logs'; END;","EXECUTE IMMEDIATE"),
         ("bad_merge","IS BEGIN MERGE INTO customers c USING dual ON(c.id=1) WHEN MATCHED THEN UPDATE SET c.balance=0; END;","MERGE"),
-        ("bad_message","(p OUT VARCHAR2) IS BEGIN DELETE FROM logs; EXCEPTION WHEN OTHERS THEN p:=SQLERRM; END;","SQLERRM"),
+        ("bad_message","(p OUT VARCHAR2) IS BEGIN DELETE FROM logs; p:=SQLERRM; END;","受け止めの中だけ"),
+        ("bad_code","(p OUT NUMBER) IS BEGIN DELETE FROM logs; p:=SQLCODE; END;","SQLCODE"),
         ("bad_label","IS BEGIN <<outer_>> FOR i IN 1..3 LOOP FOR j IN 1..3 LOOP EXIT outer_ WHEN j=2; END LOOP; END LOOP; END;","OUTER_"),
         ("bad_goto","IS BEGIN GOTO done; <<done>> NULL; END;","GOTO"),
         ("bad_autonomous","IS PRAGMA AUTONOMOUS_TRANSACTION; BEGIN DELETE FROM logs; COMMIT; END;","AUTONOMOUS_TRANSACTION"),
@@ -126,7 +139,7 @@ public sealed partial class ExternalOracle{
         ("bad_caught_call","IS BEGIN BEGIN add_log('x'); EXCEPTION WHEN OTHERS THEN NULL; END; END;","ADD_LOG"),
         ("bad_commit_call","IS BEGIN DELETE FROM logs; kept_work(1); END;","確定"),
         ("bad_value_error","IS v NUMBER(2); BEGIN v:=1; EXCEPTION WHEN VALUE_ERROR THEN NULL; END;","VALUE_ERROR"),
-        ("bad_unsized","(p NUMBER) IS BEGIN UPDATE customers SET balance=balance*p; END;","掛けて"),
+        ("bad_unsized","(p NUMBER,p_out OUT NUMBER) IS BEGIN p_out:=p/3; END;","割り算"),
         ("bad_bulk","IS TYPE t IS TABLE OF NUMBER; v t; BEGIN SELECT id BULK COLLECT INTO v FROM customers; END;","宣言"),
         ("bad_update_of","IS CURSOR c IS SELECT id FROM customers FOR UPDATE; BEGIN FOR r IN c LOOP UPDATE customers SET balance=0 WHERE CURRENT OF c; END LOOP; END;","FOR UPDATE"),
         ("bad_two_opens","(p OUT SYS_REFCURSOR) IS BEGIN OPEN p FOR SELECT 1 n FROM dual; OPEN p FOR SELECT 2 n FROM dual; END;","2回"),
@@ -210,6 +223,12 @@ public sealed partial class ExternalOracle{
         foreach(var (name,_,reason) in refused){
             var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name.ToUpperInvariant()&&issue.Code=="ORACLE_ROUTINE");
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
+        }
+        // エラーの文と番号が変わることを、取り込む前に知らせる。
+        foreach(var (word,code) in new[]{("SQLERRM","ORACLE_ERROR_TEXT"),("SQLCODE","ORACLE_ERROR_CODE")}){
+            foreach(var (name,_,_) in chosen.Where(item=>item.Sql.Contains(word,StringComparison.Ordinal))){
+                if(!imported.Issues.Any(issue=>issue.Name==name.ToUpperInvariant()&&issue.Code==code)){problems.Add($"{name} の {word} の違いを知らせていません。");}
+            }
         }
         output.WriteLine($"比べた手続き {chosen.Length}、呼び出し {calls}、断る手続き {refused.Length}、違い {problems.Count}");
         Assert.True(problems.Count==0,string.Join("\n",problems));
