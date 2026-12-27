@@ -62,7 +62,7 @@ public sealed partial class OracleProcedures{
             ("Numbered","Numbers",[Into("Numbers",Compare("==",Column("V"),From("V")),Rule(false,true,null,"Insert",("V",From("V"))))],"1,,7;1,,8;1,,9","9","0;1;2|2"),
             ("NumberLost","Items",[declareN,begin,Into("Items",byId,add),Set("n",new NativeSqlOperator("IsNullValue",[lastNumber,Constant(5)])),Logged(n),commit],"4,x,8",three,three+";4,x,8|5"),
             // 同じ行を2回直すエラーは、取引を確定できなくする。全体を取り消せば、書ける。
-            ("CaughtWhole","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add),commit],[Set("n",errorNumber),rollback]),Logged(n)],"1,x,8;1,y,9;3,z,30",three,three+"|8672"),
+            ("CaughtWhole","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber),rollback,begin]),Logged(n),commit],"1,x,8;1,y,9;3,z,30",three,three+"|8672"),
             // キーの重なりは、受け止めた後も続けられる。失敗した MERGE の書き込みだけが消える。
             ("CaughtKey","Items",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,Rule(true,true,null,"Delete"),add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;7,b,9",three,three+"|2627"),
             ("HalfUndone","Items",[declareN,begin,Into("Items",byId,raise),save,Into("Items",byId,gone),Set("n",rowCount),undoHalf,Logged(n),commit],"1,x,8",three,"1,a,8;2,b,2;3,c,3|2"),
