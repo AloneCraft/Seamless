@@ -12,7 +12,7 @@ namespace Seamless.Linq;
 /// </summary>
 internal abstract class ScopedLookup<TKey,TElement>:IDisposable{
     /// <summary>キーの比べ方を1回だけ選んで作る。</summary>
-    /// <param name="comparer">null なら、キーを書き出したバイトが同じかどうかで比べる。</param>
+    /// <param name="comparer">null なら、そろえた形のキーを書き出したバイトが同じかどうかで比べる。グループのキーは、最初に出た元の値を返す。</param>
     internal static ScopedLookup<TKey,TElement> Create(ExecutionScope scope,IEqualityComparer<TKey>? comparer,bool allowSpill=true,ResourceBudget.MemoryPool? retentionPool=null,long maxRetention=0,IQueryStorageSource? storageSource=null){
         if(comparer is null){
             if(LookupKeys.AreBytesEquality<TKey>()&&!scope.Codecs.HasCustomCodecs){

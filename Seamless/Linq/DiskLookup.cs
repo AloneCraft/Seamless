@@ -19,7 +19,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         /// <summary>グループの場所。0は空き。</summary>
         public long Group;
     }
-    /// <summary>グループの先頭。すぐ後ろにキーのバイト、その後ろに最初の要素が続く。</summary>
+    /// <summary>グループの先頭。すぐ後ろに比べるキーのバイト、元の値が違うときはそのバイト、その後ろに最初の要素が続く。</summary>
     private struct Header{
         public long First;
         public long Last;
@@ -27,6 +27,8 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         /// <summary>次に出たキーのグループ。0は最後。</summary>
         public long Next;
         public int KeyLength;
+        /// <summary>元の値のキーのバイトの長さ。比べるキーと同じで、別に書いていなければ -1。</summary>
+        public int OriginalLength;
     }
     /// <summary>要素の先頭。すぐ後ろに要素のバイトが続く。</summary>
     private struct Element{
@@ -55,7 +57,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     /// <summary>次に書く場所。0は「なし」を表すので使わない。</summary>
     private long end=8;
     private bool disposed;
-    /// <param name="comparer">null なら、キーを書き出したバイトが同じかどうかで比べる。</param>
+    /// <param name="comparer">null なら、そろえた形のキーを書き出したバイトが同じかどうかで比べる。</param>
     /// <param name="root">置き場所。null なら、実行の設定に従う。</param>
     internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,string? root=null){
         this.scope=scope;
@@ -81,9 +83,10 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     internal bool TryAddKey(TKey key,TElement value)=>this.Add(key,value,true);
     private bool Add(TKey key,TElement value,bool onlyNew){
         this.Check();
-        return this.Add(key,this.Encode(key),value,onlyNew);
+        return this.Add(key,this.Encode(this.Compared(key)),value,onlyNew);
     }
-    /// <param name="bytes">書き出したキー。</param>
+    /// <param name="key">元の値のキー。</param>
+    /// <param name="bytes">比べる形で書き出したキー。</param>
     internal void AddEncoded(TKey key,ReadOnlySpan<byte> bytes,TElement value){
         this.Check();
         this.Add(key,bytes,value,false);
@@ -108,8 +111,14 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         // 書き終えるまで、索引とグループからはたどれない。途中で例外になっても、前の内容がそのまま残る
         var at=this.end;
         var element=at;
+        var originalLength=-1;
         if(group==0){
-            element=Align(at+HeaderBytes+bytes.Length);
+            var keyEnd=at+HeaderBytes+bytes.Length;
+            if(this.comparer is null&&ComparedForm<TKey>.Differs){
+                originalLength=this.WriteOriginal(keyEnd,key,bytes);
+            }else{
+            }
+            element=Align(keyEnd+Math.Max(originalLength,0));
         }else{
         }
         var next=Align(checked(element+ElementBytes+length));
@@ -132,6 +141,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
             header.Count=1;
             header.Next=0;
             header.KeyLength=bytes.Length;
+            header.OriginalLength=originalLength;
             bytes.CopyTo(new Span<byte>(this.rows.Start+at+HeaderBytes,bytes.Length));
             if(this.lastGroup==0){
                 this.firstGroup=at;
@@ -152,6 +162,28 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         this.end=next;
         this.scope.Budget.RecordTemporaryWrite((int)Math.Min(next-at,int.MaxValue));
         return true;
+    }
+    private TKey Compared(TKey key){
+        if(this.comparer is null){
+            return ComparedForm<TKey>.Of(key);
+        }else{
+            return key;
+        }
+    }
+    /// <summary>元の値のキーを <paramref name="at"/> に書く。</summary>
+    /// <returns>書いた長さ。比べるキーと同じバイトで、残さなくてよければ -1。</returns>
+    private int WriteOriginal(long at,TKey key,ReadOnlySpan<byte> compared){
+        var length=this.keys.GetEncodedLength(key);
+        this.rows.EnsureCapacity(checked(at+length));
+        var to=new Span<byte>(this.rows.Start+at,length);
+        to.Clear();
+        this.keys.Encode(key,to);
+        this.Check();
+        if(to.SequenceEqual(compared)){
+            return -1;
+        }else{
+            return length;
+        }
     }
     internal IEnumerable<IGrouping<TKey,TElement>> Groups(){
         this.Check();
@@ -186,7 +218,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     private long Find(TKey key){
         this.Check();
         if(this.comparer is null){
-            var bytes=this.Encode(key);
+            var bytes=this.Encode(ComparedForm<TKey>.Of(key));
             return this.Find(key,bytes,this.HashOf(key,bytes),out _);
         }else{
             return this.Find(key,default,this.HashOf(key,default),out _);
@@ -267,9 +299,15 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     private static long Align(long at)=>(at+7)&~7L;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private ref Header HeaderAt(long group)=>ref *(Header*)(this.rows.Start+group);
     private ReadOnlySpan<byte> KeyBytes(long group)=>new(this.rows.Start+group+HeaderBytes,this.HeaderAt(group).KeyLength);
+    /// <summary>グループのキーを、最初に出た元の値に戻す。</summary>
     private TKey DecodeKey(long group){
         this.Check();
         var bytes=this.KeyBytes(group);
+        var originalLength=this.HeaderAt(group).OriginalLength;
+        if(originalLength>=0){
+            bytes=new(this.rows.Start+group+HeaderBytes+bytes.Length,originalLength);
+        }else{
+        }
         this.ReserveDecoded(bytes.Length);
         return this.keys.Decode(bytes);
     }

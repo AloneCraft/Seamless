@@ -122,7 +122,7 @@ public sealed class CodecRegistry{
     private static bool IsOpened(Type type)=>type.IsValueType&&(!Collections.FieldTypes.IsSystem(type)||Collections.RowSamples.IsTuple(type));
     private static bool IsInlineArray(Type type)=>type.IsDefined(typeof(InlineArrayAttribute),false);
     private static bool IsFixedBuffer(FieldInfo field)=>field.IsDefined(typeof(FixedBufferAttribute),false);
-    private static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
+    internal static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
     /// <summary>宣言した順の列。列の番号は、この順に1から数える。名前は保存に使わないので、改名しても読める。</summary>
     private MemberInfo[] GetMembers(Type type){
         if(this.members.TryGetValue(type,out var result)){return result;}

@@ -71,7 +71,7 @@ public sealed class ScopedLookup{
     }),new IgnoreCase(),["","other"]);
     /// <summary>1つのキーに全部の行が集まるとき。</summary>
     [Theory,MemberData(nameof(Limits))]public void OneKey(int memory)=>Check(memory,Standard.Select(Standard.Range(0,Rows*3),static i=>(5,i)),null,[6]);
-    /// <summary>比較器がないときは、等しくても書き出した形が違う値を分ける。メモリの中でもファイルでも同じに分ける。</summary>
+    /// <summary>比較器がないときは、そろえた形のバイトで比べる。等しい値は1つの組になり、キーは最初に出た元の値のまま。メモリの中でもファイルでも同じ。</summary>
     [Theory,MemberData(nameof(Limits))]public void KeysAreComparedByBytes(int memory){
         using var scope=Create(memory);
         using var target=ScopedLookup<decimal,int>.Create(scope,null);
@@ -79,7 +79,53 @@ public sealed class ScopedLookup{
             target.Add(1.0m,i);
             target.Add(1.00m,i);
         }
-        Assert.Equal(2,Standard.Count(target.Groups()));
+        var group=Assert.Single(target.Groups());
+        Assert.Equal(decimal.GetBits(1.0m),decimal.GetBits(group.Key));
+        Assert.Equal(Rows*2,Standard.Count(group));
+        Assert.True(target.ContainsKey(1m));
+        Assert.Equal(decimal.GetBits(1.0m),decimal.GetBits(target.FindGroup(1.000m,out _)!.Key));
+    }
+    /// <summary>そろえる型のキーを、途中でファイルへ移る量で足しても、組の分かれ方と結果のキーのバイトが変わらないこと。</summary>
+    [Theory,MemberData(nameof(Limits))]public void FirstOriginalKeys(int memory){
+        // 1件目と2件目は等しいが、バイトが違う
+        CheckOriginal(memory,static (i,second)=>second?i+0.00m:(decimal)i,static key=>string.Join(",",decimal.GetBits(key)));
+        CheckOriginal(memory,static (i,second)=>i==0?(second?-0.0:0.0):i==1?(second?-double.NaN:double.NaN):i,
+            static key=>BitConverter.DoubleToInt64Bits(key).ToString());
+        CheckOriginal(memory,static (i,second)=>new DateTime(i+1L,second?DateTimeKind.Local:DateTimeKind.Unspecified),static key=>key.Ticks+" "+key.Kind);
+        CheckOriginal(memory,static (i,second)=>new DateTimeOffset(new DateTime(2026,1,1).AddMinutes(i+(second?540:0)),TimeSpan.FromHours(second?9:0)),
+            static key=>key.Ticks+" "+key.Offset);
+        CheckOriginal<decimal?>(memory,static (i,second)=>i==0?null:second?i+0.00m:(decimal)i,static key=>key is {} value?string.Join(",",decimal.GetBits(value)):"null");
+        CheckOriginal(memory,static (i,second)=>(i,second?1.00m:1m),static key=>key.Item1+" "+key.Item2.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        CheckOriginal(memory,static (i,second)=>new{Id=i,Price=second?i+0.00m:(decimal)i},static key=>key.Id+" "+key.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+    [global::Seamless.FLinq.LinqIntercept(false)]private static void CheckOriginal<TKey>(int memory,Func<int,bool,TKey> create,Func<TKey,string> shape){
+        const int keys=900;
+        // 半分のキーは小数点なしの形が先、残りは後
+        var rows=Standard.ToArray(Standard.Select(Standard.Range(0,keys*2),i=>create(i%keys,(i<keys)==(i%2!=0))));
+        var expected=Standard.ToArray(Standard.Select(Standard.Range(0,keys),i=>shape(rows[i])));
+        using var scope=Create(memory);
+        using(var target=ScopedLookup<TKey,int>.Create(scope,null)){
+            for(var i=0;i<rows.Length;i++){
+                target.Add(rows[i],i);
+            }
+            Assert.Equal(memory<1<<20,scope.Budget.TemporaryStorageBytes!=0);
+            var groups=Standard.ToArray(target.Groups());
+            Assert.Equal(expected,Standard.Select(groups,group=>shape(group.Key)));
+            for(var i=0;i<keys;i++){
+                Assert.Equal([i,i+keys],groups[i]);
+                // 後に出た形で探しても見つかり、返るキーは最初の形
+                Assert.Equal(expected[i],shape(target.FindGroup(rows[i+keys],out _)!.Key));
+                Assert.NotEqual(0,target.FindFirst(rows[i+keys]));
+            }
+        }
+        using(var target=ScopedLookup<TKey,NoElement>.Create(scope,null)){
+            for(var i=0;i<rows.Length;i++){
+                Assert.Equal(i<keys,target.TryAddKey(rows[i],default));
+            }
+            Assert.Equal(expected,Standard.Select(target.Groups(),group=>shape(group.Key)));
+        }
+        Assert.Equal(0,scope.Budget.MemoryBytes);
+        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
     }
     /// <summary>行よりずっと大きいキーと要素。</summary>
     [Fact]public void LargeRows()=>Check(1<<19,Standard.Select(Standard.Range(0,40),static i=>(new string((char)('a'+i%20),5000),new string('x',9000+i))),null,["a"]);
