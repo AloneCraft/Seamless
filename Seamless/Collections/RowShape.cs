@@ -32,7 +32,7 @@ internal sealed record RowShape(RowPart Key,RowPart? Row){
         }
     }
 }
-/// <summary>列1つ。場所と長さは、メモリの並びのまま書く型だけに入れる。列の番号は、並んだ順に1から数える。改名しても読めるので、名前の違いは比べない。</summary>
+/// <summary>列1つ。場所と長さは、メモリの並びのまま書く型と、決めた形（<see cref="SavedLayout"/>）で書く型だけに入れる。列の番号は、並んだ順に1から数える。改名しても読めるので、名前の違いは比べない。</summary>
 internal sealed record RowColumn(string Name,string Type,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]int? At=null,
     [property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]int? Bytes=null);
@@ -103,8 +103,12 @@ internal sealed record RowPart(string Encoding,RowColumn[] Columns,string[] Name
 /// <summary>今の版での、型1つの形。型と書き方ごとに1回だけ作る。</summary>
 internal static class RowPart<T,TStrategy> where TStrategy:IStrategy<T>{
     internal static readonly RowPart Current=new(Encoding(),Columns(),RowSamples.ColumnNames(typeof(T)),Samples()){ReadsSame=ReadsSame};
+    /// <summary>Seamless が決めた形で書くか。</summary>
+    private static bool IsSavedLayout=>typeof(TStrategy)==typeof(SavedValue<T>);
     private static string Encoding(){
-        if(typeof(TStrategy)!=typeof(Auto<T>)){
+        if(IsSavedLayout){
+            return SavedLayout.Encoding;
+        }else if(typeof(TStrategy)!=typeof(Auto<T>)){
             return typeof(TStrategy).Name.Split('`')[0];
         }else if(RuntimeHelpers.IsReferenceOrContainsReferences<T>()){
             return "MemoryPack";
@@ -113,6 +117,11 @@ internal static class RowPart<T,TStrategy> where TStrategy:IStrategy<T>{
         }
     }
     private static RowColumn[] Columns(){
+        if(IsSavedLayout){
+            SavedLayout<T,DetectedCopies>.ThrowIfRefused();
+            return [..SavedLayout<T,DetectedCopies>.Columns.Select(static column=>new RowColumn(column.Name,column.Type,column.At,column.Length))];
+        }else{
+        }
         var columns=new List<RowColumn>();
         AddColumns(columns,"",typeof(T),typeof(TStrategy)==typeof(Auto<T>)&&!RuntimeHelpers.IsReferenceOrContainsReferences<T>(),0);
         return [..columns];
@@ -201,6 +210,8 @@ internal static class RowSamples{
     private static readonly string?[] Texts=[null,"","日本語","絵文字\U0001F600","text"];
     /// <summary>番号ごとの要素の数。番号 0 は null になるので使わない。</summary>
     private static readonly int[] Lengths=[0,0,1,3,2];
+    /// <summary>値1つの型の、見本の値。</summary>
+    internal static object[] Values(Type type)=>Scalars[type];
     internal static object? Create(Type type,int number)=>Create(type,number,[]);
     /// <summary><paramref name="outer"/> は、この型を中に持つ型。自分を中に持つ型で止まるために使う。</summary>
     private static object? Create(Type type,int number,Type[] outer){
