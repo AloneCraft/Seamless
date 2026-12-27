@@ -13,6 +13,7 @@ function fakeVscode(folders) {
         TreeItem: class { constructor(label, collapsibleState) { Object.assign(this, { label, collapsibleState }); } },
         ThemeIcon: class { constructor(id) { this.id = id; } },
         TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+        debug: { onDidTerminateDebugSession(run) { this.terminated = run; return { dispose() { } }; } },
         workspace: {
             workspaceFolders: folders, getWorkspaceFolder: () => folders[0],
             createFileSystemWatcher(pattern) {
@@ -161,6 +162,18 @@ test('Server が起動または停止したら、続けて起きた分をまと�
     vscode.workspace.watcher.changed();
     vscode.workspace.watcher.changed();
     assert.equal(refreshed, 0);
+    await new Promise(resolve => setTimeout(resolve, 500));
+    assert.equal(refreshed, 1);
+});
+
+test('デバッグが終わったら、接続用のファイルが残っていても一覧を読み直す', async () => {
+    const vscode = fakeVscode([folder]);
+    vscode.commands = { registerCommand() { } };
+    vscode.window = { createTreeView() { } };
+    const provider = register(vscode, fakeContext(), 'Server.dll', () => { });
+    let refreshed = 0;
+    provider.refresh = () => refreshed++;
+    vscode.debug.terminated();
     await new Promise(resolve => setTimeout(resolve, 500));
     assert.equal(refreshed, 1);
 });

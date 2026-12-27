@@ -57,6 +57,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         SolutionEvents.OnAfterCloseFolder+=this.OnSolutionChanged;
         VSColorTheme.ThemeChanged+=this.OnThemeChanged;
         this.changed.Tick+=this.OnRunningChanged;
+        KnownUIContexts.DebuggingContext.UIContextChanged+=this.OnDebuggingChanged;
         this.Reload();
     }
     protected override void Dispose(bool disposing){
@@ -66,6 +67,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
             SolutionEvents.OnAfterOpenFolder-=this.OnSolutionChanged;
             SolutionEvents.OnAfterCloseFolder-=this.OnSolutionChanged;
             VSColorTheme.ThemeChanged-=this.OnThemeChanged;
+            KnownUIContexts.DebuggingContext.UIContextChanged-=this.OnDebuggingChanged;
             this.CloseView();
         }
         base.Dispose(disposing);
@@ -84,6 +86,12 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         // Server は、別の名前で書き終えてから、この名前へ変える。
         this.running.Renamed+=(_,args)=>restart(_,args);
         this.running.EnableRaisingEvents=true;
+    }
+    // デバッグを止めた Server は強制終了になり、接続用のファイルが残る。終了そのものでも読み直す。
+    private void OnDebuggingChanged(object sender,UIContextChangedEventArgs args){
+        if(args.Activated){return;}
+        this.changed.Stop();
+        this.changed.Start();
     }
     private void OnRunningChanged(object sender,EventArgs args){
         this.changed.Stop();
