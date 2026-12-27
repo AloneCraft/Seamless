@@ -13,6 +13,9 @@ internal sealed partial class OracleProcedureFlow{
             ||insert.Rows is{} rows&&(this.Breaks(rows)||this.Breaks(insert.Schema,insert.Table,insert.Columns,rows.Items)),
         NativeProcedureUpdate update=>this.Breaks(update.Schema,update.Table,update.Columns,update.Values)||update.Predicate is{} predicate&&this.Breaks(predicate),
         NativeProcedureDelete delete=>delete.Predicate is{} predicate&&this.Breaks(predicate),
+        // 相手の列の型は、書いた文だけが知っている。
+        NativeProcedureMerge merge when this.Merges.GetValueOrDefault(merge) is{} read=>this.Breaks(read.Source)||this.Breaks(read.On)
+            ||read.Rules.Any(rule=>rule.Test is{} test&&this.Breaks(test)||this.Breaks(read.Schema,read.Table,rule.Columns,rule.Values)),
         NativeProcedureTruncate{Schema:""}=>false,
         _=>true
     };

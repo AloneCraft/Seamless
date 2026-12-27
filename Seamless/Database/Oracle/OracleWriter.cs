@@ -45,7 +45,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         return "\""+name+"\"";
     }
     // 手続きの中だけの表は、スキーマの名前が空。
-    internal override string Relation(string schema,string name)=>schema.Length==0?this.Relation(this.schema,this.WorkName(name)):this.Owner(schema)+"."+this.Quote(name);
+    internal override string Relation(string schema,string name)=>schema.Length==0?name==Recursive?this.RecursiveCteName:this.Relation(this.schema,this.WorkName(name)):this.Owner(schema)+"."+this.Quote(name);
     /// <summary>スキーマの中身を持つ、Oracle の利用者の名前。</summary>
     internal string Owner(string schema)=>this.Quote(owners?.GetValueOrDefault(schema)??schema);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>OracleSupport.Statements(statements);
@@ -144,12 +144,13 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
                 this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
             }
         }
+        var recursion=definition.Query.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.returned=this.types.Query(definition.Query);
         this.Results=this.states.Query(definition.Query);
         foreach(var (name,state) in this.Results){
             if(state.IsAmbiguous){throw Ambiguous(name);}
         }
-        return base.SelectOf(definition);
+        return recursion+base.SelectOf(definition);
     }
     private static NotSupportedException Ambiguous(string name)=>new("空の文字列にも NULL にもなる値は、Oracle では見分けられないため書けません。 "+name);
     private Dictionary<string,SqlTypeDescriptor?> returned=[];
