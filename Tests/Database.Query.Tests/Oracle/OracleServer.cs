@@ -154,6 +154,14 @@ internal sealed class OracleServer:IAsyncDisposable{
         if(type=="number"){type="decimal";}
         return [..lines.Skip(1).Select(line=>Value(line.Split('|')[1],type))];
     }
+    /// <summary>引数の無い手続きを呼び、出した文を読む。失敗したときは、最後にエラーの種類が付く。</summary>
+    /// <param name="capacity">呼ぶ側が決める、文を持てる大きさ。決めなければ、いくらでも持てる。</param>
+    internal async Task<string[]> PrintedAsync(string procedure,int? capacity=null){
+        var lines=await this.Run("DECLARE TYPE texts IS TABLE OF VARCHAR2(32767); spoken texts:=texts(); line VARCHAR2(32767); status INTEGER; finished INTEGER;\nBEGIN\nDBMS_OUTPUT.DISABLE;\nDBMS_OUTPUT.ENABLE("+(capacity?.ToString(CultureInfo.InvariantCulture)??"NULL")+");\n"
+            +"BEGIN \""+owner+"\".\""+procedure+"\"; EXCEPTION WHEN OTHERS THEN status:=SQLCODE; END;\nLOOP DBMS_OUTPUT.GET_LINE(line,finished); EXIT WHEN finished<>0; spoken.EXTEND; spoken(spoken.COUNT):=line; END LOOP;\n"
+            +"DBMS_OUTPUT.DISABLE;\nDBMS_OUTPUT.ENABLE(NULL);\nFOR i IN 1..spoken.COUNT LOOP DBMS_OUTPUT.PUT_LINE('P|'||RAWTOHEX(UTL_I18N.STRING_TO_RAW(TO_NCHAR(spoken(i)),'AL16UTF16'))); END LOOP;\nIF status IS NOT NULL THEN DBMS_OUTPUT.PUT_LINE('F|'||status); END IF;\nROLLBACK;\nEND;\n/");
+        return [..lines.Select(line=>line.StartsWith("P|",StringComparison.Ordinal)?FromHex(line[2..]):line.StartsWith("F|",StringComparison.Ordinal)?"エラー "+ErrorKind(new(int.Parse(line[2..],CultureInfo.InvariantCulture),line)):throw new InvalidOperationException(string.Join("\n",lines)))];
+    }
     /// <summary>文を動かし、失敗すればエラーの種類を返す。</summary>
     internal async Task<string?> TryAsync(string statement){
         try{await this.Execute(statement);return null;}catch(OracleException error){return ErrorKind(error);}

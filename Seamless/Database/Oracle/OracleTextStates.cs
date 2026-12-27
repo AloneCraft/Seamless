@@ -13,9 +13,12 @@ namespace Seamless.Database.Oracle;
 /// <param name="Empty">元の値が空の文字列(長さ0のバイト列)になりえて、Oracle では NULL になる。</param>
 /// <param name="Large">CLOB か BLOB。長さ0の値を、NULL と別に持てる。</param>
 /// <param name="Long">大文字と小文字などを区別しない比べ方で、比べる値が途中で切られるほど長くなりうる。表の列は、表の CHECK で防ぐので、当てはまらない。</param>
-internal readonly record struct OracleTextState(bool Null,bool Empty,bool Large=false,bool Long=false){
+/// <param name="Solid">長い文字(Large)が、空の文字列にならないと分かっている。短い文字に直しても、NULL にならない。</param>
+internal readonly record struct OracleTextState(bool Null,bool Empty,bool Large=false,bool Long=false,bool Solid=false){
     /// <summary>NULL を見ても、元が NULL か空かが分からない。</summary>
     internal bool IsAmbiguous=>this.Null&&this.Empty;
+    /// <summary>空の文字列にならないと分かっているか。</summary>
+    internal bool IsSolid=>this.Large?this.Solid:!this.Empty;
 }
 
 /// <summary>
@@ -34,11 +37,15 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     private bool grouped;
     internal Dictionary<string,OracleTextState> Parameters{get;}=new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>手続きの呼び出しが値を入れる変数と、その値の意味。</summary>
+    internal Func<NativeProcedureCall,IEnumerable<(string Name,OracleTextState State)>>? Received{get;set;}
+
     internal static OracleTextState Parameter(NativeParameter parameter)=>parameter.ClrType is "System.String" or "System.Byte[]"?new(parameter.IsNullable,!parameter.IsNullable,Long:true):Missing;
     internal OracleTextState Get(NativeExpression expression)=>this.states.TryGetValue(expression,out var state)?state:this.Of(expression);
     internal IReadOnlyDictionary<string,OracleTextState> Before(NativeQueryStage stage)=>this.rows.GetValueOrDefault(stage)??[];
     internal IReadOnlyDictionary<string,OracleTextState> After(NativeQuery query)=>this.rows.GetValueOrDefault(query)??[];
-    internal static OracleTextState Either(OracleTextState left,OracleTextState right)=>new(left.Null||right.Null,left.Empty||right.Empty,left.Large||right.Large,left.Long||right.Long);
+    /// <summary>2つのどちらかの値。片方が長い文字なら、書く側はもう片方も長い文字にし、空の文字列を長さ0で持つ。</summary>
+    internal static OracleTextState Either(OracleTextState left,OracleTextState right)=>new(left.Null||right.Null,!left.Large&&!right.Large&&(left.Empty||right.Empty),left.Large||right.Large,left.Long||right.Long,(left.Large||right.Large)&&left.IsSolid&&right.IsSolid);
     private static bool HoldsText(SqlTypeDescriptor? type)=>type is not null&&(SqlTypeRules.IsString(type)||SqlTypeRules.IsBinary(type));
     private OracleTextState Column(NativeTable table,NativeColumn column){
         var type=source.Column(table.Schema,table.Name,column);
@@ -165,7 +172,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                 if(!HoldsText(to)){return state with{Empty=false,Large=false};}
                 if(to.Name is "char" or "nchar" or "binary"){return state with{Empty=false,Large=false};}
                 // 長さの決まった文字は後ろの空白も持つので、変換しても空にならない。
-                return state.Large&&!OracleWriter.IsLarge(to)?state with{Empty=true,Large=false,Long=true}:state;
+                return state.Large&&!OracleWriter.IsLarge(to)?Shortened(state):state;
             }
             case NativeScalarQuery scalar:
                 this.outer.Add(this.row);
@@ -200,9 +207,12 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             return this.Of(value);
         }).Aggregate(Either),type);
     }
+    /// <summary>長い文字を短い文字に直した値。空の文字列は NULL になる。</summary>
+    internal static OracleTextState Shortened(OracleTextState state)=>new(state.Null,!state.Solid,Long:true);
     /// <summary>型 type の変数や戻り値に入れた後の意味。</summary>
     internal static OracleTextState Held(OracleTextState state,SqlTypeDescriptor type){
-        if(state.Large){state=state with{Empty=true,Large=false,Long=true};}
+        if(OracleWriter.IsLarge(type)&&SqlTypeRules.IsString(type)){return new(state.Null,false,Large:true,Long:true,state.IsSolid);}
+        if(state.Large){state=Shortened(state);}
         // 長さの決まった文字は、空白で埋めて持つ。
         if(!HoldsText(type)||type.Name is "char" or "nchar" or "binary"){state=state with{Empty=false};}
         return type.Length is>0 and<=OracleCollation.SafeLength?state with{Long=false}:state;
@@ -211,10 +221,33 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
     /// <summary>変数に入りうる値を、すべての代入から集める。値は別の変数からも来るので、変わらなくなるまで繰り返す。</summary>
     /// <param name="last">文の後に計算する値。</param>
     internal void Variables(ImmutableArray<NativeScalarStatement> statements,NativeExpression? last=null){
+        // 長さの決まっていない変数は、長い文字(CLOB)の値が入るときだけ、長い文字にする。短い文字なら、比べることもできる。
+        // 式の型は1度しか決められないので、入る値を別の実体で先に調べる。長い文字にした変数から、別の変数へも入る。
+        var wide=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if(OracleProcedureFlow.All(statements).OfType<NativeProcedureDeclare>().Any(static declaration=>IsOpen(NativeTypeSource.Parse(declaration.SqlType)))){
+            int known;
+            do{
+                known=wide.Count;
+                var trial=new NativeExpressionTypes(source);
+                foreach(var (name,type) in types.Variables){trial.Variables[name]=type;}
+                var inside=new OracleTextStates(source,trial,filled){calling=this.calling,Received=this.Received};
+                foreach(var (name,state) in this.Parameters){inside.Parameters[name]=state;}
+                wide.UnionWith(inside.Assigned(statements,last,wide));
+            }while(wide.Count!=known);
+        }
+        _=this.Assigned(statements,last,wide);
+    }
+    private static bool IsOpen(SqlTypeDescriptor type)=>type.Name is "nvarchar" or "varchar"&&type.Length is not>0;
+    // 長い文字の値が入る、長さの決まっていない変数を返す。
+    private HashSet<string> Assigned(ImmutableArray<NativeScalarStatement> statements,NativeExpression? last,HashSet<string> wide){
+        var found=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var all=OracleProcedureFlow.All(statements).ToArray();
         foreach(var declaration in all.OfType<NativeProcedureDeclare>()){
-            types.Variables[declaration.Name]=NativeTypeSource.Parse(declaration.SqlType);
-            this.Parameters[declaration.Name]=new(OracleInitialValues.AreRead(statements,declaration.Name,last),false);
+            var type=NativeTypeSource.Parse(declaration.SqlType);
+            types.Variables[declaration.Name]=type=wide.Contains(declaration.Name)?OracleWriter.Widened(type):type;
+            // まだ値を入れていない変数は NULL で、空の文字列ではない。
+            var large=SqlTypeRules.IsString(type)&&OracleWriter.IsLarge(type);
+            this.Parameters[declaration.Name]=new(OracleInitialValues.AreRead(statements,declaration.Name,last),false,Large:large,Solid:large);
         }
         var cursors=new Dictionary<string,ImmutableArray<NativeExpression>>(StringComparer.Ordinal);
         bool changed;
@@ -240,13 +273,21 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
                         this.Rows(assignment.Rows.Source,assignment.Rows.Items);
                         for(var index=0;index<assignment.Targets.Length;index++){Add(assignment.Targets[index],assignment.Rows.Items[index]);}
                         break;
+                    case NativeProcedureCall call:
+                        foreach(var (name,state) in this.Received!(call)){Join(name,state);}
+                        break;
                 }
             }
         }while(changed);
+        return found;
 
         void Add(string name,NativeExpression value){
             var type=types.Variables[name];
-            var state=Held(this.Get(value),type);
+            if(this.Get(value).Large&&IsOpen(type)&&all.OfType<NativeProcedureDeclare>().Any(item=>item.Name.Equals(name,StringComparison.OrdinalIgnoreCase))){found.Add(name);}
+            Join(name,this.Get(value));
+        }
+        void Join(string name,OracleTextState state){
+            state=Held(state,types.Variables[name]);
             var known=this.Parameters[name];
             var joined=Either(known,state);
             if(joined!=known){(this.Parameters[name],changed)=(joined,true);}
@@ -277,7 +318,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         var any=operands.Any(static state=>state.Null);
         switch(name.ToUpperInvariant()){
             // 空白だけの文字は、空になる。
-            case "LTRIM" or "RTRIM" or "TRIM":return first with{Empty=!first.Large};
+            case "LTRIM" or "RTRIM" or "TRIM":return first with{Empty=!first.Large,Solid=false};
             case "UPPER" or "LOWER":return first;
             case "COLLATE" or "GROUPCOLLATION":return first;
             // 先頭から取り出すなら、空でない値からは空にならない。
@@ -286,12 +327,12 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
             case "REPLICATE":return new(any||Whole(expressions[1]) is not>=0,!first.Large&&(first.Empty||Whole(expressions[1]) is not>0),first.Large,Long:true);
             case "SPACE":return new(any,Whole(expressions[0]) is not>0,Long:true);
             case "REPLACE":return new(any,!first.Large&&(first.Empty||operands[2].Empty||operands[2].Large),first.Large,Long:true);
-            case "CONCAT" when operation.Operator=="Concat":return new(any,operands.All(static state=>state.Empty),operands.Any(static state=>state.Large),Long:true);
-            case "CONCAT" or "CONCATSTRINGS":return new(false,operands.All(static state=>state.Null||state.Empty),operands.Any(static state=>state.Large),Long:true);
+            case "CONCAT" when operation.Operator=="Concat":return new(any,operands.All(static state=>state.Empty),operands.Any(static state=>state.Large),Long:true,operands.Any(static state=>state.Large)&&operands.Any(static state=>!state.Null&&state.IsSolid));
+            case "CONCAT" or "CONCATSTRINGS":return new(false,operands.All(static state=>!state.Large&&(state.Null||state.Empty)),operands.Any(static state=>state.Large),Long:true,operands.Any(static state=>state.Large)&&operands.Any(static state=>!state.Null&&state.IsSolid));
             case "CASE":{
                 var result=Either(operands[1],operands[2]);
                 // 「式 != "" ? 式 : null」と「式 == "" ? null : 式」の式は、空を返さない。
-                return result with{Empty=operands[1].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[1],true)||operands[2].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[2],false)};
+                return result with{Empty=!result.Large&&(operands[1].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[1],true)||operands[2].Empty&&!this.ExcludesEmpty(operation.Operands[0],operation.Operands[2],false))};
             }
             case "INTEGERSWITCH":return operands.Where((_,index)=>index%2==1||index==operands.Length-1).Aggregate(Either);
             case "COALESCE" or "ISNULLVALUE" or "NONNULLLITERAL":return Either(first,operands[1]) with{Null=first.Null&&operands[1].Null};

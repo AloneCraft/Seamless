@@ -78,13 +78,15 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     };
     /// <summary>
     /// CLOB か BLOB で持つ型か。長さの決まっていない文字は、短い文字として持つ。CLOB では、比べることも並べることもできないため。
-    /// 入りきらない値のある列は、行を書く前に分かる。その列だけ、目録の長さを大きくして CLOB にする。
+    /// 入りきらない値のある列は、行を書く前に分かる。その列だけ、目録の型を ntext・text・image に変えて CLOB か BLOB にする。
     /// </summary>
     internal static bool IsLarge(SqlTypeDescriptor type)=>type.Name switch{
         "nvarchar" or "varchar" or "varbinary"=>type.Length>Longest(type),
         "text" or "ntext" or "image"=>true,
         _=>false
     };
+    /// <summary>長さの決まっていない型の、長い値も入る形。</summary>
+    internal static SqlTypeDescriptor Widened(SqlTypeDescriptor type)=>new(type.Name switch{"nvarchar"=>"ntext","varchar"=>"text",_=>type.Name},null,null,null,type.Collation);
     private static int Longest(SqlTypeDescriptor type)=>type.Name switch{"varchar"=>maximumText,"varbinary"=>maximumRaw,_=>maximumNational};
     internal static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
     /// <summary>SQL Server の型に対応する Oracle の型。</summary>

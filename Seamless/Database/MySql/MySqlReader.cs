@@ -18,6 +18,8 @@ internal sealed record MySqlValue(string Sql,MySqlKind Kind,string SqlType){
     /// <summary>行によって、小数の桁が違う値。文字にすると、桁の数が決まらない。</summary>
     internal bool Loose{get;init;}
     internal bool Unsigned{get;init;}
+    /// <summary>bit の列の値のままか。文字と混ぜると、MySQL は数字でなく、1バイトの 0x00 か 0x01 にする。</summary>
+    internal bool IsBits{get=>field||this.SqlType=="bit";init;}
     /// <summary>真偽の式。値として使うときは、1、0、NULL にする。</summary>
     internal bool IsCondition{get;init;}
     /// <summary>「不明」にならない真偽の式。</summary>
@@ -71,7 +73,7 @@ internal sealed record MySqlSignature(string Name,bool IsFunction,MySqlParameter
     internal bool ReturnsStatus{get;init;}
 }
 /// <summary>訳すときに見る、DB の全体。</summary>
-internal sealed record MySqlContext(string Database,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine){
+internal sealed record MySqlContext(string Database,string Version,string Collation,int DivisionDigits,Func<string,MySqlRelation?> Relation,Func<string,MySqlSignature?> Routine){
     /// <summary>補助の関数が、Seamless の書いた物と同じか。</summary>
     internal Func<string,bool> Support{get;init;}=static _=>false;
 }
@@ -154,6 +156,8 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         internal int Aggregates{get;set;}
         /// <summary>集計があるか。</summary>
         internal bool Aggregated{get;set;}
+        /// <summary>WINDOW 句の、名前の付いた窓。</summary>
+        internal IReadOnlyList<(string Name,MySqlWindow Window)> Windows{get;set;}=[];
     }
     /// <summary>手続きや関数の変数。名前は大文字と小文字を区別しない。</summary>
     private Dictionary<string,MySqlValue> variables=new(StringComparer.OrdinalIgnoreCase);
@@ -202,7 +206,12 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     private MySqlValue Translate(MySqlExpression expression){
         var at=this.scope;
         var uses=at?.Uses.Count??0;
+        var divided=this.divided;
+        this.divided=false;
         var value=this.Expression(expression);
+        // MySQL は、OVER の無い部分を先に計算して、結果に出す桁に丸めた表へ置く。
+        if(this.divided&&IsWindowed(value)){throw Refuse("OVER のある式の中に、割り算があります。元の DB は、割り算の結果を途中で丸めてから使います。たとえば a/b*RANK() OVER (…) では、a/b を小数の4桁に丸めてから掛けます。ROUND(a/b,4) のように、桁を決めてください。");}
+        this.divided=divided||this.divided&&value.Shown is not null;
         // GROUP BY に書いた式そのものなら、中の列は、まとめた後の値である。
         if(at?.Keys?.Contains(value.Sql)==true){at.Uses.RemoveRange(uses,at.Uses.Count-uses);}
         return value;
@@ -232,6 +241,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         MySqlCollate collate=>this.Collate(this.AsText(this.Translate(collate.Operand)),collate.Collation),
         MySqlDateMove move=>this.Move(move),
         MySqlCall call=>this.Utf16(call)??this.Fixed(call)??this.Call(call),
+        MySqlOver over=>this.Over(over),
         _=>throw Refuse("この式は読めません。")
     };
     private MySqlValue LiteralOf(MySqlLiteral literal){
@@ -446,6 +456,9 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
         if(whole&&unsigned&&operation is "+" or "-" or "*"&&(operation=="-"||MayBeNegative(left)||MayBeNegative(right))){
             this.Notes["UNSIGNED"]="符号の無い数を使う計算の結果が負になると、元の DB はエラーになります。取り込んだ後は、負の数になります。";
         }
+        if(whole&&unsigned&&operation is "+" or "*"&&(left.SqlType=="decimal"||right.SqlType=="decimal")&&left.Literal?.Text!="0"&&right.Literal?.Text!="0"){
+            this.Notes["UNSIGNED_OVER"]="符号の無い64ビットの数の計算の結果が 18446744073709551615 を超えると、元の DB はエラーになります。取り込んだ後は、そのまま大きい数になります。";
+        }
         if(operation=="/"){return this.Divide(left,right);}
         if(whole&&left.SqlType!="decimal"&&right.SqlType!="decimal"){
             return new(operation is "DIV" or "%"?$"({Big(left)}{(operation=="DIV"?"/":"%")}{this.Divisor(right with{Sql=Big(right)})})":$"({Big(left)}{operation}{right.Sql})",MySqlKind.Integer,"bigint"){Precision=19,Unsigned=unsigned};
@@ -462,7 +475,17 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     }
     // MySQL は、9桁ずつの区切りまで計算して切り捨てた値を持ち、結果に出すときに丸める。同じ桁まで計算できれば、途中の値も同じになる。
     private MySqlValue Divide(MySqlValue left,MySqlValue right){
+        var quotient=this.Quotient(left,right);
+        // OVER を使った割り算を、次の計算の前に丸めるかは、版で違う。実物で確かめた版だけを読む。
+        return !IsWindowed(quotient)?quotient:context.Version switch{
+            ['8','.','0' or '4','.',..]=>quotient,
+            ['9','.','7','.',..]=>Show(quotient),
+            _=>throw Refuse($"OVER の結果を割り算に使っています。元の DB の版 {context.Version} が、割り算の結果を途中で丸めるかを、確かめていません。確かめた版は 8.0、8.4、9.7 です。SELECT t.a/t.n FROM (SELECT a,COUNT(*) OVER () n FROM …) t のように、OVER の結果を内側の問い合わせで求めてから、外側で割ってください。")
+        };
+    }
+    private MySqlValue Quotient(MySqlValue left,MySqlValue right){
         if(left.Loose||right.Loose){throw Rounded();}
+        this.divided|=!IsWindowed(left)&&!IsWindowed(right);
         var shown=Math.Min(30,(left.Shown??left.Scale)+context.DivisionDigits);
         var (first,second)=(Words(left.Scale),Words(right.Scale));
         var kept=Words(first+second+Math.Max(0,context.DivisionDigits-(first-left.Scale)-(second-right.Scale)));
@@ -487,18 +510,21 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
             :value.Shown is{} wider&&wider>value.Scale?Fixed(value,Math.Min(38,value.Precision-value.Scale+wider),wider):value with{Shown=null,OnlyShown=false};
     }
     private static MySqlValue Fixed(MySqlValue value,int precision,int scale)=>value.SqlType=="decimal"&&value.Precision==precision&&value.Scale==scale?value
-        :value with{Sql=$"CAST({value.Sql} AS decimal({Text(precision)},{Text(scale)}))",Kind=MySqlKind.Decimal,SqlType="decimal",Precision=precision,Scale=scale,Shown=null,OnlyShown=false,Loose=false,Literal=null};
+        :value with{Sql=$"CAST({value.Sql} AS decimal({Text(precision)},{Text(scale)}))",Kind=MySqlKind.Decimal,SqlType="decimal",Precision=precision,Scale=scale,Shown=null,OnlyShown=false,Loose=false,IsBits=false,Literal=null};
 
     // ---- 文字 ----
     private static string Known(string? collation)=>collation is not null&&MySqlTypes.Collation(collation) is{} name?name:throw Refuse(collation is null?"文字の比べ方(照合順序)が決まりません。":MySqlTypes.Unmatched(collation));
     private static MySqlValue Collated(MySqlValue value,string collation)=>value.Label==collation?value:value with{Sql=value.Sql+" COLLATE "+collation,Label=collation};
     private MySqlValue Collate(MySqlValue value,string collation)=>value.Kind==MySqlKind.Null?value:Collated(value with{Collation=collation,Weakness=0},Known(collation));
+    /// <summary>bit の値を、文字と混ぜても数字になる整数にする。</summary>
+    private static MySqlValue AsDigits(MySqlValue value)=>value.IsBits?Integer($"CAST({value.Sql} AS int)"):value;
     /// <summary>何と混ぜても値の変わらない文字にする。</summary>
     private MySqlValue AsText(MySqlValue value){
         value=AsNumber(value);
+        if(value.IsBits){throw Refuse("bit の値を、文字として使っています。元の DB は、数字の 1 ではなく、1バイトの 0x01 にします。たとえば CONCAT(f,'-') は '1-' になりません。数字にするなら、f+0 と書いてください。");}
         switch(value.Kind){
             case MySqlKind.Text or MySqlKind.Null:return value;
-            case MySqlKind.Integer:return Made(value.SqlType=="bit"?"CAST("+value.Sql+" AS int)":value.Sql,value.Precision+1);
+            case MySqlKind.Integer:return Made(value.Sql,value.Precision+1);
             case MySqlKind.Decimal when !value.Loose:return Made(Show(value).Sql,value.Precision+3);
             case MySqlKind.Date:return Made(value.Sql,10);
             case MySqlKind.DateTime:return Made(value.Sql,value.Scale==0?19:20+value.Scale);
@@ -574,7 +600,7 @@ internal sealed partial class MySqlReader(MySqlContext context,string connection
     }
     private MySqlValue Choose(string[] conditions,MySqlValue[] values){
         var shape=this.Unified(values,out var converted);
-        return shape.Kind==MySqlKind.Null?shape:shape with{Sql="CASE"+string.Concat(conditions.Select((condition,index)=>$" WHEN {condition} THEN {converted[index].Sql}"))+(converted[^1].Kind==MySqlKind.Null?"":" ELSE "+converted[^1].Sql)+" END"};
+        return shape.Kind==MySqlKind.Null?shape:shape with{IsBits=values.Any(static value=>value.IsBits),Sql="CASE"+string.Concat(conditions.Select((condition,index)=>$" WHEN {condition} THEN {converted[index].Sql}"))+(converted[^1].Kind==MySqlKind.Null?"":" ELSE "+converted[^1].Sql)+" END"};
     }
     /// <summary>選ばれうる値を、MySQL と同じ1つの型にそろえる。</summary>
     private MySqlValue Unified(MySqlValue[] values,out MySqlValue[] converted){

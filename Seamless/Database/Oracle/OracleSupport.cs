@@ -358,6 +358,36 @@ internal static partial class OracleSupport{
                 RETURN CASE WHEN LENGTH(value)>capacity AND RTRIM(SUBSTR(value,capacity+1)) IS NULL THEN SUBSTR(value,1,capacity) ELSE value END;
             END;
             """),
+        // 長い文字の列へ入れる、長い文字。CLOB の列は長さを持てないので、列の長さのエラーをここで起こす。
+        ("to_large","(value NCLOB,capacity NUMBER) RETURN NCLOB","""
+                too_long EXCEPTION;
+                PRAGMA EXCEPTION_INIT(too_long,-12899);
+            BEGIN
+                IF capacity=0 OR value IS NULL OR DBMS_LOB.GETLENGTH(value)<=capacity THEN RETURN value; END IF;
+                IF NVL(LENGTH(RTRIM(SUBSTR(value,capacity+1))),0)>0 THEN RAISE too_long; END IF;
+                RETURN SUBSTR(value,1,capacity);
+            END;
+            """),
+        // 短い文字の列へ入れる、長い文字。長さの決まっていない列(0)に入りきらない値は、SQL Server では入るので断る。
+        ("to_short","(value NCLOB,capacity NUMBER) RETURN NVARCHAR2","""
+                cut NCLOB:=to_large(value,capacity);
+            BEGIN
+                IF DBMS_LOB.GETLENGTH(cut)>2000 THEN
+            """+" "+refuse+"""
+            '長い文字が、短い文字の列に入りません。'); END IF;
+                RETURN TO_NCHAR(cut);
+            END;
+            """),
+        // THROW の文。CATCH が読める長さを超えると、途中で切れる。
+        ("thrown_text","(value NCLOB) RETURN VARCHAR2","""
+                text VARCHAR2(8000):=TO_CHAR(DBMS_LOB.SUBSTR(value,2000,1));
+            BEGIN
+                IF DBMS_LOB.GETLENGTH(value)>2000 OR LENGTHB(text)>1850 THEN
+            """+" "+refuse+"""
+            'エラーの文が長すぎます。Oracle では、途中で切れます。'); END IF;
+                RETURN text;
+            END;
+            """),
         // NULL を許さない列へ入れる値。空の文字列を持てる列は、Oracle の側では NULL を断れない。
         ("required","(value NVARCHAR2) RETURN NVARCHAR2","""
                 missing EXCEPTION;

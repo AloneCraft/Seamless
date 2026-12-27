@@ -53,6 +53,20 @@ public sealed class ExternalMySql{
         listener.Start();
         var port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         Assert.StartsWith("MySQL の返事が時間内に来ませんでした。",(await Fails($"Server=127.0.0.1;Port={port};User ID=reader;Connection Timeout=1")).Message,StringComparison.Ordinal);
+        if(OperatingSystem.IsLinux()){
+            // 受け付けを待つ列がいっぱいで、通信もつながらない番号。Windows では、すぐに断られる。
+            using var full=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            full.Start(0);
+            var busy=((System.Net.IPEndPoint)full.LocalEndpoint).Port;
+            var waiting=Enumerable.Range(0,4).Select(static _=>new System.Net.Sockets.Socket(System.Net.Sockets.SocketType.Stream,System.Net.Sockets.ProtocolType.Tcp)).ToArray();
+            try{
+                foreach(var socket in waiting){
+                    _=socket.ConnectAsync("127.0.0.1",busy).ContinueWith(static task=>task.Exception,TaskScheduler.Default);
+                    await Task.Delay(50);
+                }
+                Assert.StartsWith("MySQL の返事が時間内に来ませんでした。",(await Fails($"Server=127.0.0.1;Port={busy};User ID=reader;Connection Timeout=1")).Message,StringComparison.Ordinal);
+            }finally{foreach(var socket in waiting){socket.Dispose();}}
+        }
         listener.Stop();
         Assert.StartsWith("MySQL につながりません。",(await Fails($"Server=127.0.0.1;Port={port};User ID=reader")).Message,StringComparison.Ordinal);
     }
@@ -298,6 +312,27 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("calls_union_where","SELECT id FROM customers WHERE orders_of(id)>0 UNION SELECT id FROM orders WHERE name_of(customer)='bob'"),
         ("calls_distinct_where","SELECT DISTINCT city FROM customers WHERE orders_of(id)>0"),
         ("calls_aggregate","SELECT MAX(orders_of(id)) m FROM customers"),
+        ("bit_texts","SELECT id,CONCAT(flag+0,'-') a,CONCAT(IFNULL(flag,0),'-') b,CONCAT(ABS(flag),'-') c,CONCAT(-flag,'-') d,CONCAT(LAG(flag,1,0) OVER(ORDER BY id),'-') e,CONCAT(GREATEST(flag,0),'-') f,IF(id>1,flag,0)+1 g,CONCAT(CAST(flag AS SIGNED),'-') h,CONCAT(CAST(MAX(flag) OVER() AS DECIMAL(3,1)),'-') i,CONCAT(ROUND(flag),'-') j,CONCAT(FLOOR(flag),'-') k FROM orders"),
+        ("ranked","SELECT id,ROW_NUMBER() OVER(ORDER BY total DESC,id) a,ROW_NUMBER() OVER(PARTITION BY customer ORDER BY qty,id) b,RANK() OVER(ORDER BY customer) c,DENSE_RANK() OVER(PARTITION BY flag ORDER BY customer DESC) d,RANK() OVER(ORDER BY qty>1 ROWS 1 PRECEDING) e,RANK() OVER(ORDER BY rate) f,RANK() OVER(ORDER BY exact DESC) g FROM orders"),
+        ("ranked_texts","SELECT id,RANK() OVER(ORDER BY name) a,DENSE_RANK() OVER(ORDER BY city DESC) b,COUNT(*) OVER(PARTITION BY name) c,RANK() OVER(PARTITION BY RTRIM(city) ORDER BY code) d,COUNT(*) OVER(PARTITION BY UPPER(city)) e,RANK() OVER(ORDER BY CONCAT(city,name)) f FROM customers"),
+        ("ranked_calculated","SELECT id,-RANK() OVER(ORDER BY customer)*2 a,IF(RANK() OVER(ORDER BY id)>2,'late','early') b,CONCAT('No.',ROW_NUMBER() OVER(ORDER BY id)) c,(RANK() OVER(ORDER BY qty)-1)/NULLIF(COUNT(*) OVER()-1,0) d,RANK() OVER(ORDER BY id) BETWEEN 2 AND 4 e,ROW_NUMBER() OVER(ORDER BY id) MOD 2=0 f,ROUND(total/3,2)*RANK() OVER(ORDER BY id) g FROM orders"),
+        ("ranked_first","SELECT t.customer,t.total FROM (SELECT customer,total,ROW_NUMBER() OVER(PARTITION BY customer ORDER BY total DESC,id) n FROM orders) t WHERE t.n=1"),
+        ("ranked_joined","SELECT o.id,c.name,ROW_NUMBER() OVER(PARTITION BY c.id ORDER BY o.id) n,LAG(c.name) OVER(ORDER BY o.id) l FROM orders o LEFT JOIN customers c ON c.id=o.customer"),
+        ("ranked_with","WITH x AS(SELECT id,DENSE_RANK() OVER(ORDER BY customer) n FROM orders) SELECT n,COUNT(*) c FROM x GROUP BY n HAVING n>1"),
+        ("ranked_groups","SELECT customer,SUM(total) s,RANK() OVER(ORDER BY SUM(total) DESC) r,SUM(SUM(total)) OVER() w,COUNT(*) OVER() n,LAG(COUNT(*),1,0) OVER(ORDER BY customer) l,SUM(COUNT(*)) OVER(ORDER BY customer) c FROM orders GROUP BY customer HAVING COUNT(*)>0"),
+        ("ranked_dependent","SELECT c.id,c.name,COUNT(o.id) n,RANK() OVER(ORDER BY COUNT(o.id) DESC,c.name) r FROM customers c LEFT JOIN orders o ON o.customer=c.id GROUP BY c.id"),
+        ("ranked_distinct","SELECT DISTINCT customer,COUNT(*) OVER(PARTITION BY customer) n FROM orders"),
+        ("ranked_unions","SELECT id,RANK() OVER(ORDER BY name) r FROM customers UNION ALL SELECT id,RANK() OVER(ORDER BY qty) FROM orders"),
+        ("ranked_ordered","SELECT id,-qty q FROM orders ORDER BY RANK() OVER(ORDER BY qty),id"),
+        ("neighbors","SELECT id,LAG(qty) OVER w a,LEAD(qty,2) OVER w b,LAG(qty,1,0) OVER w c,LAG(qty,1,2.5) OVER w d,LEAD(total,1,-1) OVER w e,LAG(note,1,'(there is nothing before this row)') OVER w f,LAG(qty,1,'none') OVER w g,LAG(flag) OVER w h,LEAD(flag,1,0) OVER w i,LAG(at) OVER w j,LAG(exact,1,at) OVER w k,LAG(rate,1,qty) OVER w l,total-LAG(total) OVER w m,LAG(qty,0) OVER w n,LAG(bin) OVER w o,LAG(small,1,wide) OVER w p,LAG(qty*2+1,1,NULL) OVER w q FROM orders WINDOW w AS(ORDER BY id)"),
+        ("neighbors_texts","SELECT id,LAG(name) OVER(ORDER BY id)=name a,LAG(name) OVER(ORDER BY id)<name b,CONCAT(LAG(name,1,'') OVER(ORDER BY id),'>',name) c,LAG(code,1,'') OVER(ORDER BY id)='a1' d,LAG(born) OVER(ORDER BY id) e,DATEDIFF(born,LAG(born) OVER(ORDER BY id)) f FROM customers"),
+        ("window_totals","SELECT id,SUM(qty) OVER() a,COUNT(qty) OVER(PARTITION BY customer) b,AVG(qty) OVER(PARTITION BY customer) c,AVG(total) OVER() d,MIN(total) OVER(PARTITION BY customer) e,MAX(at) OVER(PARTITION BY flag) f,SUM(qty>1) OVER() g,MAX(flag) OVER(PARTITION BY customer) h,SUM(small) OVER(PARTITION BY qty>1) i,COUNT(*) OVER(PARTITION BY total,qty) j FROM orders"),
+        ("window_running","SELECT id,SUM(qty) OVER(ORDER BY id) a,SUM(qty) OVER(ORDER BY customer) b,COUNT(*) OVER(ORDER BY customer DESC) c,SUM(total) OVER(ORDER BY id ROWS UNBOUNDED PRECEDING) d,AVG(qty) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) e,COUNT(*) OVER(ORDER BY id ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING) f,SUM(qty) OVER(ORDER BY id ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) g,MIN(qty) OVER(ORDER BY customer RANGE BETWEEN CURRENT ROW AND CURRENT ROW) h,MAX(qty) OVER(ORDER BY customer RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) i,SUM(rate) OVER(ORDER BY id) j,SUM(rate) OVER(ORDER BY id ROWS 1 PRECEDING) k,SUM(qty) OVER(PARTITION BY customer ORDER BY id) l FROM orders"),
+        ("window_calculated","SELECT id,AVG(qty) OVER()*3 a,AVG(small) OVER(ORDER BY id)+qty b,ROUND(qty/SUM(qty) OVER()*100,1) c,qty/SUM(qty) OVER() d,qty/COUNT(*) OVER()*3 e,total*100/SUM(total) OVER(PARTITION BY customer) f,ROUND(AVG(total) OVER(),2) g,AVG(qty) OVER()>1.5 h,AVG(total) OVER(ORDER BY id)-AVG(total) OVER() i,ROUND(total/3,2)*COUNT(*) OVER() j,total/3 k FROM orders"),
+        ("window_divided","SELECT id,qty/COUNT(*) OVER()*3 a,qty/COUNT(*) OVER()/7 b,COUNT(*) OVER()/3 c,ROUND(qty/COUNT(*) OVER(),2) d,ROUND(qty/COUNT(*) OVER(),6) e,IF(id>2,qty/SUM(qty) OVER(),0)*3 f,CAST(qty/COUNT(*) OVER() AS DECIMAL(20,10)) g,qty/COUNT(*) OVER()+0.00000001 h,(qty+RANK() OVER(ORDER BY id))/7 i,FLOOR(qty/COUNT(*) OVER()*100) j,qty/COUNT(*) OVER()>0.42858 k FROM orders"),
+        ("window_named","SELECT id,SUM(qty) OVER(Later ROWS 1 PRECEDING) a,ROW_NUMBER() OVER later b,COUNT(*) OVER(whole) c,RANK() OVER(whole ORDER BY qty) d,SUM(qty) OVER(ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) e,SUM(qty) OVER(RANGE CURRENT ROW) f FROM orders WINDOW whole AS(PARTITION BY customer),later AS(whole ORDER BY id)"),
+        ("window_queries","SELECT c.id,(SELECT MAX(t.r) FROM (SELECT RANK() OVER(ORDER BY o.qty) r FROM orders o) t) m,LAG((SELECT COUNT(*) FROM orders o WHERE o.customer=c.id)) OVER(ORDER BY c.id) l FROM customers c"),
+        ("on_ranked","SELECT r.a+1 a,r.b,o.qty FROM ranked r JOIN orders o ON o.id=r.a"),
         ("calls_sum","SELECT city,SUM(orders_of(id)) m FROM customers GROUP BY city"),
         ("calls_group","SELECT id,orders_of(id) m FROM customers GROUP BY id"),
         ("calls_distinct","SELECT DISTINCT orders_of(id) n FROM customers"),
@@ -319,7 +354,25 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
     private static readonly (string Name,string Sql,string Reason)[] refusedViews=[
         ("bad_group_concat","SELECT GROUP_CONCAT(name) g FROM customers","GROUP_CONCAT"),
         ("bad_limit","SELECT id FROM customers ORDER BY id LIMIT 2","LIMIT"),
-        ("bad_window","SELECT id,ROW_NUMBER() OVER(ORDER BY id) r FROM customers",""),
+        ("bad_bit_text","SELECT CONCAT(flag,'-') t FROM orders","0x01"),
+        ("bad_bit_chosen","SELECT CONCAT(IF(id>1,flag,0),'-') t FROM orders","0x01"),
+        ("bad_bit_cast","SELECT CAST(NULLIF(flag,3) AS CHAR) t FROM orders","0x01"),
+        ("bad_bit_greatest","SELECT UPPER(MAX(flag)) t FROM orders","0x01"),
+        ("bad_bit_window","SELECT CONCAT(LAG(flag) OVER(ORDER BY id),'-') t FROM orders","0x01"),
+        ("bad_window","SELECT id,ROW_NUMBER() OVER(ORDER BY city) r FROM customers","行の順番が1つに決まらない"),
+        ("bad_window_view","SELECT id,ROW_NUMBER() OVER(ORDER BY id) r FROM star","行の順番が1つに決まらない"),
+        ("bad_window_free","SELECT id,ROW_NUMBER() OVER() r FROM customers","ORDER BY がありません"),
+        ("bad_window_rows","SELECT id,SUM(id) OVER(ROWS 1 PRECEDING) r FROM customers","ORDER BY が無いのに"),
+        ("bad_window_constant","SELECT id,RANK() OVER(ORDER BY 'x') r FROM customers","決まった値"),
+        ("bad_window_value","SELECT id,FIRST_VALUE(name) OVER(ORDER BY id) r FROM customers","FIRST_VALUE"),
+        ("bad_window_tile","SELECT id,NTILE(2) OVER(ORDER BY id) r FROM customers","NTILE"),
+        ("bad_window_range","SELECT id,SUM(qty) OVER(ORDER BY id RANGE 2 PRECEDING) r FROM orders","値の差"),
+        ("bad_window_interval","SELECT id,SUM(qty) OVER(ORDER BY at RANGE INTERVAL 1 DAY PRECEDING) r FROM orders","INTERVAL"),
+        ("bad_window_division","SELECT id,total/3*RANK() OVER(ORDER BY id) r FROM orders","割り算があります"),
+        ("bad_window_average","SELECT customer,MAX(total)/3*RANK() OVER(ORDER BY customer) r FROM orders GROUP BY customer","割り算があります"),
+        ("bad_window_shown","SELECT id,LAG(total/3) OVER(ORDER BY id) r FROM orders","割り算の結果"),
+        ("bad_window_order","SELECT id,RANK() OVER(ORDER BY total/3) r FROM orders","割り算の結果"),
+        ("bad_window_bytes","SELECT id,COUNT(*) OVER(PARTITION BY bin) r FROM orders","バイト列"),
         ("bad_recursive","WITH RECURSIVE n(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3) SELECT i FROM n",""),
         ("bad_bits","SELECT qty&1 b FROM orders",""),
         ("bad_text_number","SELECT id FROM customers WHERE name=0",""),
@@ -366,10 +419,52 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
             if(Sorted(expected)!=Sorted(actual)){problems.Add($"{name}\n{Difference(expected,actual)}{string.Concat(imported.Issues.Where(issue=>issue.Name==name).Select(static issue=>"  "+issue.Difference+"\n"))}");}
         }
         foreach(var (name,_,reason) in refusedViews){
-            var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&issue.Code=="MYSQL_VIEW");
+            var issue=imported.Issues.FirstOrDefault(issue=>issue.Name==name&&(issue.Code=="MYSQL_VIEW"||issue.Code.StartsWith("SQLT",StringComparison.Ordinal)));
             if(issue?.Difference.Contains(reason,StringComparison.Ordinal)!=true){problems.Add($"{name} を断る理由が違います: {issue?.Difference}");}
         }
         Assert.True(problems.Count==0,string.Join("\n",problems));
+    }
+    // OVER の関数、分け方、並べ方、範囲、計算を、機械的に組み合わせた列。
+    private static string Windowed(Random random){
+        string Pick(params string[] items)=>items[random.Next(items.Length)];
+        string Number()=>Pick("qty","total","small","customer","rate","flag","qty+small","total*2","wide","ROUND(total/3,2)","qty>1","IFNULL(qty,0)","-total","total/3");
+        string Any()=>Pick("qty","total","note","at","exact","CONCAT(note,'x')","IF(qty>1,'a','b')","small","rate","DATE(at)","total/3");
+        string Part()=>Pick("","PARTITION BY customer ","PARTITION BY qty>1 ","PARTITION BY note ","PARTITION BY customer,flag ","PARTITION BY RTRIM(note) ","PARTITION BY YEAR(at) ","PARTITION BY rate ");
+        string Order(bool one)=>"ORDER BY "+(one?Pick("id","id DESC","total,id","note DESC,id","customer DESC,id DESC","rate,id","at,id","qty+small,id DESC"):Pick("customer","qty DESC","note","flag,qty","total/3","rate DESC","id"));
+        string Rows()=>Pick("","ROWS UNBOUNDED PRECEDING","ROWS 1 PRECEDING","ROWS BETWEEN 2 PRECEDING AND 1 FOLLOWING","ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING","ROWS BETWEEN 1 FOLLOWING AND 3 FOLLOWING","ROWS BETWEEN 0 PRECEDING AND 0 FOLLOWING","ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING","ROWS CURRENT ROW");
+        string Range()=>Pick("","","RANGE UNBOUNDED PRECEDING","RANGE CURRENT ROW","RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING","RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING");
+        string Total()=>$"{Pick("SUM","AVG","COUNT","MIN","MAX")}({Number()}) OVER({Part()}{(random.Next(3)==0?"":random.Next(2)==0?Order(true)+" "+Rows():Order(false)+" "+Range())})";
+        string Near()=>$"{Pick("LAG","LEAD")}({Any()}{Pick("",",2",",1,0",",1,'none'",",0",",1,qty",",3,1.25",",1,NULL")}) OVER({Part()}{Order(true)})";
+        string Rank()=>random.Next(3)==0?$"ROW_NUMBER() OVER({Part()}{Order(true)})":$"{Pick("RANK","DENSE_RANK")}() OVER({Part()}{Order(random.Next(2)==0)})";
+        string One()=>random.Next(3) switch{0=>Total(),1=>Near(),_=>Rank()};
+        return random.Next(16) switch{
+            0=>$"{Total()}*{Pick("2","1.5","qty","total")}",1=>$"{Total()}/{Pick("3","qty","COUNT(*) OVER()")}",2=>$"{Number()}/{Total()}",3=>$"ROUND({Total()},1)",4=>$"{Total()}-{Total()}",5=>$"CONCAT({One()},'-',id)",
+            6=>$"IF({Rank()}>2,{One()},NULL)",7=>$"{Rank()}+{Number()}",8=>$"IFNULL({Near()},{Any()})",9=>$"{One()}={One()}",
+            10=>$"{Number()}/{Total()}*3",11=>$"ROUND({Number()}/{Total()}*100,{Pick("0","1","2")})",12=>$"{Total()}/7*7",13=>$"ROUND({Number()}/COUNT(*) OVER({Part()}),{Pick("1","2","4","6")})",_=>One()
+        };
+    }
+    /// <summary>取り込んだビューは、必ず元と同じ答えになる。同じにできない形は、断ってよい。</summary>
+    [ExternalMySqlFact]public async Task ImportedWindowsGiveTheAnswersOfMySql(){
+        var random=new Random(int.Parse(Environment.GetEnvironmentVariable("WINDOW_SEED")??"20261226",global::System.Globalization.CultureInfo.InvariantCulture));
+        var made=Enumerable.Range(0,240).Select(index=>(Name:"w"+index,Sql:"SELECT id,"+Windowed(random)+" x FROM orders")).ToArray();
+        await using var server=await Create([..tables,..made.Select(static view=>$"CREATE VIEW {view.Name} AS {view.Sql}")]);
+        using var imported=await Imported.CreateAsync(server);
+        var problems=new List<string>();
+        var reasons=new List<string>();
+        var told=0;
+        foreach(var (name,sql) in made){
+            if(imported.Issues.FirstOrDefault(issue=>issue.Name==name&&(issue.Code=="MYSQL_VIEW"||issue.Code.StartsWith("SQLT",StringComparison.Ordinal))) is{} refused){
+                reasons.Add(refused.Difference+"\n    "+sql);
+                continue;
+            }
+            var (expected,actual)=(await Imported.RunAsync(server,"SELECT * FROM "+name),imported.Run("SELECT * FROM dbo."+name));
+            // 順位は符号の無い数なので、負の数を足した答えが負になるか64ビットを超えると、MySQL だけがエラーになる。取り込みのときに知らせている。
+            if(expected=="エラー 範囲の外"&&imported.Issues.Any(issue=>issue.Name==name&&issue.Code is "MYSQL_UNSIGNED" or "MYSQL_UNSIGNED_OVER")){told++;}
+            else if(Sorted(expected)!=Sorted(actual)){problems.Add($"{name} {sql}\n{Difference(expected,actual)}{string.Concat(imported.Issues.Where(issue=>issue.Name==name).Select(static issue=>"  "+issue.Difference+"\n"))}");}
+        }
+        output.WriteLine($"同じ {made.Length-reasons.Count-problems.Count-told}、違う {problems.Count}、知らせのとおり MySQL だけがエラー {told}、断る {reasons.Count}\n{string.Join("\n",reasons.Order(StringComparer.Ordinal))}");
+        Assert.True(problems.Count==0,string.Join("\n",problems));
+        Assert.True(made.Length-reasons.Count-told>100,$"比べたビューが少なすぎます: {made.Length-reasons.Count-told}");
     }
     // 関数の呼び出し。MySQL と C# に、同じ文字を渡す。
     private static readonly string[] functionCalls=[
@@ -413,6 +508,16 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("cursor_commits","(n int) BEGIN DECLARE one int; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id FROM orders WHERE id<=n ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO one; IF done THEN LEAVE a; END IF; START TRANSACTION; UPDATE orders SET qty=one WHERE id=one; IF one=2 THEN ROLLBACK; ITERATE a; END IF; COMMIT; END LOOP; CLOSE c; END",["3","0"]),
         ("union_narrow","(n int) BEGIN DECLARE v varchar(3); SET v=(SELECT w FROM (SELECT 1 AS k,'up' AS w UNION ALL SELECT 2,'down') q WHERE k=n); SELECT v AS v; END",["1","2"]),
         ("counted_up","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i,s FROM (WITH RECURSIVE t(i,s) AS(SELECT 1,CAST(1 AS SIGNED) UNION ALL SELECT i+1,s+i FROM t WHERE i<n) SELECT i,s FROM t) q ORDER BY i",["1","5","6"]),
+        ("ranked_page","(page int,size int) SELECT id,total,n FROM (SELECT id,total,ROW_NUMBER() OVER(ORDER BY total DESC,id) n FROM orders) t WHERE n>(page-1)*size AND n<=page*size ORDER BY n",["1,3","3,3","NULL,2"]),
+        ("ranked_top","(who int) SELECT id,RANK() OVER(ORDER BY qty) r FROM orders WHERE customer<=who ORDER BY RANK() OVER(ORDER BY qty),id LIMIT 3",["1","4"]),
+        ("ranked_kept","(who int) BEGIN DECLARE v,w int; SELECT n INTO v FROM (SELECT id,COUNT(*) OVER(PARTITION BY customer) n FROM orders) t WHERE id=who; SELECT SUM(COUNT(*)) OVER() INTO w FROM orders WHERE customer=who; SELECT v,w; END",["1","6","99"]),
+        // 前の版の Seamless が書き出した MERGE。元からあった行を、初めに選ぶ文が無い。
+        ("merged_before","(least int) MODIFIES SQL DATA BEGIN DECLARE `@@alone` int; DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN DROP TEMPORARY TABLE IF EXISTS `merged_before@@source1`,`merged_before@@write1`; RESIGNAL; END; DROP TEMPORARY TABLE IF EXISTS `merged_before@@source1`,`merged_before@@write1`; CREATE TEMPORARY TABLE `merged_before@@source1` (`id` int,`note` varchar(30) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4; CREATE TEMPORARY TABLE `merged_before@@write1` (`@@rule` int NOT NULL,`@@k1` int,`@@v1` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci,`@@v2` int,`@@v3` varchar(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_ai_ci) ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4; SET `@@alone`=0; BEGIN DECLARE EXIT HANDLER FOR 1305 SET `@@alone`=1; SAVEPOINT `seamless__write`; RELEASE SAVEPOINT `seamless__write`; END; IF `@@alone`=1 THEN SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION; ELSE SAVEPOINT `seamless__write`; END IF; BEGIN DECLARE EXIT HANDLER FOR SQLEXCEPTION BEGIN IF `@@alone`=1 THEN ROLLBACK; ELSE BEGIN DECLARE CONTINUE HANDLER FOR 1305 BEGIN END; ROLLBACK TO SAVEPOINT `seamless__write`; END; END IF; RESIGNAL; END; DELETE FROM `merged_before@@source1`; INSERT INTO `merged_before@@source1` (`id`,`note`) SELECT `id`,`note` FROM `orders` AS q WHERE `id`>=`least`; DELETE FROM `merged_before@@write1`; INSERT INTO `merged_before@@write1` (`@@rule`,`@@k1`,`@@v1`) SELECT 1,q.`id`,_utf8mb4'Kyoto' FROM `customers` AS q JOIN `merged_before@@source1` AS s ON (q.`id` = s.`id`) FOR UPDATE OF q; INSERT INTO `merged_before@@write1` (`@@rule`,`@@v2`,`@@v3`) SELECT 2,s.`id`,_utf8mb4'added' FROM `merged_before@@source1` AS s WHERE NOT EXISTS(SELECT 1 FROM `customers` AS q WHERE (q.`id` = s.`id`)); IF EXISTS(SELECT 1 FROM `merged_before@@write1` WHERE `@@k1` IS NOT NULL GROUP BY `@@k1` HAVING COUNT(*)>1 AND MAX(`@@rule` IN (1))=1) THEN SIGNAL SQLSTATE '21000' SET MYSQL_ERRNO=8672,MESSAGE_TEXT='MERGE が、同じ行を2回以上書き換えようとしました。'; END IF; UPDATE `customers` AS q JOIN `merged_before@@write1` AS m ON q.`id`=m.`@@k1` SET q.`city`=m.`@@v1` WHERE m.`@@rule`=1; INSERT INTO `customers` (`id`,`name`) SELECT m.`@@v2`,m.`@@v3` FROM `merged_before@@write1` AS m WHERE m.`@@rule`=2; END; IF `@@alone`=1 THEN COMMIT; ELSE RELEASE SAVEPOINT `seamless__write`; END IF; DROP TEMPORARY TABLE IF EXISTS `merged_before@@source1`,`merged_before@@write1`; END",["5","99"]),
+        ("ranked_only","(who int) BEGIN DECLARE v int; SELECT COUNT(*) OVER() INTO v FROM orders WHERE customer=who; SELECT v; END",["1","3","99"]),
+        ("ranked_copied","(least int) INSERT INTO logs(note,amount) SELECT CONCAT('n',ROW_NUMBER() OVER(ORDER BY id)),SUM(total) OVER(ORDER BY id) FROM orders WHERE id>=least AND id<>4",["2","99"]),
+        ("ranked_written","(last int) UPDATE orders SET qty=(SELECT t.n FROM (SELECT id,ROW_NUMBER() OVER(ORDER BY total,id) n FROM orders) t WHERE t.id=orders.id) WHERE id<=last",["3","0"]),
+        ("ranked_removed","() DELETE FROM orders WHERE id IN(SELECT id FROM (SELECT id,ROW_NUMBER() OVER(PARTITION BY customer ORDER BY id) n FROM orders) t WHERE n>1)",[""]),
+        ("ranked_loop","() BEGIN DECLARE i int; DECLARE n bigint; DECLARE done int DEFAULT 0; DECLARE c CURSOR FOR SELECT id,LAG(id,1,0) OVER(ORDER BY id) FROM orders ORDER BY id; DECLARE CONTINUE HANDLER FOR NOT FOUND SET done=1; OPEN c; a: LOOP FETCH c INTO i,n; IF done THEN LEAVE a; END IF; INSERT INTO logs(note,amount) VALUES(i,n); END LOOP; CLOSE c; END",[""]),
         ("emoji","() SELECT '?😀日本?' e,'''' q",[""]),
         ("calls_function","(who int) BEGIN DECLARE t varchar(30); SET t=name_of(who); SELECT t,name_of(who) n,orders_of(who) c; END",["1","99","NULL"]),
         // 目録の表は、文字の中の '' や \\ をほどいて返す。
@@ -426,6 +531,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
         ("bad_endless","(n int) WITH RECURSIVE t(i) AS(SELECT 1 UNION ALL SELECT i+1 FROM t WHERE i<n) SELECT i FROM t","上限"),
         ("bad_union_recursion","(n int) SELECT /*+ SET_VAR(cte_max_recursion_depth=5) */ i FROM (WITH RECURSIVE t(i) AS(SELECT 1 UNION SELECT i+1 FROM t WHERE i<n) SELECT i FROM t) q","UNION ALL"),
         ("bad_setting","() SELECT /*+ SET_VAR(sql_mode='') */ id FROM orders","設定を変える"),
+        ("bad_ranked_free","() SELECT id,LAG(id) OVER() l FROM orders","ORDER BY がありません"),
         ("bad_continue","() BEGIN DECLARE CONTINUE HANDLER FOR SQLEXCEPTION BEGIN END; DELETE FROM logs; END","CONTINUE"),
         ("bad_dynamic","() BEGIN SET @q='SELECT 1'; PREPARE s FROM @q; EXECUTE s; END",""),
         ("bad_upsert","() INSERT INTO customers(id,name) VALUES(1,'x') ON DUPLICATE KEY UPDATE name='y'",""),

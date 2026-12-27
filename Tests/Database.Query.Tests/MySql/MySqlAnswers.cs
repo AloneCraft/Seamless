@@ -107,7 +107,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
         output.WriteLine($"設定 {modes.Length} 通り|同じ {same}|違う {different.Count}|違うと分かっている {known}|日時の7桁目だけが違う {rounded}|作った定義 {definitions.Written.Count}/{definitions.Cases.Length}");
         Assert.True(different.Count==0,$"{different.Count} 件が SQL Server の答えと違います。\n"+string.Join("\n",different));
     }
-    private static CrossAnswer SixDigits(CrossAnswer answer)=>answer.Results is null?answer:answer with{Results=[..answer.Results.Select(static set=>set with{
+    internal static CrossAnswer SixDigits(CrossAnswer answer)=>answer.Results is null?answer:answer with{Results=[..answer.Results.Select(static set=>set with{
         Rows=[..set.Rows.Select(row=>row.Select((value,index)=>value is not null&&set.Columns[index].Type=="datetime"?PostgreSqlServer.SixDigits(value):value).ToArray())]
     })]};
 }

@@ -133,24 +133,160 @@ public sealed class OracleProcedures(ITestOutputHelper output){
                 Work("#n",Constant(4)),Read("#n","No","MAX"),Result(n)),null,"行 '26'"),
             // 並べた順に番号を付ける。0行なら、最後の番号は変わらない。
             (Procedure("NumberSorted",[],declareN,Declare("x"),numbers,new NativeProcedureInsertRows("","#n",["V"],[],new(new(database.Tables[0],[]),[Column("Id")]){Order=[new(0,true)]}),
-                new NativeProcedureInsertRows("","#n",["V"],[],new(new(database.Tables[0],[new NativeFilter(Compare("<",Column("Id"),Constant(0)))]),[Column("Id")])),Set("x",lastNumber),Read("#n","V","MAX",Compare("==",Column("No"),Constant(16))),Result(n,x)),null,"行 '1'|'16'")
+                new NativeProcedureInsertRows("","#n",["V"],[],new(new(database.Tables[0],[new NativeFilter(Compare("<",Column("Id"),Constant(0)))]),[Column("Id")])),Set("x",lastNumber),Read("#n","V","MAX",Compare("==",Column("No"),Constant(16))),Result(n,x)),null,"行 '1'|'16'"),
+            // 長い文字(CLOB)の変数。つないで長くなっても残り、宣言の長さで切れる。
+            (Procedure("LargeKept",[],declareN,large,Set("t",Constant(new string('あ',1200))),Set("t",Concat(t,Concat(t,Constant("END")))),Set("n",Length(t)),Result([..number,new("V","nvarchar(100)")],n,new NativeSqlOperator("Right",[t,Constant(5)]))),null,"行 '2403'|'ああEND'"),
+            (Procedure("LargeCut",[],declareN,large,Set("t",Constant(new string('a',1600))),Set("t",Concat(t,t)),Set("n",Length(t)),Result(n)),null,"行 '3000'"),
+            // 長さの決まった文字どうしをつなぐと、4000文字で切れる。
+            (Procedure("LargeJoined",[],declareN,large,Set("t",Constant(new string('a',1500))),Set("t",Concat(t,t)),Set("n",Length(Concat(t,Concat(t,t)))),Result(n)),null,"行 '4000'"),
+            // 空の文字列と NULL は、長い文字の変数では別の値。
+            (Procedure("LargeEmpty",[],declareN,Declare("x"),large,Set("t",Constant("")),Set("n",Length(t)),Unless(t),Result(n,x)),null,"行 '0'|'2'"),
+            (Procedure("LargeUnset",[],declareN,Declare("x"),large,Set("n",Length(t)),Unless(t),Result(n,x)),null,"行 NULL|'1'"),
+            (Procedure("LargeNull",[Input("code","nvarchar(30)")],declareN,Declare("x"),large,Set("t",Concat(code,Constant("a"))),Set("t",Concat(t,Constant("b"))),Set("n",Length(t)),Unless(t),Result(n,x)),new(){["code"]=null},"行 NULL|'1'"),
+            (Procedure("LargeBlank",[Input("code","nvarchar(30)")],declareN,Declare("x"),large,Set("t",new NativeSqlOperator("RTrim",[code])),Set("n",Length(t)),Unless(t),Result(n,x)),new(){["code"]="   "},"行 '0'|'2'"),
+            // 長い文字と短い文字を、1つの式で選ぶ。
+            (Procedure("LargeChosen",[],declareN,Declare("x"),large,Set("t",new NativeSqlOperator("Coalesce",[t,Constant("")])),Set("n",Length(t)),
+                Set("t",new NativeSqlOperator("Case",[Compare("==",t,Constant("")),Concat(t,Constant("ab")),Constant("c")])),Set("x",Length(t)),Result(n,x)),null,"行 '0'|'2'"),
+            (Procedure("LargeCompared",[],declareN,Declare("x"),large,Set("n",Constant(0)),Set("x",Constant(0)),new NativeScalarIf(Compare("!=",t,Constant("")),[Set("n",Constant(1))],[Set("n",Constant(2))]),
+                Set("t",Constant("  ")),new NativeScalarIf(Compare("==",t,Constant("")),[Set("x",Constant(1))],[]),Result(n,x)),null,"行 '2'|'1'"),
+            // 長さの決まっていない変数にも、長い値が入る。別の変数を通しても同じ。
+            (Procedure("LargeOpen",[],declareN,new NativeProcedureDeclare("o","nvarchar(max)"),new NativeProcedureDeclare("p","nvarchar(max)"),large,Set("t",Constant(new string('a',1500))),Set("t",Concat(t,t)),Set("o",t),Set("p",new NativeParameterExpression("o")),
+                Set("p",Concat(new NativeParameterExpression("p"),new NativeParameterExpression("o"))),Set("n",Length(new NativeParameterExpression("p"))),Result(n)),null,"行 '6000'"),
+            // 長い文字の列。
+            (Procedure("LargeStored",[],[declareN,Declare("x"),large,..longer,begin,noDocs,Doc(t,t),ReadDoc("n",Length(Column("Body"))),new NativeProcedureUpdate("dbo","Docs",["Extra"],[Concat(Column("Extra"),Constant("x"))],null),ReadDoc("x",Length(Column("Extra"))),commit,Result(n,x)]),null,"行 '2000'|'2001'"),
+            (Procedure("LargeRead",[],[declareN,large,..longer,begin,noDocs,Doc(t,Constant(null)),Set("t",Constant("")),ReadDoc("t",Column("Body")),Set("n",Length(t)),commit,Result(n)]),null,"行 '2000'"),
+            (Procedure("LargeShort",[],declareN,Declare("x"),large,begin,noDocs,Doc(Constant(""),Constant("ab")),ReadDoc("n",Length(Column("Body"))),ReadDoc("x",Length(Column("Extra"))),commit,Result(n,x)),null,"行 '0'|'2'"),
+            (Procedure("LargeReturned",[],large,Set("t",Constant("abc")),Result([new("V","nvarchar(3000)")],Concat(t,Constant("d")))),null,"行 'abcd'"),
+            // 列の長さを超えると止まる。はみ出すのが空白だけなら切る。
+            (Procedure("LargeOver",[],large,Set("t",Constant(new string('a',1100))),Set("t",Concat(t,t)),Doc(t,Constant(null))),null,"エラー tooLong"),
+            (Procedure("LargeOverBlank",[],declareN,large,Set("t",Constant("a"+new string(' ',1100))),Set("t",Concat(t,new NativeSqlOperator("Substring",[t,Constant(2),Constant(1100)]))),begin,noDocs,Doc(t,Constant(null)),
+                ReadDoc("n",Length(Concat(Column("Body"),Constant("z")))),commit,Result(n)),null,"行 '2101'"),
+            (Procedure("LargeOverCaught",[],declareN,large,Set("t",Constant(new string('a',1100))),Set("t",Concat(t,t)),new NativeProcedureCatch([Doc(t,Constant(null))],[Set("n",errorNumber)]),Result(n)),null,"行 '2628'"),
+            (Procedure("LargeMissing",[],large,Doc(t,Constant(null))),null,"エラー notNull"),
+            (Procedure("LargeToShort",[],large,Set("t",Constant("0123456789   ")),Insert(Constant(8),Concat(t,Constant(" ")))),null,"戻り値 0|Work 4"),
+            (Procedure("LargeToShortOver",[],large,Set("t",Constant("0123456789a")),Insert(Constant(8),Concat(t,Constant("")))),null,"エラー tooLong"),
+            // エラーの文を長い変数に受けて、もう一度起こす。
+            (Procedure("LargeThrown",[],told,large,new NativeProcedureCatch([new NativeProcedureCatch([Throw("在庫が\n足りない")],[Set("t",Concat(Constant("again: "),errorMessage)),new NativeProcedureThrow(Constant(50002),t,Constant(1))])],[Set("m",errorMessage)]),Words(m)),null,"行 'again: 在庫が\n足りない'"),
+            (Procedure("LargeThrownOver",[],declareN,large,Set("t",Constant(new string('あ',700))),new NativeProcedureCatch([new NativeProcedureThrow(Constant(50002),t,Constant(1))],[Set("n",Constant(1))]),Result(n)),null,"エラー refused"),
+            // 1行ずつ読む繰り返し。
+            (Procedure("LargeEach",[],[declareN,Declare("x"),large,..longer,begin,noDocs,Doc(t,Constant(null)),Set("x",Constant(0)),
+                new NativeProcedureCursorOpen("c",new(new(database.Tables[3],[]),[Column("Body")]),1,false),new NativeProcedureWhile(Compare("==",Constant(1),Constant(1)),[new NativeProcedureCursorFetch("c",["t"]),Set("x",Add(x,Length(t)))]),new NativeProcedureCursorClose("c"),commit,Result(x)]),null,"行 '2000'"),
+            // 手続きの中だけの表の、長い文字の列。
+            (Procedure("LargeWork",[],[declareN,large,new NativeProcedureWorkTable("#l",[new("V","nvarchar(3000)",true,null)],[],[]),..longer,Work("#l",t),Read("#l","V","COUNT"),Result(n)]),null,"行 '1'")
         ];
         await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
         Assert.Empty(server.Failures);
         var different=new List<string>();
         foreach(var (definition,arguments,expected) in items){
             var answer=await server.CallAsync(new(definition.Name,"","procedure","",[]),Written(definition),arguments,new([]),tables);
-            var parts=new List<string>();
-            if(answer.Error is{} error){parts.Add("エラー "+error.Kind);}
-            else if(answer.Results is{Length:>0} sets){parts.AddRange(sets.SelectMany(static set=>set.Rows).Select(static row=>"行 "+CrossValue.Row(row)));}
-            else{parts.Add("戻り値 "+answer.Returned);}
-            foreach(var (table,count) in new[]{("Work",3),("Journal",1)}){if(answer.Tables![table].Length!=count){parts.Add($"{table} {answer.Tables[table].Length}");}}
+            var actual=Summary(answer);
             // 同じ接続でもう一度呼んでも、前の呼び出しの行は残っていない。
             var again=await server.CallAsync(new(definition.Name,"","procedure","",[]),Written(definition),arguments,new([]),tables);
             if(CrossProductFiles.Difference(answer,again) is{} difference){different.Add(definition.Name+"\n  2回目 "+difference);}
-            if(string.Join("|",parts)!=expected){different.Add(definition.Name+"\n  期待 "+expected+"\n  Oracle "+string.Join("|",parts));}
+            if(actual!=expected){different.Add(definition.Name+"\n  期待 "+expected+"\n  Oracle "+actual);}
         }
         Assert.True(different.Count==0,string.Join("\n",different));
+    }
+
+    // ---- 別の手続きの呼び出しと PRINT ----
+    // 名前を付けて引数を渡す。outputs は、値を受け取る引数。
+    private static NativeProcedureCall Call(string name,string? status,(string Name,NativeExpression Value)[] arguments,params string[] outputs)=>
+        new("dbo",name,[..arguments.Select(argument=>new NativeProcedureArgument("@"+argument.Name,argument.Value,outputs.Contains(argument.Name)))],status);
+
+    /// <summary>呼んだ先の書き込み、返す行、出力引数、戻り値、エラーが、SQL Server の決まりどおりになること。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task CallsFollowTheRulesOfSqlServer(){
+        NativeScalarStatement five=Set("x",Constant(5));
+        (NativeQueryDefinition Definition,string Expected)[] items=[
+            (Procedure("CallAdds",[],declareN,Declare("x"),Call("AddWork","x",[("id",Constant(4)),("code",Constant("four")),("made",n)],"made"),Result(n,x)),"行 '104'|'0'|Work 4"),
+            // 名前を付けなければ、宣言の順に渡す。
+            (Procedure("CallByOrder",[],declareN,new NativeProcedureCall("dbo","AddWork",[new(null,Constant(4),false),new(null,Constant("four"),false),new(null,n,true)],null),Result(n)),"行 '104'|Work 4"),
+            // 省いた引数は既定値になる。戻り値も受け取る。
+            (Procedure("CallDefaults",[],declareN,Declare("x"),Call("AddWork","x",[("made",n),("id",Constant(6))],"made"),Result(n,x)),"行 '106'|'7'|Work 4"),
+            // OUTPUT を付けずに渡した出力引数は、値を受け取らない。
+            (Procedure("CallIgnores",[],declareN,Set("n",Constant(3)),Call("AddWork",null,[("id",Constant(4)),("made",n)]),Result(n)),"行 '3'|Work 4"),
+            // 引数より長い文字は、黙って切れる。
+            (Procedure("CallCuts",[],declareN,new NativeProcedureDeclare("s","nvarchar(30)"),Set("s",Constant("0123456789abc")),Call("AddWork",null,[("id",Constant(4)),("code",new NativeParameterExpression("s")),("made",n)],"made"),Result(n)),"行 '104'|Work 4"),
+            (Procedure("CallTexts",[],new NativeProcedureDeclare("s","nvarchar(5)"),Set("s",Constant("abcde")),Call("Shorten",null,[("t",new NativeParameterExpression("s"))],"t"),Words(new NativeParameterExpression("s"))),"行 'ab!'"),
+            // 返す行は、呼んだ順に並ぶ。
+            (Procedure("CallRows",[],Call("OneRow",null,[("id",Constant(1))]),Result(Constant(9)),Call("Selected",null,[]),Call("OneRow",null,[("id",Constant(2))])),"行 '1'|行 '9'|行 '5'|行 '2'"),
+            // 失敗した呼び出しは、出力引数と戻り値を変えない。
+            (Procedure("CallFails",[],declareN,Declare("x"),five,new NativeProcedureCatch([Call("AddWork",null,[("id",Constant(1)),("made",x)],"made")],[Set("n",errorNumber)]),Result(n,x)),"行 '2627'|'5'"),
+            (Procedure("CallFailsOutside",[],declareN,Call("AddWork",null,[("id",Constant(1)),("made",n)],"made")),"エラー duplicate"),
+            // 呼んだ先の、一意の索引の重なり。
+            (Procedure("CallRepeats",[],declareN,begin,Call("AddRule",null,[("id",Constant(1)),("code",Constant("a"))]),new NativeProcedureCatch([Call("AddRule",null,[("id",Constant(2)),("code",Constant("a"))])],[Set("n",errorNumber)]),rollback,Result(n)),"行 '2601'"),
+            (Procedure("CallThrows",[],told,new NativeProcedureCatch([Call("Always",null,[])],[Set("m",errorMessage)]),Words(m)),"行 '呼んだ先'"),
+            (Procedure("CallThrowsAgain",[],new NativeProcedureCatch([Call("Always",null,[])],[again])),"エラー user"),
+            // 取引の中と外。
+            (Procedure("CallUndone",[],declareN,begin,Call("AddWork",null,[("id",Constant(4)),("made",n)],"made"),rollback,Result(n)),"行 '104'"),
+            (Procedure("CallKept",[],declareN,begin,Insert(Constant(5),Constant("five")),Call("AddWork",null,[("id",Constant(4)),("made",n)],"made"),commit),"戻り値 0|Work 5"),
+            (Procedure("CallOwnTransaction",[],Call("AddTwice",null,[("id",Constant(21))])),"戻り値 0|Work 5"),
+            (Procedure("CallOwnTransactionFails",[],declareN,new NativeProcedureCatch([Call("AddTwice",null,[("id",Constant(1))])],[Set("n",errorNumber)]),Result(n)),"行 '2627'"),
+            // 取引の中から、取引を使う手続きを呼ぶ。中の確定は何もせず、中の取り消しは全部を取り消す。
+            (Procedure("CallNested",[],begin,Insert(Constant(30),Constant("a")),Call("AddTwice",null,[("id",Constant(21))]),commit),"戻り値 0|Work 6"),
+            (Procedure("CallNestedUndone",[],begin,Insert(Constant(30),Constant("a")),Call("AddTwice",null,[("id",Constant(21))]),rollback),"戻り値 0"),
+            (Procedure("CallNestedFails",[],declareN,new NativeProcedureCatch([begin,Insert(Constant(30),Constant("a")),Call("AddTwice",null,[("id",Constant(1))]),commit],[undoOpen,Set("n",errorNumber)]),Result(n)),"行 '2627'"),
+            (Procedure("CallNestedDeep",[],begin,Insert(Constant(31),Constant("a")),Call("AddMore",null,[]),rollback),"戻り値 0"),
+            (Procedure("CallNestedHalf",[],begin,Insert(Constant(30),Constant("a")),Call("AddHalf",null,[]),commit),"戻り値 0|Work 5"),
+            (Procedure("CallInHandler",[],declareN,new NativeProcedureCatch([Insert(Constant(1),Constant("a"))],[Call("AddWork",null,[("id",Constant(4)),("made",n)],"made"),Set("n",errorNumber)]),Result(n)),"行 '2627'|Work 4"),
+            // 受け止めて続ける手続き。繰り返しの中からも、1行ずつの繰り返しの中からも呼べる。
+            (Procedure("CallTries",[],declareN,Declare("x"),Call("TryAdd",null,[("id",Constant(1)),("made",n)],"made"),Call("TryAdd",null,[("id",Constant(4)),("made",x)],"made"),Result(n,x)),"行 '0'|'1'|Work 4"),
+            (Procedure("CallRepeatedly",[],declareN,Declare("x"),begin,Set("n",Constant(10)),new NativeProcedureWhile(Compare("<",n,Constant(13)),[Call("AddWork",null,[("id",n),("made",x)],"made"),Set("n",Add(n,Constant(1)))]),commit,Result(n,x)),"行 '13'|'112'|Work 6"),
+            (Procedure("CallEach",[],[declareN,Declare("x"),begin,..Each("n",[Call("AddWork",null,[("id",Add(n,Constant(50))),("made",x)],"made")]),commit,Result(x)]),"行 '153'|Work 6"),
+            // 手続きの中だけの表がある手続きを、続けて2回呼ぶ。
+            (Procedure("CallCounts",[],declareN,Declare("x"),Call("Counted",null,[("made",n)],"made"),Call("Counted",null,[("made",x)],"made"),Result(n,x)),"行 '2'|'2'"),
+            // 呼んだ先が、さらに呼ぶ。
+            (Procedure("CallOuter",[],declareN,Call("Outer",null,[("made",n)],"made"),Result(n)),"行 '130'|行 '130'|Work 4"),
+            // 呼んだ先の計算の失敗。0で割る計算は、受け止めた後も続けて書ける。
+            (Procedure("CallDivides",[],declareN,begin,new NativeProcedureCatch([Call("AddDivided",null,[("id",Constant(0))])],[Set("n",errorNumber)]),Insert(Constant(4),Constant("four")),commit,Result(n)),"行 '8134'|Work 4"),
+            (Procedure("CallSpoken",[],Call("Spoken",null,[("t",Constant("abc"))])),"戻り値 0")
+        ];
+        OracleDefinition[] written=[..called.Where(static item=>item.Name!="Self").Select(static item=>Written(item)),..items.Select(static item=>Written(item.Definition))];
+        foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
+        await using var server=await OracleServer.CreateAsync(definitions,[],written);
+        Assert.True(server.Failures.Count==0,string.Join("\n",server.Failures));
+        var different=new List<string>();
+        foreach(var (definition,expected) in items.Where(static item=>item.Definition.Name!="CallSpoken")){
+            for(var round=1;round<=2;round++){
+                var answer=await server.CallAsync(new(definition.Name,"","procedure","",[]),written.Single(item=>item.Name==definition.Name),null,new([]),tables);
+                if(Summary(answer) is var actual&&actual!=expected){different.Add($"{definition.Name} {round}回目\n  期待 {expected}\n  Oracle {actual}");}
+            }
+        }
+        Assert.Equal(["abc"],await server.PrintedAsync("CallSpoken"));
+        Assert.True(different.Count==0,string.Join("\n",different));
+    }
+    /// <summary>PRINT の文は、呼んだ側が DBMS_OUTPUT から、出した順に読める。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task PrintedTextsReachTheCaller(){
+        NativeProcedurePrint Say(NativeExpression value)=>new(value);
+        NativeProcedureDeclare any=new("a","nvarchar(100)");
+        (NativeQueryDefinition Definition,int? Capacity,string[] Expected)[] items=[
+            // 空の文と NULL は、空白1つになる。改行は、1つの文の中に残る。
+            (Procedure("SayTexts",[],any,Say(Constant("在庫😀")),Say(Constant("")),Say(new NativeParameterExpression("a")),Say(Constant("a\nb")),Say(Constant(12))),null,["在庫😀"," "," ","a\nb","12"]),
+            (Procedure("SayNumbers",[],declareN,Set("n",Constant(-5)),Say(n),Say(Concat(Constant("n="),new NativeSqlConversion("nvarchar(20)",n)))),null,["-5","n=-5"]),
+            // 取り消しても、失敗しても、出した文は残る。書き込みの後の文は、失敗しない。
+            (Procedure("SayUndone",[],begin,Insert(Constant(4),Constant("four")),Say(Constant("wrote")),rollback,Say(Constant("undone"))),null,["wrote","undone"]),
+            (Procedure("SayFailed",[],any,Set("a",Constant("x")),Say(Concat(Constant("before "),new NativeParameterExpression("a"))),begin,Insert(Constant(4),Constant("a")),Insert(Constant(4),Constant("b")),commit),null,["before x","エラー duplicate"]),
+            (Procedure("SayAfterWriting",[],any,Set("a",Constant("x")),Insert(Constant(4),Constant("four")),Say(Concat(Constant("wrote "),new NativeParameterExpression("a")))),null,["wrote x"]),
+            // nvarchar は4000文字で切れる。
+            (Procedure("SayLong",[],[large,..longer,Say(Concat(Concat(t,t),Constant("bc")))]),null,[new string('a',4000)]),
+            // 呼ぶ側の決めた上限を超えると、CATCH も受け止めずに止まる。
+            (Procedure("SayTooMuch",[],declareN,Set("n",Constant(0)),new NativeProcedureCatch([new NativeProcedureWhile(Compare("<",n,Constant(100)),[Say(Constant(new string('a',100))),Set("n",Add(n,Constant(1)))])],[Say(Constant("caught"))])),2000,["エラー full"])
+        ];
+        await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
+        Assert.True(server.Failures.Count==0,string.Join("\n",server.Failures));
+        foreach(var (definition,capacity,expected) in items){
+            var lines=await server.PrintedAsync(definition.Name,capacity);
+            Assert.Equal(expected,expected is ["エラー full"]?[lines[^1].StartsWith("エラー F|-20000",StringComparison.Ordinal)?"エラー full":lines[^1]]:lines);
+        }
+    }
+    private static string Summary(CrossAnswer answer){
+        var parts=new List<string>();
+        if(answer.Error is{} error){return "エラー "+error.Kind;}
+        if(answer.Results is{Length:>0} sets){parts.AddRange(sets.SelectMany(static set=>set.Rows).Select(static row=>"行 "+CrossValue.Row(row)));}
+        else{parts.Add("戻り値 "+answer.Returned);}
+        foreach(var (table,count) in new[]{("Work",3),("Journal",1)}){if(answer.Tables![table].Length!=count){parts.Add($"{table} {answer.Tables[table].Length}");}}
+        return string.Join("|",parts);
     }
 
     // ---- 断る形 ----
@@ -237,14 +373,38 @@ public sealed class OracleProcedures(ITestOutputHelper output){
             ("エラーの番号 8115 は",[declareN,new NativeProcedureCatch([insert],[new NativeScalarIf(Compare("==",Constant(8115),errorNumber),[Set("n",Constant(1))],[])])]),
             ("途中で切れる",[Throw(new string('あ',700))]),
             ("この文は",[new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[])]),
-            ("この文は",[new NativeProcedureCall("dbo","AddWork",[],null)]),
+            // 別の手続きの呼び出し。
+            ("宣言が見つかりません",[Call("Nothing",null,[])]),
+            ("省けない引数",[Call("AddWork",null,[("code",Constant("a"))])]),
+            ("引数と合いません",[Call("OneRow",null,[("other",Constant(1))])]),
+            ("出力でない引数",[declareN,Call("OneRow",null,[("id",n)],"id")]),
+            ("空の文字列になりうる値は、NULL を許す引数へ",[Call("AddRule",null,[("id",Constant(1)),("code",Constant(""))])]),
+            ("前の書き込みが",[declareN,insert,Call("AddWork",null,[("id",Constant(5)),("made",n)],"made")]),
+            ("前の書き込みが",[declareN,Call("AddWork",null,[("id",Constant(5)),("made",n)],"made"),change]),
+            ("前の書き込みが",[Call("AddTwice",null,[("id",Constant(5))]),change]),
+            ("呼んだ側の取引まで",[begin,Call("AddUndone",null,[]),commit]),
+            ("呼んだ側の取引まで",[begin,Call("AddQuietly",null,[]),commit]),
+            ("数で動きが変わる",[declareN,begin,Call("OpenCount",null,[("made",n)],"made"),commit]),
+            ("数で動きが変わる",[begin,Call("OnlyInside",null,[]),commit]),
+            ("調べてから取り消す形だけ",[begin,new NativeProcedureCatch([Call("AddTwice",null,[("id",Constant(5))])],[]),commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([Set("n",new NativeParameterExpression("s"))],[]),Call("Counted",null,[("made",n)],"made"),rollback]),
+            ("同じ名前の場所",[begin,save,Call("AddHalf",null,[]),undoHalf,commit]),
+            ("自分か、互いを",[Call("Self",null,[])]),
+            ("元のエラーをもう一度起こす",[declareN,new NativeProcedureCatch([insert],[Call("TryAdd",null,[("id",Constant(5)),("made",n)],"made"),again])]),
+            ("繰り返しの中で呼ぶ",[declareN,new NativeProcedureWhile(Compare("==",n,Constant(1)),[Call("OneRow",null,[("id",n)])])]),
+            ("取り消すことのある取引の中で",[begin,Call("OneRow",null,[("id",Constant(1))]),rollback]),
+            // 設定は、呼んだ先にも効く。受け止めたどのエラーも、取引を確定できなくする。
+            ("中でエラーを受け止めて続ける",[declareN,new NativeProcedureOption(NativeProcedureSetting.StopOnError,true),begin,Call("TryAdd",null,[("id",Constant(5)),("made",n)],"made"),commit]),
+            ("取り消さずに続ける",[declareN,letters,begin,new NativeProcedureCatch([Call("OneRow",null,[("id",new NativeParameterExpression("s"))])],[]),insert,commit]),
             // 空の文字列と NULL を見分けられない形。
             ("NULL を許す列へは",[new NativeProcedureInsertRows("dbo","Journal",["Id","WorkId","Note","Memo"],[new([Constant(2),Constant(1),Constant(""),Constant("a")])],null)]),
             ("空の文字列を持てない列へは",[Insert(Constant(4),Constant(""))]),
             ("必ず値の要る文字の列",[new NativeProcedureInsertRows("dbo","Journal",["Id","WorkId"],[new([Constant(2),Constant(1)])],null)]),
             ("見分けられない",[new NativeProcedureDeclare("t","nvarchar(5)"),new NativeScalarIf(Compare("==",Constant(1),Constant(1)),[Set("t",Constant(""))],[]),
                 Result([new("T","nvarchar(5)")],new NativeParameterExpression("t"))]),
-            ("CLOB",[new NativeProcedureDeclare("t","nvarchar(3000)")]),
+            ("BLOB",[new NativeProcedureDeclare("t","varbinary(3000)")]),
+            ("CLOB",[declareN,large,new NativeScalarIf(Compare("==",t,Constant("a")),[Set("n",Constant(1))],[])]),
+            ("1以上の定数でない",[declareN,large,Set("t",new NativeSqlOperator("Left",[t,n]))]),
             // 1行ずつの繰り返しと、手続きの中だけの表。
             ("続きの行を読めなくなります",[declareN,begin,..Each("n",[new NativeScalarIf(Compare("==",n,Constant(2)),[rollback,new NativeProcedureExit(null)],[])]),commit]),
             ("続きの行を読めなくなります",[declareN,begin,save,..Each("n",[undoHalf]),commit]),
@@ -315,19 +475,32 @@ public sealed class OracleProcedures(ITestOutputHelper output){
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
         new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},Whole("Stock")],["Id"]),
         new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20},new("Memo","System.String",false){LogicalMaximumLength=20}],["Id"]),
-        new("dbo","Rules","Rules",[Whole("Id"),new("Code","System.String",true){LogicalMaximumLength=5},Whole("Stock"),Whole("WorkId")],["Id"])
+        new("dbo","Rules","Rules",[Whole("Id"),new("Code","System.String",true){LogicalMaximumLength=5},Whole("Stock"),Whole("WorkId")],["Id"]),
+        new("dbo","Docs","Docs",[Whole("Id"),new("Body","System.String",false){LogicalMaximumLength=2100},new("Extra","System.String",true){LogicalMaximumLength=3000}],["Id"])
     ],[]);
     private static readonly string[] definitions=[
         "CREATE TABLE \"dbo\".\"Work\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(10) NOT NULL,\"Stock\" NUMBER(10) NOT NULL)",
         "CREATE TABLE \"dbo\".\"Journal\"(\"Id\" NUMBER(10) PRIMARY KEY,\"WorkId\" NUMBER(10) NOT NULL,\"Note\" NVARCHAR2(20),\"Memo\" NVARCHAR2(20))",
         // 名前の無い CHECK は、書き出す部品が足す決まり。
         "CREATE TABLE \"dbo\".\"Rules\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Code\" NVARCHAR2(5),\"Stock\" NUMBER(10) CONSTRAINT \"CK_Rules\" CHECK(\"Stock\">=0),\"WorkId\" NUMBER(10) REFERENCES \"dbo\".\"Work\"(\"Id\"),CHECK(\"Id\"<>99))",
-        "CREATE UNIQUE INDEX \"dbo\".\"IX_Rules\" ON \"dbo\".\"Rules\"(\"Code\")"
+        "CREATE UNIQUE INDEX \"dbo\".\"IX_Rules\" ON \"dbo\".\"Rules\"(\"Code\")",
+        "CREATE TABLE \"dbo\".\"Docs\"(\"Id\" NUMBER(10) PRIMARY KEY,\"Body\" NCLOB NOT NULL,\"Extra\" NCLOB)"
     ];
     private static readonly CrossTable[] tables=[
         new("Work",["Id"],[new("Id","int","",false),new("Code","string","",false),new("Stock","int","",false)],[["1","one","10"],["2","two","5"],["3","three","0"]]),
         new("Journal",["Id"],[new("Id","int","",false),new("WorkId","int","",false),new("Note","string","",true),new("Memo","string","",true)],[["1","1","first","m"]])
     ];
+    // 長い文字(CLOB)の変数と、長い文字の列のある表。
+    private static readonly NativeProcedureDeclare large=new("t","nvarchar(3000)");
+    private static readonly NativeParameterExpression t=new("t");
+    private static readonly NativeProcedureColumn[] number=[new("N","int")];
+    private static readonly NativeScalarStatement[] longer=[Set("t",Constant(new string('a',1000))),Set("t",Concat(t,t))];
+    // 表 Docs の行は、呼ぶ側が戻さない。書く手続きが、初めに消す。
+    private static readonly NativeProcedureDelete noDocs=new("dbo","Docs",null);
+    private static NativeSqlOperator Length(NativeExpression value)=>new("Len",[value]);
+    private static NativeScalarIf Unless(NativeExpression value)=>new(new NativeSqlOperator("IsNull",[value]),[Set("x",Constant(1))],[Set("x",Constant(2))]);
+    private static NativeProcedureInsertRows Doc(NativeExpression body,NativeExpression extra)=>new("dbo","Docs",["Id","Body","Extra"],[new([Constant(1),body,extra])],null);
+    private static NativeProcedureAssignment ReadDoc(string target,NativeExpression value)=>new(new(new(database.Tables[3],[]),[value]),[target]);
     private static readonly NativeSqlOperator errorNumber=new("ErrorNumber",[]),errorState=new("ErrorState",[]),errorMessage=new("ErrorMessage",[]);
     private static readonly NativeProcedureDeclare told=new("m","nvarchar(100)");
     private static readonly NativeParameterExpression m=new("m"),k=new("k");
@@ -346,6 +519,34 @@ public sealed class OracleProcedures(ITestOutputHelper output){
     private static readonly NativeProcedureNumberedWorkTable numbers=new(new("#n",[new("No","int",false,null),new("V","int",false,null)],[],[]),"No",10,3);
     private static readonly NativeSqlOperator lastNumber=new("Function",[Constant("SCOPE_IDENTITY")]);
     private static readonly NativeScalarSet Digits=Set("x",Add(new NativeSqlOperator("Multiply",[x,Constant(10)]),n));
+    // 呼ばれる手続き。
+    private static readonly NativeParameterExpression made=new("made"),given=new("t");
+    private static readonly NativeQueryDefinition[] called=[
+        // 行を足し、番号に100を足して返す。番号が6なら7を返す。
+        Procedure("AddWork",[Input("id","int"),Input("code","nvarchar(10)") with{DefaultValue=Constant("none")},Input("made","int") with{IsOutput=true}],
+            Set("made",Add(id,Constant(100))),Insert(id,code),new NativeScalarIf(Compare("==",id,Constant(6)),[new NativeProcedureExit(Constant(7))],[])),
+        Procedure("OneRow",[Input("id","int")],Result(id)),
+        // 1つの SELECT だけの手続き。
+        new("Selected","dbo",[],new(database.Tables[0],[new NativeFilter(Compare("==",Column("Id"),Constant(2))),new NativeSelect([new("Stock",Column("Stock"))])]),new("",0,0,0,0)){IsProcedure=true},
+        Procedure("AddRule",[Input("id","int"),Input("code","nvarchar(5)")],new NativeProcedureInsertRows("dbo","Rules",["Id","Code","Stock","WorkId"],[new([id,code,Constant(1),Constant(1)])],null)),
+        // 自分の取引で書き、失敗すれば取り消してエラーを出し直す。
+        Procedure("AddTwice",[Input("id","int")],new NativeProcedureCatch([begin,Insert(Constant(20),Constant("a")),Insert(id,Constant("b")),commit],[undoOpen,again])),
+        // 失敗を受け止めて、続ける。
+        Procedure("TryAdd",[Input("id","int"),Input("made","int") with{IsOutput=true}],new NativeProcedureCatch([Insert(id,Constant("try")),Set("made",Constant(1))],[Set("made",Constant(0))])),
+        Procedure("AddMore",[],begin,Insert(Constant(40),Constant("c")),Call("AddTwice",null,[("id",Constant(21))]),commit),
+        Procedure("AddHalf",[],begin,Insert(Constant(41),Constant("a")),save,Insert(Constant(42),Constant("b")),undoHalf,commit),
+        Procedure("AddUndone",[],begin,Insert(Constant(20),Constant("a")),rollback),
+        Procedure("AddQuietly",[],new NativeProcedureCatch([begin,Insert(Constant(20),Constant("a")),commit],[undoOpen])),
+        Procedure("OpenCount",[Input("made","int") with{IsOutput=true}],Set("made",open)),
+        Procedure("OnlyInside",[],new NativeScalarIf(Compare("!=",open,Constant(0)),[Throw("a")],[])),
+        Procedure("Shorten",[Input("t","nvarchar(5)") with{IsOutput=true}],Set("t",Concat(new NativeSqlOperator("Left",[given,Constant(2)]),Constant("!")))),
+        Procedure("Self",[],Call("Self",null,[])),
+        Procedure("Always",[],Throw("呼んだ先")),
+        Procedure("AddDivided",[Input("id","int")],Insert(Divide(Constant(10),id),Constant("d"))),
+        Procedure("Counted",[Input("made","int") with{IsOutput=true}],numbers,Work("#n",Constant(5)),Work("#n",Constant(6)),declareN,Count("#n"),Set("made",n)),
+        Procedure("Outer",[Input("made","int") with{IsOutput=true}],Call("AddWork",null,[("id",Constant(30)),("made",made)],"made"),Call("OneRow",null,[("id",made)])),
+        Procedure("Spoken",[Input("t","nvarchar(5)")],new NativeProcedurePrint(given))
+    ];
     private static NativeProcedureLocal Work(string table,params NativeExpression[] values)=>new(new NativeProcedureInsertRows("",table,[table=="#t"?"Code":"V"],[..values.Select(static value=>new NativeProcedureValues([value]))],null));
     private static NativeProcedureLocal Read(string table,string column,string function,NativeExpression? predicate=null)=>new(new NativeProcedureAssignment(
         new(new(new("",table,table,[..new[]{column,"No"}.Distinct().Select(static name=>new NativeColumn(name,"System.Int32",name!="No"))],[]),[..predicate is null?Array.Empty<NativeQueryStage>():[new NativeFilter(predicate)],
@@ -357,7 +558,7 @@ public sealed class OracleProcedures(ITestOutputHelper output){
         new NativeProcedureWhile(Compare("==",Constant(1),Constant(1)),[new NativeProcedureCursorFetch("c",[target]),..body]),new NativeProcedureCursorClose("c")];
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     private static OracleDefinition Written(NativeQueryDefinition definition,params (string Schema,string Table)[] triggered){
-        var writer=new OracleWriter(new(null,database),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){UniqueIndexes=[("dbo","Rules","IX_Rules")],Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};
+        var writer=new OracleWriter(new(null,database with{Queries=[..called]}),new global::System.Collections.Generic.HashSet<(string,string,string)>{("dbo","Work","Code")}){UniqueIndexes=[("dbo","Rules","IX_Rules")],Triggered=new global::System.Collections.Generic.HashSet<(string,string)>(triggered)};
         string[] statements=[..writer.Object(definition,[])];
         return new(definition.Name,statements,writer.Results,[..definition.Parameters]);
     }

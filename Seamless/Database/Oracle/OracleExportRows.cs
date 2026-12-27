@@ -30,7 +30,7 @@ internal sealed class OracleExportRows{
     /// <summary>空の文字列かバイト列があった列。行を調べた後に決まる。</summary>
     internal HashSet<string> Empties{get;}=new(StringComparer.Ordinal);
     /// <summary>長さの決まっていない列のうち、短い文字の型に入らない値のある列と、その長さ。行を調べた後に決まる。</summary>
-    internal Dictionary<string,int> Longest{get;}=new(StringComparer.Ordinal);
+    internal HashSet<string> Longest{get;}=new(StringComparer.Ordinal);
 
     internal OracleExportRows(DatabaseCatalog catalog,ExportTable table,IReadOnlyDictionary<string,string>? owners=null){
         this.table=table;
@@ -64,7 +64,7 @@ internal sealed class OracleExportRows{
             }
         }
         // 長い値のある列は CLOB か BLOB にするので、空の値も入る。
-        foreach(var ((column,reason),count) in found.Where(item=>item.Key.Reason!=empty||!this.Longest.ContainsKey(this.columns[item.Key.Column].Name)).OrderBy(static item=>item.Key.Column)){yield return $"列 {this.columns[column].Name}: {reason}({count} 行)";}
+        foreach(var ((column,reason),count) in found.Where(item=>item.Key.Reason!=empty||!this.Longest.Contains(this.columns[item.Key.Column].Name)).OrderBy(static item=>item.Key.Column)){yield return $"列 {this.columns[column].Name}: {reason}({count} 行)";}
         foreach(var (name,count) in changed){yield return $"列 {name}: {ComputedDecimalCheck.Reason}({count} 行)";}
     }
     private const string empty="空の値があります。Oracle では NULL と見分けられません。元の値を直すか、この表を外してください。";
@@ -82,7 +82,7 @@ internal sealed class OracleExportRows{
         if(Problem(value,type) is{} reason){return reason;}
         // 長さの決まっていない列だけは、長い値の入る型に変えられる。
         if(type.Length is not>0&&!OracleWriter.IsLarge(type)&&(length>OracleWriter.Capacity(type)||type.Name=="varchar"&&Encoding.UTF8.GetByteCount((string)value)>OracleWriter.Capacity(type))){
-            this.Longest[column.Name]=Math.Max(this.Longest.GetValueOrDefault(column.Name),Math.Max(length,OracleWriter.Capacity(type)+1));
+            this.Longest.Add(column.Name);
         }
         return null;
     }

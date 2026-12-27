@@ -15,7 +15,7 @@ internal sealed record MySqlParameterRow(string Routine,string Kind,int Position
 /// </summary>
 /// <param name="table">取り込む表。取り込まない表は null。</param>
 /// <param name="columns">ビューの列。</param>
-internal sealed class MySqlDefinitionReader(string database,string collation,int divisionDigits,Func<string,MySqlRelation?> table,Func<string,(string Name,MySqlColumnType Type)[]> columns,
+internal sealed class MySqlDefinitionReader(string database,string version,string collation,int divisionDigits,Func<string,MySqlRelation?> table,Func<string,(string Name,MySqlColumnType Type)[]> columns,
     IEnumerable<MySqlViewRow> views,IEnumerable<MySqlRoutineRow> routines,ILookup<(string Routine,string Kind),MySqlParameterRow> parameters,IEnumerable<string> tables,
     Action<CompatibilityObjectKind,string,string,string> issue){
     /// <summary>書き出しのときに、MySQL へ足した補助の関数。元の定義には無いので、取り込まない。</summary>
@@ -28,7 +28,7 @@ internal sealed class MySqlDefinitionReader(string database,string collation,int
     private readonly Dictionary<string,(MySqlSignature Signature,RoutineCatalog? Catalog,HashSet<string> Calls)?> doneRoutines=new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> tables=new(tables,StringComparer.OrdinalIgnoreCase);
 
-    private MySqlContext Context(HashSet<string>? calls=null)=>new(database,collation,divisionDigits,name=>table(name)??this.View(name)?.Relation,name=>{
+    private MySqlContext Context(HashSet<string>? calls=null)=>new(database,version,collation,divisionDigits,name=>table(name)??this.View(name)?.Relation,name=>{
         var signature=this.Routine(name)?.Signature;
         if(signature is not null){calls?.Add(signature.Name);}
         return signature;

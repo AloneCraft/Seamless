@@ -70,6 +70,11 @@ internal sealed class OracleInitialValues{
                 this.Use(assigned,insert.Rows);
                 return assigned;
             case NativeProcedureUpdate{Reads.IsEmpty:true,Output:null} update:this.Use(assigned,update.Values.Append<NativeExpression?>(update.Predicate));return assigned;
+            case NativeProcedurePrint print:this.Use(assigned,print.Value);return assigned;
+            // 出力引数も、呼ぶ前の値を渡す。
+            case NativeProcedureCall call:
+                this.Use(assigned,call.Arguments.Select(static argument=>argument.Value));
+                return assigned||call.Status is{} status&&this.Names(status)||call.Arguments.Any(argument=>argument is{IsOutput:true,Value:NativeParameterExpression variable}&&this.Names(variable.Name));
             case NativeProcedureDelete delete:this.Use(assigned,delete.Predicate);return assigned;
             // 調べ方を決めていない文は、読むと見なす。
             default:

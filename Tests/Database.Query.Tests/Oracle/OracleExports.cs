@@ -407,6 +407,26 @@ public sealed class OracleExports(ITestOutputHelper output){
     }
 
     // ---- ビュー、関数、手続き ----
+    /// <summary>長い値があるので CLOB にした列へ、手続きから、今あるどの行よりも長い値を書ける。</summary>
+    [OracleFact]public async Task AProcedureCanWriteLongerTextThanTheExistingRows(){
+        var notes=new TableCatalog("Notes",[Id(),new(1,"Body",Text("nvarchar",-1),false)],new("PK_Notes",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[notes],[],[new("dbo","Grow",RoutineKind.StoredProcedure,null,[],[],"""
+            CREATE PROCEDURE dbo.Grow AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @text nvarchar(max);
+                SELECT @text=Body FROM dbo.Notes WHERE Id=1;
+                SET @text=@text+@text;
+                UPDATE dbo.Notes SET Body=@text+N'z' WHERE Id=1;
+            END;
+            """,false,1,0){SourceObjectType="P"}])],order);
+        using var source=Publish(catalog,new(){["Notes"]=[[1,new string('x',3000)],[2,"short"]]});
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            target.RunNamed("BEGIN @dbo.\"Grow\"; END;");
+            Assert.Equal(["6001|z","5|t"],target.Lines("SELECT LENGTH(\"Body\")||'|'||TO_CHAR(SUBSTR(\"Body\",-1)) AS text FROM @dbo.\"Notes\" ORDER BY \"Id\""));
+        });
+    }
     [OracleFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
         var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false),new(3,"Long",Text("nvarchar",30),false)],new("PK_Items",[new("Id",false)]));

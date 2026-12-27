@@ -39,7 +39,6 @@ internal sealed partial class MySqlWriter{
         if(rules.Any(static rule=>rule.Action=="Insert")){this.RefuseIdentity(schema,table,rules.Where(static rule=>rule.Action=="Insert").SelectMany(static rule=>rule.Columns));}
 
         string[] written=[..rules.SelectMany(static rule=>rule.Columns).Distinct(StringComparer.Ordinal)];
-        static string Key(int index)=>FormattableString.Invariant($"`@@k{index+1}`");
         string Value(string column)=>FormattableString.Invariant($"`@@v{Array.IndexOf(written,column)+1}`");
         string ColumnText(string column)=>MySqlSchemaScript.ColumnType(this.ColumnType(schema,table,column));
         var stage=this.WorkRelation(FormattableString.Invariant($"@@write{++this.staged}"));
@@ -96,6 +95,8 @@ internal sealed partial class MySqlWriter{
         var count=deletes.Length==0?"COUNT(*)":"COUNT(DISTINCT CASE WHEN "+ruleColumn+" IN ("+deletes+") THEN "+Key(0)+" END"+string.Concat(key.Skip(1).Select((_,index)=>","+Key(index+1)))+")+COALESCE(SUM("+ruleColumn+" NOT IN ("+deletes+")),0)";
         return this.After(()=>this.body.Insert(end,spaces+"SET "+rowCount+"=(SELECT "+count+" FROM "+stage+");"));
     }
+    // 途中の表に入れる、書く行の主キー。
+    private static string Key(int index)=>FormattableString.Invariant($"`@@k{index+1}`");
     private void RefuseIdentity(string schema,string table,IEnumerable<string> columns){
         if(this.TableDefinition(schema,table)?.Columns.Any(column=>column.IsIdentity&&columns.Contains(column.Name))==true){
             // NULL を入れると、MySQL はエラーにしないで、新しい番号を付ける。
@@ -180,17 +181,30 @@ internal sealed partial class MySqlWriter{
         this.TableRow(merge.Schema,merge.Table,[on,..rules.Select(static rule=>rule.Test).OfType<NativeExpression>(),..rules.SelectMany(static rule=>rule.Values)]);
         var (matches,target)=(this.Expression(on,"q"),this.Relation(merge.Schema,merge.Table));
         var written=new List<StagedRule>();
+        // 決まりごとに表を読むと、その間にほかの接続が書いた行が、どの決まりにも当たらないことがある。
+        // 元からあった行を、初めに1回だけ選んで書き換えられないようにし、どの決まりも、その行だけをあると見なす。
+        string[] key=rules.Length==1?[]:[..this.Table(merge.Schema,merge.Table).PrimaryKey];
+        var known=key.Length==0?null:this.WorkRelation(FormattableString.Invariant($"@@found{this.staged+1}"));
+        var chosen=string.Join(" AND ",key.Select((column,index)=>"k."+Key(index)+"=q."+this.Quote(column)));
+        if(known is not null){
+            this.mirrors[known]="CREATE TEMPORARY TABLE "+known+" ("+string.Join(",",key.Select((column,index)=>Key(index)+" "+MySqlSchemaScript.ColumnType(this.ColumnType(merge.Schema,merge.Table,column))))+") ENGINE=InnoDB DEFAULT CHARACTER SET utf8mb4;";
+        }
         for(var index=0;index<rules.Length;index++){
             var rule=rules[index];
             // 同じ種類の決まりは、先に書いた物から1つだけが当たる。
             string[] tests=[..rules.Take(index).Where(earlier=>earlier.Row==rule.Row&&earlier.Item==rule.Item&&earlier.Test is not null).Select(earlier=>"("+this.Expression(earlier.Test!,"q")+") IS NOT TRUE"),
                 ..rule.Test is{} test?["("+this.Expression(test,"q")+")"]:Array.Empty<string>()];
-            string[] filters=[..rule switch{{Row:false}=>["NOT EXISTS(SELECT 1 FROM "+target+" AS q WHERE "+matches+")"],{Item:false}=>["NOT EXISTS(SELECT 1 FROM "+source+" AS s WHERE "+matches+")"],_=>Array.Empty<string>()},..tests];
+            string[] filters=[..rule switch{{Row:false}=>["NOT EXISTS(SELECT 1 FROM "+target+" AS q"+(known is null?"":" JOIN "+known+" AS k ON "+chosen)+" WHERE "+matches+")"],{Item:false}=>["NOT EXISTS(SELECT 1 FROM "+source+" AS s WHERE "+matches+")"],_=>Array.Empty<string>()},
+                ..known is not null&&rule.Row?["EXISTS(SELECT 1 FROM "+known+" AS k WHERE "+chosen+")"]:Array.Empty<string>(),..tests];
             written.Add(new(rule.Action,rule.Columns,[..rule.Values.Select((value,at)=>this.Stored(value,this.Expression(value,"q"),this.ColumnType(merge.Schema,merge.Table,rule.Columns[at])))],
                 rule switch{{Row:false}=>" FROM "+source+" AS s",{Item:false}=>" FROM "+target+" AS q",_=>" FROM "+target+" AS q JOIN "+source+" AS s ON "+matches}+(filters.Length==0?"":" WHERE "+string.Join(" AND ",filters))));
         }
-        return this.Staged(merge.Schema,merge.Table,written,()=>this.Lines("DELETE FROM "+source+";",
-            "INSERT "+(rows.Source.RecursiveCte is{} cte?RecursionLimit(cte):"")+"INTO "+source+" ("+this.ColumnList(names)+") "+select+";"),repeats:rules.Any(static rule=>rule is{Row:true,Item:true}),
+        return this.Staged(merge.Schema,merge.Table,written,()=>{
+            this.Lines("DELETE FROM "+source+";","INSERT "+(rows.Source.RecursiveCte is{} cte?RecursionLimit(cte):"")+"INTO "+source+" ("+this.ColumnList(names)+") "+select+";");
+            if(known is null){return;}
+            this.Lines("DELETE FROM "+known+";","INSERT INTO "+known+" ("+string.Join(",",key.Select((_,index)=>Key(index)))+") SELECT "+string.Join(",",key.Select(column=>"q."+this.Quote(column)))
+                +" FROM "+target+" AS q"+(rules.Any(static rule=>!rule.Item)?"":" JOIN "+source+" AS s ON "+matches)+" FOR UPDATE OF q;");
+        },repeats:rules.Any(static rule=>rule is{Row:true,Item:true}),
             replaces:keys=>this.ReplacesKeys(merge,on,rules,keys));
     }
     // 足す行のキーが、突き合わせに使った値そのものなら、同じキーの行は元の表に無い。
