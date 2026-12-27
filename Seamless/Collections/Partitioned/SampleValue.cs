@@ -12,8 +12,6 @@ namespace Seamless.Collections.Partitioned;
 /// <param name="Type"><see cref="Nullable{T}"/> の型なら、値があるかどうかの印。</param>
 /// <param name="At">列の先頭からの場所。</param>
 internal readonly record struct SampleValue(Type Type,int At){
-    /// <summary>true と false の2つの値だけを持つ型か。</summary>
-    internal bool IsFlag=>this.Type==typeof(bool)||IsSql(this.Type)&&IsSqlFlag(this.Type);
     /// <summary>参照を含まない型の中の、正しいバイトの並びが決まっている場所。利用者が作った構造体は、中の列まで開く。</summary>
     /// <param name="field"><paramref name="type"/> の値を持つ列。固定長の配列の要素の数は、列にだけ書いてある。</param>
     internal static SampleValue[] Of(Type type,FieldInfo? field=null){

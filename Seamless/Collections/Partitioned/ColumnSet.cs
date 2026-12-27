@@ -32,10 +32,13 @@ public sealed class ColumnSet<TRow>{
         }
     }
     /// <param name="rowBytes">固定長の行の長さ。長さの変わる行では0で、いつも列だけを残す。</param>
-    internal static ColumnSet<TRow> Create(RowLayout<TRow>? layout,int rowBytes,Func<FieldInfo,bool> breaksKey,Expression<Func<TRow,object?>>[] columns){
+    /// <param name="hasComputedKey">行の列を変えると、キーが変わることがある。</param>
+    internal static ColumnSet<TRow> Create(RowLayout<TRow>? layout,int rowBytes,bool hasComputedKey,Expression<Func<TRow,object?>>[] columns){
         ArgumentNullException.ThrowIfNull(columns);
         if(layout is null){
             throw new NotSupportedException($"The columns of '{typeof(TRow)}' cannot be updated one by one. Update the whole row.");
+        }else if(hasComputedKey){
+            throw new NotSupportedException($"The key of '{typeof(TRow)}' is computed, so updating some of its columns could change the key. Update the whole row.");
         }else if(columns.Length==0){
             throw new ArgumentException("At least one column is required.",nameof(columns));
         }else{
@@ -48,11 +51,7 @@ public sealed class ColumnSet<TRow>{
             }else{
             }
             if(body is MemberExpression{Expression:ParameterExpression} member&&layout.FieldOf(member.Member) is {} field){
-                if(breaksKey(field)){
-                    throw new NotSupportedException($"The key of '{typeof(TRow)}' is computed from '{member.Member.Name}'. Update the whole row.");
-                }else{
-                    fields[i]=field;
-                }
+                fields[i]=field;
             }else{
                 throw new ArgumentException($"'{columns[i]}' is not a stored column.",nameof(columns));
             }

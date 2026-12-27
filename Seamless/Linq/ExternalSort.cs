@@ -33,7 +33,7 @@ internal static unsafe class ExternalSort<T,TKey>{
         var rows=new List<Row>();
         global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)>? codec=null;
         if(scope.Codecs.CanEncode<(long,TKey,T)>()){
-            codec=scope.Codecs.Get<(long,TKey,T)>();
+            codec=scope.Codecs.GetOriginal<(long,TKey,T)>();
         }else{
         }
         // 組み込みの値codecで同期読み取りする退避だけを、別の枝へ引き渡す。

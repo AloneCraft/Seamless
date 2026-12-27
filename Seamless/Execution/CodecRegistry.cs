@@ -27,6 +27,7 @@ public sealed class CodecRegistry{
     private readonly object gate=new();
     private readonly Dictionary<Type,RegisteredCodec> registered=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,object> codecs=new();
+    private readonly Dictionary<Type,object> originals=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,MemberInfo[]> members=new();
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,CanonicalFieldReader> fieldReaders=new();
     private bool frozen;
@@ -76,6 +77,24 @@ public sealed class CodecRegistry{
             var schema=this.Schema(typeof(T),new HashSet<Type>());this.frozen=true;
             var codec=new CanonicalCodec<T>(this,SHA256.HashData(Encoding.UTF8.GetBytes(CanonicalFormat+"|"+schema)));
             this.codecs[typeof(T)]=codec;return codec;
+        }
+    }
+    /// <summary>クエリの途中結果を一時ファイルへ退避するときの変換。読み戻すと、そろえていない元の値になる。書ける型は <see cref="Get"/> と同じ。</summary>
+    internal global::Seamless.Execution.Codecs.IAdapter<T> GetOriginal<T>(){
+        // 参照形式のほかの変換は、もともと値をそろえない
+        var codec=this.Get<T>();
+        if(codec is not Codecs.RecordGraphCodec<T>){
+            return codec;
+        }else{
+        }
+        lock(this.gate){
+            if(this.originals.TryGetValue(typeof(T),out var cached)){
+                return (global::Seamless.Execution.Codecs.IAdapter<T>)cached;
+            }else{
+                var original=new Codecs.OriginalRecordGraphCodec<T>(this.graphBudget!,this.graphCancellation);
+                this.originals.Add(typeof(T),original);
+                return original;
+            }
         }
     }
     public bool CanEncode<T>(){

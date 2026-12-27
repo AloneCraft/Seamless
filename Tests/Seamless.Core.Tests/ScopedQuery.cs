@@ -309,11 +309,17 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
     private static int FLinqDistinctCount(float[] input)=>input.Distinct().Count();
     /// <summary>比較器を省いた各演算は、等しい値を同じキーにし、結果には最初に出た元の値を返す。途中で退避する量でも同じ。</summary>
     [Theory]
-    [InlineData(64<<20)]
-    [InlineData(8192)]
+    [InlineData(64<<20,false)]
+    [InlineData(8192,false)]
+    [InlineData(64<<20,true)]
+    [InlineData(32<<10,true)]
     [global::Seamless.FLinq.LinqIntercept(false)]
-    public void NormalizedKeysReturnTheFirstOriginalValues(int memory){
+    public void NormalizedKeysReturnTheFirstOriginalValues(int memory,bool graph){
         using var scope=new Scope(new(){MemoryLimitBytes=memory,TemporaryStorageLimitBytes=64<<20});
+        if(graph){
+            scope.Codecs.UseRecordGraphSerialization(scope.Budget);
+        }else{
+        }
         var first=Enumerable.ToArray(Enumerable.Select(Enumerable.Range(0,600),static i=>i+0.00m));
         var second=Enumerable.ToArray(Enumerable.Select(Enumerable.Range(0,600),static i=>(decimal)i));
         var expected=Enumerable.ToArray(Enumerable.Select(first,Shape));
@@ -324,8 +330,16 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
         Assert.Empty(Enumerable.ToArray(scope.Query(first).Except(second)));
         var joined=Enumerable.ToArray(scope.Query(second).Join(first,static x=>x,static x=>x,static (outer,inner)=>Shape(outer)+"/"+Shape(inner)));
         Assert.Equal(Enumerable.Zip(second,first,static (outer,inner)=>Shape(outer)+"/"+Shape(inner)),joined);
+        // 比較器を渡しても、組の要素、並べ替えた行、保存した途中結果も、元の値のまま
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).GroupBy(static x=>x,EqualityComparer<decimal>.Default)),static group=>Shape(group.Key)));
+        Assert.Equal(Enumerable.Zip(first,second,static (x,y)=>Shape(x)+"/"+Shape(y)),
+            Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).GroupBy(static x=>x)),static group=>string.Join("/",Enumerable.Select(group,Shape))));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(Enumerable.Reverse(first)).OrderBy(static x=>x)),Shape));
         // 少ない上限では、実際にファイルへ移っている
         Assert.Equal(memory<1<<20,scope.Budget.PeakTemporaryStorageBytes>0);
+        using(var stored=scope.Query(first).ToStorage()){
+            Assert.Equal(expected,Enumerable.Select(stored,Shape));
+        }
         static string Shape(decimal value)=>string.Join(",",decimal.GetBits(value));
     }
 

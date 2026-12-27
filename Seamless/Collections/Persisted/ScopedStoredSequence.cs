@@ -19,7 +19,7 @@ public sealed class ScopedStoredSequence<T>:IEnumerable<T>,IDisposable{
     private bool sealedForReading;
     private bool disposed;
     public ScopedStoredSequence(ExecutionScope scope){
-        this.scope=scope;this.codec=scope.Codecs.Get<T>();
+        this.scope=scope;this.codec=scope.Codecs.GetOriginal<T>();
         this.file=scope.CreateTemporaryFile();
         scope.Own(this);
     }
@@ -28,7 +28,7 @@ public sealed class ScopedStoredSequence<T>:IEnumerable<T>,IDisposable{
     public void Append(T value){
         this.Check();
         if(this.sealedForReading){throw new InvalidOperationException("This stored sequence is sealed for reading.");}
-        using var encoded=this.scope.Encode(value);
+        using var encoded=this.scope.Encode(value,this.codec);
         this.file.Position=this.file.Length;
         Span<byte> prefix=stackalloc byte[4];
         BinaryPrimitives.WriteInt32LittleEndian(prefix,encoded.Memory.Length);

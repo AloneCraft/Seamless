@@ -20,10 +20,13 @@ internal sealed class RecordGraphState:IDisposable{
     internal Dictionary<Type,int> WrittenTypes{get;}
     internal Dictionary<int,Type> ReadTypes{get;}
     internal int NextTypeId{get;set;}=1;
+    /// <summary>値をそろえずに、元の値のまま読み書きする。クエリの途中結果を一時ファイルへ退避するときだけ使う。</summary>
+    internal bool KeepsOriginal{get;}
     internal long OutputBytes{get;private set;}
 
-    internal RecordGraphState(Type root,ResourceBudget? budget,CancellationToken cancellationToken,bool ownOutput=false){
+    internal RecordGraphState(Type root,ResourceBudget? budget,CancellationToken cancellationToken,bool ownOutput=false,bool keepsOriginal=false){
         cancellationToken.ThrowIfCancellationRequested();
+        this.KeepsOriginal=keepsOriginal;
         this.cancellationToken=cancellationToken;
         this.memory=(budget??RecordValueContext.DefaultBudget).ReserveMemory(1024);
         try{

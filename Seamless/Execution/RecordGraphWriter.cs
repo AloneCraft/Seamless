@@ -17,6 +17,7 @@ internal ref struct RecordGraphWriter(Span<byte> destination,RecordGraphState st
     private readonly bool measuring=measuring;
     private int position;
     internal int Length=>this.position;
+    internal bool KeepsOriginal=>this.state.KeepsOriginal;
 
     internal void Header<T>(){this.Bytes(Codecs.RecordGraphFormat.Mark);this.Bytes(RecordGraphPolicy.Get(typeof(T)).Schema);}
     internal void Byte(byte value){var bytes=this.Take(1);if(!this.measuring){bytes[0]=value;}}

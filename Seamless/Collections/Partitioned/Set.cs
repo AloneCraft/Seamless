@@ -103,9 +103,9 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public IReadOnlyList<LookupStep> LastLookup=>this.Table.LastLookup(this.usage);
     /// <summary>
     /// 更新する列の組を作る。<c>Set&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
-    /// キーを計算で作る列と、列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
+    /// キーが行の列そのもの（か、列を並べただけの構造体）でない行と、列ごとに書けない型の行では、<see cref="NotSupportedException"/> になる。行の全体を更新する。
     /// </summary>
-    public static ColumnSet<TRecord> Columns(params Expression<Func<TRecord,object?>>[] columns)=>ColumnSet<TRecord>.Create(RecordKey<TKey,TRecord>.Layout,RecordRow<TKey,TRecord>.Size,RecordKey<TKey,TRecord>.BreaksKey,columns);
+    public static ColumnSet<TRecord> Columns(params Expression<Func<TRecord,object?>>[] columns)=>ColumnSet<TRecord>.Create(RecordKey<TKey,TRecord>.Layout,RecordRow<TKey,TRecord>.Size,RecordKey<TKey,TRecord>.IsComputed,columns);
     /// <summary>同じキーの行の、選んだ列だけを <paramref name="item"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーの行がなければ false。</returns>
     public bool Update(TRecord item,ColumnSet<TRecord> columns){

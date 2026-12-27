@@ -20,6 +20,7 @@ internal ref partial struct RecordGraphReader(ReadOnlySpan<byte> source,RecordGr
     private long validatedCharacters,validatedElements,validationNodes;
     private int validationDepth,typeDepth;
     internal bool AtEnd=>this.position==this.source.Length;
+    internal bool KeepsOriginal=>this.state.KeepsOriginal;
 
     internal void Header<T>(){
         if(!this.Bytes(4).SequenceEqual(Codecs.RecordGraphFormat.Mark)||!this.Bytes(32).SequenceEqual(RecordGraphPolicy.Get(typeof(T)).Schema)){

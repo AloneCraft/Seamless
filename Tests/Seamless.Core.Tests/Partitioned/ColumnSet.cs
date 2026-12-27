@@ -200,7 +200,7 @@ public partial class ColumnSet{
         }
         Assert.Equal(500,seen);
     }
-    /// <summary>計算で作るキーの行も読み書きできる。キーを変えてしまう列は、更新する列に指定できない。</summary>
+    /// <summary>計算で作るキーの行も読み書きできる。どの列がキーを変えるか確かめられないので、どの列も、更新する列に指定できない。</summary>
     [Fact,Trait("Category","Unit")]public void ComputedKeys(){
         using var store=CommonStore.CreateTemporary(Limits(64L<<20));
         using var data=store.CreatePartitionedSet<int,Computed>();
@@ -211,15 +211,14 @@ public partial class ColumnSet{
             set.Add(new(i,i*2,"t"+i));
             trimmed.Add(new(" "+i+" ",i));
         }
-        var text=Set<int,Computed>.Columns(static c=>c.Text);
         for(var i=0;i<100;i++){
-            Assert.True(set.Update(new(i,i*2,"longer text "+i),text));
             Assert.True(set.TryGetValue(i*1002,out var row));
-            Assert.Equal(new(i,i*2,"longer text "+i),row);
+            Assert.Equal(new(i,i*2,"t"+i),row);
             Assert.True(trimmed.TryGetValue(i.ToString(),out var spaced));
             Assert.Equal(new(" "+i+" ",i),spaced);
         }
         Assert.Throws<NotSupportedException>(static ()=>Set<int,Computed>.Columns(static c=>c.Low));
+        Assert.Throws<NotSupportedException>(static ()=>Set<int,Computed>.Columns(static c=>c.Text));
         Assert.Throws<NotSupportedException>(static ()=>Set<string,Trimmed>.Columns(static t=>t.Name));
     }
     [MemoryPackable]internal partial class Shared{

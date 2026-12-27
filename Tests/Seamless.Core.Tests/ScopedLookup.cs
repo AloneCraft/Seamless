@@ -85,34 +85,50 @@ public sealed class ScopedLookup{
         Assert.True(target.ContainsKey(1m));
         Assert.Equal(decimal.GetBits(1.0m),decimal.GetBits(target.FindGroup(1.000m,out _)!.Key));
     }
-    /// <summary>そろえる型のキーを、途中でファイルへ移る量で足しても、組の分かれ方と結果のキーのバイトが変わらないこと。</summary>
+    /// <summary>そろえる型のキーと要素を、途中でファイルへ移る量で足しても、組の分かれ方と、結果のキーと要素のバイトが変わらないこと。RecordGraph の保存形式でも同じ。</summary>
     [Theory,MemberData(nameof(Limits))]public void FirstOriginalKeys(int memory){
-        // 1件目と2件目は等しいが、バイトが違う
-        CheckOriginal(memory,static (i,second)=>second?i+0.00m:(decimal)i,static key=>string.Join(",",decimal.GetBits(key)));
-        CheckOriginal(memory,static (i,second)=>i==0?(second?-0.0:0.0):i==1?(second?-double.NaN:double.NaN):i,
-            static key=>BitConverter.DoubleToInt64Bits(key).ToString());
-        CheckOriginal(memory,static (i,second)=>new DateTime(i+1L,second?DateTimeKind.Local:DateTimeKind.Unspecified),static key=>key.Ticks+" "+key.Kind);
-        CheckOriginal(memory,static (i,second)=>new DateTimeOffset(new DateTime(2026,1,1).AddMinutes(i+(second?540:0)),TimeSpan.FromHours(second?9:0)),
-            static key=>key.Ticks+" "+key.Offset);
-        CheckOriginal<decimal?>(memory,static (i,second)=>i==0?null:second?i+0.00m:(decimal)i,static key=>key is {} value?string.Join(",",decimal.GetBits(value)):"null");
-        CheckOriginal(memory,static (i,second)=>(i,second?1.00m:1m),static key=>key.Item1+" "+key.Item2.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        CheckOriginal(memory,static (i,second)=>new{Id=i,Price=second?i+0.00m:(decimal)i},static key=>key.Id+" "+key.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        CheckOriginals(memory,false);
+        CheckOriginals(memory,true);
+        // クラスのキーは、RecordGraph の形式だけが中身で比べる
+        CheckOriginal(memory,true,static (i,second)=>new Price(i,second?i+0.00m:i),static key=>key.Id+" "+key.Value.ToString(System.Globalization.CultureInfo.InvariantCulture));
     }
-    [global::Seamless.FLinq.LinqIntercept(false)]private static void CheckOriginal<TKey>(int memory,Func<int,bool,TKey> create,Func<TKey,string> shape){
+    private sealed class Price(int id,decimal value){
+        public int Id{get;}=id;
+        public decimal Value{get;}=value;
+    }
+    private static void CheckOriginals(int memory,bool graph){
+        // 1件目と2件目は等しいが、バイトが違う
+        CheckOriginal(memory,graph,static (i,second)=>second?i+0.00m:(decimal)i,static key=>string.Join(",",decimal.GetBits(key)));
+        CheckOriginal(memory,graph,static (i,second)=>i==0?(second?-0.0:0.0):i==1?(second?-double.NaN:double.NaN):i,
+            static key=>BitConverter.DoubleToInt64Bits(key).ToString());
+        CheckOriginal(memory,graph,static (i,second)=>new DateTime(i+1L,second?DateTimeKind.Local:DateTimeKind.Unspecified),static key=>key.Ticks+" "+key.Kind);
+        CheckOriginal(memory,graph,static (i,second)=>new DateTimeOffset(new DateTime(2026,1,1).AddMinutes(i+(second?540:0)),TimeSpan.FromHours(second?9:0)),
+            static key=>key.Ticks+" "+key.Offset);
+        CheckOriginal(memory,graph,static (i,second)=>new DateTimeOffset(new DateTime(2026,1,1).AddMinutes(i-(second?210:-840)),TimeSpan.FromMinutes(second?-210:840)),
+            static key=>key.Ticks+" "+key.Offset);
+        CheckOriginal<decimal?>(memory,graph,static (i,second)=>i==0?null:second?i+0.00m:(decimal)i,static key=>key is {} value?string.Join(",",decimal.GetBits(value)):"null");
+        CheckOriginal(memory,graph,static (i,second)=>(i,second?1.00m:1m),static key=>key.Item1+" "+key.Item2.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        CheckOriginal(memory,graph,static (i,second)=>new{Id=i,Price=second?i+0.00m:(decimal)i},static key=>key.Id+" "+key.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+    [global::Seamless.FLinq.LinqIntercept(false)]private static void CheckOriginal<TKey>(int memory,bool graph,Func<int,bool,TKey> create,Func<TKey,string> shape){
         const int keys=900;
         // 半分のキーは小数点なしの形が先、残りは後
         var rows=Standard.ToArray(Standard.Select(Standard.Range(0,keys*2),i=>create(i%keys,(i<keys)==(i%2!=0))));
         var expected=Standard.ToArray(Standard.Select(Standard.Range(0,keys),i=>shape(rows[i])));
         using var scope=Create(memory);
-        using(var target=ScopedLookup<TKey,int>.Create(scope,null)){
+        if(graph){
+            scope.Codecs.UseRecordGraphSerialization(scope.Budget);
+        }else{
+        }
+        using(var target=ScopedLookup<TKey,(int Number,TKey Key)>.Create(scope,null)){
             for(var i=0;i<rows.Length;i++){
-                target.Add(rows[i],i);
+                target.Add(rows[i],(i,rows[i]));
             }
             Assert.Equal(memory<1<<20,scope.Budget.TemporaryStorageBytes!=0);
             var groups=Standard.ToArray(target.Groups());
             Assert.Equal(expected,Standard.Select(groups,group=>shape(group.Key)));
             for(var i=0;i<keys;i++){
-                Assert.Equal([i,i+keys],groups[i]);
+                Assert.Equal([(i,expected[i]),(i+keys,shape(rows[i+keys]))],Standard.Select(groups[i],element=>(element.Number,shape(element.Key))));
                 // 後に出た形で探しても見つかり、返るキーは最初の形
                 Assert.Equal(expected[i],shape(target.FindGroup(rows[i+keys],out _)!.Key));
                 Assert.NotEqual(0,target.FindFirst(rows[i+keys]));

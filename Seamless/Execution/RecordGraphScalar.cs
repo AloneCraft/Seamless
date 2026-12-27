@@ -28,8 +28,25 @@ internal static class RecordGraphNullable<T>{
 }
 
 internal static class RecordGraphScalar<T>{
+    // 元の値のまま書くとき、そろえた形では使わないビットに、日時の種類と、時差の有無を置く。
+    // そろっている値は、どちらの書き方でも同じバイトになり、同じ値に戻る。
+    private const int KindBit=62;
+    private const ulong HasOffset=1UL<<63;
     internal static void Write(ref RecordGraphWriter writer,T value){
-        value=RecordScalarValue<T>.Normalize(value);
+        if(writer.KeepsOriginal){
+            if(typeof(T)==typeof(DateTime)){
+                var time=Unsafe.As<T,DateTime>(ref value);
+                writer.UInt64((ulong)time.Ticks|(ulong)(time.Kind^DateTimeKind.Utc)<<KindBit);
+                return;
+            }else if(typeof(T)==typeof(DateTimeOffset)&&Unsafe.As<T,DateTimeOffset>(ref value) is {TotalOffsetMinutes:not 0} time){
+                writer.UInt64((ulong)time.UtcTicks|HasOffset);
+                writer.UInt16(unchecked((ushort)time.TotalOffsetMinutes));
+                return;
+            }else{
+            }
+        }else{
+            value=RecordScalarValue<T>.Normalize(value);
+        }
         if(typeof(T)==typeof(string)){writer.Text(Unsafe.As<T,string?>(ref value));return;}
         if(typeof(T)==typeof(decimal)){
             Span<int> bits=stackalloc int[4];decimal.GetBits(Unsafe.As<T,decimal>(ref value),bits);
@@ -62,11 +79,21 @@ internal static class RecordGraphScalar<T>{
             Span<int> bits=stackalloc int[4];for(var index=0;index<4;index++){bits[index]=reader.Int32();}
             try{Unsafe.As<T,decimal>(ref value)=new decimal(bits);}catch(ArgumentException error){throw new InvalidDataException("Invalid graph decimal.",error);}
         }else if(typeof(T)==typeof(DateTime)){
-            var ticks=reader.UInt64();if(ticks>(ulong)DateTime.MaxValue.Ticks){throw new InvalidDataException("Invalid graph date.");}
-            Unsafe.As<T,DateTime>(ref value)=new((long)ticks,DateTimeKind.Utc);
+            var ticks=reader.UInt64();var kind=DateTimeKind.Utc;
+            if(reader.KeepsOriginal){
+                kind=(DateTimeKind)(ticks>>KindBit)^DateTimeKind.Utc;ticks&=(1UL<<KindBit)-1;
+            }else{
+            }
+            if(ticks>(ulong)DateTime.MaxValue.Ticks||kind>DateTimeKind.Local){throw new InvalidDataException("Invalid graph date.");}
+            Unsafe.As<T,DateTime>(ref value)=new((long)ticks,kind);
         }else if(typeof(T)==typeof(DateTimeOffset)){
-            var ticks=reader.UInt64();if(ticks>(ulong)DateTime.MaxValue.Ticks){throw new InvalidDataException("Invalid graph date offset.");}
-            Unsafe.As<T,DateTimeOffset>(ref value)=new((long)ticks,TimeSpan.Zero);
+            var ticks=reader.UInt64();var offset=TimeSpan.Zero;
+            if(reader.KeepsOriginal&&(ticks&HasOffset)!=0){
+                ticks&=~HasOffset;offset=TimeSpan.FromMinutes(unchecked((short)reader.UInt16()));
+            }else{
+            }
+            if(ticks>(ulong)DateTime.MaxValue.Ticks){throw new InvalidDataException("Invalid graph date offset.");}
+            try{Unsafe.As<T,DateTimeOffset>(ref value)=new DateTimeOffset((long)ticks,TimeSpan.Zero).ToOffset(offset);}catch(ArgumentException error){throw new InvalidDataException("Invalid graph date offset.",error);}
         }else if(typeof(T)==typeof(DateOnly)){
             var day=reader.Int32();if((uint)day>(uint)DateOnly.MaxValue.DayNumber){throw new InvalidDataException("Invalid graph day.");}
             Unsafe.As<T,DateOnly>(ref value)=DateOnly.FromDayNumber(day);
@@ -88,7 +115,11 @@ internal static class RecordGraphScalar<T>{
                 default:throw new NotSupportedException($"Unsupported record scalar '{typeof(T)}'.");
             }
         }
-        // 不正な非正規表現も同じ規則へ収束させ、境界後は既定表現だけを使う。
-        return RecordScalarValue<T>.Normalize(value);
+        if(reader.KeepsOriginal){
+            return value;
+        }else{
+            // 不正な非正規表現も同じ規則へ収束させ、境界後は既定表現だけを使う。
+            return RecordScalarValue<T>.Normalize(value);
+        }
     }
 }

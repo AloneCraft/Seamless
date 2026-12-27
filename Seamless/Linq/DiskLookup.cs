@@ -41,7 +41,12 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     private const long FirstSlots=256;
     private readonly ExecutionScope scope;
     private readonly string? root;
+    /// <summary>比べるキーを書く変換。</summary>
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey> keys;
+    /// <summary>元の値のキーを読み書きする変換。<see cref="keys"/> が書いたバイトも読める。</summary>
+    private readonly global::Seamless.Execution.Codecs.IAdapter<TKey> originals;
+    /// <summary>比べるキーのバイトが、元の値のキーのバイトと違うことがあるか。</summary>
+    private readonly bool writesOriginal;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TElement>? elements;
     private readonly IEqualityComparer<TKey>? comparer;
     /// <summary>値に戻した要素のうち、いちばん大きいものの見積もり。</summary>
@@ -63,9 +68,16 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         this.scope=scope;
         this.root=root;
         this.comparer=comparer;
-        this.keys=scope.Codecs.Get<TKey>();
+        this.originals=scope.Codecs.GetOriginal<TKey>();
+        if(comparer is null){
+            this.keys=scope.Codecs.Get<TKey>();
+            this.writesOriginal=ComparedForm<TKey>.Differs||!ReferenceEquals(this.keys,this.originals)&&!LookupKeys.AreBytesEquality<TKey>();
+        }else{
+            // 比較器には、元の値のキーを渡す
+            this.keys=this.originals;
+        }
         if(typeof(TElement)!=typeof(NoElement)){
-            this.elements=scope.Codecs.Get<TElement>();
+            this.elements=scope.Codecs.GetOriginal<TElement>();
         }else{
         }
         this.decoded=scope.Budget.ReserveMemory(0);
@@ -114,7 +126,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         var originalLength=-1;
         if(group==0){
             var keyEnd=at+HeaderBytes+bytes.Length;
-            if(this.comparer is null&&ComparedForm<TKey>.Differs){
+            if(this.writesOriginal){
                 originalLength=this.WriteOriginal(keyEnd,key,bytes);
             }else{
             }
@@ -173,11 +185,11 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     /// <summary>元の値のキーを <paramref name="at"/> に書く。</summary>
     /// <returns>書いた長さ。比べるキーと同じバイトで、残さなくてよければ -1。</returns>
     private int WriteOriginal(long at,TKey key,ReadOnlySpan<byte> compared){
-        var length=this.keys.GetEncodedLength(key);
+        var length=this.originals.GetEncodedLength(key);
         this.rows.EnsureCapacity(checked(at+length));
         var to=new Span<byte>(this.rows.Start+at,length);
         to.Clear();
-        this.keys.Encode(key,to);
+        this.originals.Encode(key,to);
         this.Check();
         if(to.SequenceEqual(compared)){
             return -1;
@@ -309,7 +321,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         }else{
         }
         this.ReserveDecoded(bytes.Length);
-        return this.keys.Decode(bytes);
+        return this.originals.Decode(bytes);
     }
     /// <summary>値に戻すときに使うメモリを予約する。いちばん大きいものの分だけを持ち続ける。</summary>
     private void ReserveDecoded(int length){

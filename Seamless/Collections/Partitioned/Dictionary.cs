@@ -128,7 +128,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     /// 更新する列の組を作る。<c>Dictionary&lt;int,Customer&gt;.Columns(static c=>c.Balance)</c> のように、一度作って使い回す。
     /// 列ごとに書けない型の列は指定できず、<see cref="NotSupportedException"/> になる。
     /// </summary>
-    public static ColumnSet<TValue> Columns(params Expression<Func<TValue,object?>>[] columns)=>ColumnSet<TValue>.Create(PairRow<TKey,TValue>.Layout,PairRow<TKey,TValue>.Size,static _=>false,columns);
+    public static ColumnSet<TValue> Columns(params Expression<Func<TValue,object?>>[] columns)=>ColumnSet<TValue>.Create(PairRow<TKey,TValue>.Layout,PairRow<TKey,TValue>.Size,false,columns);
     /// <summary>キーの値の、選んだ列だけを <paramref name="value"/> の値に変える。ほかの列は変えず、読みもしない。</summary>
     /// <returns>キーがなければ false。</returns>
     public bool Update(TKey key,TValue value,ColumnSet<TValue> columns)=>this.Writable.Update(this.usage,key,StoredValue<TValue>.Normalize(value),columns);

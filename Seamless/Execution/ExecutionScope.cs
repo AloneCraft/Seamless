@@ -71,8 +71,8 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
         this.ThrowIfUnavailable();
         return new(this,length);
     }
-    public OwnedBuffer Encode<T>(T value){
-        var codec=this.Codecs.Get<T>();
+    public OwnedBuffer Encode<T>(T value)=>this.Encode(value,this.Codecs.Get<T>());
+    internal OwnedBuffer Encode<T>(T value,Codecs.IAdapter<T> codec){
         var buffer=this.Rent(codec.GetEncodedLength(value));
         try{codec.Encode(value,buffer.Memory.Span);return buffer;}
         catch{buffer.Dispose();throw;}

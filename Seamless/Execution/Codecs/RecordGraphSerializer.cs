@@ -42,8 +42,9 @@ public readonly struct RecordGraphSerializer<T>:IResourceSerializer<T>{
         catch{reservation.Dispose();throw;}
     }
 
-    public static int GetEncodedLength(T value,ResourceBudget? budget=null,CancellationToken cancellationToken=default){
-        using var state=new RecordGraphState(typeof(T),budget,cancellationToken);
+    public static int GetEncodedLength(T value,ResourceBudget? budget=null,CancellationToken cancellationToken=default)=>Measure(value,budget,cancellationToken,false);
+    internal static int Measure(T value,ResourceBudget? budget,CancellationToken cancellationToken,bool keepsOriginal){
+        using var state=new RecordGraphState(typeof(T),budget,cancellationToken,keepsOriginal:keepsOriginal);
         var writer=new RecordGraphWriter(default,state,true);
         writer.Header<T>();writer.Write(value);
         state.Reserve(writer.Length);
@@ -51,8 +52,9 @@ public readonly struct RecordGraphSerializer<T>:IResourceSerializer<T>{
     }
 
     /// <summary>destination の保持予算は呼び出し元が所有する。</summary>
-    public static void Encode(T value,Span<byte> destination,ResourceBudget? budget=null,CancellationToken cancellationToken=default){
-        using var state=new RecordGraphState(typeof(T),budget,cancellationToken);
+    public static void Encode(T value,Span<byte> destination,ResourceBudget? budget=null,CancellationToken cancellationToken=default)=>Write(value,destination,budget,cancellationToken,false);
+    internal static void Write(T value,Span<byte> destination,ResourceBudget? budget,CancellationToken cancellationToken,bool keepsOriginal){
+        using var state=new RecordGraphState(typeof(T),budget,cancellationToken,keepsOriginal:keepsOriginal);
         var writer=new RecordGraphWriter(destination,state,false);
         writer.Header<T>();writer.Write(value);
         if(writer.Length!=destination.Length){throw new InvalidDataException("The graph length changed between measurement and encoding.");}
@@ -78,16 +80,18 @@ public readonly struct RecordGraphSerializer<T>:IResourceSerializer<T>{
         return checked(root+state.OutputBytes);
     }
 
-    public static OwnedValue<T> DeserializeOwned(ReadOnlySpan<byte> bytes,ResourceBudget? budget=null,CancellationToken cancellationToken=default){
-        using var state=new RecordGraphState(typeof(T),budget,cancellationToken,true);
+    public static OwnedValue<T> DeserializeOwned(ReadOnlySpan<byte> bytes,ResourceBudget? budget=null,CancellationToken cancellationToken=default)=>ReadOwned(bytes,budget,cancellationToken,false);
+    internal static OwnedValue<T> ReadOwned(ReadOnlySpan<byte> bytes,ResourceBudget? budget,CancellationToken cancellationToken,bool keepsOriginal){
+        using var state=new RecordGraphState(typeof(T),budget,cancellationToken,true,keepsOriginal);
         var reader=new RecordGraphReader(bytes,state);reader.Header<T>();var value=reader.Read<T>();
         if(!reader.AtEnd){throw new InvalidDataException("Trailing record graph data.");}
         return state.TransferOutput(value);
     }
 
     /// <summary>復元中のコピーを予算に含める。返却した graph は呼び出し元が所有する。</summary>
-    public static T Deserialize(ReadOnlySpan<byte> bytes,ResourceBudget? budget,CancellationToken cancellationToken=default){
-        using var state=new RecordGraphState(typeof(T),budget,cancellationToken);
+    public static T Deserialize(ReadOnlySpan<byte> bytes,ResourceBudget? budget,CancellationToken cancellationToken=default)=>Read(bytes,budget,cancellationToken,false);
+    internal static T Read(ReadOnlySpan<byte> bytes,ResourceBudget? budget,CancellationToken cancellationToken,bool keepsOriginal){
+        using var state=new RecordGraphState(typeof(T),budget,cancellationToken,keepsOriginal:keepsOriginal);
         var reader=new RecordGraphReader(bytes,state);
         reader.Header<T>();
         var value=reader.Read<T>();
@@ -106,4 +110,17 @@ public sealed class RecordGraphCodec<T>(ResourceBudget? budget=null,Cancellation
     public OwnedValue<T> DecodeOwned(ReadOnlySpan<byte> source)=>RecordGraphSerializer<T>.DeserializeOwned(source,budget,cancellationToken);
     public bool Equals(T? first,T? second)=>RecordValueStrategy<T>.Equals(first!,second!,budget,cancellationToken);
     public int GetHashCode(T value)=>RecordValueStrategy<T>.GetHashCode(value,budget,cancellationToken);
+}
+/// <summary>
+/// クエリの途中結果を一時ファイルへ退避するときの変換。参照の共有は同じように保ち、値はそろえずに元のまま戻す。
+/// そろえると、メモリに収まったときと、退避したときとで、結果が変わる。保存先には使わない。
+/// </summary>
+internal sealed class OriginalRecordGraphCodec<T>(ResourceBudget budget,CancellationToken cancellationToken):IOwnedAdapter<T>{
+    public string FormatId=>RecordGraphSerializer<T>.FormatId+"|original";
+    public int GetEncodedLength(T value)=>RecordGraphSerializer<T>.Measure(value,budget,cancellationToken,true);
+    public void Encode(T value,Span<byte> destination)=>RecordGraphSerializer<T>.Write(value,destination,budget,cancellationToken,true);
+    /// <summary>そろえた形で書いたバイトも読める。</summary>
+    public T Decode(ReadOnlySpan<byte> source)=>RecordGraphSerializer<T>.Read(source,budget,cancellationToken,true);
+    public long GetRetainedSize(T value)=>RecordGraphSerializer<T>.GetRetainedSize(value,budget,cancellationToken);
+    public OwnedValue<T> DecodeOwned(ReadOnlySpan<byte> source)=>RecordGraphSerializer<T>.ReadOwned(source,budget,cancellationToken,true);
 }

@@ -1,11 +1,9 @@
 using System.Data.SqlTypes;
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
 using MemoryPack;
 namespace Test.Seamless.Partitioned;
 using global::Seamless.Collections.Partitioned;
-/// <summary>計算で作るキーを調べるとき、キーの計算に渡す値は、その型として正しい。壊れた decimal を足すと、試験のプロセスごと落ちる。</summary>
+/// <summary>行の列をそのまま渡すキーと、計算で作るキー。</summary>
 public sealed partial class RecordKey{
     /// <summary>キーの計算を外から渡す行。</summary>
     private interface IKey<T,TKey>{
@@ -49,7 +47,7 @@ public sealed partial class RecordKey{
             }
         }
     }
-    /// <summary>計算に使う列は断り、使わない列は更新できる。</summary>
+    /// <summary>計算で作るキーでは、計算に使わない列も断る。まれな値のときだけ使う列を、確かに見分けられないため。</summary>
     [Fact,Trait("Category","Unit")]public void ColumnsOfComputedKeys(){
         Check<decimal,decimal,Sum>();
         Check<decimal?,decimal,NullableSum>();
@@ -58,12 +56,12 @@ public sealed partial class RecordKey{
         Check<DateTimeOffset,long,Distance>();
         Check<bool,int,Flags>();
         static void Check<T,TKey,TOf>() where TOf:IKey<T,TKey>{
-            Assert.NotNull(Set<TKey,Row<T,TKey,TOf>>.Columns(static row=>row.Number));
+            Assert.Throws<NotSupportedException>(static ()=>Set<TKey,Row<T,TKey,TOf>>.Columns(static row=>row.Number));
             Assert.Throws<NotSupportedException>(static ()=>Set<TKey,Row<T,TKey,TOf>>.Columns(static row=>row.Value));
             Assert.Throws<NotSupportedException>(static ()=>Set<TKey,Row<T,TKey,TOf>>.Columns(static row=>row.Number,static row=>row.Other));
         }
     }
-    /// <summary>計算が例外にした値があると、どの列がキーか分からないので、列だけの更新を断る。行の追加と検索はできる。</summary>
+    /// <summary>ある値を断る計算のキーでも、行の追加と検索はできる。列だけの更新は断る。</summary>
     [Fact,Trait("Category","Unit")]public void ColumnsAreRefusedWhenTheKeyThrows(){
         Assert.Throws<NotSupportedException>(static ()=>Set<int,Row<DayOfWeek,int,Days>>.Columns(static row=>row.Number));
         using var store=StoreExtensions.Create();
@@ -73,56 +71,6 @@ public sealed partial class RecordKey{
         Assert.True(target.Add(given));
         Assert.True(target.TryGetValue(36,out var found));
         Assert.Equal(given,found);
-    }
-    // ---- 渡される値 ----
-    private struct Buffer{
-        internal unsafe fixed bool Flags[5];
-    }
-    [InlineArray(3)]private struct Prices{
-        private decimal first;
-    }
-    private readonly record struct Nested(byte Kind,decimal Price,(bool,DateTime?) Pair,TimeOnly At);
-    /// <summary>渡された値を全部残す。</summary>
-    private readonly struct Seen<T>:IKey<T,int>{
-        internal static readonly List<T> Values=[];
-        public static int Of(T value,T other){
-            Values.Add(value);
-            Values.Add(other);
-            return Values.Count;
-        }
-    }
-    [Fact,Trait("Category","Unit")]public unsafe void KeysReceiveValidValues(){
-        Check<bool>(IsFlag);
-        Check<bool?>(static value=>IsFlag(value.HasValue)&&IsFlag(value.GetValueOrDefault()));
-        Check<decimal>(IsNumber);
-        Check<decimal?>(static value=>IsFlag(value.HasValue)&&IsNumber(value.GetValueOrDefault()));
-        Check<DateTime>(IsTime);
-        Check<DateTimeOffset>(static value=>IsTime(value.UtcDateTime)&&IsTime(value.DateTime)&&value.Offset.Duration()<=TimeSpan.FromHours(14));
-        Check<DateOnly>(static value=>value.DayNumber>=0&&value<=DateOnly.MaxValue);
-        Check<TimeOnly>(static value=>value.Ticks>=0&&value<=TimeOnly.MaxValue);
-        Check<Rune>(static value=>Rune.IsValid(value.Value));
-        Check<SqlBoolean>(static value=>value.IsNull||value.ByteValue<=1);
-        Check<SqlDecimal>(static value=>value.IsNull||value.Precision<=38&&value.Scale<=value.Precision&&SqlDecimal.Parse(value.ToString()).Equals(value));
-        Check<SqlDateTime>(static value=>value.IsNull||IsTime(value.Value));
-        Check<SqlInt32>(static value=>IsFlag(value.IsNull));
-        Check<Nested>(static value=>IsNumber(value.Price)&&IsFlag(value.Pair.Item1)&&IsFlag(value.Pair.Item2.HasValue)&&IsTime(value.Pair.Item2.GetValueOrDefault())&&value.At<=TimeOnly.MaxValue);
-        Check<Prices>(static value=>IsNumber(value[0])&&IsNumber(value[1])&&IsNumber(value[2]));
-        Check<Buffer>(static value=>IsFlag(value.Flags[0])&&IsFlag(value.Flags[1])&&IsFlag(value.Flags[4]));
-        static void Check<T>(Func<T,bool> isValid){
-            // 呼ぶたびに違うキーになるので、どの列もキーの計算に使っていると見なされる
-            Assert.Throws<NotSupportedException>(static ()=>Set<int,Row<T,int,Seen<T>>>.Columns(static row=>row.Value));
-            Assert.True(Seen<T>.Values.Count>4);
-            foreach(var value in Seen<T>.Values){
-                Assert.True(isValid(value),typeof(T).ToString());
-            }
-        }
-        static bool IsFlag(bool value)=>Unsafe.As<bool,byte>(ref value)<=1;
-        static bool IsTime(DateTime value)=>value.Ticks>=0&&value<=DateTime.MaxValue;
-        static bool IsNumber(decimal value){
-            // 符号と、0から28の桁のほかのビットは0
-            var flags=decimal.GetBits(value)[3];
-            return (flags&0x7F00FFFF)==0&&(flags>>16&0xFF)<=28;
-        }
     }
     // ---- 可変長の行 ----
     [MemoryPackable]internal readonly partial record struct Sale(string Name,decimal Net,decimal? Tax,bool Paid):IRecord<decimal>{
@@ -147,7 +95,7 @@ public sealed partial class RecordKey{
         Follow<decimal,Amount>(static i=>new("n"+i,-i-0.5m));
         Follow<decimal,Rounded>(static i=>new("n"+i,i+0.123m));
         Assert.Throws<NotSupportedException>(static ()=>Set<decimal,Sale>.Columns(static row=>row.Tax));
-        Assert.NotNull(Set<decimal,Sale>.Columns(static row=>row.Paid,static row=>row.Name));
+        Assert.Throws<NotSupportedException>(static ()=>Set<decimal,Sale>.Columns(static row=>row.Paid,static row=>row.Name));
         static decimal? Tax(int i){
             if(i%3==0){
                 return null;
@@ -193,6 +141,20 @@ public sealed partial class RecordKey{
             }
             init=>throw new NotSupportedException();
         }
+    }
+    /// <summary>1つの値のときだけ、別の列をキーにする。固定長の行と可変長の行。</summary>
+    private readonly record struct Switched(int Id,int Quantity):IRecord<int>{
+        public int Key{get=>KeyOf(this.Id,this.Quantity);init=>throw new NotSupportedException();}
+        internal static int KeyOf(int id,int quantity){
+            if(id==1_234_567){
+                return quantity;
+            }else{
+                return id;
+            }
+        }
+    }
+    [MemoryPackable]internal readonly partial record struct SwitchedText(string Name,int Id,int Quantity):IRecord<int>{
+        [MemoryPackIgnore]public int Key{get=>Switched.KeyOf(this.Id,this.Quantity);init=>throw new NotSupportedException();}
     }
     [MemoryPackable]internal readonly partial record struct PairKey(string Name,int Number);
     /// <summary>キーの1つの列は行の列のまま、もう1つは計算で作る。</summary>
@@ -264,12 +226,16 @@ public sealed partial class RecordKey{
         Check<ReshapedKey,Reshaped>(new(" a ",1),new("b",2));
         Check<OverlappedKey,Overlapped>(new("a",1,2),new("b",3,3));
         Check<Rebuilt,Rebuilt>(new Rebuilt("a",2),new Rebuilt("b"));
-        // 計算に使う列だけの更新は、キーを変えてしまうことがあるので断る
+        // 計算で作るキーでは、列だけの更新はキーを変えてしまうことがあるので断る
         Assert.Throws<NotSupportedException>(static ()=>Set<int,Distinct>.Columns(static row=>row.Value));
         Assert.Throws<NotSupportedException>(static ()=>Set<string,Member>.Columns(static row=>row.Nick));
         Assert.Throws<NotSupportedException>(static ()=>Set<string,Member>.Columns(static row=>row.Name));
         Assert.Throws<NotSupportedException>(static ()=>Set<PairKey,Half>.Columns(static row=>row.Name));
-        Assert.NotNull(Set<string,Member>.Columns(static row=>row.Number));
+        Assert.Throws<NotSupportedException>(static ()=>Set<string,Member>.Columns(static row=>row.Number));
+        Assert.Throws<NotSupportedException>(static ()=>Set<PairKey,Half>.Columns(static row=>row.Number));
+        // まれな値のときだけ使う列。許すと、更新した後の行のキーが、置いてある場所のキーと食い違う
+        Assert.Throws<NotSupportedException>(static ()=>Set<int,Switched>.Columns(static row=>row.Quantity));
+        Assert.Throws<NotSupportedException>(static ()=>Set<int,SwitchedText>.Columns(static row=>row.Quantity));
         static void Check<TKey,TRecord>(params TRecord[] rows) where TRecord:IRecord<TKey>{
             using var store=StoreExtensions.Create();
             using var data=store.CreatePartitionedSet<TKey,TRecord>();
