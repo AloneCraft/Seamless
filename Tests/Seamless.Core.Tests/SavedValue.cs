@@ -19,6 +19,7 @@ public sealed class SavedValue{
     public enum Wide:long{None,Last=-2}
     public readonly record struct Tight(int First,int Second);
     public readonly record struct Gapped(byte First,long Second,short Third);
+    public readonly record struct Numbers3(long First,long Second,long Third);
     public readonly record struct Row(byte Flag,DateTimeOffset At,decimal? Price,DateTime Made,int Count);
     public readonly record struct Outer(byte First,Gapped Inner,Small Kind,Tight? Optional,(byte Left,DateTimeOffset Right) Pair);
     public readonly record struct Numbers(short First,Int128 Second);
@@ -180,6 +181,19 @@ public sealed class SavedValue{
             SameSamples<(int,decimal,Guid?,DateOnly,TimeOnly,TimeSpan,Half)>();
             SameSamples<(nint,UInt128,char,sbyte,float?,Wide,DateTime?,double)>();
         }
+        {
+            // 日時の速い道が、今の .NET で使えること。使えない .NET でも値は同じだが、読むのが遅くなる
+            Assert.True(SavedOffset.IsKnown);
+            // 時差の両端と、世界標準時の両端
+            var limit=TimeSpan.FromHours(14);
+            foreach(var at in new[]{DateTimeOffset.MinValue,DateTimeOffset.MaxValue,DateTimeOffset.MinValue.ToOffset(limit),DateTimeOffset.MaxValue.ToOffset(-limit),new(Time,TimeSpan.Zero),new(Time,limit),new(Time,-limit),new(Time,TimeSpan.FromMinutes(-1)),NewYork}){
+                SamePaths(at);
+                SamePaths<DateTimeOffset?>(at);
+                SamePaths(new Row(1,at,-1.50M,Time,-2));
+                SamePaths(((byte)1,at,2L,at,3));
+                SamePaths(Fill(at,NewYork,at));
+            }
+        }
     }
     [Fact,Trait("Category","Unit")]public void Deserialize(){
         {
@@ -193,6 +207,33 @@ public sealed class SavedValue{
         {
             // 時差が正しくないバイトは、別の値として読まない
             Assert.ThrowsAny<ArgumentException>(static ()=>SavedValue<DateTimeOffset>.Deserialize(Convert.FromHexString(Hex(TimeHex+"FF7F 000000000000"))));
+        }
+        {
+            // 範囲の外の時刻と時差は、速い道でも、公開された入口だけの道でも、同じ例外になる
+            var last=DateTime.MaxValue.Ticks;
+            foreach(var (ticks,minutes) in new (long,short)[]{(-1,0),(long.MinValue,0),(long.MaxValue,0),(last+1,0),(0,-1),(last,1),(Time.Ticks,841),(Time.Ticks,-841),(Time.Ticks,short.MinValue)}){
+                SameFailure<DateTimeOffset>(0,ticks,minutes);
+                SameFailure<Row>(8,ticks,minutes);
+                SameFailure<(int,DateTimeOffset)>(8,ticks,minutes);
+            }
+        }
+        {
+            // 使わない6バイトに何かあっても、2つの道の値は同じ
+            var bytes=Convert.FromHexString(Hex(TimeHex+"0000 EEEEEEEEEEEE"));
+            SameValue(new DateTimeOffset(Time,TimeSpan.Zero),SavedValue<DateTimeOffset>.Deserialize(bytes));
+            SameValue(new DateTimeOffset(Time,TimeSpan.Zero),SavedLayout<DateTimeOffset,NoCopies>.Deserialize(bytes));
+        }
+        {
+            // 選んだ列だけを読むときは、間にある列と、後ろから選んだ列の間に触らない
+            var type=typeof(Numbers3);
+            var fields=RowSamples.Fields(type).ToArray();
+            foreach(var order in new int[][]{[0,2],[2,0]}){
+                var plan=SavedPlan.Of(order.Select(i=>new PlacedColumn(fields[i].FieldType,fields[i],i*8,i*8)),24);
+                var from=new Numbers3(1,2,3);
+                var to=new Numbers3(-1,-2,-3);
+                plan.Read(ref Unsafe.As<Numbers3,byte>(ref from),ref Unsafe.As<Numbers3,byte>(ref to));
+                Assert.Equal(new(1,-2,3),to);
+            }
         }
         {
             // 長さが違えば断る
@@ -320,13 +361,28 @@ public sealed class SavedValue{
     }
     private static void SameSamples<T>(){
         for(var i=0;i<RowSamples.Count;i++){
-            var value=(T)RowSamples.Create(typeof(T),i)!;
-            FillGaps(ref value);
-            var bytes=SavedValue<T>.Serialize(ref value).ToArray();
-            Assert.Equal(bytes,SavedLayout<T,NoCopies>.Serialize(ref value).ToArray());
-            SameValue(value,SavedValue<T>.Deserialize(bytes));
-            SameValue(value,SavedLayout<T,NoCopies>.Deserialize(bytes));
+            SamePaths((T)RowSamples.Create(typeof(T),i)!);
         }
+    }
+    /// <summary>まとめて写すか速い道で変換しても、全部の列を公開された入口で変換しても、同じバイトと同じ値になること。前の中身のある場所へ読んでも同じ。</summary>
+    private static void SamePaths<T>(T value){
+        FillGaps(ref value);
+        var bytes=SavedValue<T>.Serialize(ref value).ToArray();
+        Assert.Equal(bytes,SavedLayout<T,NoCopies>.Serialize(ref value).ToArray());
+        SameValue(value,SavedValue<T>.Deserialize(bytes));
+        SameValue(value,SavedLayout<T,NoCopies>.Deserialize(bytes));
+        var target=default(T)!;
+        Memory(ref target).Fill(0xEE);
+        SavedLayout<T,DetectedCopies>.Read(ref bytes[0],ref target);
+        SameValue(value,target);
+    }
+    private static void SameFailure<T>(int at,long ticks,short minutes){
+        var value=(T)RowSamples.Create(typeof(T),2)!;
+        var bytes=SavedValue<T>.Serialize(ref value).ToArray();
+        MemoryMarshal.Write(bytes.AsSpan(at),in ticks);
+        MemoryMarshal.Write(bytes.AsSpan(at+8),in minutes);
+        var expected=Assert.ThrowsAny<ArgumentException>(()=>SavedLayout<T,NoCopies>.Deserialize(bytes));
+        Assert.IsType(expected.GetType(),Record.Exception(()=>SavedValue<T>.Deserialize(bytes)));
     }
     private static void Refused<T>(string reason){
         Assert.Contains(reason,Assert.Throws<NotSupportedException>(static ()=>{

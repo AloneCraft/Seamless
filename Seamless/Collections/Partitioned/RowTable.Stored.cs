@@ -15,7 +15,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>行を値に直して、受け取る場所へ直接書く。</summary>
     private readonly ref struct ValueReader(ref TRow target):IRowReader{
         private readonly ref TRow target=ref target;
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]public void Read(byte* row)=>this.target=RowTable<TKey,TRow,TItem,TStrategy,TLock>.Read(row);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]public void Read(byte* row)=>RowTable<TKey,TRow,TItem,TStrategy,TLock>.Read(row,ref this.target);
     }
     /// <summary>行を、書き出した形のまま写す。</summary>
     private struct StoredReader(StoredRow<TKey,TRow,TItem,TStrategy> target):IRowReader{
@@ -48,7 +48,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         if(RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()){
             return bytes;
         }else{
-            key=Unsafe.ReadUnaligned<TKey>(in bytes[0]);
+            key=SavedForm<TKey>.Read(ref Unsafe.AsRef(in bytes[0]));
             return BytesOf(ref key);
         }
     }
@@ -121,7 +121,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         var value=default(TKey)!;
         var bytes=BytesOf(key,ref value);
         if(TStrategy.Size!=0){
-            var row=TStrategy.Read(ref Unsafe.As<TKey,byte>(ref value));
+            var row=Unsafe.As<TKey,TRow>(ref value);
             return this.Add<NewRow>(u,ref value,HashOf(ref value,bytes),bytes,ref row,default);
         }else{
             var none=default(TRow)!;

@@ -32,13 +32,18 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private bool OverwriteColumns(Usage u,Partition p,int slot,ulong hash,long address,byte* at,ref TKey key,scoped ReadOnlySpan<byte> bytes,ref TRow row,ColumnSet<TRow> columns){
         if(TStrategy.Size!=0){
             if(this.CanOverwriteColumns(p,address,ref at,columns)){
-                RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref *(at+TStrategy.RowAt));
+                columns.Write(ref row,ref *(at+TStrategy.RowAt));
                 return true;
             }else{
                 // 前の値を残す間に、行がファイルへ移ったかもしれない
                 var whole=TStrategy.Read(ref *this.Locate(u,p,address));
-                RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref Unsafe.As<TRow,byte>(ref whole));
-                return this.Replace(u,p,slot,hash,address,this.AppendFixed(p,ref key,ref whole),Round(TStrategy.Size));
+                var copied=this.AppendFixed(p,ref key,ref whole);
+                if(TLock.Ranges!=0&&copied==0){
+                    return false;
+                }else{
+                }
+                columns.Write(ref row,ref *(p.Blocks[(int)(copied>>16)].Memory+(copied&0xFFFF)*8+TStrategy.RowAt));
+                return this.Replace(u,p,slot,hash,address,copied,Round(TStrategy.Size));
             }
         }else{
             return this.UpdateBytes(u,p,slot,hash,address,at,bytes,ref row,columns);
@@ -62,7 +67,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         var reuse=this.cursors.Count==0||columns.KeepsWholeRow||!this.IsReadInPlace(p,address);
         var room=Capacity(at)-key.Length-RestLength(at);
         if(layout.TailBytes(ref *(at+start),numbers,lengths,reuse)<=room&&this.CanOverwriteColumns(p,address,ref at,columns)){
-            RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref *(at+start));
+            columns.Write(ref row,ref *(at+start));
             RestLength(at)=layout.WriteVariables(ref *(at+start),RestLength(at),numbers,lengths,contents,reuse);
             return true;
         }else{

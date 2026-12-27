@@ -19,6 +19,10 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
     /// <summary>キーが列そのものだと確かめられない。どの列を変えるとキーが変わるか分からないので、列だけの更新はできない。</summary>
     internal static readonly bool IsComputed;
     internal static readonly RowLayout<TRecord>? Layout;
+    /// <summary>変換して書き出した固定長の行の中で、キーがそのまま置いてある場所。なければ -1。</summary>
+    internal static readonly int SavedAt=-1;
+    /// <summary>変換して書き出した固定長の行から、キーの列だけを読む手順。キーが列を並べただけの構造体でなければ null。</summary>
+    internal static readonly SavedPlan? SavedKey;
     static RecordKey(){
         var type=typeof(TRecord);
         if(type.IsValueType){
@@ -38,6 +42,18 @@ internal static class RecordKey<TKey,TRecord> where TRecord:IRecord<TKey>{
         }else{
         }
         Layout=RowLayout<TRecord>.Create(IsOmitted);
+        if(Layout is not null&&!RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()&&!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()&&!SavedForm<TRecord>.IsMemory){
+            var origin=KeyOrigin.Of(type,typeof(TKey));
+            if(origin is FieldInfo direct){
+                SavedAt=Layout.PlaceOf(direct);
+            }else if(origin is KeyOrigin.WholeRow){
+                SavedAt=0;
+            }else if(origin is KeyOrigin.Made made&&made.Fields.All(static pair=>pair.Origin is FieldInfo)){
+                SavedKey=SavedPlan.Of(made.Fields.Select(static pair=>new PlacedColumn(pair.Field.FieldType,pair.Field,Padding.OffsetOf(typeof(TKey),pair.Field),Layout.PlaceOf((FieldInfo)pair.Origin))),0);
+            }else{
+            }
+        }else{
+        }
         // Equals を自分で書いた行の中と、行から参照しているクラスの中はそろえない。そろえたキーから戻すと列の値が変わるので、キーの列も書く
         static bool IsOmitted(FieldInfo field)=>InKey.Contains(field.MetadataToken)&&!(StoredValue<TKey>.HasSteps&&(!typeof(TKey).IsValueType||ValueSteps.HasOwnEquality(typeof(TRecord))));
     }

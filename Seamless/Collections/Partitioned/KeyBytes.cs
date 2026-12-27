@@ -9,7 +9,7 @@ public readonly ref struct KeyBytes<TKey>{
     internal KeyBytes(ReadOnlySpan<byte> bytes)=>this.Bytes=bytes;
     public ReadOnlySpan<byte> Bytes{get;}
     /// <summary>
-    /// <see cref="Serializers.Auto{T}"/> で書き出したバイトの列を、キーとして使う。
+    /// <see cref="SavedForm{T}"/> で書き出したバイトの列を、キーとして使う。
     /// そろえたキーを渡す。長さの決まっている型では引くときにそろえるが、参照を含む型ではバイトの列をそのまま使う。ほかの書き方のバイトは渡せない。同じキーでもバイトの列が違えば、違うキーになる。長さの決まっている型では長さだけを確かめる。
     /// </summary>
     internal static KeyBytes<TKey> FromSerialized(ReadOnlySpan<byte> bytes){
@@ -18,7 +18,7 @@ public readonly ref struct KeyBytes<TKey>{
     }
     /// <summary>空のキー（作っていない値）と、長さの違うキーを断る。</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]internal static void Check(ReadOnlySpan<byte> bytes){
-        if(bytes.IsEmpty||!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()&&bytes.Length!=Unsafe.SizeOf<TKey>()){
+        if(bytes.IsEmpty||!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()&&bytes.Length!=SavedForm<TKey>.Length){
             Refuse();
         }else{
         }

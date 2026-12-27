@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -11,6 +12,8 @@ namespace Seamless.Collections.Partitioned;
 /// </summary>
 internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract int Size{get;}
+    /// <summary>固定長で、バイトを写すだけで読める行か。違えば、日時などを変換するので、書きかけの行を読むと例外になることがある。</summary>
+    static abstract bool IsCopied{get;}
     /// <summary>キーのほかに返すものがあるか。ない型では、まとめて引くときに有無だけを答える。</summary>
     static abstract bool HasRow{get;}
     /// <summary>行の中で、値の部分が始まる場所。固定長の行だけで使う。</summary>
@@ -19,9 +22,13 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract RowLayout<TRow>? Layout{get;}
     static abstract bool Matches(ref byte row,ref TKey key);
     static abstract ulong Hash(ref byte row);
+    /// <summary>固定長の行のキーを混ぜた数。<see cref="Hash"/> と同じ数になる。</summary>
+    static abstract ulong HashKey(ref TKey key);
     static abstract void Write(ref byte to,ref TKey key,ref TRow row);
     static abstract TRow Read(ref byte row);
-    static abstract TItem ReadItem(ref byte row);
+    /// <summary>受け取る場所へ直接読む。変換の要る行では、返り値で受け取るより速い。</summary>
+    static abstract void Read(ref byte row,ref TRow to);
+    static abstract void ReadItem(ref byte row,ref TItem to);
     /// <summary>固定長の行のキー。</summary>
     static abstract TKey ReadKey(ref byte row);
     static abstract ReadOnlySpan<byte> EncodeKey(ref TKey key);
@@ -39,20 +46,25 @@ internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
             if(RuntimeHelpers.IsReferenceOrContainsReferences<T>()){
                 return 0;
             }else{
-                return Unsafe.SizeOf<T>();
+                return SavedForm<T>.Length;
             }
         }
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref T key)=>RowBytes.Same(ref row,ref Unsafe.As<T,byte>(ref key),Unsafe.SizeOf<T>());
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong Hash(ref byte row)=>RowBytes.Hash(ref row,Unsafe.SizeOf<T>());
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref T key,ref T row)=>Unsafe.WriteUnaligned(ref to,key);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static T Read(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static T ReadItem(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
-    public static T ReadKey(ref byte row)=>Unsafe.ReadUnaligned<T>(ref row);
-    public static ReadOnlySpan<byte> EncodeKey(ref T key)=>Auto<T>.Serialize(ref key);
+    public static bool IsCopied{
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]get=>Size!=0&&SavedForm<T>.IsCopied;
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref T key)=>SavedForm<T>.Same(ref row,ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong Hash(ref byte row)=>RowBytes.Hash(ref row,SavedForm<T>.Length);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong HashKey(ref T key)=>SavedForm<T>.Hash(ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref T key,ref T row)=>SavedForm<T>.Write(ref to,ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static T Read(ref byte row)=>SavedForm<T>.Read(ref row);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Read(ref byte row,ref T to)=>SavedForm<T>.Read(ref row,ref to);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void ReadItem(ref byte row,ref T to)=>SavedForm<T>.Read(ref row,ref to);
+    public static T ReadKey(ref byte row)=>SavedForm<T>.Read(ref row);
+    public static ReadOnlySpan<byte> EncodeKey(ref T key)=>SavedForm<T>.EncodeKey(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref T row)=>default;
-    public static T Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>Auto<T>.Deserialize(key);
-    public static T DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>Auto<T>.Deserialize(key);
+    public static T Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>SavedForm<T>.Decode(key);
+    public static T DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>SavedForm<T>.Decode(key);
 }
 /// <summary>キーを含む行。キーは行の中に1回だけ置く。<see cref="Set{TKey,TRecord}"/> が使う。</summary>
 internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TRecord> where TRecord:IRecord<TKey>{
@@ -64,12 +76,34 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
             if(RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()||RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()){
                 return 0;
             }else{
-                return Unsafe.SizeOf<TRecord>();
+                return SavedForm<TRecord>.Length;
             }
         }
     }
+    public static bool IsCopied{
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]get=>Size!=0&&SavedForm<TRecord>.IsCopied;
+    }
     /// <summary>行からキーを作る。列がそろっていても、計算したキーはそろっていないことがある。</summary>
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TKey ReadKey(ref byte row)=>StoredValue<TKey>.Normalize(Unsafe.As<byte,TRecord>(ref row).Key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TKey ReadKey(ref byte row){
+        if(SavedForm<TRecord>.IsMemory){
+            return StoredValue<TKey>.Normalize(Unsafe.As<byte,TRecord>(ref row).Key);
+        }else{
+            return ConvertKey(ref row);
+        }
+    }
+    /// <summary>行の全部の列は変換せず、キーの列だけを読む。</summary>
+    private static TKey ConvertKey(ref byte row){
+        TKey key;
+        if(RecordKey<TKey,TRecord>.SavedAt>=0){
+            key=SavedForm<TKey>.Read(ref Unsafe.Add(ref row,RecordKey<TKey,TRecord>.SavedAt));
+        }else if(RecordKey<TKey,TRecord>.SavedKey is {} plan){
+            key=default!;
+            plan.Read(ref row,ref Unsafe.As<TKey,byte>(ref key));
+        }else{
+            key=Read(ref row).Key;
+        }
+        return StoredValue<TKey>.Normalize(key);
+    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref TKey key){
         var own=ReadKey(ref row);
         return RowBytes.Same(ref Unsafe.As<TKey,byte>(ref own),ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
@@ -78,13 +112,18 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
         var own=ReadKey(ref row);
         return RowBytes.Hash(ref Unsafe.As<TKey,byte>(ref own),Unsafe.SizeOf<TKey>());
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TRecord row)=>Unsafe.WriteUnaligned(ref to,row);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord Read(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord ReadItem(ref byte row)=>Unsafe.ReadUnaligned<TRecord>(ref row);
-    public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong HashKey(ref TKey key)=>RowBytes.Hash(ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TRecord row)=>SavedForm<TRecord>.Write(ref to,ref row);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TRecord Read(ref byte row)=>SavedForm<TRecord>.Read(ref row);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Read(ref byte row,ref TRecord to)=>SavedForm<TRecord>.Read(ref row,ref to);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void ReadItem(ref byte row,ref TRecord to)=>SavedForm<TRecord>.Read(ref row,ref to);
+    public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>SavedForm<TKey>.EncodeKey(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TRecord row){
         if(Layout is null){
+            using var apart=new RowBuffer.Apart();
             return KeyedRecord<TKey,TRecord>.Serialize(key,ref row);
+        }else if(!RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()){
+            return SavedForm<TRecord>.EncodeRow(ref row);
         }else{
             return Layout.Encode(ref row);
         }
@@ -92,9 +131,11 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
     public static TRecord Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest){
         if(Layout is null){
             return KeyedRecord<TKey,TRecord>.Deserialize(key,rest);
+        }else if(!RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()){
+            return SavedForm<TRecord>.Decode(rest);
         }else{
             var row=default(TRecord)!;
-            var own=Auto<TKey>.Deserialize(key);
+            var own=SavedForm<TKey>.Decode(key);
             RecordKey<TKey,TRecord>.Restore(ref own,ref row);
             Layout.Decode(rest,ref row);
             return row;
@@ -105,7 +146,13 @@ internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TReco
 /// <summary>キーの後ろに値を続けた行。<see cref="Dictionary{TKey,TValue}"/> が使う。</summary>
 internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValuePair<TKey,TValue>>{
     private static readonly RowLayout<TValue>? Columns=RowLayout<TValue>.Create(static _=>false);
-    public static int RowAt=>Unsafe.SizeOf<TKey>();
+    /// <summary>組の中の、キーと値の場所。固定長の行だけで使うので、ほかの型では調べない。</summary>
+    private static class Places{
+        internal static readonly int Key=Find(0);
+        internal static readonly int Value=Find(1);
+        private static int Find(int number)=>Padding.OffsetOf(typeof(KeyValuePair<TKey,TValue>),RowSamples.Fields(typeof(KeyValuePair<TKey,TValue>)).ElementAt(number));
+    }
+    public static int RowAt=>SavedForm<TKey>.Length;
     public static RowLayout<TValue>? Layout=>Columns;
     public static bool HasRow=>true;
     public static int Size{
@@ -113,37 +160,50 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
             if(RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()||RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){
                 return 0;
             }else{
-                return Unsafe.SizeOf<TKey>()+Unsafe.SizeOf<TValue>();
+                return SavedForm<TKey>.Length+SavedForm<TValue>.Length;
             }
         }
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref TKey key)=>RowBytes.Same(ref row,ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong Hash(ref byte row)=>RowBytes.Hash(ref row,Unsafe.SizeOf<TKey>());
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TValue row){
-        Unsafe.WriteUnaligned(ref to,key);
-        Unsafe.WriteUnaligned(ref Unsafe.Add(ref to,Unsafe.SizeOf<TKey>()),row);
+    public static bool IsCopied{
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]get=>Size!=0&&SavedForm<TKey>.IsCopied&&SavedForm<TValue>.IsCopied;
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TValue Read(ref byte row)=>Unsafe.ReadUnaligned<TValue>(ref Unsafe.Add(ref row,Unsafe.SizeOf<TKey>()));
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static KeyValuePair<TKey,TValue> ReadItem(ref byte row)=>new(Unsafe.ReadUnaligned<TKey>(ref row),Read(ref row));
-    public static TKey ReadKey(ref byte row)=>Unsafe.ReadUnaligned<TKey>(ref row);
-    public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>Auto<TKey>.Serialize(ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static bool Matches(ref byte row,ref TKey key)=>SavedForm<TKey>.Same(ref row,ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong Hash(ref byte row)=>RowBytes.Hash(ref row,SavedForm<TKey>.Length);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static ulong HashKey(ref TKey key)=>SavedForm<TKey>.Hash(ref key);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Write(ref byte to,ref TKey key,ref TValue row){
+        SavedForm<TKey>.Write(ref to,ref key);
+        SavedForm<TValue>.Write(ref Unsafe.Add(ref to,SavedForm<TKey>.Length),ref row);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static TValue Read(ref byte row)=>SavedForm<TValue>.Read(ref Unsafe.Add(ref row,SavedForm<TKey>.Length));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void Read(ref byte row,ref TValue to)=>SavedForm<TValue>.Read(ref Unsafe.Add(ref row,SavedForm<TKey>.Length),ref to);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]public static void ReadItem(ref byte row,ref KeyValuePair<TKey,TValue> to){
+        if(SavedForm<TKey>.IsMemory&&SavedForm<TValue>.IsMemory){
+            to=new(SavedForm<TKey>.Read(ref row),Read(ref row));
+        }else{
+            ref var start=ref Unsafe.As<KeyValuePair<TKey,TValue>,byte>(ref to);
+            SavedForm<TKey>.Read(ref row,ref Unsafe.As<byte,TKey>(ref Unsafe.Add(ref start,Places.Key)));
+            Read(ref row,ref Unsafe.As<byte,TValue>(ref Unsafe.Add(ref start,Places.Value)));
+        }
+    }
+    public static TKey ReadKey(ref byte row)=>SavedForm<TKey>.Read(ref row);
+    public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>SavedForm<TKey>.EncodeKey(ref key);
     public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TValue row){
         if(Layout is null||!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){
-            return Auto<TValue>.Serialize(ref row);
+            return SavedForm<TValue>.EncodeRow(ref row);
         }else{
             return Layout.Encode(ref row);
         }
     }
     public static TValue Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest){
         if(Layout is null||!RuntimeHelpers.IsReferenceOrContainsReferences<TValue>()){
-            return Auto<TValue>.Deserialize(rest);
+            return SavedForm<TValue>.Decode(rest);
         }else{
             var row=default(TValue)!;
             Layout.Decode(rest,ref row);
             return row;
         }
     }
-    public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(Auto<TKey>.Deserialize(key),Decode(key,rest));
+    public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(SavedForm<TKey>.Decode(key),Decode(key,rest));
 }
 /// <summary>キーのバイトの比較と、混ぜた数。長さが定数なら、短い命令になる。</summary>
 internal static class RowBytes{

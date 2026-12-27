@@ -6,7 +6,7 @@ using System.Threading;
 namespace Seamless.Collections.Partitioned;
 /// <remarks>
 /// ハッシュの範囲の錠での、1行ずつの操作。表には「使用中」の印だけを付け、行の範囲の錠と、区画の帳簿の短い錠で守る。
-/// 固定長の行は、範囲の錠を取らずに読み、読み終えてから誰も書いていないことを確かめる。
+/// バイトを写すだけの固定長の行は、範囲の錠を取らずに読み、読み終えてから誰も書いていないことを確かめる。
 /// 索引を広げる、詰め直す、塊をファイルへ移す、列挙を始めるなどのまれな処理は、表全体を押さえて、表の錠と同じ処理で行う。
 /// だから、使用中の印を持っている間は、索引と塊が手放されることも、開いている列挙が増えることもない。
 /// </remarks>
@@ -200,9 +200,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             long address;
             byte* at;
             Step step;
-            // 固定長の行は、書いている途中を読んでも値が混ざるだけなので、錠を取らずに読み、後から確かめる。塊は使用中の印が守る
+            // バイトを写すだけの固定長の行は、書いている途中を読んでも値が混ざるだけなので、錠を取らずに読み、後から確かめる。塊は使用中の印が守る。
+            // 変換の要る行では、混ざった値を日時などに直せずに例外になるので、錠を取って読む
             var peeked=false;
-            if(TStrategy.Size!=0&&this.ranges!.TryPeek(range,out var seen)){
+            if(TStrategy.IsCopied&&this.ranges!.TryPeek(range,out var seen)){
                 step=this.Probe(u,p,hash,ref key,bytes,out found,out _,out address,out at);
                 if(found){
                     reader.Read(at);
@@ -385,7 +386,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             if(columns is null){
                 TStrategy.Write(ref *at,ref key,ref row);
             }else{
-                RowLayout<TRow>.Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref *(at+TStrategy.RowAt));
+                columns.Write(ref row,ref *(at+TStrategy.RowAt));
             }
             return Step.Done;
         }else{

@@ -8,16 +8,16 @@ namespace Seamless.Collections.Partitioned;
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>列挙が返すもの。型引数で渡すので、行ごとには選ばない。</summary>
     private interface ICursorReader<TOut>{
-        TOut Read(byte* row);
+        void Read(byte* row,ref TOut to);
     }
     private readonly struct ItemReader:ICursorReader<TItem>{
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]public TItem Read(byte* row)=>ReadItem(row);
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]public void Read(byte* row,ref TItem to)=>ReadItem(row,ref to);
     }
     /// <summary>行を値に直さず、1つの入れ物へ順に写して返す。</summary>
     private readonly struct StoredRowReader(StoredRow<TKey,TRow,TItem,TStrategy> target):ICursorReader<StoredRow<TKey,TItem>>{
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]public StoredRow<TKey,TItem> Read(byte* row){
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]public void Read(byte* row,ref StoredRow<TKey,TItem> to){
             CopyTo(row,target);
-            return target;
+            to=target;
         }
     }
     internal IEnumerator<TItem> GetEnumerator(Usage u)=>this.Open<TItem,ItemReader>(u,default);
@@ -120,20 +120,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         /// <summary>行が開いた時点で生きていたら、その時点の中身を取り出す。</summary>
         protected bool Show(Old? old,byte* row){
             if(old is null){
-                this.current=this.reader.Read(row);
+                this.reader.Read(row,ref this.current);
                 return true;
             }else if(old.Until>=this.Snapshot){
-                this.current=this.Rebuild(old,row);
+                this.Rebuild(old,row);
                 return true;
             }else if(old.Bytes is null){
                 return false;
             }else{
-                this.current=this.reader.Read(row);
+                this.reader.Read(row,ref this.current);
                 return true;
             }
         }
         /// <summary>いまの行から始めて、残した前の値を新しい順に戻していき、開いた時点の行にする。</summary>
-        protected TOut Rebuild(Old? old,byte* row){
+        protected void Rebuild(Old? old,byte* row){
             byte[]? whole=null;
             var copied=false;
             for(;old is not null&&old.Until>=this.Snapshot;old=old.Older){
@@ -163,13 +163,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 }
             }
             if(copied){
-                return this.reader.Read((byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0));
+                this.reader.Read((byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.patched,0),ref this.current);
             }else if(whole is not null){
                 fixed(byte* bytes=whole){
-                    return this.reader.Read(bytes);
+                    this.reader.Read(bytes,ref this.current);
                 }
             }else{
-                return this.reader.Read(row);
+                this.reader.Read(row,ref this.current);
             }
         }
         protected void DropBuffer()=>this.patched=[];

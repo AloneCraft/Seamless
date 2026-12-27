@@ -27,7 +27,7 @@ void Run<TKey,TValue>(Func<int,TKey> keyOf,Func<int,TValue> valueOf) where TKey:
     var bytes=new byte[rows*2][];
     for(var i=0;i<keys.Length;i++){
         keys[i]=keyOf(i);
-        bytes[i]=Auto<TKey>.Serialize(ref keys[i]).ToArray();
+        bytes[i]=SavedForm<TKey>.EncodeKey(ref keys[i]).ToArray();
     }
     for(var i=0;i<rows;i++){
         table.Add(keys[i],valueOf(i));
@@ -58,7 +58,7 @@ void Run<TKey,TValue>(Func<int,TKey> keyOf,Func<int,TValue> valueOf) where TKey:
         }),
         ("検索：バイトのキーを値に戻してから",order.Length,()=>{
             foreach(var i in order){
-                if(table.ContainsKey(Auto<TKey>.Deserialize(bytes[i]))){
+                if(table.ContainsKey(SavedForm<TKey>.Decode(bytes[i]))){
                     sum++;
                 }else{
                 }

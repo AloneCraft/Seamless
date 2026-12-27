@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Runtime.Intrinsics;
 using Seamless.Collections.Partitioned;
 namespace Seamless.Collections;
 /// <summary>
@@ -37,7 +38,9 @@ internal static class SavedLayout<T,TCopies> where TCopies:struct,ISavedCopies{
     /// <summary>列の場所と長さとバイトが、今のメモリと同じか。すき間や、null の <see cref="Nullable{T}"/> の見えない中身は、同じでなくてよい。</summary>
     internal static readonly bool IsPlain;
     /// <summary><see cref="IsPlain"/> のうち、すき間も <see cref="Nullable{T}"/> もなく、メモリをそのまま渡せるか。</summary>
-    private static readonly bool IsSolid;
+    internal static readonly bool IsSolid;
+    /// <summary>どの列もバイトを写すだけで、場所だけが違うか。書きかけの値を読んでも、例外にならない。</summary>
+    internal static readonly bool IsCopied;
     private static readonly SavedPlan? Plan;
     static SavedLayout(){
         Refusal=SavedLayout.Refusal(typeof(T),BitConverter.IsLittleEndian);
@@ -47,6 +50,7 @@ internal static class SavedLayout<T,TCopies> where TCopies:struct,ISavedCopies{
             Length=Plan.Length;
             IsPlain=Plan.IsPlain;
             IsSolid=Plan.IsSolid;
+            IsCopied=Plan.IsCopied;
         }else{
         }
     }
@@ -78,20 +82,27 @@ internal static class SavedLayout<T,TCopies> where TCopies:struct,ISavedCopies{
     }
     private static byte[] Convert(ref T value){
         ThrowIfRefused();
-        // すき間には何も書かないので、0で埋まった配列へ書く
         var bytes=new byte[Length];
-        Plan!.Write(ref Unsafe.As<T,byte>(ref value),ref MemoryMarshal.GetArrayDataReference(bytes));
+        Write(ref value,ref MemoryMarshal.GetArrayDataReference(bytes));
         return bytes;
     }
+    /// <summary>配列を作らずに、<see cref="Length"/> バイトの場所へ直接書く。場所の前の中身は残らない。</summary>
+    internal static void Write(ref T value,ref byte saved)=>Plan!.WriteWhole(ref Unsafe.As<T,byte>(ref value),ref saved);
+    /// <summary>書いたときの長さだけ読める場所から、直接読む。値のすき間には、何が入るか決まっていない。</summary>
+    internal static T Read(ref byte saved){
+        T value=default!;
+        Read(ref saved,ref value);
+        return value;
+    }
+    /// <summary>受け取る場所へ直接読む。別の場所に作ってから写すと、小さく分けて書いた値をまとめて読むことになり、CPU が待つ。</summary>
+    internal static void Read(ref byte saved,ref T value)=>Plan!.Read(ref saved,ref Unsafe.As<T,byte>(ref value));
     private static T ConvertBack(ReadOnlySpan<byte> bytes){
         ThrowIfRefused();
         if(bytes.Length!=Length){
             RefuseLength(bytes.Length);
         }else{
         }
-        T value=default!;
-        Plan!.Read(ref MemoryMarshal.GetReference(bytes),ref Unsafe.As<T,byte>(ref value));
-        return value;
+        return Read(ref MemoryMarshal.GetReference(bytes));
     }
     [DoesNotReturn]private static void RefuseLength(int length)=>throw new ArgumentException($"{typeof(T)} の保存した形は {Length} バイトですが、{length} バイトが渡されました。","bytes");
 }
@@ -132,7 +143,7 @@ internal static class SavedLayout{
             return null;
         }
     }
-    private static bool HasOverlap(Type type){
+    internal static bool HasOverlap(Type type){
         var end=0;
         foreach(var (field,at) in FieldTypes.Fields(type).OrderBy(static place=>place.At)){
             if(at<end){
@@ -144,54 +155,122 @@ internal static class SavedLayout{
         return false;
     }
 }
+/// <summary>値の中の場所 <paramref name="From"/> にある列を、書き出す場所 <paramref name="To"/> に置く。</summary>
+internal readonly record struct PlacedColumn(Type Type,FieldInfo? Field,int From,int To);
 /// <summary>メモリの場所から決めた形の場所へ、値を写す手順の組。型ごとに1回だけ組み立てるので、写すときに型では分岐しない。</summary>
 internal sealed class SavedPlan{
     private readonly List<SavedColumn> columns=[];
     private readonly List<ColumnRange> copies=[];
     private readonly List<SavedStep> steps=[];
     private readonly List<EmptyValue> empties=[];
+    private readonly List<SavedOffset> offsets=[];
+    private readonly List<ColumnRange> reads=[];
     private readonly bool converts;
-    /// <summary>まとめて写せる列の長さの合計。</summary>
+    /// <summary>型の全部の列を扱うか。違えば、読む先に、触ってはいけない列（参照や、先に戻したキー）がある。</summary>
+    private readonly bool isWhole;
+    /// <summary>全部のバイトを書く列の長さの合計。</summary>
     private int copied;
     private ColumnRange[] copyRanges=[];
+    /// <summary>読むときに写す範囲。型の全部の列を読むときは、変換する列を後から上書きするので、間にある列とすき間もまとめて写す。</summary>
+    private ColumnRange[] readRanges=[];
     private SavedStep[] convertSteps=[];
+    private SavedOffset[] offsetPlaces=[];
     private EmptyValue[] emptyValues=[];
     internal SavedColumn[] Columns{get;private set;}=[];
     internal int Length{get;private set;}
     internal bool IsPlain{get;private set;}=true;
+    internal bool IsCopied{get;private set;}=true;
     internal bool IsSolid=>this.IsPlain&&this.copied==this.Length&&this.emptyValues.Length==0;
-    private SavedPlan(bool converts){
+    private SavedPlan(bool converts,bool isWhole){
         this.converts=converts;
+        this.isWhole=isWhole;
     }
     internal static SavedPlan Create(Type type,bool converts){
-        var plan=new SavedPlan(converts);
+        var plan=new SavedPlan(converts,true);
         plan.Length=Measure(type,null).Length;
         plan.Add(type,null,0,0,"",true);
         plan.IsPlain&=plan.Length==Padding.SizeOf(type);
         plan.Columns=[..plan.columns];
-        plan.copyRanges=[..plan.copies];
-        plan.convertSteps=[..plan.steps];
-        plan.emptyValues=[..plan.empties];
+        plan.Finish();
         return plan;
     }
-    /// <summary><paramref name="saved"/> は、0で埋めてあること。</summary>
+    /// <summary>選んだ列だけを写す手順。形を決められない型の列は、メモリのまま写す。<paramref name="length"/> は、書き出す場所の全体の長さ。</summary>
+    internal static SavedPlan Of(IEnumerable<PlacedColumn> columns,int length){
+        var plan=new SavedPlan(false,false){Length=length};
+        foreach(var column in columns){
+            if(SavedLayout.Refusal(column.Type,BitConverter.IsLittleEndian) is null){
+                plan.Add(column.Type,column.Field,column.From,column.To,"",false);
+            }else{
+                plan.AddCopy(column.From,column.To,Padding.SizeOf(column.Type));
+            }
+        }
+        plan.Finish();
+        return plan;
+    }
+    private void Finish(){
+        this.copyRanges=[..this.copies];
+        this.readRanges=[..this.reads];
+        this.convertSteps=[..this.steps];
+        this.offsetPlaces=[..this.offsets];
+        this.emptyValues=[..this.empties];
+    }
+    /// <summary>1つの列を書き出す長さ。形を決められない型では、メモリの長さ。</summary>
+    internal static int LengthOf(FieldInfo field){
+        if(SavedLayout.Refusal(field.FieldType,BitConverter.IsLittleEndian) is null){
+            return Measure(field.FieldType,field).Length;
+        }else{
+            return Padding.SizeOf(field.FieldType);
+        }
+    }
+    /// <summary>形を決められる構造体の中の、列ごとの場所。宣言した順。</summary>
+    internal static int[] PlacesOf(Type type){
+        var places=new List<int>();
+        Place(type,(_,at)=>places.Add(at));
+        return [..places];
+    }
+    /// <summary>前の中身を消してから書く。</summary>
+    internal void WriteWhole(ref byte value,ref byte saved){
+        if(this.copied!=this.Length){
+            // すき間と、変換する列の余りには何も書かない
+            Unsafe.InitBlockUnaligned(ref saved,0,(uint)this.Length);
+        }else{
+        }
+        this.Write(ref value,ref saved);
+    }
+    /// <summary><paramref name="saved"/> は、0で埋めてあるか、同じ列の前の値を書いた場所であること。</summary>
     internal void Write(ref byte value,ref byte saved){
         foreach(var range in this.copyRanges){
-            Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref saved,range.To),ref Unsafe.Add(ref value,range.From),(uint)range.Length);
+            Copy(ref Unsafe.Add(ref value,range.From),ref Unsafe.Add(ref saved,range.To),range.Length);
         }
         foreach(var step in this.convertSteps){
             step.Write(ref value,ref saved);
+        }
+        foreach(var offset in this.offsetPlaces){
+            offset.Write(ref value,ref saved);
         }
         foreach(var empty in this.emptyValues){
             empty.Clear(ref saved);
         }
     }
     internal void Read(ref byte saved,ref byte value){
-        foreach(var range in this.copyRanges){
-            Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref value,range.From),ref Unsafe.Add(ref saved,range.To),(uint)range.Length);
+        foreach(var range in this.readRanges){
+            Copy(ref Unsafe.Add(ref saved,range.To),ref Unsafe.Add(ref value,range.From),range.Length);
         }
         foreach(var step in this.convertSteps){
             step.Read(ref saved,ref value);
+        }
+        foreach(var offset in this.offsetPlaces){
+            offset.Read(ref saved,ref value);
+        }
+    }
+    /// <summary>よくある長さは、写す命令を呼ばずに済ませる。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static void Copy(ref byte from,ref byte to,int length){
+        if(length==8){
+            Unsafe.WriteUnaligned(ref to,Unsafe.ReadUnaligned<long>(ref from));
+        }else if(length==4){
+            Unsafe.WriteUnaligned(ref to,Unsafe.ReadUnaligned<int>(ref from));
+        }else{
+            Unsafe.CopyBlockUnaligned(ref to,ref from,(uint)length);
         }
     }
     // ---- 置き場所 ----
@@ -268,8 +347,14 @@ internal sealed class SavedPlan{
             Place(type,(part,at)=>this.Add(part.FieldType,part,from+Padding.OffsetOf(type,part),to+at,Inner(name,part),listed));
         }else if(scalar.IsSame&&!this.converts){
             this.AddCopy(from,to,length);
+        }else if(type==typeof(DateTimeOffset)&&SavedOffset.IsKnown&&!this.converts){
+            this.IsPlain=false;
+            this.IsCopied=false;
+            this.copied+=length;
+            this.offsets.Add(new(from,to));
         }else{
             this.IsPlain=false;
+            this.IsCopied=false;
             this.steps.Add(scalar.Step(from,to));
         }
         if(isEmptiable){
@@ -287,6 +372,7 @@ internal sealed class SavedPlan{
     private void AddRepeated(Type element,int count,int from,int to){
         var plan=Create(element,this.converts);
         this.IsPlain&=plan.IsPlain;
+        this.IsCopied&=plan.IsCopied;
         if(plan.IsSolid){
             this.AddCopy(from,to,checked(plan.Length*count));
         }else{
@@ -300,6 +386,12 @@ internal sealed class SavedPlan{
             this.copies[^1]=last with{Length=last.Length+length};
         }else{
             this.copies.Add(new(from,to,length));
+        }
+        // 場所のずれた列が前にあると、間に含めた所がその列の値を壊すかもしれない
+        if(this.isWhole&&from==to&&this.reads.Count!=0&&this.reads.TrueForAll(static range=>range.From==range.To)){
+            this.reads[^1]=this.reads[^1] with{Length=to+length-this.reads[^1].To};
+        }else{
+            this.reads.Add(new(from,to,length));
         }
     }
     /// <summary>null の <see cref="Nullable{T}"/> の見えない中身を、書いた後で0にする。</summary>
@@ -325,6 +417,52 @@ internal sealed class SavedPlan{
             }
         }
     }
+}
+/// <summary>
+/// <see cref="DateTimeOffset"/> の列1つ。今のメモリの中の時刻と時差の場所を、見本の値で確かめた .NET だけで使う。
+/// 保存先は時差を0にそろえるので、時差が0の値だけを速く読む。時差のある値と正しくない値は、公開された入口で変換する。
+/// </summary>
+internal readonly record struct SavedOffset(int From,int To){
+    private const int Size=16;
+    /// <summary>世界標準時の時刻が、メモリの前の8バイトにあるか。</summary>
+    private static readonly bool TicksFirst=IsPlacedAt(0,8);
+    /// <summary>時刻と時差の場所を確かめられたか。</summary>
+    internal static readonly bool IsKnown=TicksFirst||IsPlacedAt(8,0);
+    private static bool IsPlacedAt(int ticksAt,int minutesAt)=>Unsafe.SizeOf<DateTimeOffset>()==Size&&RowSamples.Values(typeof(DateTimeOffset)).Cast<DateTimeOffset>().All(value=>{
+        ref var memory=ref Unsafe.As<DateTimeOffset,byte>(ref value);
+        // 時差の上の桁とすき間は、時差が0なら0でよいことだけを確かめる
+        if(Unsafe.ReadUnaligned<long>(ref Unsafe.Add(ref memory,ticksAt))!=value.UtcTicks||Unsafe.ReadUnaligned<short>(ref Unsafe.Add(ref memory,minutesAt))!=value.TotalOffsetMinutes){
+            return false;
+        }else{
+        }
+        var made=default(DateTimeOffset);
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref Unsafe.As<DateTimeOffset,byte>(ref made),ticksAt),value.UtcTicks);
+        return made.EqualsExact(value.ToUniversalTime());
+    });
+    /// <summary>16バイト全部を書くので、書く場所を先に0にしなくてよい。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]internal void Write(ref byte value,ref byte saved){
+        var at=Unsafe.ReadUnaligned<DateTimeOffset>(ref Unsafe.Add(ref value,this.From));
+        ref var to=ref Unsafe.Add(ref saved,this.To);
+        Unsafe.WriteUnaligned(ref to,at.UtcTicks);
+        Unsafe.WriteUnaligned(ref Unsafe.Add(ref to,8),(long)unchecked((ushort)at.TotalOffsetMinutes));
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]internal void Read(ref byte saved,ref byte value){
+        ref var from=ref Unsafe.Add(ref saved,this.To);
+        ref var to=ref Unsafe.Add(ref value,this.From);
+        // 前の8バイトは時刻、後ろの8バイトは時差。時差が0なら、後ろは全部0になる
+        var halves=Vector128.LoadUnsafe(ref Unsafe.As<byte,long>(ref from));
+        if((ulong)halves.ToScalar()>(ulong)DateTime.MaxValue.Ticks||halves.GetElement(1)!=0){
+            Convert(ref from,ref to);
+        }else{
+            // 小さく分けて書いた直後に値をまとめて読むと CPU が待つので、16バイトを1回で書く
+            if(!TicksFirst){
+                halves=Vector128.Shuffle(halves,Vector128.Create(1L,0L));
+            }else{
+            }
+            halves.StoreUnsafe(ref Unsafe.As<byte,long>(ref to));
+        }
+    }
+    [MethodImpl(MethodImplOptions.NoInlining)]private static void Convert(ref byte saved,ref byte value)=>Unsafe.WriteUnaligned(ref value,SavedScalar.DateTimeOffsetForm.Read(ref saved));
 }
 /// <summary>まとめて写せない値を変換する、1つの手順。</summary>
 internal abstract class SavedStep{
@@ -456,7 +594,7 @@ internal abstract class SavedScalar(int length,int align){
         }
     }
     /// <summary>世界標準時の時刻8バイト、時差（分）2バイト、残り6バイトは0。</summary>
-    private readonly struct DateTimeOffsetForm:ISavedForm<DateTimeOffset>{
+    internal readonly struct DateTimeOffsetForm:ISavedForm<DateTimeOffset>{
         public static int Length=>16;
         public static int Align=>8;
         public static void Write(DateTimeOffset value,ref byte saved){

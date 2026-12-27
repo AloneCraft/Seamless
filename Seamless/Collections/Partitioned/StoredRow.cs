@@ -28,6 +28,8 @@ internal sealed unsafe class StoredRow<TKey,TRow,TItem,TStrategy>:StoredRow<TKey
     private int keyLength;
     /// <summary>固定長の行のキー。行の中で続いているとは限らないので、別に取り出す。</summary>
     private TKey key=default!;
+    /// <summary>変換して書き出した、固定長の行のキー。</summary>
+    private byte[] keyBytes=[];
     public override bool HasRow=>this.length!=0;
     public override ReadOnlySpan<byte> Bytes{
         get{
@@ -40,7 +42,16 @@ internal sealed unsafe class StoredRow<TKey,TRow,TItem,TStrategy>:StoredRow<TKey
             this.Check();
             if(TStrategy.Size!=0){
                 this.key=TStrategy.ReadKey(ref this.buffer[0]);
-                return new(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<TKey,byte>(ref this.key),Unsafe.SizeOf<TKey>()));
+                if(SavedForm<TKey>.IsMemory){
+                    return new(MemoryMarshal.CreateReadOnlySpan(ref Unsafe.As<TKey,byte>(ref this.key),Unsafe.SizeOf<TKey>()));
+                }else{
+                    if(this.keyBytes.Length==0){
+                        this.keyBytes=new byte[SavedForm<TKey>.Length];
+                    }else{
+                    }
+                    SavedForm<TKey>.Write(ref this.keyBytes[0],ref this.key);
+                    return new(this.keyBytes);
+                }
             }else{
                 return new(new(this.buffer,0,this.keyLength));
             }
@@ -53,7 +64,9 @@ internal sealed unsafe class StoredRow<TKey,TRow,TItem,TStrategy>:StoredRow<TKey
     public override TItem ToItem(){
         this.Check();
         if(TStrategy.Size!=0){
-            return TStrategy.ReadItem(ref this.buffer[0]);
+            var item=default(TItem)!;
+            TStrategy.ReadItem(ref this.buffer[0],ref item);
+            return item;
         }else{
             return TStrategy.DecodeItem(new(this.buffer,0,this.keyLength),this.Rest);
         }

@@ -1,7 +1,7 @@
 using System;
 using System.Linq.Expressions;
 using System.Reflection;
-using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
 namespace Seamless.Collections.Partitioned;
 /// <summary>
 /// 更新する列の組。<see cref="Dictionary{TKey,TValue}.Columns"/> か <see cref="Set{TKey,TRecord}.Columns"/> で一度だけ作り、使い回す。
@@ -11,19 +11,19 @@ public sealed class ColumnSet<TRow>{
     /// <summary>固定長の行で、残す量がこれだけ減らなければ、行を丸ごと残す。Benchmark/Experiments/ColumnUpdates で測って決めた。</summary>
     private const int LeastSavedBytes=64;
     internal RowLayout<TRow> Layout{get;}
-    /// <summary>固定長の列の、値の中の場所と、固定長の部分の場所。</summary>
-    internal ColumnRange[] Copies{get;}
+    /// <summary>固定長の列を写す手順。</summary>
+    private readonly SavedPlan plan;
     /// <summary>可変長の列の番号。</summary>
     internal int[] Variables{get;}
     /// <summary>前の値を残す場所。可変長の列は、中身ではなく位置と長さを残す。</summary>
-    private readonly ColumnRange[] kept;
+    private readonly KeptRange[] kept;
     private readonly ulong[] mask;
     internal int KeptBytes{get;}
     /// <summary>前の値を列だけで残さず、行を丸ごと残す。</summary>
     internal bool KeepsWholeRow{get;set;}
-    internal ColumnSet(RowLayout<TRow> layout,ColumnRange[] copies,int[] variables,ColumnRange[] kept,ulong[] mask){
+    internal ColumnSet(RowLayout<TRow> layout,SavedPlan plan,int[] variables,KeptRange[] kept,ulong[] mask){
         this.Layout=layout;
-        this.Copies=copies;
+        this.plan=plan;
         this.Variables=variables;
         this.kept=kept;
         this.mask=mask;
@@ -60,12 +60,14 @@ public sealed class ColumnSet<TRow>{
         set.KeepsWholeRow=rowBytes!=0&&rowBytes-set.KeptBytes<LeastSavedBytes;
         return set;
     }
+    /// <summary>固定長の列を、<paramref name="fixedPart"/> から始まる固定長の部分の、前の値の場所へ書く。</summary>
+    internal void Write(ref TRow row,ref byte fixedPart)=>this.plan.Write(ref Unsafe.As<TRow,byte>(ref row),ref fixedPart);
     /// <summary>前の値を取り出す。</summary>
     internal unsafe byte[] Keep(byte* row){
         var bytes=new byte[this.KeptBytes];
         var at=0;
         foreach(var range in this.kept){
-            new ReadOnlySpan<byte>(row+range.To,range.Length).CopyTo(bytes.AsSpan(at));
+            new ReadOnlySpan<byte>(row+range.At,range.Length).CopyTo(bytes.AsSpan(at));
             at+=range.Length;
         }
         return bytes;
@@ -73,7 +75,7 @@ public sealed class ColumnSet<TRow>{
     /// <summary>残した前の値を、行の写しへ戻す。</summary>
     internal unsafe void Restore(ReadOnlySpan<byte> bytes,byte* row){
         foreach(var range in this.kept){
-            bytes[..range.Length].CopyTo(new Span<byte>(row+range.To,range.Length));
+            bytes[..range.Length].CopyTo(new Span<byte>(row+range.At,range.Length));
             bytes=bytes[range.Length..];
         }
     }

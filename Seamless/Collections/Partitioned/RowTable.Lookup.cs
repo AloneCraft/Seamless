@@ -215,7 +215,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         if(this.Find(u,p,hash,ref key,bytes,out var slot,out var address,out var at)){
             found[i]=true;
             if(TStrategy.HasRow){
-                rows[i]=Read(at);
+                Read(at,ref rows[i]);
             }else{
             }
             if(p.Blocks[(int)(address>>16)].Memory==null){
@@ -389,7 +389,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                                 found[i]=true;
                                 hits++;
                                 if(TStrategy.HasRow){
-                                    rows[i]=Read(row);
+                                    Read(row,ref rows[i]);
                                 }else{
                                 }
                             }else{

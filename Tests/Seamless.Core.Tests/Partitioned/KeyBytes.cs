@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Seamless.Collections.Serializers;
 using Seamless.Execution;
 using CommonStore=global::Seamless.Execution.Store;
 namespace Test.Seamless.Partitioned;
@@ -19,6 +18,11 @@ public class KeyBytes{
         Same<string?,long>(static i=>i==0?null:"key"+i,static i=>i);
         Same<string?,string>(static i=>i==0?null:"キー"+i,static i=>"value"+i);
     }
+    /// <summary>メモリの形と、書き出した形が違うキー。</summary>
+    [Fact]public void ConvertedKeys(){
+        Same<DateTimeOffset,long>(static i=>DateTimeOffset.UnixEpoch.AddSeconds(i),static i=>i);
+        Same<(byte,DateTimeOffset),string>(static i=>((byte)i,DateTimeOffset.UnixEpoch.AddSeconds(i)),static i=>"value"+i);
+    }
     private static void Same<TKey,TValue>(Func<int,TKey> keyOf,Func<int,TValue> valueOf){
         const int Rows=60_000;
         // 別々に作った表はメモリを譲り合わないので、上限は表ごとに持つ
@@ -34,7 +38,7 @@ public class KeyBytes{
         Assert.NotEmpty(Directory.EnumerateFiles(store.DirectoryPath!,"spill-*",SearchOption.AllDirectories));
         for(var i=0;i<Rows*2;i+=3){
             var key=keyOf(i);
-            var bytes=KeyBytes<TKey>.FromSerialized(Auto<TKey>.Serialize(ref key));
+            var bytes=KeyBytes<TKey>.FromSerialized(SavedForm<TKey>.EncodeKey(ref key).ToArray());
             Assert.Equal(i<Rows,target.ContainsKeyBytes(bytes));
             Assert.Equal(i<Rows,target.TryGetValueByKeyBytes(bytes,out var value));
             if(i<Rows){
@@ -87,6 +91,7 @@ public class KeyBytes{
     }
     [Fact]public void WrongBytesAreRefused(){
         Assert.Throws<ArgumentException>(static ()=>KeyBytes<int>.FromSerialized(new byte[3]));
+        Assert.Throws<ArgumentException>(static ()=>KeyBytes<DateTimeOffset>.FromSerialized(new byte[15]));
         Assert.Throws<ArgumentException>(static ()=>KeyBytes<string>.FromSerialized(default));
         using var store=Create();
         using var data=store.CreatePartitioned<string,int>();

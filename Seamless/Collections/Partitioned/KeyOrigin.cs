@@ -216,8 +216,45 @@ internal static class KeyOrigin{
             var parameters=constructor.GetParameters();
             return Run(type,constructor,[made,..parameters],0) is not null&&made.Fields.Count()==parameters.Length&&made.Fields.All(static pair=>pair.Origin is ParameterInfo parameter&&IsNamed(pair.Field,parameter.Name!));
         });
-        static bool IsAuto(MethodInfo? accessor)=>accessor is null||accessor.IsDefined(typeof(CompilerGeneratedAttribute),false);
-        // MemoryPack は、引数と列を名前で対応させる
-        static bool IsNamed(FieldInfo field,string name)=>field.Name.Equals(name,StringComparison.OrdinalIgnoreCase)||field.Name.Equals("<"+name+">k__BackingField",StringComparison.OrdinalIgnoreCase);
     }
+    /// <summary>
+    /// 列を1つずつ直接読み書きしても、MemoryPack で読み書きしたときと同じ値になる、利用者の構造体かクラスか。
+    /// MemoryPack は、コンストラクターと set を通して値を戻す。そこで値を変えるかもしれない型と、戻せない列のある型では false。
+    /// </summary>
+    internal static bool RestoresEveryColumn(Type type){
+        if(!PlainRecord.Is(type)){
+            return false;
+        }else{
+        }
+        const BindingFlags All=BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic;
+        // record のクラスが持つ、写しを作るコンストラクターは使われない
+        var constructors=type.GetConstructors(All).Where(constructor=>constructor.GetParameters() is not [{} only]||only.ParameterType!=type).ToArray();
+        var chosen=constructors.Where(static constructor=>constructor.IsDefined(typeof(global::MemoryPack.MemoryPackConstructorAttribute),false)).ToArray();
+        if(chosen.Length!=0){
+            constructors=chosen;
+        }else{
+        }
+        var given=new global::System.Collections.Generic.HashSet<int>();
+        if(constructors.Length>1){
+            return false;
+        }else if(constructors.Length==1&&constructors[0].GetParameters() is {Length:not 0} parameters){
+            var made=new Made(type);
+            if(Run(type,constructors[0],[made,..parameters],0) is null||made.Fields.Count()!=parameters.Length||!made.Fields.All(static pair=>pair.Origin is ParameterInfo parameter&&IsNamed(pair.Field,parameter.Name!))){
+                return false;
+            }else{
+                given.UnionWith(made.Fields.Select(static pair=>pair.Field.MetadataToken));
+            }
+        }else{
+        }
+        return type.GetFields(All).All(field=>{
+            if(PlainRecord.PropertyOf(type,field) is {} property){
+                return IsAuto(property.GetMethod)&&(given.Contains(field.MetadataToken)||property.SetMethod is not null&&IsAuto(property.SetMethod));
+            }else{
+                return given.Contains(field.MetadataToken)||!field.IsInitOnly;
+            }
+        });
+    }
+    private static bool IsAuto(MethodInfo? accessor)=>accessor is null||accessor.IsDefined(typeof(CompilerGeneratedAttribute),false);
+    /// <summary>MemoryPack は、引数と列を名前で対応させる。</summary>
+    private static bool IsNamed(FieldInfo field,string name)=>field.Name.Equals(name,StringComparison.OrdinalIgnoreCase)||field.Name.Equals("<"+name+">k__BackingField",StringComparison.OrdinalIgnoreCase);
 }

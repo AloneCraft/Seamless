@@ -4,25 +4,29 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Text;
-using Seamless.Collections.Serializers;
 namespace Seamless.Collections.Partitioned;
-/// <summary>行の値の中の場所 <paramref name="From"/> と、書き出した固定長の部分の場所 <paramref name="To"/> の対応。</summary>
+/// <summary>値の中の場所 <paramref name="From"/> と、書き出した場所 <paramref name="To"/> の対応。</summary>
 internal readonly record struct ColumnRange(int From,int To,int Length);
+/// <summary>固定長の部分のうち、前の値を残す場所。</summary>
+internal readonly record struct KeptRange(int At,int Length);
 /// <summary>
 /// 行の値の、キーのほかの部分の並び。型ごとに1つ作る。
-/// 固定長の部分に、固定長の列と、可変長の列の [位置][長さ] を置く。可変長の列の中身は、その後ろに積む。長さ -1 は null。
-/// 参照を含まない型では、値のバイトの並びがそのまま固定長の部分になる。
+/// 固定長の部分に、固定長の列と、可変長の列の [位置][長さ] を、どちらも宣言した順に置く。可変長の列の中身は、その後ろに積む。長さ -1 は null。
+/// 固定長の列は、1つずつ <see cref="SavedLayout"/> の形にして続けて置く。形を決められない型の列だけは、メモリのまま置く。
+/// 参照を含まない型では、<see cref="SavedForm{T}"/> の形がそのまま固定長の部分になる。
 /// </summary>
 internal sealed class RowLayout<TRow>{
     private const int SlotBytes=8;
     private readonly FieldInfo[] fields;
     private readonly int[] offsets;
+    /// <summary>列ごとの、固定長の部分の中の長さ。可変長の列では0。</summary>
+    private readonly int[] lengths;
     /// <summary>列ごとの、固定長の部分の中の場所。キーから戻す列は -1。</summary>
     private readonly int[] places;
     /// <summary>列ごとの、可変長の列としての番号。固定長の列は -1。</summary>
     private readonly int[] numbers;
-    private readonly ColumnRange[] copies;
+    /// <summary>固定長の列を写す手順。参照を含まない型では使わない。</summary>
+    private readonly SavedPlan? plan;
     private readonly VariableColumn[] variables;
     private readonly int slotsAt;
     /// <summary>固定長の部分の長さ。</summary>
@@ -33,33 +37,38 @@ internal sealed class RowLayout<TRow>{
         this.places=new int[fields.Length];
         this.numbers=new int[fields.Length];
         this.numbers.AsSpan().Fill(-1);
+        this.lengths=new int[fields.Length];
         if(!RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()){
-            this.places=this.offsets;
+            if(SavedForm.IsDecided(typeof(TRow))){
+                this.places=SavedPlan.PlacesOf(typeof(TRow));
+                this.lengths=fields.Select(SavedPlan.LengthOf).ToArray();
+            }else{
+                this.places=this.offsets;
+                this.lengths=fields.Select(static field=>Padding.SizeOf(field.FieldType)).ToArray();
+            }
             this.variables=[];
-            this.FixedBytes=Unsafe.SizeOf<TRow>();
-            this.copies=[new(0,0,this.FixedBytes)];
+            this.FixedBytes=SavedForm<TRow>.Length;
             return;
         }else{
         }
-        // 値の中の順に並べると、続いた列を1回で写せる
         var end=0;
-        var ranges=new List<ColumnRange>();
+        var columns=new List<PlacedColumn>();
         var variables=new List<VariableColumn>();
-        foreach(var i in Enumerable.Range(0,fields.Length).OrderBy(i=>this.offsets[i])){
+        for(var i=0;i<fields.Length;i++){
             if(inKey(fields[i])){
                 this.places[i]=-1;
             }else if(Padding.ContainsReferences(fields[i].FieldType)){
                 this.numbers[i]=variables.Count;
                 variables.Add(VariableColumn.Create(fields[i].FieldType,this.offsets[i]));
             }else{
-                var size=Padding.SizeOf(fields[i].FieldType);
                 this.places[i]=end;
-                ranges.Add(new(this.offsets[i],end,size));
-                end+=size;
+                this.lengths[i]=SavedPlan.LengthOf(fields[i]);
+                columns.Add(new(fields[i].FieldType,fields[i],this.offsets[i],end));
+                end+=this.lengths[i];
             }
         }
         this.slotsAt=end;
-        this.copies=Merge(ranges);
+        this.plan=SavedPlan.Of(columns,end);
         this.variables=variables.ToArray();
         for(var i=0;i<fields.Length;i++){
             if(this.numbers[i]>=0){
@@ -76,18 +85,17 @@ internal sealed class RowLayout<TRow>{
             return null;
         }else{
         }
-        var fields=type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic);
         if(RuntimeHelpers.IsReferenceOrContainsReferences<TRow>()&&!PlainRecord.Is(type)){
             return null;
         }else{
-            return new(fields,inKey);
+            return new(RowSamples.Fields(type).ToArray(),inKey);
         }
     }
-    private static ColumnRange[] Merge(List<ColumnRange> ranges){
-        ranges.Sort(static (a,b)=>a.To.CompareTo(b.To));
-        var merged=new List<ColumnRange>();
+    private static KeptRange[] Merge(List<KeptRange> ranges){
+        ranges.Sort(static (a,b)=>a.At.CompareTo(b.At));
+        var merged=new List<KeptRange>();
         foreach(var range in ranges){
-            if(merged.Count!=0&&merged[^1].To+merged[^1].Length==range.To&&merged[^1].From+merged[^1].Length==range.From){
+            if(merged.Count!=0&&merged[^1].At+merged[^1].Length==range.At){
                 merged[^1]=merged[^1] with{Length=merged[^1].Length+range.Length};
             }else{
                 merged.Add(range);
@@ -97,8 +105,8 @@ internal sealed class RowLayout<TRow>{
     }
     // ---- 列の組 ----
     internal ColumnSet<TRow> Columns(IEnumerable<FieldInfo> chosen){
-        var ranges=new List<ColumnRange>();
-        var kept=new List<ColumnRange>();
+        var columns=new List<PlacedColumn>();
+        var kept=new List<KeptRange>();
         var numbers=new List<int>();
         var mask=new ulong[(this.fields.Length+63)/64];
         foreach(var field in chosen.Distinct()){
@@ -108,17 +116,36 @@ internal sealed class RowLayout<TRow>{
                 continue;
             }else if(this.numbers[i]>=0){
                 numbers.Add(this.numbers[i]);
-                kept.Add(new(this.places[i],this.places[i],SlotBytes));
+                kept.Add(new(this.places[i],SlotBytes));
             }else{
-                var size=Padding.SizeOf(field.FieldType);
-                ranges.Add(new(this.offsets[i],this.places[i],size));
-                kept.Add(new(this.places[i],this.places[i],size));
+                columns.Add(new(field.FieldType,field,this.offsets[i],this.places[i]));
+                kept.Add(new(this.places[i],this.lengths[i]));
             }
             mask[i/64]|=1UL<<i;
         }
         numbers.Sort();
-        return new(this,Merge(ranges),numbers.ToArray(),Merge(kept),mask);
+        return new(this,SavedPlan.Of(columns,0),numbers.ToArray(),Merge(kept),mask);
     }
+    /// <summary>固定長の部分の中の、列の場所。</summary>
+    internal int PlaceOf(FieldInfo field)=>this.places[Array.FindIndex(this.fields,own=>own.MetadataToken==field.MetadataToken)];
+    /// <summary>形の記録に書く列。キーから戻す列と、MemoryPack で書く列は、型の前に印を付ける。可変長の列の場所と長さは、[位置][長さ] の枠のもの。</summary>
+    internal RowColumn[] Describe()=>this.fields.Select((field,i)=>{
+        var name=RowSamples.ColumnName(field);
+        var type=RowSamples.NameOf(field.FieldType);
+        if(this.places[i]<0){
+            return new RowColumn(name,"Key:"+type);
+        }else{
+        }
+        if(!SavedForm.IsDecided(field.FieldType)){
+            type=SavedForm.PackedEncoding+":"+type;
+        }else{
+        }
+        if(this.numbers[i]>=0){
+            return new RowColumn(name,type,this.places[i],SlotBytes);
+        }else{
+            return new RowColumn(name,type,this.places[i],this.lengths[i]);
+        }
+    }).ToArray();
     internal FieldInfo? FieldOf(MemberInfo member){
         foreach(var field in this.fields){
             if(field.Name==member.Name||field.Name=="<"+member.Name+">k__BackingField"){
@@ -131,32 +158,26 @@ internal sealed class RowLayout<TRow>{
     // ---- 行全体 ----
     /// <summary>行を書き出す。返した場所は、同じスレッドで次に書き出すまで使える。</summary>
     internal ReadOnlySpan<byte> Encode(ref TRow row){
-        var buffer=RowBuffer.Take(this.FixedBytes);
-        Copy(this.copies,ref Unsafe.As<TRow,byte>(ref row),ref buffer[0]);
+        var buffer=RowBuffer.Take(ref RowBuffer.Row,this.FixedBytes);
+        this.plan!.WriteWhole(ref Unsafe.As<TRow,byte>(ref row),ref buffer[0]);
         var end=this.FixedBytes;
         for(var i=0;i<this.variables.Length;i++){
             var length=this.variables[i].Write(ref Unsafe.As<TRow,byte>(ref row),ref buffer,end);
             this.SetSlot(ref buffer[0],i,end,length);
             end+=Math.Max(length,0);
         }
+        RowBuffer.Keep(ref RowBuffer.Row,buffer);
         return buffer.AsSpan(0,end);
     }
     internal void Decode(ReadOnlySpan<byte> rest,ref TRow row){
         ref var from=ref MemoryMarshal.GetReference(rest);
-        foreach(var range in this.copies){
-            Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref Unsafe.As<TRow,byte>(ref row),range.From),ref Unsafe.Add(ref from,range.To),(uint)range.Length);
-        }
+        this.plan!.Read(ref from,ref Unsafe.As<TRow,byte>(ref row));
         for(var i=0;i<this.variables.Length;i++){
             var (at,length)=this.Slot(ref from,i);
             if(length>=0){
                 this.variables[i].Read(rest.Slice(at,length),ref Unsafe.As<TRow,byte>(ref row));
             }else{
             }
-        }
-    }
-    internal static void Copy(ColumnRange[] ranges,ref byte from,ref byte to){
-        foreach(var range in ranges){
-            Unsafe.CopyBlockUnaligned(ref Unsafe.Add(ref to,range.To),ref Unsafe.Add(ref from,range.From),(uint)range.Length);
         }
     }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private (int At,int Length) Slot(ref byte rest,int number){
@@ -171,12 +192,13 @@ internal sealed class RowLayout<TRow>{
     // ---- 可変長の列だけ ----
     /// <summary>選んだ可変長の列の中身を続けて書き出す。返した場所は、同じスレッドで次に書き出すまで使える。</summary>
     internal ReadOnlySpan<byte> EncodeVariables(scoped ref TRow row,int[] numbers,scoped Span<int> lengths){
-        var buffer=RowBuffer.Take(0);
+        var buffer=RowBuffer.Take(ref RowBuffer.Row,0);
         var end=0;
         for(var i=0;i<numbers.Length;i++){
             lengths[i]=this.variables[numbers[i]].Write(ref Unsafe.As<TRow,byte>(ref row),ref buffer,end);
             end+=Math.Max(lengths[i],0);
         }
+        RowBuffer.Keep(ref RowBuffer.Row,buffer);
         return buffer.AsSpan(0,end);
     }
     /// <summary>前の中身の場所に入らず、後ろの空きに書く量。</summary>
@@ -213,9 +235,9 @@ internal sealed class RowLayout<TRow>{
     /// <summary>選んだ列だけを新しい値にした行を、すき間なく書き出す。</summary>
     internal ReadOnlySpan<byte> Rebuild(scoped ReadOnlySpan<byte> rest,scoped ref TRow row,ColumnSet<TRow> columns,scoped ReadOnlySpan<int> lengths,scoped ReadOnlySpan<byte> contents){
         ref var from=ref MemoryMarshal.GetReference(rest);
-        var buffer=RowBuffer.TakeSecond(rest.Length+contents.Length);
+        var buffer=RowBuffer.Take(ref RowBuffer.Second,rest.Length+contents.Length);
         rest[..this.FixedBytes].CopyTo(buffer);
-        Copy(columns.Copies,ref Unsafe.As<TRow,byte>(ref row),ref buffer[0]);
+        columns.Write(ref row,ref buffer[0]);
         var end=this.FixedBytes;
         var next=0;
         for(var i=0;i<this.variables.Length;i++){
@@ -286,96 +308,5 @@ internal static class PlainRecord{
         }else{
             return null;
         }
-    }
-}
-/// <summary>書き出しに使う、スレッドごとの置き場。</summary>
-internal static class RowBuffer{
-    private const int KeptBytes=1<<20;
-    [ThreadStatic]private static byte[]? first;
-    [ThreadStatic]private static byte[]? second;
-    internal static byte[] Take(int size)=>Take(ref first,size);
-    internal static byte[] TakeSecond(int size)=>Take(ref second,size);
-    private static byte[] Take(ref byte[]? kept,int size){
-        if(kept is not null&&kept.Length>=size){
-            return kept;
-        }else{
-        }
-        var buffer=GC.AllocateUninitializedArray<byte>(Math.Max(size,512));
-        if(buffer.Length<=KeptBytes){
-            kept=buffer;
-        }else{
-        }
-        return buffer;
-    }
-    /// <summary>書いた分を残して広げる。</summary>
-    internal static void Ensure(ref byte[] buffer,int used,int more){
-        if(buffer.Length-used<more){
-            var larger=GC.AllocateUninitializedArray<byte>(Math.Max(checked(used+more),(int)Math.Min(buffer.Length*2L,Array.MaxLength)));
-            buffer.AsSpan(0,used).CopyTo(larger);
-            if(larger.Length<=KeptBytes){
-                first=larger;
-            }else{
-            }
-            buffer=larger;
-        }else{
-        }
-    }
-}
-/// <summary>可変長の列1つの読み書き。null は長さ -1 にする。</summary>
-internal abstract class VariableColumn(int offset){
-    protected int Offset{get;}=offset;
-    internal static VariableColumn Create(Type type,int offset){
-        if(type==typeof(string)){
-            return new TextColumn(offset);
-        }else if(type==typeof(byte[])){
-            return new BytesColumn(offset);
-        }else{
-            return (VariableColumn)Activator.CreateInstance(typeof(PackedColumn<>).MakeGenericType(type),offset)!;
-        }
-    }
-    internal abstract int Write(ref byte row,ref byte[] buffer,int at);
-    internal abstract void Read(ReadOnlySpan<byte> content,ref byte row);
-    private sealed class TextColumn(int offset):VariableColumn(offset){
-        internal override int Write(ref byte row,ref byte[] buffer,int at){
-            var text=Unsafe.As<byte,string?>(ref Unsafe.Add(ref row,this.Offset));
-            if(text is null){
-                return -1;
-            }else{
-                RowBuffer.Ensure(ref buffer,at,checked(text.Length*3));
-                return Encoding.UTF8.GetBytes(text,buffer.AsSpan(at));
-            }
-        }
-        internal override void Read(ReadOnlySpan<byte> content,ref byte row)=>Unsafe.As<byte,string?>(ref Unsafe.Add(ref row,this.Offset))=Decode(content);
-        /// <summary>英数字だけの文字列は、1バイトが1文字なので、数えずに広げるだけで済む。</summary>
-        private static string Decode(ReadOnlySpan<byte> content){
-            if(Ascii.IsValid(content)){
-                return Encoding.Latin1.GetString(content);
-            }else{
-                return Encoding.UTF8.GetString(content);
-            }
-        }
-    }
-    private sealed class BytesColumn(int offset):VariableColumn(offset){
-        internal override int Write(ref byte row,ref byte[] buffer,int at){
-            var bytes=Unsafe.As<byte,byte[]?>(ref Unsafe.Add(ref row,this.Offset));
-            if(bytes is null){
-                return -1;
-            }else{
-                RowBuffer.Ensure(ref buffer,at,bytes.Length);
-                bytes.CopyTo(buffer.AsSpan(at));
-                return bytes.Length;
-            }
-        }
-        internal override void Read(ReadOnlySpan<byte> content,ref byte row)=>Unsafe.As<byte,byte[]?>(ref Unsafe.Add(ref row,this.Offset))=content.ToArray();
-    }
-    /// <summary>文字列とバイト配列のほかの列。その列だけを MemoryPack で書く。</summary>
-    private sealed class PackedColumn<T>(int offset):VariableColumn(offset){
-        internal override int Write(ref byte row,ref byte[] buffer,int at){
-            var bytes=Auto<T>.Serialize(ref Unsafe.As<byte,T>(ref Unsafe.Add(ref row,this.Offset)));
-            RowBuffer.Ensure(ref buffer,at,bytes.Length);
-            bytes.CopyTo(buffer.AsSpan(at));
-            return bytes.Length;
-        }
-        internal override void Read(ReadOnlySpan<byte> content,ref byte row)=>Unsafe.As<byte,T>(ref Unsafe.Add(ref row,this.Offset))=Auto<T>.Deserialize(content);
     }
 }

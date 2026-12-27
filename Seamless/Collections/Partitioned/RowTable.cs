@@ -179,7 +179,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     // ---- キー ----
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private static ulong HashOf(ref TKey key,scoped ReadOnlySpan<byte> bytes){
         if(TStrategy.Size!=0){
-            return RowBytes.Hash(ref Unsafe.As<TKey,byte>(ref key),Unsafe.SizeOf<TKey>());
+            return TStrategy.HashKey(ref key);
         }else{
             return RowBytes.Hash(bytes);
         }
@@ -220,12 +220,19 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return TStrategy.Decode(new(row+Header,key),new(row+Header+key,RestLength(row)));
         }
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static TItem ReadItem(byte* row){
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static void Read(byte* row,ref TRow to){
         if(TStrategy.Size!=0){
-            return TStrategy.ReadItem(ref *row);
+            TStrategy.Read(ref *row,ref to);
+        }else{
+            to=Read(row);
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static void ReadItem(byte* row,ref TItem to){
+        if(TStrategy.Size!=0){
+            TStrategy.ReadItem(ref *row,ref to);
         }else{
             var key=KeyLength(row);
-            return TStrategy.DecodeItem(new(row+Header,key),new(row+Header+key,RestLength(row)));
+            to=TStrategy.DecodeItem(new(row+Header,key),new(row+Header+key,RestLength(row)));
         }
     }
     /// <summary>行の中で、キーのほかの部分が始まる場所。</summary>

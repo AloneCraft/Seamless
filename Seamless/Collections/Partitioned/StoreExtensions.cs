@@ -67,6 +67,8 @@ public static class StoreExtensions{
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         StoredValue<TKey>.ThrowIfRefused();
         StoredValue<TRow>.ThrowIfRefused();
+        SavedForm<TKey>.ThrowIfRefused();
+        SavedForm<TRow>.ThrowIfRefused();
         string? directory;
         if(store.Kind==StoreKind.Persistent){
             throw new NotSupportedException("Partitioned collections cannot be saved yet, so a persistent store cannot hold them.");

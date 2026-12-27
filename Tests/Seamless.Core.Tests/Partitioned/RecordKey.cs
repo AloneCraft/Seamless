@@ -224,7 +224,10 @@ public sealed partial class RecordKey{
         Check<Folded,Titled>(new("ABC",1),new("abc",2),new("Def",3));
         Check<LossyKey,Lossy>(new("a",5),new("b",0));
         Check<ReshapedKey,Reshaped>(new(" a ",1),new("b",2));
-        Check<OverlappedKey,Overlapped>(new("a",1,2),new("b",3,3));
+        // 列の重なったキーは、どの列の値を書けばよいか決まらないので、作るときに断る
+        using(var refusing=StoreExtensions.Create()){
+            Assert.Contains("重なっている",Assert.Throws<NotSupportedException>(()=>refusing.CreatePartitionedSet<OverlappedKey,Overlapped>()).Message);
+        }
         Check<Rebuilt,Rebuilt>(new Rebuilt("a",2),new Rebuilt("b"));
         // 計算で作るキーでは、列だけの更新はキーを変えてしまうことがあるので断る
         Assert.Throws<NotSupportedException>(static ()=>Set<int,Distinct>.Columns(static row=>row.Value));
