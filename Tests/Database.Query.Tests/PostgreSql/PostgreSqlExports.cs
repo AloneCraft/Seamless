@@ -570,12 +570,17 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         ColumnCatalog[] row=[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10,false),false)];
         var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false)],new("PK_Items",[new("Id",false)]));
         var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[],[new("dbo","First",RoutineKind.StoredProcedure,null,[],row,
-            "CREATE PROCEDURE dbo.First AS SELECT TOP (1) Id,Code FROM dbo.Items ORDER BY Code,Id",false,1,0){SourceObjectType="P"}])],order);
+            "CREATE PROCEDURE dbo.First AS SELECT TOP (1) Id,Code FROM dbo.Items ORDER BY Code,Id",false,1,0){SourceObjectType="P"},
+            new("dbo","ByCode",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.ByCode AS SELECT Id FROM dbo.Items ORDER BY Code DESC",false,1,0){SourceObjectType="P"}])],order);
         using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,"b"],[2,"A"],[3,"c"]]}));
         Assert.Empty(Refusals(source));
-        var notice=Assert.Single(Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_TEXT_ORDER");
+        var notice=Assert.Single(Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_TEXT_ORDER"&&item.Difference.Contains("dbo.Items.Code",StringComparison.Ordinal));
         Assert.Contains("dbo.Items.Code",notice.Difference,StringComparison.Ordinal);
-        await Both(source,async target=>Assert.Equal("2\tA\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"()) TO STDOUT;")));
+        await Both(source,async target=>{
+            Assert.Equal("2\tA\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"()) TO STDOUT;"));
+            // 結果に出さない文字の列で並べる。
+            Assert.Equal("3\n1\n2\n",await target.Run("COPY (SELECT * FROM dbo.\"ByCode\"()) TO STDOUT;"));
+        });
     }
     /// <summary>結果の表を2つ返す手続きと、行と戻り値を返す手続きは、カーソルを返す関数として書き出し、呼び方の違いを知らせる。</summary>
     [PostgreSqlFact]public async Task ProceduresWithSeveralResultsAreExportedAsCursors(){
