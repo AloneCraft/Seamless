@@ -14,6 +14,8 @@ namespace Seamless.Database.PostgreSql;
 internal sealed record PostgreSqlProcedureShape(ImmutableArray<NativeProcedureColumn>? Columns,bool ReturnsStatus,bool Writes,bool Transacts,bool FiresTriggers){
     /// <summary>引数の型。宣言の順に並ぶ。</summary>
     internal ImmutableArray<(string Name,SqlTypeDescriptor Type)> Parameters{get;init;}=[];
+    /// <summary>結果の表を、カーソルの名前で返す形か。</summary>
+    internal bool Cursors{get;init;}
 }
 
 /// <summary>
@@ -55,6 +57,38 @@ internal sealed class PostgreSqlProcedureFlow{
     internal bool Transacts{get;private set;}
     /// <summary>トリガーのある表へ書き込むか。呼び出す手続きの分も含む。</summary>
     internal bool FiresTriggers{get;private set;}
+    /// <summary>取り消すと決まっている区間の中で、行を返すか。</summary>
+    internal bool ReturnsUndone{get;private set;}
+    /// <summary>結果の表を、カーソルの名前で返す形か。</summary>
+    internal bool Cursors{get;private set;}
+    /// <summary>
+    /// 返し方を決める。結果の表を2つ以上返すことがある手続きと、行と 0 でない戻り値の両方を返す手続きは、カーソルの形にする。
+    /// 表の関数の形では、書けないため。
+    /// </summary>
+    internal bool ChooseForm(Func<NativeProcedureCall,PostgreSqlProcedureShape> callee){
+        var most=0;
+        var after=Count(this.statements,0);
+        most=Math.Max(most,after);
+        return this.Cursors=most>=2||most==1&&this.ReturnsStatus;
+
+        // 終わりまで進んだときの結果の数。進まないなら -1。途中で抜けるときの数は most に入れる。
+        int Count(ImmutableArray<NativeScalarStatement> list,int count){
+            foreach(var statement in list){
+                if(count<0){break;}
+                switch(statement){
+                    case NativeProcedureLocal local:count=Count([local.Statement],count);break;
+                    case NativeProcedureResult:count++;break;
+                    case NativeProcedureCall call when callee(call).Columns is not null:count++;break;
+                    case NativeScalarIf branch:count=Math.Max(Count(branch.WhenTrue,count),Count(branch.WhenFalse,count));break;
+                    case NativeProcedureWhile loop:count=Math.Max(count,Count(loop.Body,count));break;
+                    case NativeProcedureCatch guarded:count=Math.Max(Count(guarded.Body,count),Count(guarded.Handler,count));break;
+                    case NativeProcedureExit:most=Math.Max(most,count);return -1;
+                    case NativeProcedureThrow:return -1;
+                }
+            }
+            return count;
+        }
+    }
     internal static bool IsZero(NativeExpression value)=>value is NativeConstantExpression{Value:null or 0};
     private static IEnumerable<NativeProcedureExit> Exits(ImmutableArray<NativeScalarStatement> statements)=>statements.SelectMany(static statement=>statement switch{
         NativeProcedureExit exit=>[exit],
@@ -100,7 +134,7 @@ internal sealed class PostgreSqlProcedureFlow{
         })];
         var state=new State();
         if(this.Run(this.statements,0,this.statements.Length,ref state)){this.End(state);}
-        if(this.ends.Distinct().Count()>1){throw new NotSupportedException("行を返すときと返さないときがある手続きは、PostgreSQL の形で書けません。");}
+        if(!this.Cursors&&this.ends.Distinct().Count()>1){throw new NotSupportedException("行を返すときと返さないときがある手続きは、PostgreSQL の形で書けません。");}
     }
     private void End(State state){
         if(state.Depth!=0){throw new NotSupportedException("取引を開いたまま終わる手続きは、PostgreSQL の形で書けません。");}
@@ -201,7 +235,7 @@ internal sealed class PostgreSqlProcedureFlow{
             case NativeProcedureResult result:{
                 this.Return(result.Columns,state);
                 if(!this.IsSafe(result.Rows)||result.Columns.Where((column,index)=>!this.Fits(this.types.Get(result.Rows.Items[index]),NativeTypeSource.Parse(column.SqlType))).Any()){this.Fail(state);}
-                state=state with{Results=1};
+                state=state with{Results=state.Results+1};
                 return true;
             }
             case NativeProcedureCall call:{
@@ -214,7 +248,7 @@ internal sealed class PostgreSqlProcedureFlow{
                 this.Fail(state);
                 if(target.Columns is{} columns){
                     this.Return(columns,state);
-                    state=state with{Results=1};
+                    state=state with{Results=state.Results+1};
                 }
                 (this.Transacts,this.FiresTriggers)=(this.Transacts||target.Transacts,this.FiresTriggers||target.FiresTriggers);
                 if(target.Writes){
@@ -262,17 +296,19 @@ internal sealed class PostgreSqlProcedureFlow{
     }
     // 行を返す文に来た。
     private void Return(ImmutableArray<NativeProcedureColumn> columns,State state){
-        if(state.Results!=0){throw new NotSupportedException("行の集まりを2つ以上返す手続きは、PostgreSQL の形で書けません。");}
+        if(state.Results!=0&&!this.Cursors){throw new NotSupportedException("行の集まりを2つ以上返す手続きは、PostgreSQL の形で書けません。");}
         if(this.loop is not null){throw new NotSupportedException("繰り返しの中で行を返す手続きは、PostgreSQL の形で書けません。");}
-        if(this.Columns is{} known&&!known.SequenceEqual(columns)){throw new NotSupportedException("場合によって違う列を返す手続きは、PostgreSQL の形で書けません。");}
+        // カーソルの形では、表ごとに列が違ってよい。
+        if(!this.Cursors&&this.Columns is{} known&&!known.SequenceEqual(columns)){throw new NotSupportedException("場合によって違う列を返す手続きは、PostgreSQL の形で書けません。");}
         this.Columns=columns;
         this.returnsInTry|=this.guard is not null;
+        this.ReturnsUndone|=this.undone;
     }
-    private void Repeat(State state)=>this.loop=Join(this.loop!.Value,state);
-    private static State Join(State left,State right){
+    private void Repeat(State state)=>this.loop=this.Join(this.loop!.Value,state);
+    private State Join(State left,State right){
         if(left.Depth!=right.Depth){throw new NotSupportedException("場合によって取引を開いたり閉じたりする手続きは、PostgreSQL の形で書けません。");}
-        if(left.Results!=right.Results){throw new NotSupportedException("行を返すときと返さないときがある手続きは、PostgreSQL の形で書けません。");}
-        return new(left.Kept||right.Kept,left.Pending||right.Pending,left.Depth,left.Results);
+        if(!this.Cursors&&left.Results!=right.Results){throw new NotSupportedException("行を返すときと返さないときがある手続きは、PostgreSQL の形で書けません。");}
+        return new(left.Kept||right.Kept,left.Pending||right.Pending,left.Depth,Math.Max(left.Results,right.Results));
     }
     private bool Guarded(NativeProcedureCatch guarded,ref State state){
         if(this.guard is not null||state.Depth!=0){throw new NotSupportedException("取引か TRY の中にある TRY は、まだ PostgreSQL の形で書けません。");}

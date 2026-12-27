@@ -577,6 +577,26 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Contains("dbo.Items.Code",notice.Difference,StringComparison.Ordinal);
         await Both(source,async target=>Assert.Equal("2\tA\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"()) TO STDOUT;")));
     }
+    /// <summary>結果の表を2つ返す手続きと、行と戻り値を返す手続きは、カーソルを返す関数として書き出し、呼び方の違いを知らせる。</summary>
+    [PostgreSqlFact]public async Task ProceduresWithSeveralResultsAreExportedAsCursors(){
+        DatabaseType code=Text("nvarchar",10,false);
+        var items=new TableCatalog("Items",[Id(),new(1,"Code",code,false)],new("PK_Items",[new("Id",false)]));
+        RoutineCatalog Procedure(string name,ColumnCatalog[] columns,string sql)=>new("dbo",name,RoutineKind.StoredProcedure,null,[],columns,sql,false,1,0){SourceObjectType="P"};
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[],[
+            Procedure("Two",[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Two AS BEGIN SELECT Id FROM dbo.Items ORDER BY Id; SELECT Code FROM dbo.Items ORDER BY Id; END"),
+            Procedure("Status",[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Status AS BEGIN SELECT Id FROM dbo.Items ORDER BY Id; RETURN 3; END")])],order);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,"b"],[2,"A"]]}));
+        Assert.Empty(Refusals(source));
+        var notices=Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences.Where(static item=>item.Code=="POSTGRESQL_PROCEDURE_CALL").ToDictionary(static item=>item.Name,static item=>item.Difference);
+        foreach(var name in new[]{"Two","Status"}){Assert.Contains("FETCH ALL FROM",notices[name],StringComparison.Ordinal);}
+        Assert.Contains("戻り値を持つ1行",notices["Status"],StringComparison.Ordinal);
+        Assert.DoesNotContain("戻り値を持つ1行",notices["Two"],StringComparison.Ordinal);
+        await Both(source,async target=>{
+            foreach(var (name,expected) in new[]{("Two","1\n2\nb\nA\n"),("Status","1\n2\n3\n")}){
+                Assert.Equal(expected,await target.Run("\\pset format unaligned\n\\pset tuples_only on\nBEGIN;\nSELECT format('FETCH ALL FROM %I',c::text) FROM dbo.\""+name+"\"() AS c \\gexec\nCOMMIT;"));
+            }
+        });
+    }
     /// <summary>計算列から呼ぶ関数、変数を使う関数、行数や引数を先に決める手続き、手続きから呼ぶ手続き。</summary>
     [PostgreSqlFact]public async Task RoutinesKeepTheirAnswers(){
         DatabaseType code=Text("varchar",10),name=Text("nvarchar",20);
