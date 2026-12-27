@@ -19,22 +19,7 @@ internal static class SqlValues{
     internal static object?ConvertTo(object?value,SqlType type,bool explicitConversion=false){
         if(value is null||value is DBNull){return null;}
         if(type.Name.Equals("xml",StringComparison.OrdinalIgnoreCase)){return ConvertXml(value,explicitConversion);}
-        if(type.ClrType==typeof(string)){
-            var text=value switch{
-                byte[] encoded=>global::System.Text.Encoding.Unicode.GetString(encoded),
-                true=>"1",
-                false=>"0",
-                _=>Convert.ToString(value,CultureInfo.InvariantCulture)??"",
-            };
-            if(value is byte or short or int or long&&type.Length is{}width&&width>0&&text.Length>width){
-                if(value is not long&&type.Name is "char" or "varchar"){
-                    text="*";
-                }else if(type.Name is "char" or "varchar" or "nchar" or "nvarchar"){
-                    throw new SqlQueryException($"Arithmetic overflow converting an integer to {type.Name}.",8115);
-                }
-            }
-            return ConvertString(text,type,explicitConversion);
-        }
+        if(type.ClrType==typeof(string)){return ConvertText(value,null,type,explicitConversion);}
         if(type.ClrType==typeof(byte[])){if(value is byte[]bytes){if(type.Length is{}length&&length>=0){if(bytes.Length>length){if(!explicitConversion){throw new SqlQueryException("Binary conversion would truncate.",8152);}return bytes[..length];}if(type.Name=="binary"&&bytes.Length<length){var padded=new byte[length];bytes.CopyTo(padded,0);return padded;}}return bytes;}if(value is byte or short or int or long){return SqlBinaryGuidConversions.IntegerBytes(value,type);}throw new SqlQueryException("Unsupported binary conversion.",245);}
         // 2進値から整数へ。SQL Server と同じく左(上位)側を詰めるか切り捨てる(0x0001 は 1、0xFFFF は int で 65535)。
         if(value is byte[] binary&&(type.ClrType==typeof(byte)||type.ClrType==typeof(short)||type.ClrType==typeof(int)||type.ClrType==typeof(long))){
@@ -79,7 +64,47 @@ internal static class SqlValues{
         throw new SqlQueryException("SQL conversion from '"+value.GetType().Name+"' to '"+type.Name+"' is not supported.",245);
     }
     /// <summary>元の型を見て変換する。整数へ入れるとき、money と smallmoney は四捨五入し、ほかの小数は切り捨てる。</summary>
-    internal static object? ConvertTo(object? value,SqlType source,SqlType type,bool explicitConversion=false)=>ConvertTo(RoundMoney(value,source,type),type,explicitConversion);
+    internal static object? ConvertTo(object? value,SqlType source,SqlType type,bool explicitConversion=false){
+        if(value is not(null or DBNull)&&type.ClrType==typeof(string)&&!type.Name.Equals("xml",StringComparison.OrdinalIgnoreCase)){
+            return ConvertText(value,source,type,explicitConversion);
+        }
+        return ConvertTo(RoundMoney(value,source,type),type,explicitConversion);
+    }
+    // 元の型が分からないときは、値だけから決まる書き方にする。
+    private static string ConvertText(object value,SqlType? source,SqlType type,bool explicitConversion){
+        var width=int.MaxValue;
+        if(type.Length is >0 and var limit){width=limit;}
+        string text;
+        try{
+            text=value switch{
+                byte[] encoded=>global::System.Text.Encoding.Unicode.GetString(encoded),
+                true=>"1",
+                false=>"0",
+                decimal number when source?.Name is "money" or "smallmoney"=>ConversionFunctions.MoneyToString(number,0,source.Name,type.Name,width)!,
+                decimal number=>ConversionFunctions.DecimalToString(number,source?.Scale??number.Scale,type.Name,width)!,
+                float or double=>ConversionFunctions.FloatToString(Convert.ToDouble(value,CultureInfo.InvariantCulture),0,type.Name,width)!,
+                Guid id=>ConversionFunctions.GuidToString(id,type.Name,width)!,
+                DateTime date=>source?.Name switch{
+                    "datetime"=>ConversionFunctions.DateTimeToString(date,SqlTemporalType.DateTime)!,
+                    "smalldatetime"=>ConversionFunctions.DateTimeToString(date,SqlTemporalType.SmallDateTime)!,
+                    "date"=>ConversionFunctions.DateTimeToString(date,SqlTemporalType.Date,121)!,
+                    _=>ConversionFunctions.DateTimeToString(date,SqlTemporalType.DateTime2,121,source?.Scale??7)!
+                },
+                DateOnly day=>ConversionFunctions.DateTimeToString(day.ToDateTime(TimeOnly.MinValue),SqlTemporalType.Date,121)!,
+                TimeOnly clock=>ConversionFunctions.DateTimeToString(new DateTime(1900,1,1).Add(clock.ToTimeSpan()),SqlTemporalType.Time,114,source?.Scale??7)!,
+                TimeSpan clock=>ConversionFunctions.DateTimeToString(new DateTime(1900,1,1).Add(clock),SqlTemporalType.Time,114,source?.Scale??7)!,
+                _=>Convert.ToString(value,CultureInfo.InvariantCulture)??"",
+            };
+        }catch(SqlFunctionException error){throw SqlQueryException.FromCalculation(error)!;}
+        if(value is byte or short or int or long&&text.Length>width){
+            if(value is not long&&type.Name is "char" or "varchar"){
+                text="*";
+            }else if(type.Name is "char" or "varchar" or "nchar" or "nvarchar"){
+                throw new SqlQueryException($"Arithmetic overflow converting an integer to {type.Name}.",8115);
+            }
+        }
+        return ConvertString(text,type,explicitConversion);
+    }
     /// <summary>money と smallmoney を整数の型へ入れるときだけ、丸めて範囲を調べる。ほかの値はそのまま返す。</summary>
     internal static object? RoundMoney(object? value,SqlType source,SqlType type){
         if(value is not decimal number||source.Name is not("money" or "smallmoney")){return value;}

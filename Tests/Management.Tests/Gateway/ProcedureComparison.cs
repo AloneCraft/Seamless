@@ -394,7 +394,7 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
             CREATE PROCEDURE dbo.p_failures @k int,@safe bit=0 AS
             BEGIN
                 SET NOCOUNT ON;
-                DECLARE @i int=300,@t tinyint=1,@d datetime='2020-01-01',@s varchar(20)='2020-13-45',@f float=1e40,@m smallmoney=1,@b bigint=99999999999,@q decimal(5,2)=1,@z int=0,@w nvarchar(10)=N'-';
+                DECLARE @i int=300,@t tinyint=1,@d datetime='2020-01-01',@s varchar(20)='2020-13-45',@f float=1e40,@m smallmoney=1,@b bigint=99999999999,@q decimal(5,2)=1,@z int=0,@w nvarchar(10)=N'-',@u uniqueidentifier='6F9619FF-8B86-D011-B42D-00C04FC964FF';
                 INSERT dbo.Log(Text) VALUES(N'before');
                 IF @k=1 SET @t=@i;
                 IF @k=2 SET @d=CONVERT(datetime,@s);
@@ -415,6 +415,9 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 IF @k=17 UPDATE dbo.Item SET @w=Name,@i=Id/(Id-3),Flag=1 WHERE Id=3;
                 IF @k=18 SELECT Id FROM dbo.Item WHERE 6/(Id-1)=3 OR Id=1 ORDER BY Id;
                 IF @k=19 DELETE dbo.Item WHERE 2/(Id-2)=2;
+                IF @k=20 SET @w=CONVERT(varchar(20),@u);
+                IF @k=21 SET @w=CONVERT(nvarchar(10),@u);
+                IF @k=22 SET @w=RIGHT(CONVERT(char(38),@u),6);
                 IF @safe=1
                 BEGIN TRY
                     BEGIN TRANSACTION;
@@ -429,8 +432,8 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 SELECT @i AS i,@t AS t,@d AS d,@f AS f,@m AS m,@q AS q,@w AS w;
                 INSERT dbo.Log(Text,Tc) VALUES(N'after',@@TRANCOUNT);
             END
-            """,[..Each(19,k=>With(Int("@k",k))),With(Int("@k",0),("@safe",true,SqlDbType.Bit,0,false)),
-                ..Each(19,k=>new(Outside+";SET ARITHABORT ON",Int("@k",k))),new("SET ARITHABORT ON",Int("@k",0),("@safe",true,SqlDbType.Bit,0,false))]),
+            """,[..Each(22,k=>With(Int("@k",k))),With(Int("@k",0),("@safe",true,SqlDbType.Bit,0,false)),
+                ..Each(22,k=>new(Outside+";SET ARITHABORT ON",Int("@k",k))),new("SET ARITHABORT ON",Int("@k",0),("@safe",true,SqlDbType.Bit,0,false))]),
         new("dbo.p_updateread","""
             CREATE PROCEDURE dbo.p_updateread @k int,@by int=1 AS
             BEGIN

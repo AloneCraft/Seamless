@@ -129,6 +129,8 @@ internal sealed partial class OracleWriter{
             if(longest==0&&to.Length>0){value=FormattableString.Invariant($"SUBSTR({value},1,{to.Length})");}
             if(national){value="TO_NCHAR("+value+")";}
         }
+        // SQL Server は、金額を長さの決まった文字にするときだけ、右へ寄せる。
+        if(from.Name is "money" or "smallmoney"&&to.Name is "char" or "nchar"){value=FormattableString.Invariant($"LPAD({value},{to.Length??1})");}
         return to.Name is "char" or "nchar"?"CAST("+value+" AS "+Type(to)+")":value;
         // 小数の桁をそろえて書く。小数点は、接続の設定によらず「.」になる。
         static string Fixed(string text,int precision,int scale)=>"TO_CHAR("+text+",'FM"+new string('9',Math.Max(precision-scale-1,0))+"0"+(scale==0?"":"."+new string('0',scale))+"')";

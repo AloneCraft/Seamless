@@ -1000,7 +1000,7 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
         }
         var style=convert.Style;
         if(SqlTypeRules.IsString(target)){
-            // 数は、入りきらなければエラーになるので、文字にするときに型と長さを渡す。
+            // 数と識別子は、入りきらなければエラーになるので、文字にするときに型と長さを渡す。
             var sized="";
             if(target.Length is >0 and var limit){
                 sized=FormattableString.Invariant($",\"{target.Name}\",{limit}");
@@ -1020,6 +1020,8 @@ internal sealed partial class CSharpEmitter(bool tableRoutine=false,bool offerIm
                 return $"{F}.ConversionFunctions.DecimalToString({value},{source.Scale??0}{sized})";
             }else if(source.Name is "float" or "real"){
                 return $"{F}.ConversionFunctions.FloatToString({value},{style}{sized})";
+            }else if(source.Name=="uniqueidentifier"&&sized.Length>0){
+                return $"{F}.ConversionFunctions.GuidToString({value}{sized})";
             }else if(source.Name=="uniqueidentifier"){
                 text=$"{F}.ConversionFunctions.GuidToString({value})";
             }else if(SqlTypeRules.IsBinary(source)){

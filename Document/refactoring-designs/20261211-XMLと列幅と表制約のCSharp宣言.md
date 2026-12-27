@@ -109,8 +109,10 @@ Manager の最初の実行では隔離データ領域を未指定のまま起動
 | `float`・`real` | 232 | 8115 |
 | `tinyint`・`smallint`・`int` | `*` になる | 8115 |
 | `bigint` | 8115 | 8115 |
+| `uniqueidentifier`（36文字に足りないとき） | 8170 | 8115 |
 
-- 小数・金額・浮動小数は、`ConversionFunctions.DecimalToString(値,2,"varchar",3)` のように、文字にする関数へ SQL の型の名前と長さを渡す。`char` と `nchar` の空白もここで埋める。金額だけは右に寄せ、前を空白で埋める（SQL Server の実物で確認）。
+- 小数・金額・浮動小数・`uniqueidentifier` は、`ConversionFunctions.DecimalToString(値,2,"varchar",3)` のように、文字にする関数へ SQL の型の名前と長さを渡す。`char` と `nchar` の空白もここで埋める。金額だけは右に寄せ、前を空白で埋める（SQL Server の実物で確認）。PostgreSQL・MySQL・Oracle へ書き出すときも同じ。
+- SQL の文を直接受け取る側も、`CONVERT`・`CAST`・`CONCAT` と、文字を受け取る関数（`LEFT`・`REPLACE`・`LEN` など）で、この同じ関数を使う。日時は `datetime` が `Jul  1 2004  3:04PM`、`datetime2` が `2004-07-01 15:04:05.1234567` の形になる。
 - 長さの無い `DecimalToString(値,2)` を `TruncateAnsi` や `FixedAnsi` で包んだ C# は、文字にしてから切る。T-SQL でも、`nvarchar(max)` にしてから短い型へ変換する2つの `CONVERT` に戻す。
 - 文字を `char(n)` にする関数は `FixedAnsi`、`nchar(n)` は `FixedUnicode` に分ける。1つの `Fixed` だったときは、`nchar` のビューや関数が T-SQL で `char` になり、文字コードに無い文字が `?` に変わった。
 - PostgreSQL・MySQL・Oracle の「長ければ切る」変換は、足りる長さの文字にしてから `LEFT` などで切るので、この決まりでエラーになることはない。書き出したときの「入らなければエラー」は、取り込み直しても同じくエラーになる。

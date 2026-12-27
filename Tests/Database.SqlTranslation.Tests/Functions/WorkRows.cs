@@ -20,6 +20,7 @@ public sealed class WorkRows:IDisposable{
     // CREATE TABLE #n(No 型 IDENTITY(最初の番号,増やす数),V int NOT NULL)
     public readonly record struct Counted(int? No,int? V);
     public readonly record struct Mark(byte[]? Value);
+    public readonly record struct Pair(int? A,string? B,byte[]? H,DateTime? At);
     public readonly record struct Day(DateTime? At,DateTime? Exact);
     public readonly record struct Wide(int? A,string? B,DateTime? C,decimal? D,bool? E,Guid? F,double? G,byte[]? H,DateTimeOffset? I,TimeSpan? J,long? K,string? L,short? M,byte? N,float? O,TimeOnly? P);
 
@@ -55,7 +56,7 @@ public sealed class WorkRows:IDisposable{
         this.scopes.Add(window.Scope);
         return(sql,window);
     }
-    //ファイルへ移った、行の並びとキーの集合の数
+    //ファイルへ移った、行の並びと、キーごとの集合の数
     private int Spilled()=>Directory.EnumerateFiles(this.directory,"items.dat",SearchOption.AllDirectories).Count();
     private static Table<TRow> Create<TRow>(bool temporary,IProcedureExecution sql,ResultColumn[] columns,string[][] keys,Func<TRow,bool>[] broken,(string,decimal,decimal)? number=null) where TRow:struct{
         if(temporary){
@@ -184,7 +185,7 @@ public sealed class WorkRows:IDisposable{
         Item[] Rows(int start)=>[..Enumerable.Range(start,count).Select(static id=>new Item(id,Code(id),id))];
         static string Code(int id)=>string.Concat((char)('0'+id/900%30),(char)('a'+id/30%30),(char)('0'+id%30));
         Assert.Equal(count,table.Insert(All,Rows(0)));
-        Assert.Equal(2,this.Spilled());
+        Assert.Equal(3,this.Spilled());
         Assert.Equal(count,table.Read().Count());
         Assert.Equal(2627,Number(()=>table.Insert(All,[new(count,"zzz",null),new(5,"yyy",null)])));
         Assert.Equal(count,table.Read().Count());
@@ -232,6 +233,56 @@ public sealed class WorkRows:IDisposable{
         }
         Assert.Equal(6000,index);
         Assert.Equal(2627,Number(()=>table.Insert(["A"],[new Wide() with{A=5}])));
+    }
+    [Theory,InlineData(false,256L<<20),InlineData(false,1<<20),InlineData(true,256L<<20),InlineData(true,1<<20),Trait("Category","Unit")]public void CompositeKeys(bool temporary,long memory){
+        //PRIMARY KEY(A) と UNIQUE(B,H,At)。メモリーでもファイルでも、同じ答えになる
+        ResultColumn[] columns=[ResultColumn.FromSql<int>("A",true,"int",null,null,null,null),ResultColumn.FromSql<string>("B",true,"varchar",10,null,null,Collation),
+            ResultColumn.FromSql<byte[]>("H",true,"varbinary",8,null,null,null),ResultColumn.FromSql<DateOnly>("At",true,"date",null,null,null,null)];
+        string[] all=["A","B","H","At"];
+        var table=Create<Pair>(temporary,this.Open(memory).Sql,columns,[["A"],["B","H","At"]],[]);
+        const int count=6000;
+        var day=new DateTime(2026,1,1);
+        Pair Row(int id)=>new(id,"k"+id/10,BitConverter.GetBytes(id%10|1<<8),day.AddDays(id%3));
+        Assert.Equal(count,table.Insert(all,Enumerable.Range(0,count).Select(Row)));
+        Assert.Equal(memory==1<<20?3:0,Directory.Exists(this.directory)?this.Spilled():0);
+        void Refused(Pair row)=>Assert.Equal(2627,Number(()=>table.Insert(all,[row])));
+        //片方のキーだけが重なっても、入らない。大文字と小文字、後ろの 0、時刻の違いは同じとみなす
+        Refused(new(5,"new",null,day));
+        Refused(Row(15) with{A=count,B="K1 ",H=[..Row(15).H!,0],At=Row(15).At!.Value.AddHours(5)});
+        //列が1つでも違えば、別のキー
+        Assert.Equal(1,table.Insert(all,[Row(15) with{A=count,At=day.AddDays(3)}]));
+        //NULL どうしは同じ。組の一部が NULL でも同じ
+        Assert.Equal(1,table.Insert(all,[new(null,null,null,null)]));
+        Refused(new(null,"other",null,null));
+        Refused(new(count+1,null,null,null));
+        Assert.Equal(1,table.Insert(all,[new(count+1,null,[0],null)]));
+        Refused(new(count+2,null,[0,0],null));
+        //キーを入れ替える更新は、重ならない。重なる更新は、1行も変えない
+        Assert.Equal(2,table.UpdateWhere(static row=>row.A is 1 or 2,static row=>row with{A=3-row.A}));
+        Assert.Equal(2627,Number(()=>table.UpdateWhere(static row=>row.A is 1 or 2,static row=>row with{A=1})));
+        Assert.Equal(2627,Number(()=>table.UpdateWhere(static row=>row.A==3,row=>Row(4) with{A=3,B="K0"})));
+        Assert.Equal(count,table.UpdateWhere(static row=>row.A<count,static row=>row with{A=count-1-row.A}));
+        Refused(Row(0) with{A=count+9});
+        Refused(new(0,"new",null,day));
+        //消したキーは、また使える
+        Assert.Equal(1,table.DeleteWhere(static row=>row.A is null));
+        Assert.Equal(1,table.Insert(all,[new(null,null,null,null)]));
+    }
+    [Theory,InlineData(256L<<20),InlineData(1<<20),Trait("Category","Unit")]public void ManyKeyColumns(long memory){
+        //8列目から先が違うだけでも別のキー。2進の列は中身で比べる
+        ResultColumn Column(string name,string type,int? length=null)=>ResultColumn.FromSql<int>(name,true,type,length,null,null,null);
+        ResultColumn[] columns=[Column("A","int"),ResultColumn.FromSql<string>("B",true,"nvarchar",50,null,null,Collation),Column("C","datetime2"),Column("D","decimal"),Column("E","bit"),Column("F","uniqueidentifier"),
+            Column("G","float"),Column("H","varbinary",20),Column("I","datetimeoffset"),Column("J","time"),Column("K","bigint"),ResultColumn.FromSql<string>("L",true,"varchar",50,null,null,Collation),
+            Column("M","smallint"),Column("N","tinyint"),Column("O","real"),Column("P","time")];
+        string[] all=[..columns.Select(static column=>column.Name)];
+        var table=Create<Wide>(false,this.Open(memory).Sql,columns,[all],[]);
+        var same=new Wide(1,"a",new DateTime(2026,1,1),1.5m,true,Guid.Empty,1.0,[1],null,TimeSpan.Zero,1,"x",1,1,1f,null);
+        Assert.Equal(6000,table.Insert(all,Enumerable.Range(0,6000).Select(id=>same with{K=id})));
+        Assert.Equal(memory==1<<20?2:0,Directory.Exists(this.directory)?this.Spilled():0);
+        Assert.Equal(2627,Number(()=>table.Insert(all,[same with{B="A",H=[1,0],D=1.50m}])));
+        Assert.Equal(1,table.Insert(all,[same with{H=[2]}]));
+        Assert.Equal(1,table.Insert(all,[same with{P=new TimeOnly(1)}]));
+        Assert.Equal(2627,Number(()=>table.Insert(all,[same with{P=new TimeOnly(1)}])));
     }
     [Fact,Trait("Category","Unit")]public void TransactionState(){
         {

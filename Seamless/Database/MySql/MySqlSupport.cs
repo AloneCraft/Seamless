@@ -30,7 +30,10 @@ internal static partial class MySqlSupport{
         throw new InvalidOperationException(name);
     }
     /// <summary>名前から、関数の定義を作る。名前の後ろに桁や単位が付く物もある。</summary>
-    internal static string? Definition(string name){
+    internal static string? Definition(string name)=>
+        // 複数行の文字列の改行は、ソースの取り出し方(Windows は CRLF)で変わる。どこで組み立てても同じ本文にする。
+        Text(name)?.ReplaceLineEndings("\n");
+    private static string? Text(string name){
         // 戻り値の型に入らない値は、strict の設定で作った関数ではエラーになる。
         if(name is "int" or "smallint" or "bigint"){return Simple(whole,name);}
         switch(name){

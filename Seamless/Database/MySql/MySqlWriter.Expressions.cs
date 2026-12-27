@@ -252,6 +252,8 @@ internal sealed partial class MySqlWriter{
             // 日付は、入りきらない分が切れる。
             if(longest==0){return "LEFT("+value+","+size+")";}
             if(limit<longest){value=Support("fit",value,size,instead);}
+            // SQL Server は、金額を長さの決まった文字にするときだけ、右へ寄せる。
+            if(from.Name is "money" or "smallmoney"&&to.Name is "char" or "nchar"){value="LPAD("+value+","+size+",' ')";}
         }
         return value;
 

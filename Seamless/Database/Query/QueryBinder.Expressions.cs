@@ -185,7 +185,13 @@ internal sealed partial class QueryBinder{
                 if(name=="DATENAME"&&part.ToUpperInvariant() is not("YEAR" or "YY" or "YYYY")){throw Unsupported(function);}
                 return new BoundScalar(SqlType.String,false,_=>part);
             }
-            return this.BindScalar(x,columns,outer,aggregates);
+            var argument=this.BindScalar(x,columns,outer,aggregates);
+            // 文字を受け取る関数へ数や日時を渡すと、SQL Server は先に文字へ変える。
+            if(TakesText(name,index)&&argument.Type.ClrType!=typeof(string)&&argument.Type.ClrType!=typeof(byte[])&&argument.Type.ClrType!=typeof(object)){
+                var text=this.DefaultStringType(new("varchar",typeof(string),40));
+                return new(text,argument.Nullable,frame=>SqlValues.ConvertTo(argument.Value(frame),argument.Type,text,true));
+            }
+            return argument;
         }).ToArray();
         SqlType resultType=this.DefaultStringType(SqlType.String);
         switch(name){
@@ -229,6 +235,12 @@ internal sealed partial class QueryBinder{
         return new(resultType,true,f=>SqlValues.ConvertTo(SqlValues.Function(name,args.Select(x=>x.Value(f)).ToArray(),this.database,f.Execution.Timestamp),resultType,true)){IsComputedFloatingPoint=computed};
         void Require(int count){if(args.Length!=count){throw Unsupported(function);}}
     }
+    private static bool TakesText(string name,int index)=>name switch{
+        "CONCAT" or "REPLACE" or "LEN" or "UPPER" or "LOWER" or "LTRIM" or "RTRIM" or "REVERSE"=>true,
+        "CHARINDEX"=>index<2,
+        "LEFT" or "RIGHT" or "REPLICATE" or "SUBSTRING"=>index==0,
+        _=>false
+    };
     private BoundScalar BindTargetFunction(FunctionCall function,IReadOnlyList<BindingColumn>columns,IReadOnlyList<BindingColumn>outer,List<AggregateBinding>?aggregates){
         var name=function.FunctionName.Value;
         if(function.CallTarget is MultiPartIdentifierCallTarget target){
