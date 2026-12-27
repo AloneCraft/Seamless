@@ -192,6 +192,10 @@ internal sealed partial class SqlServerWriter{
                 return this.ReadsRow(where,"q")?$"DELETE FROM q FROM {table} AS q{where}":$"DELETE FROM {table}{where}";
             }
             case NativeProcedureMerge merge:{
+                // SQL Server は、同じ場合の同じ動きを2回書けない。条件の無い決まりの後にも、同じ場合の決まりを書けない。
+                if(merge.Rules.GroupBy(static rule=>(rule.Row,rule.Item)).Any(static group=>group.GroupBy(static rule=>rule.Action).Any(static same=>same.Skip(1).Any())||group.SkipLast(1).Any(static rule=>rule.Test is null))){
+                    throw new NotSupportedException("SQL Server の MERGE は、同じ場合の UPDATE、DELETE、INSERT を1回ずつしか書けません。条件の無い決まりは、その場合の最後に1つだけ書けます。 "+merge.Table);
+                }
                 // 書く表は q、相手は s。副問い合わせの中の表の名前とは重ならない。
                 var source=merge.Source is{Table:{} table,Stages.IsEmpty:true}?this.Relation(table.Schema,table.Name):$"({this.Query(merge.Source)})";
                 var text=new StringBuilder($"MERGE {this.Relation(merge.Schema,merge.Table)} AS q USING {source} AS s ON {this.Expression(merge.On,"q")}");
@@ -209,6 +213,9 @@ internal sealed partial class SqlServerWriter{
                 return text.ToString();
             }
             case NativeProcedureCall call:{
+                if(call.Arguments.Any(static argument=>argument.Value is not(NativeParameterExpression or NativeConstantExpression or NativeSqlOperator{Operator:"GlobalVariable" or "DecimalLiteral"}))){
+                    throw new NotSupportedException("SQL Server の手続きの呼び出しは、計算した値を直接渡せません。先に変数へ入れてください。 "+call.Name);
+                }
                 var arguments=string.Join(",",call.Arguments.Select(argument=>(argument.Name is null?"":argument.Name+"=")+this.Expression(argument.Value)+(argument.IsOutput?" OUTPUT":"")));
                 return "EXECUTE "+(call.Status is null?"":"@"+call.Status+"=")+this.Relation(call.Schema,call.Name)+(arguments.Length==0?"":" "+arguments);
             }

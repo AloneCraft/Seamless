@@ -193,11 +193,10 @@ public sealed partial class OracleProcedures(ITestOutputHelper output){
     private static NativeProcedureCall Call(string name,string? status,(string Name,NativeExpression Value)[] arguments,params string[] outputs)=>
         new("dbo",name,[..arguments.Select(argument=>new NativeProcedureArgument("@"+argument.Name,argument.Value,outputs.Contains(argument.Name)))],status);
 
-    /// <summary>呼んだ先の書き込み、返す行、出力引数、戻り値、エラーが、SQL Server の決まりどおりになること。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task CallsFollowTheRulesOfSqlServer(){
+    /// <summary>別の手続きを呼ぶ形と、SQL Server の決まりから決まる答え。</summary>
+    private static (NativeQueryDefinition Definition,string Expected)[] CallItems(){
         NativeScalarStatement five=Set("x",Constant(5));
-        (NativeQueryDefinition Definition,string Expected)[] items=[
+        return [
             (Procedure("CallAdds",[],declareN,Declare("x"),Call("AddWork","x",[("id",Constant(4)),("code",Constant("four")),("made",n)],"made"),Result(n,x)),"行 '104'|'0'|Work 4"),
             // 名前を付けなければ、宣言の順に渡す。
             (Procedure("CallByOrder",[],declareN,new NativeProcedureCall("dbo","AddWork",[new(null,Constant(4),false),new(null,Constant("four"),false),new(null,n,true)],null),Result(n)),"行 '104'|Work 4"),
@@ -241,6 +240,11 @@ public sealed partial class OracleProcedures(ITestOutputHelper output){
             (Procedure("CallDivides",[],declareN,begin,new NativeProcedureCatch([Call("AddDivided",null,[("id",Constant(0))])],[Set("n",errorNumber)]),Insert(Constant(4),Constant("four")),commit,Result(n)),"行 '8134'|Work 4"),
             (Procedure("CallSpoken",[],Call("Spoken",null,[("t",Constant("abc"))])),"戻り値 0")
         ];
+    }
+    /// <summary>呼んだ先の書き込み、返す行、出力引数、戻り値、エラーが、SQL Server の決まりどおりになること。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task CallsFollowTheRulesOfSqlServer(){
+        var items=CallItems();
         OracleDefinition[] written=[..called.Where(static item=>item.Name!="Self").Select(static item=>Written(item)),..items.Select(static item=>Written(item.Definition))];
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
         await using var server=await OracleServer.CreateAsync(definitions,[],written);
@@ -255,12 +259,11 @@ public sealed partial class OracleProcedures(ITestOutputHelper output){
         Assert.Equal(["abc"],await server.PrintedAsync("CallSpoken"));
         Assert.True(different.Count==0,string.Join("\n",different));
     }
-    /// <summary>PRINT の文は、呼んだ側が DBMS_OUTPUT から、出した順に読める。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task PrintedTextsReachTheCaller(){
+    /// <summary>PRINT の形と、呼んだ側が読む文。Capacity は Oracle だけの上限。</summary>
+    private static (NativeQueryDefinition Definition,int? Capacity,string[] Expected)[] PrintItems(){
         NativeProcedurePrint Say(NativeExpression value)=>new(value);
         NativeProcedureDeclare any=new("a","nvarchar(100)");
-        (NativeQueryDefinition Definition,int? Capacity,string[] Expected)[] items=[
+        return [
             // 空の文と NULL は、空白1つになる。改行は、1つの文の中に残る。
             (Procedure("SayTexts",[],any,Say(Constant("在庫😀")),Say(Constant("")),Say(new NativeParameterExpression("a")),Say(Constant("a\nb")),Say(Constant(12))),null,["在庫😀"," "," ","a\nb","12"]),
             (Procedure("SayNumbers",[],declareN,Set("n",Constant(-5)),Say(n),Say(Concat(Constant("n="),new NativeSqlConversion("nvarchar(20)",n)))),null,["-5","n=-5"]),
@@ -273,6 +276,11 @@ public sealed partial class OracleProcedures(ITestOutputHelper output){
             // 呼ぶ側の決めた上限を超えると、CATCH も受け止めずに止まる。
             (Procedure("SayTooMuch",[],declareN,Set("n",Constant(0)),new NativeProcedureCatch([new NativeProcedureWhile(Compare("<",n,Constant(100)),[Say(Constant(new string('a',100))),Set("n",Add(n,Constant(1)))])],[Say(Constant("caught"))])),2000,["エラー full"])
         ];
+    }
+    /// <summary>PRINT の文は、呼んだ側が DBMS_OUTPUT から、出した順に読める。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task PrintedTextsReachTheCaller(){
+        var items=PrintItems();
         await using var server=await this.Create([..items.Select(static item=>item.Definition)]);
         Assert.True(server.Failures.Count==0,string.Join("\n",server.Failures));
         foreach(var (definition,capacity,expected) in items){
