@@ -16,6 +16,8 @@ internal sealed record DatabaseExportNotice(string Object,string Reason,bool Can
 internal sealed record DatabaseExportPreview(string Token,string[] Tables,DatabaseExportNotice[] Notices,bool CanExport){
     /// <summary>書き出せるが、書き出し先では動きが変わる所。確認や除外は求めない。</summary>
     public ExternalCompatibilityIssue[] Issues{get;init;}=[];
+    /// <summary>表のほかに書き出すビュー・関数・手続き。</summary>
+    public ExportedObject[] Objects{get;init;}=[];
 }
 internal sealed record DatabaseExportResult(IReadOnlyDictionary<string,long> Rows,Stream? Script){
     internal OperationProgress? Timeline{get;init;}
@@ -200,6 +202,6 @@ internal sealed partial class ExternalTransferService{
         var token=Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new{
             request.Database,request.DefinitionId,request.Version,request.ArtifactHash,request.IncludeRows,Vendor=vendor.Id,External=endpoint is not null,Target=endpoint?.PublicText??"",Destination=destination,Tables=tables,Notices=ordered,Issues=issues
         })));
-        return new(vendor,catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues});
+        return new(vendor,catalog,options,new(token,tables,ordered,ordered.All(notice=>notice.CanOmit)){Issues=issues,Objects=[..plan?.Objects??[]]});
     }
 }

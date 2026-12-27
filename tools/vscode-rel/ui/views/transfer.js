@@ -1,12 +1,13 @@
 import { 要素, ボタン, 入れ替え, 作業欄, 確認, 数 } from '../dom.js';
 import { 一覧 } from '../grid.js';
 import { IDE } from '../host.js';
-import { 接続の形, 接続の要求 } from '../connection.js';
+import { 接続の形, 接続の要求, 画面に出さない製品 } from '../connection.js';
 import { 途中の取り込み } from './home.js';
 
 /** 相手の DB への接続の入力。用途は、製品ごとの説明を選ぶ。Visual Studio では、登録済みの SQL Server の接続も選べる。元は、前の画面から引き継いだ接続。 */
 export async function 接続欄(文脈, 変わった, 元, 用途 = '取り込み') {
-    const [登録, 製品々] = [await IDE('connections'), await 文脈.要求('externalVendors')];
+    const [登録, 全製品] = [await IDE('connections'), await 文脈.要求('externalVendors')];
+    const 製品々 = 全製品.filter(({ id }) => !画面に出さない製品.includes(id));
     const 入力 = (種類, 値 = '') => 要素('input', { type: 種類, value: 値, autocomplete: 'off', oninput: 変わった });
     const 選択 = 要素('select', { 'aria-label': '接続', onchange: 選び直す }, 登録.map(({ name }, 位置) => 要素('option', { value: String(位置) }, name)), 要素('option', { value: '' }, '接続先を入力する'));
     const 製品 = 要素('select', { 'aria-label': 'DB の製品', onchange: 選び直す }, 製品々.map(({ id, name }) => 要素('option', { value: id }, name)));
@@ -183,7 +184,11 @@ async function 書き出しを描く(場所, 引数, 文脈) {
             }
         });
         実行.disabled = !受けた.canExport || 受けた.notices.length > 0;
-        入れ替え(下, 要素('details', {}, 要素('summary', {}, `書き出す表 ${受けた.tables.length} 件`), 要素('ul', {}, 受けた.tables.map(名 => 要素('li', {}, 名)))),
+        const 名の一覧 = (題, 名々) => 要素('details', {}, 要素('summary', {}, `書き出す${題} ${名々.length} 件`), 要素('ul', {}, 名々.map(名 => 要素('li', {}, 名))));
+        const 表以外 = [['ビュー', ['View']], ['手続き', ['StoredProcedure']], ['関数', ['ScalarFunction', 'TableFunction']]]
+            .map(([題, 種類]) => [題, (受けた.objects ?? []).filter(({ kind }) => 種類.includes(kind)).map(({ name }) => name)])
+            .filter(([, 名々]) => 名々.length > 0);
+        入れ替え(下, 名の一覧('表', 受けた.tables), 表以外.map(([題, 名々]) => 名の一覧(題, 名々)),
             受けた.canExport && 要素('p.注意', {}, '元のアクセス制限は移しません。書き出した後に、使う人の権限を決めてください。'),
             受けた.issues?.length > 0 && 要素('details', { open: true }, 要素('summary.注意', {}, `SeamlessDB と同じ動きにならない所が ${受けた.issues.length} 件あります`), 違いの表(受けた.issues)),
             受けた.notices.length > 0 && [一覧([{ 名: '対象', 値: 行 => 行.object }, { 名: '理由', 組: '折り返し', 値: 行 => 行.reason }, { 名: '扱い', 値: 行 => 行.canOmit ? '除いて書き出せます' : '書き出せません' }], 受けた.notices),

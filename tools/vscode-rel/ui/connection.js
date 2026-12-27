@@ -11,6 +11,8 @@ const 分ける = server => {
     return [住所 ?? 名, 番号];
 };
 /** 製品ごとの、接続の入力と文の作り方。鍵は、Server が返す製品の id。 */
+// 実物で取り込みと書き出しを確かめていない製品は、画面の一覧に出さない。確かめたら、ここから外す。
+export const 画面に出さない製品 = ['Oracle'];
 export const 接続の形 = {
     SqlServer: {
         Windows認証: true, 暗号化: [証明書まで, 証明書なし],

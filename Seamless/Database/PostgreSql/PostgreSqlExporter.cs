@@ -74,7 +74,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
                 }
             }
         }
-        return new(tables,issues,[..differences],target,[..support,..script.BeforeRows],[..script.AfterRows(!options.SchemaOnly),..definitions]);
+        return new(tables,issues,[..differences],target,[..support,..script.BeforeRows],[..script.AfterRows(!options.SchemaOnly),..definitions]){Objects=ExportedObject.From(objects)};
 
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){

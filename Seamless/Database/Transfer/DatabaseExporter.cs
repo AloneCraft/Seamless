@@ -17,7 +17,14 @@ internal sealed record DatabaseExportOptions(string ConnectionString,string Data
 /// <param name="Issues">外した物に関わって、作れなくなった物。</param>
 /// <param name="Differences">書き出せるが、書き出し先では動きが変わる所。</param>
 /// <param name="ScriptProblem">SQL ファイル1つには書き出せない理由。</param>
-internal record DatabaseExportPlan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues,IReadOnlyList<CompatibilityIssue> Differences,string? ScriptProblem);
+internal record DatabaseExportPlan(IReadOnlyList<ExportTable> Tables,IReadOnlyList<CompatibilityIssue> Issues,IReadOnlyList<CompatibilityIssue> Differences,string? ScriptProblem){
+    /// <summary>表のほかに書き出すビュー・関数・手続き。</summary>
+    internal IReadOnlyList<ExportedObject> Objects{get;init;}=[];
+}
+internal sealed record ExportedObject(string Kind,string Name){
+    internal static IReadOnlyList<ExportedObject> From(IEnumerable<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects)=>
+        [..objects.Select(static item=>new ExportedObject(item.Kind.ToString(),item.Definition.Schema+"."+item.Definition.Name)).OrderBy(static item=>item.Name,StringComparer.Ordinal)];
+}
 
 /// <summary>書き出せない物と理由。Object は「スキーマ.名前」で、分からなければ null。</summary>
 internal sealed record ExportFailure(string? Object,string Reason);

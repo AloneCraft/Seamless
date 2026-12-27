@@ -28,6 +28,8 @@ ServerのProjectReferenceはモジュールのビルド・配置にも使いま�
 
 VS Codeでテンプレートまたは生成したアプリのフォルダーを開くと、`.vscode/tasks.json`の「ビルド (Debug)」「ビルド (Release)」でソリューションをビルドできます。既定のビルドタスクはDebugです。
 
+VS Code で F5 (デバッグ実行) を使うには、C# の拡張機能 (テンプレートが勧める `ms-dotnettools.csdevkit` など) を別に入れてください。配布物には含まれません。Visual Studio では追加は要りません。
+
 .NET 10 SDKを使用します。リポジトリ内では既存のSeamlessプロジェクトを参照します。リポジトリ外へ生成した場合は、`SeamlessRepositoryRoot`で開発リポジトリを指定するか、対応版のSeamlessパッケージを取得できるNuGetフィードと`SeamlessPackageVersion`を設定してください。未公開版が公開NuGetフィードに存在すると仮定しません。
 
 ```powershell

@@ -21,6 +21,27 @@ public sealed class DatabaseExport{
             Text=source.Text.Replace("public partial int Value{get;}",computed,StringComparison.Ordinal)
         }]}};
     }
+    [Theory]
+    [InlineData("SqlServer")]
+    [InlineData("PostgreSql")]
+    [InlineData("MySql")]
+    [InlineData("Oracle")]
+    public async Task PreviewListsViewsThatWillBeWritten(string provider){
+        var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"export-objects-"+Guid.NewGuid().ToString("N"));
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new Service(store,null,startAuditWorker:false);
+        var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        var definition=Seamless.Management.DatabaseDesigner.CreateStarterView(DatabaseWithComputedColumn(),"Projected","",
+            type=>"return q.Rows.Select(row=>new "+type+"(row.Id));");
+        NativeWorkflow.Publish(service,owner,definition);
+        var published=service.GetDefinition(owner,definition.Id);
+        var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null){Provider=provider};
+        var preview=await new ExternalTransferService(null,null,new WindowsCredentialStore()).PreviewExportAsync(service,owner,request,default);
+        Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));
+        // 画面へ渡す形で確かめる。
+        Assert.Contains("{\"Kind\":\"View\",\"Name\":\"dbo.Projected\"}",System.Text.Json.JsonSerializer.Serialize(preview),StringComparison.Ordinal);
+    }
+
     [Fact]
     public void HandwrittenCollationAppliesToManagedCSharpQueries(){
         var source=new SourceSnapshot("1",[new("Query.cs","""

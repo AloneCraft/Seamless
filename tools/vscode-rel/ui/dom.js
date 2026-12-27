@@ -62,7 +62,9 @@ export function 確認(題, 本文, 選択肢, 対象 = '') {
 /** 処理中の表示と、中止ボタン、失敗の表示をまとめる。 */
 export function 作業欄() {
     const 場所 = 要素('div', { role: 'status' });
+    let 実行数 = 0;
     async function 実行(文, 処理, { 中止できる = false, 失敗 } = {}) {
+        実行数++;
         const 中止 = new AbortController();
         const 進み = 要素('span', {}, 文);
         const 時計 = 要素('span.薄い');
@@ -75,12 +77,13 @@ export function 作業欄() {
             入れ替え(場所);
             return 結果;
         } catch (誤り) {
-            入れ替え(場所, 誤り.code === 'Cancelled' ? 要素('p', {}, '中止しました。') : 要素('p.誤り', { role: 'alert' }, 誤り.message));
+            入れ替え(場所, 誤り.code === 'Cancelled' ? 要素('p', {}, '中止しました。') : 要素('p.誤り' + (誤り.code === 'Stopped' ? '.停止' : ''), { role: 'alert' }, 誤り.message));
             失敗?.(誤り);
             return undefined;
         } finally {
             clearInterval(刻み);
+            実行数--;
         }
     }
-    return { 場所, 実行, 消す: () => 入れ替え(場所), 知らせる: (文, 組 = '') => 入れ替え(場所, 要素('p' + (組 ? '.' + 組 : ''), {}, 文)) };
+    return { 場所, 実行, get 実行中() { return 実行数 > 0; }, 消す: () => 入れ替え(場所), 知らせる: (文, 組 = '') => 入れ替え(場所, 要素('p' + (組 ? '.' + 組 : ''), {}, 文)) };
 }

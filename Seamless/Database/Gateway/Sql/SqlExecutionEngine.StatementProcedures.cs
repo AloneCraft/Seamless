@@ -125,12 +125,13 @@ public sealed partial class SqlExecutionEngine{
             };
     }
     private static int SeverityOf(int number)=>number switch{1205=>13,2601 or 2627=>14,_=>16};
-    private static int StateOf(int number)=>number switch{235 or 547=>0,220 or 515 or 8169=>2,242=>3,8114=>5,8152=>30,_=>1};
+    private static int StateOf(int number)=>number switch{235 or 547=>0,220 or 515 or 8169 or 8170=>2,242=>3,8114=>5,8152=>30,_=>1};
     // TOP の件数の誤り。TRY の外では続きを実行せず、取引は残る。TRY の中では、負の数(127)のほかは取引を確定できなくなる。
     private static bool IsRowLimit(int number)=>number is 127 or 1014 or 1031;
     private static bool BreaksInTry(int number)=>number is 1014 or 1031;
-    // 文字から他の型への変換の失敗、SQRT(-1) のような求められない計算、再帰の回数切れ、TRUNCATE TABLE の失敗は、XACT_ABORT が無くても取引を確定できなくする。
-    private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 530 or 3623 or 4701 or 4712 or 8114 or 8169;
+    // 文字から他の型への変換の失敗、uniqueidentifier が文字の長さに入らない失敗、SQRT(-1) のような求められない計算、再帰の回数切れ、TRUNCATE TABLE の失敗、
+    // MERGE が同じ行を2回直す失敗は、XACT_ABORT が無くても取引を確定できなくする。
+    private static bool BreaksTransaction(int number)=>number is 235 or 241 or 245 or 530 or 3623 or 4701 or 4712 or 8114 or 8169 or 8170 or 8672;
 
     /// <summary>この手続きの続きを実行しないと決まったときの、取引の始末。</summary>
     private static SqlQueryException StopProcedure(SqlQueryException error,SessionContext session,GatewayTransactionManager manager,InProcessDatabaseAdapter adapter){

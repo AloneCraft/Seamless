@@ -285,7 +285,8 @@ function register(vscode, context, serverDll, open = openApp) {
     watcher.onDidCreate(changed);
     watcher.onDidChange(changed);
     watcher.onDidDelete(changed);
-    context.subscriptions.push(watcher, { dispose: () => clearTimeout(waiting) });
+    // デバッグを止めた Server は強制終了になり、接続用のファイルが残る。終了そのものでも読み直す。
+    context.subscriptions.push(watcher, vscode.debug.onDidTerminateDebugSession(changed), { dispose: () => clearTimeout(waiting) });
     context.subscriptions.push(provider, vscode.window.createTreeView('seamlessDbExplorer', { treeDataProvider: provider }));
     return provider;
 }
