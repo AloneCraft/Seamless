@@ -12,6 +12,7 @@ namespace Seamless.Collections.Partitioned;
 /// 1つのスレッドからだけ使う。
 /// </summary>
 internal sealed unsafe class MappedIndexFile:IDisposable{
+    internal const string Prefix="index-";
     private const int PageBytes=1<<12;
     private const long FirstFileBytes=1L<<18;
     private const long LargestStep=1L<<24;
@@ -29,6 +30,8 @@ internal sealed unsafe class MappedIndexFile:IDisposable{
     private readonly ResourceReservation disk;
     private readonly List<Section> sections=[];
     private readonly System.Collections.Generic.Dictionary<long,Stack<nint>> free=[];
+    /// <summary>ほかの表のファイルと見分けるための番号。</summary>
+    private readonly string id=Guid.NewGuid().ToString("N");
     private byte* next;
     private long left;
     private long fileBytes;
@@ -57,6 +60,8 @@ internal sealed unsafe class MappedIndexFile:IDisposable{
         this.left-=skip+bytes;
         return (nint)at;
     }
+    /// <summary>この置き場が作ったファイルか。</summary>
+    internal bool Owns(string path)=>Path.GetFileName(path).StartsWith(Prefix+this.id,StringComparison.Ordinal);
     internal void Free(nint place,long bytes){
         if(!this.free.TryGetValue(bytes,out var places)){
             places=new();
@@ -75,7 +80,7 @@ internal sealed unsafe class MappedIndexFile:IDisposable{
         byte* start=null;
         try{
             // ディスクの場所を先に取る。取らずに書くと、ディスクが一杯のときに、例外にならずプログラムごと落ちる
-            handle=File.OpenHandle(Path.Combine(this.directory,"index-"+Guid.NewGuid().ToString("N")+".tmp"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,FileOptions.DeleteOnClose,size);
+            handle=File.OpenHandle(Path.Combine(this.directory,Prefix+this.id+"-"+Guid.NewGuid().ToString("N")+".tmp"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,FileOptions.DeleteOnClose,size);
             map=MemoryMappedFile.CreateFromFile(handle,null,size,MemoryMappedFileAccess.ReadWrite,HandleInheritability.None,true);
             view=map.CreateViewAccessor(0,size,MemoryMappedFileAccess.ReadWrite);
             view.SafeMemoryMappedViewHandle.AcquirePointer(ref start);

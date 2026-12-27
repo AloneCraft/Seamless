@@ -192,7 +192,9 @@ public sealed class Store:IDisposable{
         }
     }
     /// <summary>子資源が使うフォルダを返す(無ければ作る)。メモリストアでは <see cref="InvalidOperationException"/>。</summary>
-    public string GetComponentDirectory(string name){
+    public string GetComponentDirectory(string name)=>this.GetComponentDirectory(name,false);
+    /// <param name="mustExist">保存した子資源を開くとき。フォルダがなければ、作らずに <see cref="InvalidDataException"/>。</param>
+    internal string GetComponentDirectory(string name,bool mustExist){
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
@@ -213,7 +215,12 @@ public sealed class Store:IDisposable{
             var parent=Path.Combine(this.directoryPath,DataDirectoryName);
             if(!this.folders.TryGetValue(name,out var folder)){this.folders.Add(name,folder=ComponentDirectory.Resolve(parent,name));}
             var path=Path.Combine(parent,folder);
-            Directory.CreateDirectory(path);
+            if(!mustExist){
+                Directory.CreateDirectory(path);
+            }else if(!Directory.Exists(path)){
+                throw new InvalidDataException($"'{name}' の保存したファイルのフォルダーがありません。場所: {path}");
+            }else{
+            }
             return path;
         }
     }
@@ -414,7 +421,28 @@ public sealed class Store:IDisposable{
         }
     }
     /// <summary>登録済みの全子資源の状態を保存し、保存番号を返す。メモリストアでは <see cref="NotSupportedException"/>。</summary>
-    public Guid Save(){
+    public Guid Save()=>this.WithTables(this.SaveCore);
+    /// <summary>
+    /// 複数の人が使う表を全部押さえてから、ストアの錠を取って処理する。表の錠を後から取ると、表を使いながらストアを呼ぶ人と、互いに待ち続けることがある。
+    /// </summary>
+    private T WithTables<T>(Func<T> action){
+        while(true){
+            IStoreComponent[] before;
+            lock(this.gate){
+                ObjectDisposedException.ThrowIf(this.disposed,this);
+                before=[..this.components];
+            }
+            using var tables=Seamless.Collections.Partitioned.HeldTables.Enter(before);
+            lock(this.gate){
+                // 押さえている間に表が増えていたら、やり直す
+                if(tables.Covers(this.components)){
+                    return action();
+                }else{
+                }
+            }
+        }
+    }
+    private Guid SaveCore(){
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.directoryPath is null){
@@ -482,21 +510,25 @@ public sealed class Store:IDisposable{
         }
     }
     /// <summary>最新の保存状態を、登録済みの子資源へ渡す。</summary>
-    public void Load(){
-        lock(this.gate){
-            ObjectDisposedException.ThrowIf(this.disposed,this);
-            if(this.checkpoints.Count==0){
-                throw new InvalidOperationException("The store has no checkpoint.");
-            }
-            this.LoadCore(this.checkpoints[^1]);
+    public void Load()=>this.WithTables(()=>{
+        ObjectDisposedException.ThrowIf(this.disposed,this);
+        if(this.checkpoints.Count==0){
+            throw new InvalidOperationException("The store has no checkpoint.");
+        }else{
         }
-    }
+        this.LoadCore(this.checkpoints[^1]);
+        return true;
+    });
     /// <summary>
     /// 指定した保存番号の状態を、登録済みの子資源へ渡す。その保存に含まれない子資源には何もしない。
     /// 子資源の復元は、それより新しい保存のデータを切り詰めたり巻き戻したりして無効にするので、新しい保存は記録(マニフェスト)から外す。
     /// 外した保存番号では、以後 <see cref="Load(Guid)"/> できない。
     /// </summary>
-    public void Load(Guid token){
+    public void Load(Guid token)=>this.WithTables(()=>{
+        this.LoadToken(token);
+        return true;
+    });
+    private void LoadToken(Guid token){
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             var index=this.checkpoints.FindIndex(checkpoint=>checkpoint.Token==token);

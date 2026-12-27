@@ -33,7 +33,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private bool TryMakeRoomToRead(long need){
         if(this.HasRoom(need)){
             return true;
-        }else if(this.spill is {} file&&!file.HasRoom(BlockBytes)){
+        }else if(this.files is {} file&&!file.HasRoom(BlockBytes)){
             // 溢れた行を1つ読むたびに、失敗すると分かっている移動を試さない
             return false;
         }else{
@@ -107,6 +107,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>ほかの表の錠を試す回数。</summary>
     private const int EvictRounds=20;
     SharedLock? IMemorySharer.Gate=>this.gate;
+    bool IMemorySharer.UsesRanges=>TLock.Ranges!=0;
     long IMemorySharer.MovableBytes=>this.LiveBytes-this.spilledBytes;
     void IMemorySharer.Evict(long need){
         if(!this.IsDisposed){
@@ -134,7 +135,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
     }
     private void EvictOwn(long need){
-        if(this.spill is not null){
+        if(this.files is not null){
             // 1塊ごとに空けると毎回ここへ来るので、少し多めに空ける
             var goal=need+Math.Min(this.budget.MemoryLimitBytes/16,16L*BlockBytes);
             // 1周目は最近使った印を消すだけで飛ばし、3周目は書きかけの塊も移す
@@ -184,7 +185,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             start=Stopwatch.GetTimestamp();
         }else{
         }
-        var file=this.spill!.Write(new(block.Memory,block.Used),block.Size);
+        var file=this.files!.Write(new(block.Memory,block.Used),block.Size);
         if(TLock.IsShared){
             this.CountHeldFile(start);
         }else{
@@ -219,10 +220,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>使用区間の中でファイルを読む。</summary>
     private void ReadFile(Usage u,Span<byte> data,long file){
         if(!TLock.IsShared||UsesRanges(u)){
-            this.spill!.Read(data,file);
+            this.files!.Read(data,file);
         }else{
             var start=Stopwatch.GetTimestamp();
-            this.spill!.Read(data,file);
+            this.files!.Read(data,file);
             this.CountHeldFile(start);
         }
     }
@@ -344,7 +345,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 ref var block=ref p.Blocks[number];
                 if(block.Size!=0){
                     if(block.File>=0){
-                        this.spill!.Free(block.File,block.Size);
+                        this.files!.Free(block.File,block.Size);
                     }else{
                     }
                     this.FreeMemory(ref block);
@@ -392,12 +393,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         foreach(var partitions in this.cleared){
             this.FreeAll(partitions);
         }
-        this.spill?.Dispose();
+        this.ClosePending();
+        this.saved?.Dispose();
+        this.files?.Dispose();
         this.indexFile?.Dispose();
         this.memory.Dispose();
     }
-    // 作り口が永続ストアを断るので、保存と読み込みは呼ばれない
-    string IStoreComponent.Save()=>throw new NotSupportedException("Partitioned collections cannot be saved yet.");
-    void IStoreComponent.Load(string state)=>throw new NotSupportedException("Partitioned collections cannot be reopened yet.");
-    void IStoreComponent.Flush()=>throw new NotSupportedException("Partitioned collections cannot be saved yet.");
 }

@@ -47,6 +47,8 @@ internal interface IContainerTable{
 /// <summary>同じコンテナーで、メモリの上限を分け合う表。</summary>
 internal interface IMemorySharer{
     SharedLock? Gate{get;}
+    /// <summary>範囲の錠の表か。</summary>
+    bool UsesRanges{get;}
     /// <summary>ファイルへ移せる行の大きさの合計。錠を持たずに見るので、およその値。</summary>
     long MovableBytes{get;}
     /// <summary>行をファイルへ移して場所を空ける。書く側の錠を持って呼ぶ。</summary>

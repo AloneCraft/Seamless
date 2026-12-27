@@ -253,13 +253,4 @@ public class Dictionary{
         Assert.Throws<ObjectDisposedException>(()=>again["a"]);
         Assert.Throws<ObjectDisposedException>(()=>reader.MoveNext());
     }
-    [Fact,Trait("Category","Unit")]public void PersistentStoreIsRefused(){
-        var root=TestPath.Directory(this);
-        try{
-            using var store=CommonStore.Open(root,Limits(Small));
-            Assert.Throws<NotSupportedException>(()=>store.CreatePartitioned<int,int>("rows"));
-        }finally{
-            Directory.Delete(root,true);
-        }
-    }
 }

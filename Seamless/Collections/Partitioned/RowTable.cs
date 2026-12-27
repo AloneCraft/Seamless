@@ -20,8 +20,8 @@ namespace Seamless.Collections.Partitioned;
 /// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。ファイルの行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
 /// </remarks>
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
-    private const int PartitionCount=64;
-    private const int BlockBytes=1<<16;
+    private const int PartitionCount=RowBlocks.PartitionCount;
+    private const int BlockBytes=RowBlocks.BlockBytes;
     private const int FirstBlockBytes=1<<10;
     private const int FirstIndexSlots=16;
     private const int Header=12;
@@ -87,7 +87,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private readonly global::Seamless.Execution.Store? owner;
     private readonly ResourceBudget budget;
     private readonly ResourceReservation memory;
-    private readonly SpillFile? spill;
+    /// <summary>メモリだけのストアでは null。</summary>
+    private readonly BlockFiles? files;
     private readonly PrefetchMode prefetch;
     private readonly IndexPlacement placement;
     /// <summary>索引をファイルに置かない表では null。</summary>
@@ -135,7 +136,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         this.memory=budget.ReserveMemory(0);
         try{
             if(spillDirectory is not null){
-                this.spill=new(spillDirectory,budget);
+                this.files=new(spillDirectory,budget);
+                this.saved=new(spillDirectory,TStrategy.Kind,budget,this.files);
                 if(placement!=IndexPlacement.Memory){
                     this.indexFile=new(spillDirectory,budget.ReserveTemporaryStorage(0));
                 }else{
@@ -699,12 +701,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
                     var address=(long)b<<16|(uint)offset>>3;
                     if(!IsDead(ref p.Blocks[b],offset)&&!IsEnded(p,address)){
                         var hash=HashOf(data+offset);
-                        var i=(int)(hash>>6)&p.Mask;
-                        while(p.Index[i]!=0){
-                            i=(i+1)&p.Mask;
-                        }
-                        p.Index[i]=hash&~AddressMask|(ulong)address;
-                        p.UsedSlots++;
+                        PlaceRow(p,hash,address);
                     }else{
                     }
                 }
@@ -719,6 +716,15 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             throw;
         }
         this.ReleaseIndex(before,beforeBytes,beforeMapped);
+    }
+    /// <summary>索引にまだない行を、空いている枠に入れる。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static void PlaceRow(Partition p,ulong hash,long address){
+        var i=(int)(hash>>6)&p.Mask;
+        while(p.Index[i]!=0){
+            i=(i+1)&p.Mask;
+        }
+        p.Index[i]=hash&~AddressMask|(ulong)address;
+        p.UsedSlots++;
     }
     private int CountSlots(Partition p){
         var used=0;
@@ -865,22 +871,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     }
     /// <summary>新しい塊を作る。予算からはもう引いてある。</summary>
     private int CreateBlock(Partition p,int size,int rowSize){
-        if(p.FreeNumbers.TryPop(out var number)){
-        }else{
-            number=p.Top;
-            if(number==p.Blocks.Length){
-                Array.Resize(ref p.Blocks,number*2);
-                Array.Resize(ref p.Ids,number*2);
-            }else{
-            }
-            p.Top++;
-        }
+        var number=this.TakeNumber(p);
         p.Blocks[number]=new(){Memory=(byte*)NativeMemory.AlignedAlloc((nuint)size,64),Size=size,File=-1,Born=this.version};
-        if(TLock.Ranges!=0){
-            p.Ids[number]=Interlocked.Increment(ref this.lastBlock);
-        }else{
-            p.Ids[number]=++this.lastBlock;
-        }
         if(size>this.largestBlock){
             this.largestBlock=size;
         }else{
@@ -892,9 +884,28 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }
         return number;
     }
+    /// <summary>塊の番号を決め、ほかの塊と違う <see cref="Partition.Ids"/> を付ける。</summary>
+    private int TakeNumber(Partition p){
+        if(p.FreeNumbers.TryPop(out var number)){
+        }else{
+            number=p.Top;
+            if(number==p.Blocks.Length){
+                Array.Resize(ref p.Blocks,number*2);
+                Array.Resize(ref p.Ids,number*2);
+            }else{
+            }
+            p.Top++;
+        }
+        if(TLock.Ranges!=0){
+            p.Ids[number]=Interlocked.Increment(ref this.lastBlock);
+        }else{
+            p.Ids[number]=++this.lastBlock;
+        }
+        return number;
+    }
     /// <summary>不要の印の分も、塊と一緒に数える。</summary>
     private static long BlockCost(int size)=>size+DeadMapBytes(size);
-    private static int DeadMapBytes(int size)=>(Math.Min(size,BlockBytes)+511)/512*8;
+    private static int DeadMapBytes(int size)=>RowBlocks.DeadWords(size)*8;
     // ---- 不要な行 ----
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool IsDead(ref Block block,int offset)=>block.Dead!=null&&(block.Dead[offset>>9]>>(offset>>3)&1)!=0;
     private void Kill(Partition p,long address,int size){
@@ -943,7 +954,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         p.Ids[number]=0;
         this.FreeMemory(ref block);
         if(block.File>=0){
-            this.spill!.Free(block.File,block.Size);
+            this.files!.Free(block.File,block.Size);
         }else{
         }
         block=new(){Born=long.MaxValue};

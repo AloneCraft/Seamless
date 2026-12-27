@@ -20,13 +20,14 @@ internal sealed class SpillFile:IDisposable{
     private readonly object gate=new();
     private readonly ResourceBudget budget;
     private readonly ResourceReservation disk;
-    private readonly string path;
+    internal const string Prefix="spill-";
     private readonly System.Collections.Generic.Dictionary<int,Stack<long>> free=[];
     private readonly System.Collections.Generic.Dictionary<long,Pin> pins=[];
     private SafeFileHandle? handle;
     private long end;
+    internal string Path{get;}
     internal SpillFile(string directory,ResourceBudget budget){
-        this.path=Path.Combine(directory,"spill-"+Guid.NewGuid().ToString("N")+".tmp");
+        this.Path=System.IO.Path.Combine(directory,Prefix+Guid.NewGuid().ToString("N")+".tmp");
         this.budget=budget;
         this.disk=budget.ReserveTemporaryStorage(0);
     }
@@ -50,7 +51,7 @@ internal sealed class SpillFile:IDisposable{
     }
     private long Allocate(int size){
         lock(this.gate){
-            this.handle??=File.OpenHandle(this.path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,FileOptions.DeleteOnClose|FileOptions.RandomAccess);
+            this.handle??=File.OpenHandle(this.Path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,FileOptions.DeleteOnClose|FileOptions.RandomAccess);
             if(this.free.TryGetValue(size,out var places)&&places.TryPop(out var at)){
                 return at;
             }else{

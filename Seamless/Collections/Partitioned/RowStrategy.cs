@@ -12,6 +12,10 @@ namespace Seamless.Collections.Partitioned;
 /// </summary>
 internal interface IRowStrategy<TKey,TRow,TItem>{
     static abstract int Size{get;}
+    /// <summary>コレクションの種類。保存した表を、別の種類として開かないために記録する。</summary>
+    static abstract string Kind{get;}
+    /// <summary>保存の目録に入れる、行の形の記録。</summary>
+    static abstract RowShape Describe();
     /// <summary>固定長で、バイトを写すだけで読める行か。違えば、日時などを変換するので、書きかけの行を読むと例外になることがある。</summary>
     static abstract bool IsCopied{get;}
     /// <summary>キーのほかに返すものがあるか。ない型では、まとめて引くときに有無だけを答える。</summary>
@@ -38,6 +42,8 @@ internal interface IRowStrategy<TKey,TRow,TItem>{
 }
 /// <summary>行の全体がキー。<see cref="HashSet{T}"/> が使う。</summary>
 internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
+    public static string Kind=>"HashSet";
+    public static RowShape Describe()=>StoredShape.OfHashSet<T>();
     public static int RowAt=>0;
     public static RowLayout<T>? Layout=>null;
     public static bool HasRow=>false;
@@ -68,6 +74,8 @@ internal readonly struct WholeKeyRow<T>:IRowStrategy<T,T,T>{
 }
 /// <summary>キーを含む行。キーは行の中に1回だけ置く。<see cref="Set{TKey,TRecord}"/> が使う。</summary>
 internal readonly struct RecordRow<TKey,TRecord>:IRowStrategy<TKey,TRecord,TRecord> where TRecord:IRecord<TKey>{
+    public static string Kind=>"Set";
+    public static RowShape Describe()=>StoredShape.OfSet<TKey,TRecord>();
     public static int RowAt=>0;
     public static RowLayout<TRecord>? Layout=>RecordKey<TKey,TRecord>.Layout;
     public static bool HasRow=>true;
@@ -152,6 +160,8 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
         internal static readonly int Value=Find(1);
         private static int Find(int number)=>Padding.OffsetOf(typeof(KeyValuePair<TKey,TValue>),RowSamples.Fields(typeof(KeyValuePair<TKey,TValue>)).ElementAt(number));
     }
+    public static string Kind=>"Dictionary";
+    public static RowShape Describe()=>StoredShape.OfDictionary<TKey,TValue>();
     public static int RowAt=>SavedForm<TKey>.Length;
     public static RowLayout<TValue>? Layout=>Columns;
     public static bool HasRow=>true;
@@ -207,6 +217,10 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
 }
 /// <summary>キーのバイトの比較と、混ぜた数。長さが定数なら、短い命令になる。</summary>
 internal static class RowBytes{
+    /// <summary>
+    /// 混ぜ方の番号。キーから区画と索引の枠を決める計算を変えたら増やす。番号の違う保存は、開くときに1件ずつ入れ直す。
+    /// </summary>
+    internal const int Mixing=1;
     [MethodImpl(MethodImplOptions.AggressiveInlining)]internal static bool Same(ref byte a,ref byte b,int size){
         if(size==4){
             return Unsafe.ReadUnaligned<uint>(ref a)==Unsafe.ReadUnaligned<uint>(ref b);

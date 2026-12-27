@@ -38,7 +38,9 @@ public sealed class DictionaryStore<TKey,TValue>:IDisposable{
 /// 行はメモリに置き、ストアのメモリの上限に達したら、使っていない行から一時ファイルへ移す。メモリだけのストアでは、上限で例外になる。
 /// <c>prefetch</c> は、まとめて引くときにメモリの先読みを使うかの設定。<c>index</c> は索引の置き場所で、1人で使う表だけで選べる。
 /// 錠の型を渡すと、複数のスレッドから使える表になる。
-/// 保存と開き直しにはまだ対応していないので、永続ストアでは作れない。
+/// 永続ストアで名前を付けて作った表は、<see cref="Store.Save"/> で保存され、同じ名前と型で作り直すと、最後に保存した内容から始まる。残る保存は最新の1つだけ。
+/// 保存したファイルが壊れているか、足りないか、.NET の大きい版や行の形が違えば、ファイルを変えずに例外になる。
+/// 複数の人が使う表は、保存している間、読む人も書く人も待たせる。1人で使う表は、使っているスレッドから保存する。
 /// </summary>
 public static class StoreExtensions{
     public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>CreatePartitioned<TKey,TValue>(store,TemporaryName(),expectedCount,prefetch,index);
@@ -69,20 +71,12 @@ public static class StoreExtensions{
         StoredValue<TRow>.ThrowIfRefused();
         SavedForm<TKey>.ThrowIfRefused();
         SavedForm<TRow>.ThrowIfRefused();
-        string? directory;
-        if(store.Kind==StoreKind.Persistent){
-            throw new NotSupportedException("Partitioned collections cannot be saved yet, so a persistent store cannot hold them.");
-        }else if(store.Kind==StoreKind.Memory){
-            directory=null;
-        }else{
-            directory=store.GetComponentDirectory(name);
-        }
         if(!Enum.IsDefined(index)){
             throw new ArgumentOutOfRangeException(nameof(index));
         }else if(index!=IndexPlacement.Memory&&TLock.IsShared){
             // 錠を持ったまま、ファイルの読み込みを待つことになる
             throw new NotSupportedException("Only a table for a single user can keep its index in a mapped file.");
-        }else if(index!=IndexPlacement.Memory&&directory is null){
+        }else if(index!=IndexPlacement.Memory&&store.Kind==StoreKind.Memory){
             throw new NotSupportedException("A memory store cannot keep an index in a mapped file.");
         }else{
         }
@@ -92,9 +86,26 @@ public static class StoreExtensions{
             gate??=new();
         }else{
         }
+        string? directory;
+        if(store.Kind==StoreKind.Memory){
+            directory=null;
+        }else{
+            // フォルダーを作る前に、保存したときと同じ形かを確かめる。一時ストアは、保存した表を作り直すときだけ調べる
+            var isSaved=store.TryGetSavedState(name,out _);
+            if(isSaved||store.Kind==StoreKind.Persistent){
+                store.CheckRows(name,TStrategy.Describe());
+            }else{
+            }
+            directory=store.GetComponentDirectory(name,isSaved);
+        }
         var table=new RowTable<TKey,TRow,TItem,TStrategy,TLock>(name,store.Budget,directory,store,expectedCount,prefetch,gate,sharers,index);
         try{
-            return store.Register(table);
+            store.Register(table);
+            if(store.Kind==StoreKind.Persistent){
+                table.DeleteLeftovers();
+            }else{
+            }
+            return table;
         }catch{
             table.Dispose();
             throw;

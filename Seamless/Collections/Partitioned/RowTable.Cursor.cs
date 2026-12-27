@@ -256,7 +256,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             var number=this.partition<<24|this.block;
             if(this.bufferedBlock!=number){
                 this.bufferedBlock=0;
-                this.table.spill!.Read(new(data,block.Used),block.File);
+                this.table.files!.Read(new(data,block.Used),block.File);
                 this.bufferedBlock=number;
             }else{
             }
@@ -416,9 +416,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             if(file>=0){
                 try{
-                    this.table.spill!.Read(new(data,this.used),file);
+                    this.table.files!.Read(new(data,this.used),file);
                 }finally{
-                    this.table.spill!.Release(file);
+                    this.table.files!.Release(file);
                 }
             }else{
             }
@@ -452,7 +452,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                         new ReadOnlySpan<byte>(block.Memory,this.used).CopyTo(new(data,this.used));
                     }else{
                         file=block.File;
-                        this.table.spill!.Hold(file);
+                        this.table.files!.Hold(file);
                     }
                     // ここから先は、この塊の行を変える人は前の行を残さなくてよい
                     this.block++;

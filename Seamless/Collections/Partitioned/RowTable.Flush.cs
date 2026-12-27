@@ -47,7 +47,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private long FlushBytes=>Math.Min(this.budget.MemoryLimitBytes/16,(long)FlushBlocks*BlockBytes);
     /// <summary>ファイルへ移す塊を選んで、印を付ける。</summary>
     private FlushJob? PlanFlush(){
-        if(this.spill is null||this.flush is not null){
+        if(this.files is null||this.flush is not null){
             return null;
         }else{
         }
@@ -98,7 +98,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     private void Flush(FlushJob job){
         try{
             foreach(var (_,_,memory,used,size) in job.Blocks){
-                job.Files.Add(this.spill!.Write(new((void*)memory,used),size));
+                job.Files.Add(this.files!.Write(new((void*)memory,used),size));
             }
         }catch(Exception e) when(e is IOException or ResourceLimitException){
             // 使用区間はもう終わっていて、行は失われていない。書けなかった塊はメモリに残り、次に場所が足りなくなった人が例外を受け取る
