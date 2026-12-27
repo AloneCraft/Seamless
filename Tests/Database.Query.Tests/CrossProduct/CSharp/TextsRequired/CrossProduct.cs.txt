@@ -117,6 +117,7 @@ namespace CrossProduct{
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CastDecimalScale> CastDecimalScale=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.CastDecimalScale((int?)x1.Id,global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((decimal?)x1.Fine),20,2),global::Seamless.Database.SqlServer.Functions.SqlArithmetic.Fit((decimal?)((decimal?)x1.Fine),20,0)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CastDecimalToInteger> CastDecimalToInteger=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.CastDecimalToInteger((int?)x1.Id,(int?)x1.Price,checked((int?)x1.FloatLarge)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CastIntegerOverflow> CastIntegerOverflow=>q.Database.dbo.Numbers.Select(x1=>new global::CrossProduct.Views.dbo.CastIntegerOverflow((int?)x1.Id,checked((byte?)x1.Whole)));
+                public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CastMoneyToFixedText> CastMoneyToFixedText=>q.Database.dbo.Operands.Select(x1=>new global::CrossProduct.Views.dbo.CastMoneyToFixedText((int?)x1.Id,(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.MoneyToString((decimal?)x1.M,0,"money","char",12)is{}v2?"["+v2+"]":null),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.MoneyToString((decimal?)x1.M,2,"money","nchar",24)is{}v3?"["+v3+"]":null),(global::Seamless.Database.SqlServer.Functions.ConversionFunctions.DecimalToString((decimal?)x1.P,2,"char",24)is{}v4?"["+v4+"]":null),global::Seamless.Database.SqlServer.Functions.ConversionFunctions.MoneyToString((decimal?)x1.M,0,"money","varchar",24)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CastMoneyToInteger> CastMoneyToInteger=>q.Database.dbo.Numbers.Where(x1=>x1.Id>2).Select(x1=>new global::CrossProduct.Views.dbo.CastMoneyToInteger((int?)x1.Id,(int?)(x1.Cash is{}v2?global::System.Math.Round(v2,0,global::System.MidpointRounding.AwayFromZero):(decimal?)null)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CoalesceChain> CoalesceChain=>q.Database.dbo.Operands.Select(x1=>new global::CrossProduct.Views.dbo.CoalesceChain((int?)x1.Id,(decimal?)(x1.P??x1.Q??0m),(int?)(x1.A??-1),(x1.A==7?(int?)null:x1.A)));
                 public global::Seamless.Collections.ISet<global::CrossProduct.Views.dbo.CompareDates> CompareDates=>q.Database.dbo.Dates.Where(x1=>global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly(x1.Day)>=new global::System.DateTime(2024,1,1)&&global::Seamless.Database.SqlServer.Functions.SqlTemporal.FromDateOnly(x1.Day)<new global::System.DateTime(2024,2,29)).Select(x1=>new global::CrossProduct.Views.dbo.CompareDates((int?)x1.Id));
@@ -1788,6 +1789,16 @@ namespace CrossProduct{
             }
             public readonly record struct CastDecimalToInteger(int? Id,int? Whole,int? FromDouble);
             public readonly record struct CastIntegerOverflow(int? Id,byte? Tiny);
+            public readonly record struct CastMoneyToFixedText(int? Id,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Money,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Fine,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Price,[property:global::Seamless.Database.Collation("SQL_Latin1_General_CP1_CI_AS")]string? Short){
+                internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(Money)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.VarChar
+                },new(nameof(Price)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.VarChar
+                },new(nameof(Short)){
+                    Storage=global::Seamless.Database.SqlColumnStorage.VarChar,
+                    Length=24
+                },];
+            }
             public readonly record struct CastMoneyToInteger(int? Id,int? Whole);
             public readonly record struct CoalesceChain(int? Id,decimal? First,int? Whole,int? NotSeven){
                 internal static readonly global::Seamless.Database.TableColumnRule[] ColumnRules=[new(nameof(First)){

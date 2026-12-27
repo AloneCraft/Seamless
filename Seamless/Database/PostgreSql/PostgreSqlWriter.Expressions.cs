@@ -255,6 +255,8 @@ internal sealed partial class PostgreSqlWriter{
             default:throw new NotSupportedException("この型を文字にする書き方が、PostgreSQL にありません。 "+from+(style is null?"":" (書式 "+style.Value.ToString(CultureInfo.InvariantCulture)+")"));
         }
         if(to.Length is>0 and var limit&&limit<longest){value=FormattableString.Invariant($"{Support}fit({value},{limit},{instead})");}
+        // SQL Server は、金額を長さの決まった文字にするときだけ、右へ寄せる。
+        if(from.Name is "money" or "smallmoney"&&to.Name is "char" or "nchar"){value=FormattableString.Invariant($"lpad({value},{to.Length??1})");}
         // 日付は、入りきらない分が切れる。
         return to.Name is "char" or "nchar"||longest==0&&to.Length>0?value+"::"+Type(to):value;
     }

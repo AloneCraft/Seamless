@@ -441,6 +441,11 @@ GO
 CREATE VIEW dbo.NumberToText AS
 SELECT Id,CAST(Whole AS varchar(20)) AS Whole,CAST(Price AS varchar(20)) AS Price FROM dbo.Numbers
 GO
+-- @CastMoneyToFixedText 文字の計算
+-- 金額は、長さの決まった文字にするときだけ、右へ寄る。小数は左へ寄る。
+CREATE VIEW dbo.CastMoneyToFixedText AS
+SELECT Id,'['+CAST(M AS char(12))+']' AS Money,N'['+CONVERT(nchar(24),M,2)+N']' AS Fine,'['+CAST(P AS char(24))+']' AS Price,CAST(M AS varchar(24)) AS Short FROM dbo.Operands
+GO
 -- @TextToNumber 文字の計算
 -- 文字を整数にする。前後の空白は無視する。
 CREATE VIEW dbo.TextToNumber AS

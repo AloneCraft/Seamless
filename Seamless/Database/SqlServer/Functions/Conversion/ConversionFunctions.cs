@@ -176,10 +176,10 @@ public static partial class ConversionFunctions{
     /// <summary>decimal・numeric を、長さの決まった文字の型 type へ。入らなければ 8115。</summary>
     public static string? DecimalToString(decimal? value,byte scale,string type,int length){
         var text=DecimalToString(value,scale);
-        if(FitNumber(ref text,type,length)){
+        if(FitWhole(ref text,type,length)){
             return text;
         }
-        throw NumberTooLong(type,"Arithmetic overflow error converting numeric to data type varchar.",8115);
+        throw TooLong(type,"Arithmetic overflow error converting numeric to data type varchar.",8115);
     }
     /// <summary>decimal・numeric を文字列へ。小数部は型の scale の桁まで0で埋める。</summary>
     public static string? DecimalToString(decimal? value,byte scale){
@@ -204,7 +204,7 @@ public static partial class ConversionFunctions{
         if(type is "char" or "nchar"){
             text=text?.PadLeft(length);
         }
-        if(FitNumber(ref text,type,length)){
+        if(FitWhole(ref text,type,length)){
             return text;
         }
         var number=234;
@@ -229,13 +229,13 @@ public static partial class ConversionFunctions{
     /// <summary>float・real を、長さの決まった文字の型 type へ。入らなければ、varchar と char は 232、nvarchar と nchar は 8115。</summary>
     public static string? FloatToString(double? value,int style,string type,int length){
         var text=FloatToString(value,style);
-        if(FitNumber(ref text,type,length)){
+        if(FitWhole(ref text,type,length)){
             return text;
         }
-        throw NumberTooLong(type,FormattableString.Invariant($"Arithmetic overflow error for type varchar, value = {value:F6}."),232);
+        throw TooLong(type,FormattableString.Invariant($"Arithmetic overflow error for type varchar, value = {value:F6}."),232);
     }
-    // 数を書いた文字が、列の長さに入るか。char と nchar は、短ければ後ろを空白で埋める。
-    private static bool FitNumber(ref string? text,string type,int length){
+    // 数や識別子を書いた文字が、列の長さに入るか。char と nchar は、短ければ後ろを空白で埋める。
+    private static bool FitWhole(ref string? text,string type,int length){
         if(text?.Length>length){
             return false;
         }
@@ -246,7 +246,7 @@ public static partial class ConversionFunctions{
     }
     // エラーの文は、char を varchar、nchar を nvarchar と書く。
     private static string VariableName(string type)=>type switch{"char"=>"varchar","nchar"=>"nvarchar",_=>type};
-    private static SqlFunctionException NumberTooLong(string type,string message,int number){
+    private static SqlFunctionException TooLong(string type,string message,int number){
         if(VariableName(type)=="nvarchar"){
             return new("Arithmetic overflow error converting expression to data type nvarchar.",8115);
         }
@@ -296,6 +296,14 @@ public static partial class ConversionFunctions{
     }
     /// <summary>uniqueidentifier を文字列へ(大文字)。</summary>
     public static string? GuidToString(Guid? value)=>value?.ToString("D").ToUpperInvariant();
+    /// <summary>uniqueidentifier を、長さの決まった文字の型 type へ。36文字が入らなければ、varchar と char は 8170、nvarchar と nchar は 8115。</summary>
+    public static string? GuidToString(Guid? value,string type,int length){
+        var text=GuidToString(value);
+        if(FitWhole(ref text,type,length)){
+            return text;
+        }
+        throw TooLong(type,"Insufficient result space to convert uniqueidentifier value to char.",8170);
+    }
     // ---- 文字列 → 数値 ----
     /// <summary>文字列を int へ。前後の空白は無視する。読めなければ 245。</summary>
     public static int? StringToInt32(string? text){

@@ -1,10 +1,10 @@
 {
   "madeBy": {
     "product": "SQL Server",
-    "version": "17.0.5075.4",
-    "edition": "Enterprise Developer Edition (64-bit)",
-    "platform": "Linux",
-    "serverCollation": "SQL_Latin1_General_CP1_CI_AS",
+    "version": "17.0.1165.4",
+    "edition": "Standard Developer Edition (64-bit)",
+    "platform": "Windows",
+    "serverCollation": "Japanese_CI_AS",
     "databaseCollation": "SQL_Latin1_General_CP1_CI_AS",
     "compatibilityLevel": 170
   },
@@ -3756,6 +3756,65 @@
                   ["7","-3","-2.50"],
                   ["8","1000","1234.56"],
                   ["9","-7","-0.05"]
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CastMoneyToFixedText",
+      "group": "文字の計算",
+      "kind": "view",
+      "note": "金額は、長さの決まった文字にするときだけ、右へ寄る。小数は左へ寄る。",
+      "calls": [
+        {
+          "answer": {
+            "results": [
+              {
+                "columns": [
+                  {
+                    "name": "Id",
+                    "type": "int",
+                    "sqlServer": "int",
+                    "nullable": false
+                  },
+                  {
+                    "name": "Money",
+                    "type": "string",
+                    "sqlServer": "varchar(14)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Fine",
+                    "type": "string",
+                    "sqlServer": "nvarchar(26)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Price",
+                    "type": "string",
+                    "sqlServer": "varchar(26)",
+                    "nullable": true
+                  },
+                  {
+                    "name": "Short",
+                    "type": "string",
+                    "sqlServer": "varchar(24)",
+                    "nullable": true
+                  }
+                ],
+                "ordered": false,
+                "rows": [
+                  ["1","[       10.00]","[                 10.0000]","[10.00                   ]","10.00"],
+                  ["2","[      -10.00]","[                -10.0000]","[-10.00                  ]","-10.00"],
+                  ["3","[        0.01]","[                  0.0100]","[0.01                    ]","0.01"],
+                  ["4","[        0.00]","[                  0.0000]","[0.00                    ]","0.00"],
+                  ["5",null,null,null,null],
+                  ["6","[        5.56]","[                  5.5555]","[5.00                    ]","5.56"],
+                  ["7","[        8.00]","[                  8.0000]","[8.00                    ]","8.00"],
+                  ["8","[       10.00]","[                 10.0000]","[10.00                   ]","10.00"]
                 ]
               }
             ]
