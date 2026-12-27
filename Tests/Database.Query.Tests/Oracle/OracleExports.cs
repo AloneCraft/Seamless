@@ -486,7 +486,7 @@ public sealed class OracleExports(ITestOutputHelper output){
             new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
             new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;"),
             // 文字の順で番号を付ける。
-            new("Numbered",[new(0,"Id",integer,false),new(1,"Place",Kind("bigint",true,8,19),false)],null,"CREATE VIEW dbo.Numbered AS SELECT Id,ROW_NUMBER() OVER(ORDER BY Code DESC) AS Place FROM dbo.Items;"),
+            new("Numbered",[new(0,"Id",integer,false),new(1,"Place",Kind("bigint",true,8,19),false)],null,"CREATE VIEW dbo.Numbered AS SELECT Id,ROW_NUMBER() OVER(ORDER BY Code DESC,Id) AS Place FROM dbo.Items;"),
             // 長さの違う文字の列をつなぐ。
             new("Names",[new(0,"Name",Text("nvarchar",30),false)],null,"CREATE VIEW dbo.Names AS SELECT Code AS Name FROM dbo.Items UNION SELECT Long FROM dbo.Items;")
             ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],

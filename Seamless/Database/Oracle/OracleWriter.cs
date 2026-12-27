@@ -251,7 +251,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
-        return IsOpen(type)&&this.Keeps(expression)?text:this.Typed(text,type);
+        // 桁の決まりの無い数に型を書くと、細かい値を丸めるか、整数の桁が多い値を止めてしまう。
+        return IsOpen(type)?text:this.Typed(text,type);
     }
     private string Typed(string text,SqlTypeDescriptor type){
         var name=Type(type);
