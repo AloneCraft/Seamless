@@ -48,6 +48,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         u.Whole=true;
         this.FinishFlush();
+        this.ApplySave();
     }
     private void ExitWhole(Usage u){
         try{
@@ -253,6 +254,21 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     /// <summary>読む錠を離してから、書く側の錠を取り直し、索引がまだ同じ行を指していればメモリへ戻す。</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]private void PromoteByRange(Usage u,Partition p,int range,ulong hash,long address,byte* row){
+        var number=(int)(address>>16);
+        if(IsKeptWhole(ref p.Blocks[number])){
+            if(CountRead(ref p.Blocks[number])){
+                var id=p.Ids[number];
+                u.Leave();
+                try{
+                    this.LoadAside(p,number,id);
+                }finally{
+                    u.Return();
+                }
+            }else{
+            }
+            return;
+        }else{
+        }
         var size=SizeOf(row);
         if(this.cursors.Count!=0||size>BlockBytes){
             return;

@@ -57,6 +57,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 return true;
             }else{
             }
+            // 保存している途中の塊は、保存が終わると書き直さずに手放せる
+            this.CompleteSave(false);
         }else{
         }
         if(this.sharers is not null&&this.Largest() is var largest&&largest!=this&&this.EvictOther(largest,need,0)){
@@ -112,7 +114,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     void IMemorySharer.Evict(long need){
         if(!this.IsDisposed){
             this.CompleteFlush();
-            this.EvictOwn(need);
+            if(!this.HasRoom(need)){
+                this.CompleteSave(false);
+                this.EvictOwn(need);
+            }else{
+            }
         }else{
         }
     }
@@ -141,7 +147,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             // 1周目は最近使った印を消すだけで飛ばし、3周目は書きかけの塊も移す
             for(var round=0;round<3;round++){
                 for(var turn=0;turn<=PartitionCount*(1+this.cleared.Count);turn++){
-                    if(this.Evict(goal,round==2)){
+                    if(this.Evict(goal,round)){
                         return;
                     }else{
                     }
@@ -151,7 +157,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
     }
     /// <summary>1つの区画を続きから見て、使っていない塊をファイルへ移す。足りたら true。</summary>
-    private bool Evict(long goal,bool current){
+    /// <param name="round">何周目か。最後の周だけ、書きかけの塊も移し、一時ファイルを使えなければ例外にする。</param>
+    private bool Evict(long goal,int round){
         Partition p;
         if(this.evictPartition<PartitionCount){
             p=this.partitions[this.evictPartition];
@@ -164,7 +171,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 continue;
             }else if(block.Hot){
                 block.Hot=false;
-            }else if(this.evictBlock==p.Current&&!current){
+            }else if(this.evictBlock==p.Current&&round!=2){
+                continue;
+            }else if(block.File<0&&round!=2&&!this.files!.HasRoom(block.Size)){
+                // 書かずに手放せる、保存済みの塊を先に探す
                 continue;
             }else{
                 this.Spill(p,this.evictBlock);
@@ -180,6 +190,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     private void Spill(Partition p,int number){
         ref var block=ref p.Blocks[number];
+        if(block.File>=0){
+            // 同じ中身がもうファイルにある
+            this.MoveOut(p,number,block.File);
+            return;
+        }else{
+        }
         var start=0L;
         if(TLock.IsShared){
             start=Stopwatch.GetTimestamp();
@@ -198,6 +214,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         block.File=file;
         NativeMemory.AlignedFree(block.Memory);
         block.Memory=null;
+        block.Reads=0;
         if(p.Current==number){
             p.Current=0;
         }else{
@@ -329,6 +346,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     // ---- 片付け ----
     private void FreeAll(Partition[] all){
         this.CompleteFlush();
+        this.CompleteSave(true);
         foreach(var p in all){
             if(p.Olds is not null){
                 foreach(var olds in p.Olds){
@@ -385,6 +403,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         this.owner?.Unregister(this);
     }
     private void Free(){
+        this.CompleteSave(true);
         this.IsDisposed=true;
         if(this.partitions is not null){
             this.FreeAll(this.partitions);
@@ -393,7 +412,6 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         foreach(var partitions in this.cleared){
             this.FreeAll(partitions);
         }
-        this.ClosePending();
         this.saved?.Dispose();
         this.files?.Dispose();
         this.indexFile?.Dispose();

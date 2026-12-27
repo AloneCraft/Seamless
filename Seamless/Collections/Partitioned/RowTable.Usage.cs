@@ -1,6 +1,7 @@
 using System;
 using System.Buffers;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
@@ -43,6 +44,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         public byte[]? Remembered;
         public int RememberedBytes;
         public readonly List<(ulong Hash,long Address,long Block,int At)> Rows=[];
+        /// <summary>錠を離した後にメモリへ写す、保存したファイルの塊。</summary>
+        public readonly List<(Partition Partition,int Number,long Id)> Loads=[];
         /// <param name="whole">範囲の錠の表を、全体で押さえるか。ほかの錠では、書くかどうかで決まる。</param>
         internal static Usage Rent(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,bool writes,bool whole){
             var u=spare??new();
@@ -149,6 +152,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         if(TLock.IsShared){
             this.whole=true;
             this.FinishFlush();
+            this.ApplySave();
         }else if(this.single is not null){
             throw new InvalidOperationException("The store already has an open collection. Dispose it before creating another.");
         }else{
@@ -246,12 +250,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     this.PromoteRemembered(u);
                 }else{
                 }
+                foreach(var (p,number,id) in u.Loads){
+                    this.LoadAside(p,number,id);
+                }
                 u.Relieves?.Relieve();
             }else{
                 this.single=null;
             }
         }finally{
             u.Relieves=null;
+            u.Loads.Clear();
             this.FreeBuffers(u);
             u.GiveBack();
         }
@@ -321,9 +329,141 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }else{
         }
     }
+    // ---- 保存した塊をメモリへ写す ----
+    /// <summary>
+    /// 保存したファイルの同じ塊から、この回数だけ行を読んだら、塊を丸ごとメモリへ写す。行だけを移すと、読んだだけで表が変わり、次の保存で書き直すことになる。
+    /// 1回目から写すと、あちこちの行を1回ずつ読む人が、1行のために塊を読むことになる。
+    /// </summary>
+    private const int LoadReads=8;
+    /// <summary>1つの使用区間で写す塊の数の上限。</summary>
+    private const int LoadBlocks=16;
+    /// <summary>行を移さずに、塊のまま扱うか。保存している途中の塊も、もうすぐ保存したファイルに移る。</summary>
+    private static bool IsKeptWhole(ref Block block)=>block.File>=0&&(BlockFiles.IsSaved(block.File)||block.Spilling);
+    /// <summary>行を1つ読んだ。塊を写す回数になったら true。</summary>
+    private static bool CountRead(ref Block block){
+        if(block.Used>BlockBytes){
+            return false;
+        }else if(block.Reads<LoadReads-1){
+            block.Reads++;
+            return false;
+        }else{
+            return true;
+        }
+    }
+    /// <summary>塊をメモリへ写す。場所が足りなければ何もしない。表を変えてよい人が呼ぶ。</summary>
+    private void LoadWhole(Partition p,int number){
+        if(this.TakeForLoad(p,number) is var memory&&memory==null){
+            return;
+        }else{
+        }
+        ref var block=ref p.Blocks[number];
+        try{
+            if(TLock.IsShared){
+                var start=Stopwatch.GetTimestamp();
+                this.files!.Read(new(memory,block.Used),block.File);
+                this.CountHeldFile(start);
+            }else{
+                this.files!.Read(new(memory,block.Used),block.File);
+            }
+        }catch{
+            this.GiveUpLoad(memory,block.Size);
+            throw;
+        }
+        this.MoveIn(p,number,memory);
+    }
+    /// <summary>
+    /// 塊をメモリへ写す。錠を1つも持たずに呼ぶ。ファイルを読む間は錠を離すので、ほかの人を止めない。
+    /// </summary>
+    private void LoadAside(Partition p,int number,long id){
+        if(this.gate!.TryEnterWrite()){
+        }else if(Interlocked.Add(ref this.missedRows,LoadReads)>=MissedRows){
+            this.gate.EnterWrite();
+        }else{
+            // 次に読んだ人がまた試す
+            return;
+        }
+        this.whole=true;
+        this.missedRows=0;
+        byte* memory;
+        long file;
+        int size;
+        int used;
+        try{
+            if(!this.CanLoad(p,number,id)){
+                return;
+            }else{
+            }
+            memory=this.TakeForLoad(p,number);
+            if(memory==null){
+                return;
+            }else{
+            }
+            ref var block=ref p.Blocks[number];
+            (file,size,used)=(block.File,block.Size,block.Used);
+            this.files!.Hold(file);
+        }finally{
+            this.ExitGate();
+        }
+        var moved=false;
+        try{
+            try{
+                this.files.Read(new(memory,used),file);
+            }finally{
+                this.files.Release(file);
+            }
+            this.EnterGate();
+            try{
+                if(this.CanLoad(p,number,id)){
+                    this.MoveIn(p,number,memory);
+                    moved=true;
+                }else{
+                }
+            }finally{
+                this.ExitGate();
+            }
+        }catch(ObjectDisposedException) when(this.IsDisposed){
+            // 読んでいる間に表が閉じられた。行はもう返してある
+        }finally{
+            if(!moved){
+                this.GiveUpLoad(memory,size);
+            }else{
+            }
+        }
+    }
+    /// <summary>見つけた塊が、まだこの表にあって、メモリにないか。</summary>
+    private bool CanLoad(Partition p,int number,long id)=>!this.IsDisposed&&this.partitions[p.Number]==p&&p.Ids[number]==id&&p.Blocks[number] is {Size:not 0,Memory:null} block&&IsKeptWhole(ref block);
+    /// <summary>塊を写す場所を、使っていない塊を手放してでも空ける。空けられなければ null。</summary>
+    private byte* TakeForLoad(Partition p,int number){
+        var size=p.Blocks[number].Size;
+        if(this.TryMakeRoomToRead(size+SpareBytes)&&this.memory.TryAdd(size)){
+            return (byte*)NativeMemory.AlignedAlloc((nuint)size,64);
+        }else{
+            return null;
+        }
+    }
+    private void GiveUpLoad(byte* memory,int size){
+        NativeMemory.AlignedFree(memory);
+        this.memory.Return(size);
+    }
+    private void MoveIn(Partition p,int number,byte* memory){
+        ref var block=ref p.Blocks[number];
+        block.Memory=memory;
+        block.Hot=true;
+        this.spilledBytes-=block.Used-block.DeadBytes;
+    }
     // ---- 読んだ行をメモリへ戻す ----
     [MethodImpl(MethodImplOptions.NoInlining)]private void MoveOrRemember(Usage u,Partition p,int slot,ulong hash,long address,byte* row){
-        if(CanMove(u)){
+        var number=(int)(address>>16);
+        ref var block=ref p.Blocks[number];
+        if(IsKeptWhole(ref block)){
+            if(!CountRead(ref block)){
+            }else if(CanMove(u)){
+                this.LoadWhole(p,number);
+            }else if(u.Loads.Count<LoadBlocks&&!u.Loads.Contains((p,number,p.Ids[number]))){
+                u.Loads.Add((p,number,p.Ids[number]));
+            }else{
+            }
+        }else if(CanMove(u)){
             this.Promote(u,p,slot,hash,address,row);
         }else{
             this.Remember(u,hash,address,p.Ids[(int)(address>>16)],row);
@@ -375,8 +515,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 foreach(var (hash,address,id,at) in u.Rows){
                     var p=this.partitions[hash&(PartitionCount-1)];
                     var number=(int)(address>>16);
-                    // ファイルの行は書き換わらない。同じ塊が残っていて、索引がまだ指していれば、写した中身は今の行と同じ
-                    if(number<p.Top&&p.Ids[number]==id&&FindEntry(p,hash,address) is var slot and >=0){
+                    // ファイルの行は書き換わらない。同じ塊が残っていて、索引がまだ指していれば、写した中身は今の行と同じ。その間に保存した塊からは、行を移さない
+                    if(number<p.Top&&p.Ids[number]==id&&!IsKeptWhole(ref p.Blocks[number])&&FindEntry(p,hash,address) is var slot and >=0){
                         this.Promote(u,p,slot,hash,address,rows+at);
                     }else{
                     }

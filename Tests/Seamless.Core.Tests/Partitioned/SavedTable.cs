@@ -1,11 +1,14 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
 using MemoryPack;
 using Seamless.Execution;
+using Seamless.Transactions.Tests;
 using CommonStore=global::Seamless.Execution.Store;
 namespace Test.Seamless.Partitioned;
 using global::Seamless.Collections.Partitioned;
+using Steps=global::Seamless.Collections.Partitioned.SavedTable.SaveStep;
 /// <summary>独自の保存先の表を保存し、開き直す。壊れた保存は、何も変えずに断る。</summary>
 public sealed partial class SavedTable{
     private const long Large=64L<<20;
@@ -450,12 +453,12 @@ public sealed partial class SavedTable{
             rows.Put(1,2,1);
             other.OnFlush=static ()=>throw new IOException("止める");
             Assert.Throws<IOException>(()=>store.Save());
-            Assert.Equal(["list-0000000000000001.dat","list-0000000000000002.dat","rows-0000000000000001.dat","rows-0000000000000002.dat"],Names(root));
+            Assert.Equal(before,Names(root));
             Assert.Throws<IOException>(()=>store.Save());
-            Assert.Equal(["list-0000000000000001.dat","list-0000000000000003.dat","rows-0000000000000001.dat","rows-0000000000000003.dat"],Names(root));
+            Assert.Equal(before,Names(root));
             store.Load();
             rows.Check(1,1);
-            Assert.Equal(before,Names(root,"*1.dat"));
+            Assert.Equal(before,Names(root));
             //確定した後に、ほかの子資源の後始末が例外になっても、確定した保存を消さない
             other.OnFlush=null;
             other.OnCommitted=static ()=>throw new IOException("止める");
@@ -478,7 +481,9 @@ public sealed partial class SavedTable{
         var used=Directory.EnumerateFiles(FolderOf(root)).Sum(static path=>new FileInfo(path).Length);
         using(var store=OpenStore(root,disk:used+used/2)){
             using var rows=Open(store,"Set");
-            rows.Put(1,2,1);
+            for(var i=0;i<20000;i++){
+                rows.Put(i,2,1);
+            }
             Assert.Throws<ResourceLimitException>(()=>store.Save());
             Assert.Equal(before,Snapshot(root));
             Assert.Equal(20000,rows.Count);
@@ -522,6 +527,7 @@ public sealed partial class SavedTable{
     });
     internal sealed class Pair<TLock>(CommonStore store):PartitionedContainer<TLock>(store,0) where TLock:struct,IContainerLock{
         internal global::Seamless.Collections.Partitioned.DictionaryStore<TKey,TValue,TTable> Add<TKey,TValue,TTable>(string name) where TTable:struct,ILockIn<TLock> =>this.CreateDictionary<TKey,TValue,TTable>(name);
+        internal global::Seamless.Collections.Partitioned.SetStore<TKey,TRecord,TTable> AddSet<TKey,TRecord,TTable>(string name) where TRecord:global::Seamless.Collections.IRecord<TKey> where TTable:struct,ILockIn<TLock> =>this.CreateSet<TKey,TRecord,TTable>(name);
         internal TableGroup BeginBoth(bool whole=false)=>this.Begin(0,3,whole);
     }
     [Fact,Trait("Category","Integration")]public void SharedTables(){
@@ -574,4 +580,745 @@ public sealed partial class SavedTable{
             Assert.All(one,pair=>Assert.Equal(pair.Value,two[pair.Key]));
         }
     }
+    // ---- 変わった塊だけを書く保存と、保存している間の同時利用 ----
+    private static long SizeOf(string root,string pattern="*")=>Directory.EnumerateFiles(FolderOf(root),pattern).Sum(static path=>new FileInfo(path).Length);
+    private static void AtStep(Action<Steps,string> action,Action body){
+        global::Seamless.Collections.Partitioned.SavedTable.BeforeStep=action;
+        try{
+            body();
+        }finally{
+            global::Seamless.Collections.Partitioned.SavedTable.BeforeStep=null;
+        }
+    }
+    [Fact,Trait("Category","Unit")]public void ChooseRewrites(){
+        static long[] Choose(long unsaved,params (long,long,long)[] files)=>[..global::Seamless.Collections.Partitioned.SavedTable.ChooseRewrites(unsaved,files).Order()];
+        //何も変わっていない
+        Assert.Empty(Choose(0,(1,1000,1000),(2,400,400)));
+        //半分以上が不要な行のファイルは、いつも写す
+        Assert.Equal([1],Choose(0,(1,500,1000),(2,600,1000)));
+        //少しだけ変えたときは、大きいファイルに触らない
+        Assert.Empty(Choose(10,(1,1000,1000),(2,20,20)));
+        Assert.Equal([2],Choose(20,(1,1000,1000),(2,20,20)));
+        //小さい順に足していき、合計が次のファイルに届いたら一緒にまとめる
+        Assert.Equal([1,2,3],Choose(1,(1,11,11),(2,6,6),(3,5,5)));
+        //同じ量の保存をくり返しても、ファイルの数と、写した量の合計は対数で済む
+        var files=new System.Collections.Generic.Dictionary<long,long>();
+        var written=0L;
+        for(var save=1L;save<=1000;save++){
+            var chosen=global::Seamless.Collections.Partitioned.SavedTable.ChooseRewrites(1,files.Select(static file=>(file.Key,file.Value,file.Value)));
+            var size=1L;
+            foreach(var number in chosen){
+                files.Remove(number,out var moved);
+                size+=moved;
+            }
+            files.Add(save,size);
+            written+=size;
+            Assert.InRange(files.Count,1,10);
+        }
+        Assert.Equal(1000,files.Values.Sum());
+        Assert.InRange(written,1000,10000);
+    }
+    [Theory,MemberData(nameof(Cases)),Trait("Category","Integration")]public void WritesOnlyChanges(string kind,bool spills)=>WithRoot(root=>{
+        var (memory,count)=(Large,20000);
+        if(spills){
+            (memory,count)=(Small,80000);
+        }else{
+        }
+        Fill(root,kind,count);
+        var expected=Enumerable.Range(0,count).ToDictionary(static i=>i,static _=>1);
+        using(var store=OpenStore(root,memory)){
+            using var rows=Open(store,kind);
+            var before=Snapshot(root).Where(static entry=>!entry.Contains("store.json")).ToArray();
+            //読んだだけなら、保存しても何も書かない
+            var random=new Random(3);
+            for(var round=0;round<4;round++){
+                for(var i=0;i<count;i++){
+                    rows.Check(random.Next(count),1);
+                }
+                AtStep(static (step,_)=>Assert.Equal(Steps.Delete,step),()=>store.Save());
+                Assert.Equal(before,Snapshot(root).Where(static entry=>!entry.Contains("store.json")));
+            }
+            //1行だけ変えると、その行の塊と、一覧だけを書く
+            var list=SizeOf(root,"list-*");
+            var first=SizeOf(root,"rows-*");
+            for(var round=0;round<2;round++){
+                rows.Put(5,2+round,1+round);
+                expected[5]=2+round;
+                var blocks=0;
+                AtStep((step,_)=>{
+                    if(step==Steps.Block){
+                        blocks++;
+                    }else{
+                    }
+                },()=>store.Save());
+                Assert.Equal(1,blocks);
+                Assert.InRange(SizeOf(root,"rows-*")-first,1,1000);
+                Assert.InRange(SizeOf(root,"list-*")-list,0,2000);
+                Assert.Equal(2,Names(root,"rows-*").Length);
+            }
+            //1行だけ消すと、一覧だけを書く
+            rows.Remove(7,1);
+            expected.Remove(7);
+            AtStep(static (step,_)=>Assert.NotEqual(Steps.Block,step),()=>store.Save());
+            Compare(rows,expected);
+        }
+        using(var store=OpenStore(root,memory)){
+            using var rows=Open(store,kind);
+            Compare(rows,expected);
+        }
+    });
+    [Theory,MemberData(nameof(Cases)),Trait("Category","Integration")]public void RepeatedSaves(string kind,bool spills)=>WithRoot(root=>{
+        var (memory,count)=(Large,5000);
+        if(spills){
+            (memory,count)=(Small,60000);
+        }else{
+        }
+        Fill(root,kind,count);
+        var full=SizeOf(root);
+        var expected=Enumerable.Range(0,count).ToDictionary(static i=>i,static _=>1);
+        var random=new Random(11);
+        for(var part=0;part<2;part++){
+            using var store=OpenStore(root,memory);
+            using var rows=Open(store,kind);
+            for(var save=0;save<50;save++){
+                //1行、10行、3%の行を変える保存を混ぜる
+                var changes=1;
+                if(save%10==9){
+                    changes=count*3/100;
+                }else if(save%3==0){
+                    changes=10;
+                }else{
+                }
+                for(var i=0;i<changes;i++){
+                    var number=random.Next(count);
+                    var isKnown=expected.TryGetValue(number,out var before);
+                    var version=2+part*50+save;
+                    if(!isKnown){
+                        rows.Put(number,version,null);
+                        expected[number]=version;
+                    }else if(i%5==4){
+                        rows.Remove(number,before);
+                        expected.Remove(number);
+                    }else if(before!=version){
+                        rows.Put(number,version,before);
+                        expected[number]=version;
+                    }else{
+                    }
+                }
+                store.Save();
+                //不要な行とファイルが増え続けない
+                Assert.InRange(SizeOf(root,"rows-*"),1,full*5/2);
+                Assert.InRange(Names(root,"rows-*").Length,1,20);
+                Assert.Single(Names(root,"list-*"));
+            }
+            Compare(rows,expected);
+            Assert.InRange(SizeOf(root,"list-*"),1,full/4);
+        }
+        using(var store=OpenStore(root,memory)){
+            using var rows=Open(store,kind);
+            Compare(rows,expected);
+        }
+    });
+    [Fact,Trait("Category","Integration")]public void SavedBlocksLeaveMemoryWithoutWriting()=>WithRoot(root=>{
+        using var store=OpenStore(root,8L<<20);
+        using var pair=new Pair<SeparateLocks>(store);
+        var first=pair.Add<int,long,TableLock>("rows");
+        var second=pair.Add<int,long,TableLock>("other");
+        using(var rows=first.BeginWrite()){
+            for(var i=0;i<150_000;i++){
+                rows[i]=i;
+            }
+        }
+        Assert.Empty(Names(root,"spill-*"));
+        store.Save();
+        using(var rows=second.BeginWrite()){
+            for(var i=0;i<200_000;i++){
+                rows[i]=i;
+            }
+        }
+        Assert.Empty(Names(root,"spill-*"));
+        using(var rows=first.BeginRead()){
+            for(var i=0;i<150_000;i++){
+                Assert.Equal(i,rows[i]);
+            }
+        }
+        //ディスクの上限に達していても、保存した塊は手放せる
+        Assert.Equal(150_000,first.ReadSnapshot().Count());
+    });
+    [Theory,InlineData(false),InlineData(true),Trait("Category","Integration")]public void SaveWithOpenEnumerations(bool ranges){
+        if(ranges){
+            WithRoot(static root=>Enumerate<RangeLock>(root));
+        }else{
+            WithRoot(static root=>Enumerate<TableLock>(root));
+        }
+        static void Enumerate<TLock>(string root) where TLock:struct,ILockIn<SeparateLocks>{
+            const int Count=60000;
+            var expected=new System.Collections.Generic.Dictionary<int,int>();
+            using(var store=OpenStore(root,4L<<20)){
+                using var pair=new Pair<SeparateLocks>(store);
+                var table=pair.AddSet<int,Number,TLock>("rows");
+                using(var rows=table.BeginWrite()){
+                    for(var i=0;i<Count;i++){
+                        Assert.True(rows.Add(NumberOf(i,1)));
+                        expected.Add(i,1);
+                    }
+                }
+                store.Save();
+                var readers=new List<(IEnumerator<Number> Rows,System.Collections.Generic.Dictionary<int,int> Expected)>();
+                var random=new Random(5);
+                for(var version=2;version<8;version++){
+                    //開いた時点の内容を覚えておき、保存と変更の後で読み進める
+                    var reader=table.ReadSnapshot().GetEnumerator();
+                    var left=new System.Collections.Generic.Dictionary<int,int>(expected);
+                    Read(reader,left,1000);
+                    readers.Add((reader,left));
+                    using(var rows=table.BeginWrite()){
+                        for(var i=0;i<1500;i++){
+                            var number=random.Next(Count);
+                            if(expected.Remove(number)){
+                                Assert.True(rows.Remove(number));
+                            }else{
+                            }
+                            if(i%3!=0){
+                                Assert.True(rows.Add(NumberOf(number,version)));
+                                expected.Add(number,version);
+                            }else{
+                            }
+                        }
+                    }
+                    store.Save();
+                    foreach(var (each,wanted) in readers){
+                        Read(each,wanted,5000);
+                    }
+                }
+                foreach(var (each,wanted) in readers){
+                    Read(each,wanted,int.MaxValue);
+                    Assert.Empty(wanted);
+                    each.Dispose();
+                }
+                store.Save();
+                Check(table,expected);
+            }
+            using(var store=OpenStore(root,4L<<20)){
+                using var pair=new Pair<SeparateLocks>(store);
+                Check(pair.AddSet<int,Number,TLock>("rows"),expected);
+                Assert.Empty(Names(root,"*.tmp"));
+            }
+        }
+        static void Read(IEnumerator<Number> rows,System.Collections.Generic.Dictionary<int,int> expected,int count){
+            for(var i=0;i<count&&rows.MoveNext();i++){
+                Assert.True(expected.Remove(rows.Current.Key,out var version));
+                Assert.Equal(version,rows.Current.Version);
+            }
+        }
+        static void Check<TLock>(global::Seamless.Collections.Partitioned.SetStore<int,Number,TLock> table,System.Collections.Generic.Dictionary<int,int> expected) where TLock:struct,ILockStrategy{
+            var left=new System.Collections.Generic.Dictionary<int,int>(expected);
+            using var rows=table.ReadSnapshot().GetEnumerator();
+            Read(rows,left,int.MaxValue);
+            Assert.Empty(left);
+        }
+    }
+    // ---- 同時利用 ----
+    [Fact,Trait("Category","Integration")]public void SaveDoesNotBlockUsers(){
+        WithRoot(static root=>Use<SeparateLocks,TableLock>(root));
+        WithRoot(static root=>Use<SeparateLocks,RangeLock>(root));
+        WithRoot(static root=>Use<DatabaseLock,GuardedByDatabase>(root));
+        static void Use<TLock,TTable>(string root) where TLock:struct,IContainerLock where TTable:struct,ILockIn<TLock>{
+            const int Count=20000;
+            using(var store=OpenStore(root)){
+                using var pair=new Pair<TLock>(store);
+                var table=pair.Add<int,long,TTable>("rows");
+                using(var rows=table.BeginWrite()){
+                    for(var i=0;i<Count;i++){
+                        rows[i]=1;
+                    }
+                }
+                var tries=0;
+                //塊を書いている間も、書き終えて目録を書く前も、ほかの人は読み書きできる。変えた内容は、途中の保存に入らない
+                AtStep((step,path)=>{
+                    if(step is Steps.Block or Steps.Sync&&tries<2&&path.Contains("rows")){
+                        tries++;
+                        var user=Task.Factory.StartNew(()=>{
+                            using(var rows=table.BeginWrite()){
+                                for(var i=0;i<Count;i+=3){
+                                    Assert.True(rows.Remove(i)==(tries==1));
+                                }
+                                for(var i=1;i<Count;i+=3){
+                                    rows[i]=1+tries;
+                                }
+                            }
+                            using(var rows=table.BeginRead()){
+                                Assert.False(rows.ContainsKey(0));
+                                Assert.Equal(1+tries,rows[1]);
+                                Assert.Equal(1,rows[2]);
+                            }
+                        },TaskCreationOptions.LongRunning);
+                        Assert.True(user.Wait(TimeSpan.FromSeconds(30)));
+                    }else{
+                    }
+                },()=>store.Save());
+                Assert.Equal(2,tries);
+                using(var rows=table.BeginRead()){
+                    Assert.Equal(Count-(Count+2)/3,rows.Count);
+                    Assert.Equal(3,rows[1]);
+                }
+            }
+            using(var store=OpenStore(root)){
+                using var pair=new Pair<TLock>(store);
+                var rows=pair.Add<int,long,TTable>("rows").ReadSnapshot().ToArray();
+                Assert.Equal(Count,rows.Length);
+                Assert.All(rows,static pair=>Assert.Equal(1,pair.Value));
+            }
+        }
+    }
+    /// <summary>確定した保存のファイルだけを写す。表を使っている人がいる間に呼んでよい。</summary>
+    private static void CopySaved(string from,string to){
+        Directory.CreateDirectory(to);
+        File.Copy(Path.Combine(from,"store.json"),Path.Combine(to,"store.json"));
+        foreach(var folder in Directory.EnumerateDirectories(Path.Combine(from,"data"))){
+            var target=Path.Combine(to,"data",Path.GetFileName(folder));
+            Directory.CreateDirectory(target);
+            foreach(var path in Directory.GetFiles(folder,"*.dat")){
+                try{
+                    File.Copy(path,Path.Combine(target,Path.GetFileName(path)));
+                }catch(FileNotFoundException){
+                    // 前の保存のファイルを、表を使う人が片付けた
+                }
+            }
+        }
+    }
+    [Theory,InlineData("Table"),InlineData("Mixed"),InlineData("Range"),InlineData("Database"),InlineData("SingleUser"),Trait("Category","Integration")]public void TotalsStayEqual(string kind)=>WithRoot(root=>{
+        switch(kind){
+            case "Table":
+                Move<SeparateLocks,TableLock,TableLock>(root,4);
+                break;
+            case "Mixed":
+                Move<SeparateLocks,RangeLock,TableLock>(root,4);
+                break;
+            case "Range":
+                Move<SeparateLocks,RangeLock,RangeLock>(root,4);
+                break;
+            case "Database":
+                Move<DatabaseLock,GuardedByDatabase,GuardedByDatabase>(root,4);
+                break;
+            default:
+                Move<SingleUser,SingleUser,SingleUser>(root,0);
+                break;
+        }
+    });
+    /// <summary>1つの表からもう1つの表へ数を移し続ける間に保存する。どの保存でも、2つの表の合計は変わらない。</summary>
+    private static void Move<TLock,TFirst,TSecond>(string root,int threads) where TLock:struct,IContainerLock where TFirst:struct,ILockIn<TLock> where TSecond:struct,ILockIn<TLock>{
+        const int Keys=30000;
+        const long Total=Keys*100L;
+        var live=Path.Combine(root,"live");
+        using(var store=OpenStore(live,4L<<20)){
+            using var pair=new Pair<TLock>(store);
+            var first=pair.Add<int,long,TFirst>("rows");
+            var second=pair.Add<string,long,TSecond>("other");
+            using(var both=pair.BeginBoth(true)){
+                var one=both.Table<global::Seamless.Collections.Partitioned.Dictionary<int,long,TFirst>>(0);
+                for(var i=0;i<Keys;i++){
+                    one[i]=100;
+                }
+            }
+            using var stop=new CancellationTokenSource();
+            void Step(Random random){
+                using var both=pair.BeginBoth(true);
+                var one=both.Table<global::Seamless.Collections.Partitioned.Dictionary<int,long,TFirst>>(0);
+                var two=both.Table<global::Seamless.Collections.Partitioned.Dictionary<string,long,TSecond>>(1);
+                for(var i=0;i<10;i++){
+                    var from=random.Next(Keys);
+                    var to=KeyOf(random.Next(Keys));
+                    one.TryGetValue(from,out var left);
+                    two.TryGetValue(to,out var right);
+                    var amount=random.Next(-50,51);
+                    if(left==amount){
+                        one.Remove(from);
+                    }else{
+                        one[from]=left-amount;
+                    }
+                    two[to]=right+amount;
+                }
+            }
+            var writers=Enumerable.Range(0,threads).Select(seed=>Task.Factory.StartNew(()=>{
+                var random=new Random(seed);
+                while(!stop.IsCancellationRequested){
+                    Step(random);
+                }
+            },TaskCreationOptions.LongRunning)).ToArray();
+            var own=new Random(99);
+            for(var save=0;save<12;save++){
+                if(threads==0){
+                    for(var i=0;i<300;i++){
+                        Step(own);
+                    }
+                }else{
+                    Thread.Sleep(20);
+                }
+                store.Save();
+                var copy=Path.Combine(root,"copy"+save);
+                CopySaved(live,copy);
+                using(var opened=OpenStore(copy)){
+                    using var saved=new Pair<TLock>(opened);
+                    var sum=0L;
+                    foreach(var (_,value) in saved.Add<int,long,TFirst>("rows").ReadSnapshot()){
+                        sum+=value;
+                    }
+                    foreach(var (_,value) in saved.Add<string,long,TSecond>("other").ReadSnapshot()){
+                        sum+=value;
+                    }
+                    Assert.Equal(Total,sum);
+                }
+                Directory.Delete(copy,true);
+            }
+            stop.Cancel();
+            Task.WaitAll(writers);
+            Assert.Equal(Total,first.ReadSnapshot().Sum(static pair=>pair.Value)+second.ReadSnapshot().Sum(static pair=>pair.Value));
+        }
+    }
+    [Theory,InlineData("Table",4),InlineData("Range",4),InlineData("Database",4),InlineData("Table",64),InlineData("Range",64),Trait("Category","Integration")]public void SaveWhileChanging(string kind,int megabytes)=>WithRoot(root=>{
+        switch(kind){
+            case "Table":
+                ChangeWhileSaving<SeparateLocks,TableLock>(root,(long)megabytes<<20);
+                break;
+            case "Range":
+                ChangeWhileSaving<SeparateLocks,RangeLock>(root,(long)megabytes<<20);
+                break;
+            default:
+                ChangeWhileSaving<DatabaseLock,GuardedByDatabase>(root,(long)megabytes<<20);
+                break;
+        }
+    });
+    /// <summary>受け持ちのキーを決めた人たちが、読み、書き、消し、列挙を続ける間に、くり返し保存する。</summary>
+    private static void ChangeWhileSaving<TLock,TTable>(string root,long memory) where TLock:struct,IContainerLock where TTable:struct,ILockIn<TLock>{
+        const int Threads=4;
+        const int Keys=40000;
+        var models=new System.Collections.Generic.Dictionary<int,int>[Threads];
+        for(var i=0;i<Threads;i++){
+            models[i]=[];
+        }
+        for(var round=0;round<2;round++){
+            using(var store=OpenStore(root,memory)){
+                using var pair=new Pair<TLock>(store);
+                var fixedRows=pair.Add<int,Number,TTable>("rows");
+                var texts=pair.Add<string,Text,TTable>("other");
+                using var stop=new CancellationTokenSource();
+                void Work(int own,int seed){
+                    var random=new Random(seed);
+                    var model=models[own];
+                    var version=random.Next(1000);
+                    while(!stop.IsCancellationRequested){
+                        version++;
+                        for(var i=0;i<8;i++){
+                            var key=random.Next(Keys/Threads)*Threads+own;
+                            var isKnown=model.TryGetValue(key,out var known);
+                            if(i%2==0){
+                                using var one=fixedRows.BeginRead();
+                                Assert.Equal(isKnown,one.TryGetValue(key,out var number));
+                                Assert.True(!isKnown||number==NumberOf(key,known));
+                            }else{
+                                using var two=texts.BeginRead();
+                                Assert.Equal(isKnown,two.TryGetValue(KeyOf(key),out var text));
+                                Assert.True(!isKnown||text==TextOf(key,known));
+                            }
+                        }
+                        var changed=random.Next(Keys/Threads)*Threads+own;
+                        using(var one=fixedRows.BeginWrite()){
+                            if(version%4==0){
+                                Assert.Equal(model.ContainsKey(changed),one.Remove(changed));
+                            }else{
+                                one[changed]=NumberOf(changed,version);
+                            }
+                        }
+                        using(var two=texts.BeginWrite()){
+                            if(version%4==0){
+                                Assert.Equal(model.Remove(changed),two.Remove(KeyOf(changed)));
+                            }else{
+                                two[KeyOf(changed)]=TextOf(changed,version);
+                                model[changed]=version;
+                            }
+                        }
+                        if(version%500==0){
+                            //自分の行は、開いた時点のまま見える
+                            var left=new System.Collections.Generic.Dictionary<int,int>(model);
+                            foreach(var (key,number) in fixedRows.ReadSnapshot()){
+                                if(key%Threads==own){
+                                    Assert.True(left.Remove(key,out var wanted));
+                                    Assert.Equal(NumberOf(key,wanted),number);
+                                }else{
+                                }
+                            }
+                            Assert.Empty(left);
+                        }else{
+                        }
+                    }
+                }
+                var workers=new Task[Threads];
+                for(var i=0;i<Threads;i++){
+                    var own=i;
+                    var seed=i+round*10;
+                    workers[i]=Task.Factory.StartNew(()=>Work(own,seed),TaskCreationOptions.LongRunning);
+                }
+                var end=DateTime.UtcNow.AddSeconds(4);
+                var saves=0;
+                while(DateTime.UtcNow<end&&!Array.Exists(workers,static worker=>worker.IsFaulted)){
+                    store.Save();
+                    saves++;
+                    Thread.Sleep(saves%7);
+                }
+                stop.Cancel();
+                Task.WaitAll(workers);
+                Assert.True(saves>5);
+                store.Save();
+                Assert.InRange(Directory.GetFiles(FolderOf(root),"rows-*").Length,1,20);
+            }
+            using(var store=OpenStore(root,memory)){
+                using var pair=new Pair<TLock>(store);
+                var one=new System.Collections.Generic.Dictionary<int,Number>(pair.Add<int,Number,TTable>("rows").ReadSnapshot());
+                var two=new System.Collections.Generic.Dictionary<string,Text>(pair.Add<string,Text,TTable>("other").ReadSnapshot());
+                var count=0;
+                foreach(var model in models){
+                    count+=model.Count;
+                    foreach(var (key,version) in model){
+                        Assert.Equal(NumberOf(key,version),one[key]);
+                        Assert.Equal(TextOf(key,version),two[KeyOf(key)]);
+                    }
+                }
+                Assert.Equal(count,one.Count);
+                Assert.Equal(count,two.Count);
+            }
+        }
+    }
+    // ---- 保存の途中で、プログラムが止まるか、ディスクに書けなくなる。前の保存か新しい保存の、どちらか1つが全部残る ----
+    /// <summary>保存の途中で止める所。順番どおりに並ぶ。Published からは、新しい保存が確定している。</summary>
+    private static readonly string[] Stops=["Block 0","Block 3","List","SecondBlock","Sync","SecondSync","Publish store manifest","Sync store manifest","Replace store manifest","Finalize store save","Delete","SecondDelete"];
+    private static bool IsPublished(string stop)=>Array.IndexOf(Stops,stop)>=Array.IndexOf(Stops,"Finalize store save");
+    /// <summary>止める所に着いたら <paramref name="action"/> を1回だけ呼ぶ。</summary>
+    private static void WithStop(string stop,Action action,Action body){
+        var reached=0;
+        var blocks=0;
+        void Reach(){
+            if(Interlocked.Exchange(ref reached,1)==0){
+                action();
+            }else{
+            }
+        }
+        using var listener=new ActivityListener{
+            ShouldListenTo=static source=>source.Name=="Seamless.Checkpoint.Store",
+            Sample=static (ref ActivityCreationOptions<ActivityContext> _)=>ActivitySamplingResult.AllData,
+            ActivityStarted=activity=>{
+                if(activity.OperationName==stop){
+                    Reach();
+                }else{
+                }
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+        AtStep((step,path)=>{
+            var isSecond=path.Contains("other");
+            var name=step.ToString();
+            if(isSecond){
+                name="Second"+name;
+            }else if(step==Steps.Block){
+                name+=" "+blocks++;
+            }else{
+            }
+            if(name==stop){
+                Reach();
+            }else{
+            }
+        },body);
+        Assert.Equal(1,reached);
+    }
+    private const int StopKeys=12000;
+    private const int Marker=-1;
+    /// <summary>この版の保存で変わる行。消す行もある。</summary>
+    private static IEnumerable<(int Number,bool Removes)> ChangesOf(int version){
+        for(var i=0;i<StopKeys;i++){
+            if(version==1||(i*7+version*13)%101==0){
+                yield return (i,version!=1&&(i+version)%5==0);
+            }else{
+            }
+        }
+    }
+    private static System.Collections.Generic.Dictionary<int,int> ContentOf(int version){
+        var content=new System.Collections.Generic.Dictionary<int,int>();
+        for(var each=1;each<=version;each++){
+            foreach(var (number,removes) in ChangesOf(each)){
+                if(removes){
+                    content.Remove(number);
+                }else{
+                    content[number]=each;
+                }
+            }
+            content[Marker]=each;
+        }
+        return content;
+    }
+    private static void Apply(global::Seamless.Collections.Partitioned.Dictionary<int,int> first,global::Seamless.Collections.Partitioned.Dictionary<string,Text> second,int version){
+        foreach(var (number,removes) in ChangesOf(version)){
+            if(removes){
+                first.Remove(number);
+                second.Remove(KeyOf(number));
+            }else{
+                first[number]=version;
+                second[KeyOf(number)]=TextOf(number,version);
+            }
+        }
+        first[Marker]=version;
+        second[KeyOf(Marker)]=TextOf(Marker,version);
+    }
+    /// <summary>2つの表が、どちらも同じ版の内容かを確かめる。</summary>
+    /// <returns>版。まだ何も保存していなければ0。</returns>
+    private static int CheckVersion(global::Seamless.Collections.Partitioned.Dictionary<int,int> first,global::Seamless.Collections.Partitioned.Dictionary<string,Text> second){
+        first.TryGetValue(Marker,out var version);
+        var expected=ContentOf(version);
+        Assert.Equal(expected.Count,first.Count);
+        Assert.Equal(expected.Count,second.Count);
+        foreach(var (number,wanted) in expected){
+            Assert.Equal(wanted,first[number]);
+            Assert.Equal(TextOf(number,wanted),second[KeyOf(number)]);
+        }
+        return version;
+    }
+    private static int VersionOf(string root){
+        using var store=OpenStore(root);
+        using var first=store.CreatePartitioned<int,int>("rows").Create();
+        using var second=store.CreatePartitioned<string,Text>("other").Create();
+        var version=CheckVersion(first,second);
+        //確定した保存のほかには、何も残らない。まだ1度も確定していなければ、書きかけのファイルには触らない
+        foreach(var name in new[]{"rows","other"}){
+            var files=Directory.GetFiles(Path.Combine(root,"data",name));
+            Assert.True(version==0||Array.FindAll(files,static path=>Path.GetFileName(path).StartsWith("list-",StringComparison.Ordinal)).Length==1);
+            Assert.True(version==0||Array.TrueForAll(files,static path=>path.EndsWith(".dat",StringComparison.Ordinal)));
+        }
+        return version;
+    }
+    /// <summary>子プロセスで保存し、決めた所で自分を強制終了する。所が「いつでも」なら、親に止められるまで保存をくり返す。</summary>
+    internal static int RunStopProbe(string root,string stop){
+        using var store=OpenStore(root,4L<<20);
+        using var first=store.CreatePartitioned<int,int>("rows").Create();
+        using var second=store.CreatePartitioned<string,Text>("other").Create();
+        var version=CheckVersion(first,second);
+        if(stop=="Any"){
+            Console.WriteLine("ready");
+            while(true){
+                Apply(first,second,++version);
+                store.Save();
+            }
+        }else{
+        }
+        Apply(first,second,version+1);
+        WithStop(stop,static ()=>{
+            Process.GetCurrentProcess().Kill();
+            Thread.Sleep(Timeout.Infinite);
+        },()=>store.Save());
+        return 3;
+    }
+    private static Process StartProbe(string root,string stop){
+        var host=Environment.GetEnvironmentVariable("DOTNET_HOST_PATH");
+        if(host is null){
+            host="dotnet";
+        }else{
+        }
+        var start=new ProcessStartInfo(host){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
+        foreach(var argument in new[]{typeof(ProcessEntryPoint).Assembly.Location,"partitioned-save-stop",root,stop}){
+            start.ArgumentList.Add(argument);
+        }
+        return Process.Start(start)!;
+    }
+    [Fact,Trait("Category","Integration")]public async Task ProcessStops(){
+        var root=TestPath.Directory(typeof(SavedTable),Guid.NewGuid().ToString("N"));
+        try{
+            Assert.Equal(0,VersionOf(root));
+            var version=0;
+            //1周目は、最初の保存の途中でも止まる
+            for(var round=0;round<2;round++){
+                foreach(var stop in Stops){
+                    using var child=StartProbe(root,stop);
+                    try{
+                        var output=child.StandardOutput.ReadToEndAsync();
+                        var error=child.StandardError.ReadToEndAsync();
+                        await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                        Assert.True(child.ExitCode!=0&&child.ExitCode!=3&&(await error).Length==0,stop+" "+child.ExitCode+await output+await error);
+                    }finally{
+                        if(!child.HasExited){
+                            child.Kill(true);
+                        }else{
+                        }
+                    }
+                    if(IsPublished(stop)){
+                        version++;
+                    }else{
+                    }
+                    Assert.Equal(version,VersionOf(root));
+                }
+            }
+        }finally{
+            Directory.Delete(root,true);
+        }
+    }
+    [Fact,Trait("Category","Integration")]public async Task ProcessStopsAnytime(){
+        var root=TestPath.Directory(typeof(SavedTable),Guid.NewGuid().ToString("N"));
+        try{
+            var random=new Random(1);
+            var version=0;
+            for(var round=0;round<8;round++){
+                using var child=StartProbe(root,"Any");
+                try{
+                    Assert.Equal("ready",await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60)));
+                    await Task.Delay(random.Next(20,700));
+                    Assert.False(child.HasExited);
+                }finally{
+                    child.Kill(true);
+                    await child.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(60));
+                }
+                var after=VersionOf(root);
+                Assert.True(after>=version);
+                version=after;
+            }
+            Assert.True(version>3);
+        }finally{
+            Directory.Delete(root,true);
+        }
+    }
+    [Fact,Trait("Category","Integration")]public void DiskFull()=>WithRoot(root=>{
+        using var store=OpenStore(root,4L<<20);
+        using var first=store.CreatePartitioned<int,int>("rows").Create();
+        using var second=store.CreatePartitioned<string,Text>("other").Create();
+        var version=1;
+        var saved=0;
+        Apply(first,second,version);
+        for(var round=0;round<2;round++){
+            foreach(var stop in Stops.Where(static stop=>!IsPublished(stop))){
+                var before=Names(root,"*.dat");
+                var free=store.Budget.AvailableTemporaryStorageBytes;
+                WithStop(stop,static ()=>throw new IOException("空き容量がありません"),()=>Assert.Throws<IOException>(()=>store.Save()));
+                //書きかけのファイルは残らず、ディスクの予算も戻る。詰め直しで減ることはある
+                Assert.Equal(before,Names(root,"*.dat"));
+                Assert.InRange(store.Budget.AvailableTemporaryStorageBytes,free,long.MaxValue);
+                //前の保存は開ける
+                if(saved!=0){
+                    var copy=Path.Combine(root,"copy");
+                    CopySaved(root,copy);
+                    Assert.Equal(saved,VersionOf(copy));
+                    Directory.Delete(copy,true);
+                }else{
+                    Assert.False(File.Exists(Path.Combine(root,"store.json")));
+                }
+                //メモリの表はそのまま使える
+                Assert.Equal(version,CheckVersion(first,second));
+                Apply(first,second,++version);
+                Assert.Equal(version,CheckVersion(first,second));
+            }
+            //空きができたら保存できる
+            store.Save();
+            saved=version;
+            var after=Path.Combine(root,"copy");
+            CopySaved(root,after);
+            Assert.Equal(saved,VersionOf(after));
+            Directory.Delete(after,true);
+            Apply(first,second,++version);
+        }
+    });
 }

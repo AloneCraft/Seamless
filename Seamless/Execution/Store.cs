@@ -448,7 +448,7 @@ public sealed class Store:IDisposable{
     /// <summary>
     /// 複数の人が使う表を全部押さえてから、ストアの錠を取って処理する。表の錠を後から取ると、表を使いながらストアを呼ぶ人と、互いに待ち続けることがある。
     /// </summary>
-    private T WithTables<T>(Func<T> action){
+    private T WithTables<T>(Func<Seamless.Collections.Partitioned.HeldTables,T> action){
         while(true){
             IStoreComponent[] before;
             lock(this.gate){
@@ -459,81 +459,118 @@ public sealed class Store:IDisposable{
             lock(this.gate){
                 // 押さえている間に表が増えていたら、やり直す
                 if(tables.Covers(this.components)){
-                    return action();
+                    return action(tables);
                 }else{
                 }
             }
         }
     }
-    private Guid SaveCore(){
+    /// <param name="tables">押さえた表の錠。保存する内容が決まったら離す。残りの書き込みの間、表を使う人は待たない。</param>
+    private Guid SaveCore(Seamless.Collections.Partitioned.HeldTables tables){
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.directoryPath is null){
                 throw new NotSupportedException("A memory store cannot be saved.");
             }
-            var states=new Dictionary<string,string>(StringComparer.Ordinal);
-            using(var snapshots=CheckpointActivities.StartActivity("Write snapshots")){
-                var ordinal=0;
-                foreach(var component in this.components){
-                    using var componentSnapshot=snapshots?.Source.StartActivity("Write component snapshot");
-                    componentSnapshot?.SetTag("store.component.ordinal",ordinal);
-                    ordinal++;
-                    states.Add(component.Name,component.Save());
+            var stepped=this.components.OfType<Seamless.Collections.Partitioned.ISteppedSave>().ToArray();
+            var published=false;
+            try{
+                return this.SaveCore(tables,stepped,ref published);
+            }finally{
+                this.FinishSave(stepped,published);
+            }
+        }
+    }
+    private Guid SaveCore(Seamless.Collections.Partitioned.HeldTables tables,Seamless.Collections.Partitioned.ISteppedSave[] stepped,ref bool published){
+        var states=new Dictionary<string,string>(StringComparer.Ordinal);
+        using(var snapshots=CheckpointActivities.StartActivity("Write snapshots")){
+            foreach(var table in stepped){
+                table.Prepare();
+            }
+            foreach(var table in stepped){
+                table.Capture();
+            }
+            var ordinal=0;
+            // ほかの子資源は、表の錠を持っている間に保存する。表と一緒に変えた内容も、同じ時点のものになる
+            foreach(var component in this.components.OrderBy(static component=>component is Seamless.Collections.Partitioned.ISteppedSave)){
+                if(component is Seamless.Collections.Partitioned.ISteppedSave){
+                    tables.Dispose();
+                }else{
                 }
-                // 開いていない子資源は、前の保存の状態を引き継ぐ(開かずに保存しても、その子資源のデータを失わない)。
-                if(this.current is not null){
-                    foreach(var name in this.unopened){
-                        if(!states.ContainsKey(name)&&this.current.Components.TryGetValue(name,out var kept)){states.Add(name,kept);}
-                    }
+                using var componentSnapshot=snapshots?.Source.StartActivity("Write component snapshot");
+                componentSnapshot?.SetTag("store.component.ordinal",ordinal);
+                ordinal++;
+                states.Add(component.Name,component.Save());
+            }
+            // 開いていない子資源は、前の保存の状態を引き継ぐ(開かずに保存しても、その子資源のデータを失わない)。
+            if(this.current is not null){
+                foreach(var name in this.unopened){
+                    if(!states.ContainsKey(name)&&this.current.Components.TryGetValue(name,out var kept)){states.Add(name,kept);}
                 }
             }
-            // 一時ストアは破棄で全削除され、開き直せないので、ディスクへの確実な書き出しは永続ストアだけで行う。
-            var durable=this.Kind==StoreKind.Persistent;
-            if(durable){
-                using var flush=CheckpointActivities.StartActivity("Flush store data");
-                // 確定点はマニフェストなので、指す先のデータを先に確実にする。全子資源を保存し終えてからまとめて書き出す。
-                var ordinal=0;
-                foreach(var component in this.components){
-                    using var componentFlush=flush?.Source.StartActivity("Flush component data");
-                    componentFlush?.SetTag("store.component.ordinal",ordinal);
-                    ordinal++;
-                    component.Flush();
-                }
-            }
-            var checkpoint=new Checkpoint(Guid.NewGuid(),DateTimeOffset.UtcNow,states){ComponentDirectories=this.current?.ComponentDirectories};
-            // 詰め直しなどで前の保存のデータが要らなくなった(消える)子資源があれば、前の保存は記録に残さない。
-            // 残すと、記録は戻れるように見えるのに、実際にはデータが無い。
-            var dropOlder=false;
+        }
+        // 一時ストアは破棄で全削除され、開き直せないので、ディスクへの確実な書き出しは永続ストアだけで行う。
+        var durable=this.Kind==StoreKind.Persistent;
+        if(durable){
+            using var flush=CheckpointActivities.StartActivity("Flush store data");
+            // 確定点はマニフェストなので、指す先のデータを先に確実にする。全子資源を保存し終えてからまとめて書き出す。
+            var ordinal=0;
             foreach(var component in this.components){
-                if(component.InvalidatesOlderSaves){
-                    dropOlder=true;
-                }
+                using var componentFlush=flush?.Source.StartActivity("Flush component data");
+                componentFlush?.SetTag("store.component.ordinal",ordinal);
+                ordinal++;
+                component.Flush();
             }
-            List<Checkpoint> next;
-            if(dropOlder){
-                next=[checkpoint];
-            }else{
-                next=[..this.checkpoints,checkpoint];
+        }
+        var checkpoint=new Checkpoint(Guid.NewGuid(),DateTimeOffset.UtcNow,states){ComponentDirectories=this.current?.ComponentDirectories};
+        // 詰め直しなどで前の保存のデータが要らなくなった(消える)子資源があれば、前の保存は記録に残さない。
+        // 残すと、記録は戻れるように見えるのに、実際にはデータが無い。
+        var dropOlder=false;
+        foreach(var component in this.components){
+            if(component.InvalidatesOlderSaves){
+                dropOlder=true;
             }
-            var format=this.NextFormat(next);
-            // 書けなければ、記録も子資源の状態も変えずに例外にする(後始末は確定してからにする)。
-            using(CheckpointActivities.StartActivity("Publish store manifest")){
-                WriteManifest(this.directoryPath,format,next,durable);
+        }
+        List<Checkpoint> next;
+        if(dropOlder){
+            next=[checkpoint];
+        }else{
+            next=[..this.checkpoints,checkpoint];
+        }
+        var format=this.NextFormat(next);
+        // 書けなければ、記録も子資源の状態も変えずに例外にする(後始末は確定してからにする)。
+        using(CheckpointActivities.StartActivity("Publish store manifest")){
+            WriteManifest(this.directoryPath!,format,next,durable);
+        }
+        published=true;
+        this.checkpoints.Clear();
+        this.checkpoints.AddRange(next);
+        this.current=checkpoint;
+        this.saved=format;
+        using(CheckpointActivities.StartActivity("Finalize store save")){
+            foreach(var component in this.components){
+                component.SaveCommitted();
             }
-            this.checkpoints.Clear();
-            this.checkpoints.AddRange(next);
-            this.current=checkpoint;
-            this.saved=format;
-            using(CheckpointActivities.StartActivity("Finalize store save")){
-                foreach(var component in this.components){
-                    component.SaveCommitted();
-                }
+        }
+        return checkpoint.Token;
+    }
+    /// <summary>保存が終わったことを、全部の表に知らせる。1つが例外になっても、残りにも知らせる。</summary>
+    private void FinishSave(Seamless.Collections.Partitioned.ISteppedSave[] stepped,bool published){
+        List<Exception>? errors=null;
+        foreach(var table in stepped){
+            try{
+                table.Finish(published);
+            }catch(Exception error){
+                (errors??=[]).Add(error);
             }
-            return checkpoint.Token;
+        }
+        if(errors is not null){
+            throw new AggregateException("The tables could not finish the save.",errors);
+        }else{
         }
     }
     /// <summary>最新の保存状態を、登録済みの子資源へ渡す。</summary>
-    public void Load()=>this.WithTables(()=>{
+    public void Load()=>this.WithTables(_=>{
         ObjectDisposedException.ThrowIf(this.disposed,this);
         if(this.checkpoints.Count==0){
             throw new InvalidOperationException("The store has no checkpoint.");
@@ -547,7 +584,7 @@ public sealed class Store:IDisposable{
     /// 子資源の復元は、それより新しい保存のデータを切り詰めたり巻き戻したりして無効にするので、新しい保存は記録(マニフェスト)から外す。
     /// 外した保存番号では、以後 <see cref="Load(Guid)"/> できない。
     /// </summary>
-    public void Load(Guid token)=>this.WithTables(()=>{
+    public void Load(Guid token)=>this.WithTables(_=>{
         this.LoadToken(token);
         return true;
     });

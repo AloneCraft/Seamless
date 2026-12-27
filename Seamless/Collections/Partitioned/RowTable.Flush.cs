@@ -69,8 +69,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             for(;this.evictBlock<p.Top;this.evictBlock++){
                 if(goal<=0||job.Blocks.Count==FlushBlocks){
-                    this.flush=job;
-                    return job;
+                    return this.StartFlush(job);
                 }else{
                 }
                 ref var block=ref p.Blocks[this.evictBlock];
@@ -78,6 +77,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     continue;
                 }else if(block.Hot){
                     block.Hot=false;
+                }else if(block.File>=0){
+                    // 同じ中身がもうファイルにあるので、書かずに手放せる
+                    goal-=block.Size;
+                    this.MoveOut(p,this.evictBlock,block.File);
                 }else{
                     block.Spilling=true;
                     goal-=block.Size;
@@ -87,6 +90,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.evictBlock=0;
             this.evictPartition=(this.evictPartition+1)%partitions;
         }
+        return this.StartFlush(job);
+    }
+    private FlushJob? StartFlush(FlushJob job){
         if(job.Blocks.Count==0){
             return null;
         }else{

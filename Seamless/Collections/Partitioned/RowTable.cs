@@ -17,9 +17,10 @@ namespace Seamless.Collections.Partitioned;
 /// 行は塊の後ろへ足す。固定長の行には見出しがない。可変長の行の見出しは [器の大きさ][キーの長さ][残りの長さ] の12バイト。
 /// メモリにある行はその場で上書きする。開いている列挙がこれから読む行だけ、変える前の行を丸ごと、列だけの更新では変える列の前の値を、別に残す。残すのは、列挙1つにつき、同じ行や列を1回まで。
 /// 残した行はファイルへ移せない。長い列挙の途中で多くの行を変えて上限に達したら、変える側が例外になる。
-/// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。ファイルの行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
+/// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。溢れた塊の行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
+/// 保存した塊も書き換えない。更新した行は新しい塊へ置き、読んだ塊は丸ごとメモリへ写す。読むだけでは表が変わらないので、次の保存で書かずに済む。
 /// </remarks>
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer,ISteppedSave where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
     private const int PartitionCount=RowBlocks.PartitionCount;
     private const int BlockBytes=RowBlocks.BlockBytes;
     private const int FirstBlockBytes=1<<10;
@@ -39,14 +40,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         public int Size;
         public int Used;
         public int DeadBytes;
-        /// <summary>ファイルの中の位置。書いていなければ -1。</summary>
+        /// <summary>同じ中身が置いてある、ファイルの中の位置。まだ書いていなければ -1。メモリにも中身がある間は、書き換えず、書き直さずにメモリを手放せる。</summary>
         public long File;
         /// <summary>塊を作ったときの版。使っていない番号は最大値。</summary>
         public long Born;
         public bool Hot;
         public bool Pinned;
-        /// <summary>錠を持たずにファイルへ書いている途中。読んでよいが、書き換えも手放しもしない。</summary>
+        /// <summary>錠を持たずに一時ファイルか保存のファイルへ書いている途中。読んでよいが、書き換えも手放しもしない。</summary>
         public bool Spilling;
+        /// <summary>保存したファイルから行を読んだ回数。<see cref="LoadReads"/> 回目に、塊を丸ごとメモリへ写す。</summary>
+        public byte Reads;
     }
     internal sealed class Partition(int number){
         public readonly int Number=number;
@@ -58,6 +61,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         public Block[] Blocks=new Block[4];
         /// <summary>塊ごとに違う番号。塊の番号は使い回すので、前に見た塊かどうかはこれで確かめる。めったに見ないので、行を引くときに使う <see cref="Blocks"/> とは分ける。</summary>
         public long[] Ids=new long[4];
+        /// <summary>保存したファイルにある塊の、検査用の数と、不要な行も含めた行の数。</summary>
+        public (ulong Hash,int Rows)[] Saved=new (ulong,int)[4];
         public int Top=1;
         public int Current;
         /// <summary>範囲の錠のときだけ使う件数。</summary>
@@ -487,7 +492,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             return IsWritable(ref p.Blocks[(int)(address>>16)]);
         }
     }
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool IsWritable(ref Block block)=>block.Memory!=null&&(!TLock.IsShared||!block.Spilling);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private static bool IsWritable(ref Block block)=>block.Memory!=null&&block.File<0&&(!TLock.IsShared||!block.Spilling);
     [MethodImpl(MethodImplOptions.NoInlining)]private bool KeepOld(Partition p,long address,ref byte* row,ColumnSet<TRow>? columns){
         ref var block=ref p.Blocks[(int)(address>>16)];
         if(!IsWritable(ref block)){
@@ -892,6 +897,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             if(number==p.Blocks.Length){
                 Array.Resize(ref p.Blocks,number*2);
                 Array.Resize(ref p.Ids,number*2);
+                Array.Resize(ref p.Saved,number*2);
             }else{
             }
             p.Top++;

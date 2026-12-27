@@ -6,6 +6,7 @@ using System.IO;
 using System.IO.Hashing;
 using System.Runtime.InteropServices;
 using System.Text.Json;
+using Microsoft.Win32.SafeHandles;
 using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
 /// <summary>一覧に書く、1つの塊の情報。</summary>
@@ -16,7 +17,8 @@ namespace Seamless.Collections.Partitioned;
 internal readonly record struct SavedBlock(int Partition,int Used,int Rows,long File,long At,ulong Hash,ReadOnlyMemory<ulong> Dead);
 /// <summary>
 /// 1つの表の、保存したファイルのフォルダー。行のファイル（rows-番号.dat）に塊を続けて置き、一覧のファイル（list-番号.dat）に、使う塊の場所と検査用の数を書く。
-/// 保存するたびに新しい番号のファイルを作り、保存済みのファイルは書き換えない。どの一覧を使うかは、ストアの目録に入る状態で決まる。
+/// 保存するたびに新しい番号のファイルを作り、保存済みのファイルは書き換えない。新しい行のファイルには変わった塊だけを書き、一覧は前の行のファイルの塊も指す。
+/// どの一覧を使うかは、ストアの目録に入る状態で決まる。
 /// </summary>
 /// <remarks>
 /// 一覧は [先頭][塊の情報…][行のファイルの番号と長さ…][数と検査用の数] の順。1つの一覧から、番号の違う行のファイルを何本でも指せる。数はすべて下の桁から書く。
@@ -59,6 +61,10 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
     private long last=-1;
     /// <summary>確定した保存。まだなければ null。</summary>
     private Save? current;
+    internal Save? Current=>this.current;
+    /// <summary>試験のとき、保存の途中に割り込んで、止めたり例外を出したりする。場所と一緒に呼ぶ。</summary>
+    internal static Action<SaveStep,string>? BeforeStep{get;set;}
+    internal enum SaveStep{Block,List,Sync,Delete}
     // ---- 例外 ----
     internal static InvalidDataException Broken(string path,string reason)=>new($"保存したファイルが、保存したときの内容と違います。{reason} ファイルは変更していません。場所: {path}");
     internal static InvalidDataException Missing(string path,Exception inner)=>new($"保存したファイルがありません。ほかのファイルは変更していません。場所: {path}",inner);
@@ -105,8 +111,12 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
         private readonly string listPath;
         private readonly ResourceReservation disk;
         private readonly XxHash3 hash=new();
-        private readonly SortedDictionary<long,long> lengths=[];
-        private FileStream? list;
+        /// <summary>一覧が指す、行のファイル。</summary>
+        private readonly SortedDictionary<long,RowsFile> files=[];
+        private SafeFileHandle? list;
+        /// <summary>まだ書いていない一覧の続き。自分で持つので、捨てるときに書こうとしない。</summary>
+        private readonly byte[] buffer=new byte[1<<16];
+        private int buffered;
         private RowsFile? rowsFile;
         private long length;
         private long blocks;
@@ -123,7 +133,7 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
             this.disk=owner.NewReservation();
             try{
                 this.disk.Add(ListHeaderBytes+TailBytes);
-                this.list=new(this.listPath,FileMode.CreateNew,FileAccess.Write,FileShare.Read|FileShare.Delete,1<<16);
+                this.list=File.OpenHandle(this.listPath,FileMode.CreateNew,FileAccess.Write,FileShare.Read|FileShare.Delete);
                 this.Put(HeaderOf(owner.table,this.number));
             }catch{
                 this.Dispose();
@@ -132,17 +142,41 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
         }
         private void Put(ReadOnlySpan<byte> data){
             this.hash.Append(data);
-            this.list!.Write(data);
-            this.length+=data.Length;
+            this.Write(data);
+        }
+        private void Write(ReadOnlySpan<byte> data){
+            while(!data.IsEmpty){
+                if(this.buffered==this.buffer.Length){
+                    this.WriteOut();
+                }else{
+                }
+                var part=data[..Math.Min(data.Length,this.buffer.Length-this.buffered)];
+                part.CopyTo(this.buffer.AsSpan(this.buffered));
+                this.buffered+=part.Length;
+                this.length+=part.Length;
+                data=data[part.Length..];
+            }
+        }
+        private void WriteOut(){
+            BeforeStep?.Invoke(SaveStep.List,this.listPath);
+            RandomAccess.Write(this.list!,this.buffer.AsSpan(0,this.buffered),this.length-this.buffered);
+            this.buffered=0;
         }
         /// <summary>塊の中身を新しい行のファイルに書き、一覧に載せる。</summary>
-        /// <returns>行のファイルの中の位置。</returns>
-        internal long Add(int partition,int rows,ReadOnlySpan<byte> data,ReadOnlySpan<ulong> dead){
+        /// <returns>行のファイルの中の位置と、検査用の数。</returns>
+        internal (long At,ulong Hash) Add(int partition,int rows,ReadOnlySpan<byte> data,ReadOnlySpan<ulong> dead){
+            BeforeStep?.Invoke(SaveStep.Block,this.listPath);
             this.rowsFile??=RowsFile.Create(this.owner.PathOf(RowsPrefix,this.number),this.owner.table,this.number,this.owner.Budget);
             var at=this.rowsFile.Append(data);
-            this.lengths[this.number]=this.rowsFile.Length;
-            this.List(partition,data.Length,rows,this.number,at,XxHash3.HashToUInt64(data),dead);
-            return at;
+            var hash=XxHash3.HashToUInt64(data);
+            this.files[this.number]=this.rowsFile;
+            this.List(partition,data.Length,rows,this.number,at,hash,dead);
+            return (at,hash);
+        }
+        /// <summary>前の保存で書いた塊を、そのまま一覧に載せる。</summary>
+        internal void Keep(int partition,int used,int rows,RowsFile file,long at,ulong hash,ReadOnlySpan<ulong> dead){
+            this.files[file.Number]=file;
+            this.List(partition,used,rows,file.Number,at,hash,dead);
         }
         private void List(int partition,int used,int rows,long file,long at,ulong hash,ReadOnlySpan<ulong> dead){
             this.disk.Add(EntryBytes+dead.Length*8L);
@@ -166,35 +200,34 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
                 throw new InvalidOperationException($"The table counts {count} rows, but {this.rows} rows were written.");
             }else{
             }
-            this.disk.Add(this.lengths.Count*(long)FileEntryBytes);
+            this.disk.Add(this.files.Count*(long)FileEntryBytes);
             Span<byte> tail=stackalloc byte[TailBytes];
-            foreach(var (file,bytes) in this.lengths){
+            foreach(var (file,rowsFile) in this.files){
                 BinaryPrimitives.WriteInt64LittleEndian(tail,file);
-                BinaryPrimitives.WriteInt64LittleEndian(tail[8..],bytes);
+                BinaryPrimitives.WriteInt64LittleEndian(tail[8..],rowsFile.Length);
                 this.Put(tail[..FileEntryBytes]);
             }
             BinaryPrimitives.WriteInt64LittleEndian(tail,this.blocks);
             BinaryPrimitives.WriteInt64LittleEndian(tail[8..],this.rows);
-            BinaryPrimitives.WriteInt64LittleEndian(tail[16..],this.lengths.Count);
+            BinaryPrimitives.WriteInt64LittleEndian(tail[16..],this.files.Count);
             this.Put(tail[..24]);
             var total=this.hash.GetCurrentHashAsUInt64();
             BinaryPrimitives.WriteUInt64LittleEndian(tail,total);
-            this.list!.Write(tail[..8]);
-            this.length+=8;
-            this.list.Flush();
+            this.Write(tail[..8]);
+            this.WriteOut();
             var state=JsonSerializer.Serialize(new State(StateMark,Format,this.owner.Kind,NameOf(ListPrefix,this.number),this.length,total.ToString("x16",CultureInfo.InvariantCulture),this.rows,mixing));
             var save=new Save(state,this.number,this.disk){Rows=this.rows,Mixing=mixing,Blocks=this.blocks};
-            if(this.rowsFile is not null){
-                save.Files.Add(this.number,this.rowsFile);
-            }else{
+            foreach(var (file,rowsFile) in this.files){
+                save.Files.Add(file,rowsFile);
             }
             this.completed=true;
             return save;
         }
         /// <summary>電源が落ちても残るように書き出す。</summary>
         internal void Sync(){
+            BeforeStep?.Invoke(SaveStep.Sync,this.listPath);
             this.rowsFile?.Sync();
-            this.list!.Flush(true);
+            RandomAccess.FlushToDisk(this.list!);
         }
         /// <summary>書いたファイルを消す。消せなくても、どの保存からも指されないので、後の片付けで消える。</summary>
         internal void Discard(){
@@ -374,6 +407,40 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
         }else{
         }
     }
+    // ---- 詰め直し ----
+    /// <summary>
+    /// 残りの行を新しいファイルへ写して、使うのをやめる行のファイルを選ぶ。
+    /// 不要な行が半分以上のファイルは、いつも選ぶ。残りは、小さい順に並べて、自分より前の合計を超えないファイルがなくなるように選ぶ。
+    /// 残るファイルは、どれも自分より小さいファイルの合計より大きいので、数は全体の大きさの対数で済み、1つの行を写す回数も対数で済む。
+    /// </summary>
+    /// <param name="unsaved">次の保存で新しく書く量。</param>
+    /// <param name="files">行のファイルの番号、使っている行の量、塊の量の合計。</param>
+    internal static System.Collections.Generic.HashSet<long> ChooseRewrites(long unsaved,IEnumerable<(long Number,long Live,long Length)> files){
+        var chosen=new System.Collections.Generic.HashSet<long>();
+        var others=new List<(long Number,long Live)>();
+        var total=unsaved;
+        foreach(var (number,live,length) in files){
+            if(live*2<=length){
+                chosen.Add(number);
+                total+=live;
+            }else{
+                others.Add((number,live));
+            }
+        }
+        others.Sort(static (left,right)=>left.Live.CompareTo(right.Live));
+        var count=0;
+        for(var i=0;i<others.Count;i++){
+            if(others[i].Live<=total){
+                count=i+1;
+            }else{
+            }
+            total+=others[i].Live;
+        }
+        foreach(var (number,_) in others[..count]){
+            chosen.Add(number);
+        }
+        return chosen;
+    }
     // ---- 確定と片付け ----
     /// <summary>開いた保存を使うのをやめる。ファイルは消さない。</summary>
     internal void Cancel(Save save){
@@ -399,6 +466,7 @@ internal sealed class SavedTable(string directory,string kind,ResourceBudget bud
             return;
         }else{
         }
+        BeforeStep?.Invoke(SaveStep.Delete,this.PathOf(ListPrefix,this.current.Number));
         var kept=new System.Collections.Generic.HashSet<long>(this.current.Files.Keys);
         files.DeleteUnused(kept);
         foreach(var path in Directory.EnumerateFiles(directory)){

@@ -21,10 +21,12 @@ internal sealed class BlockFiles(string directory,ResourceBudget budget):IDispos
     internal long Write(ReadOnlySpan<byte> data,int size)=>this.spill.Write(data,size);
     internal bool HasRoom(int size)=>this.spill.HasRoom(size);
     internal static bool IsSaved(long at)=>at>>PositionBits!=0;
-    private RowsFile FileOf(long at)=>Volatile.Read(ref this.saved)[(int)(at>>PositionBits)-1]!;
+    /// <summary>保存したファイルの中の位置。</summary>
+    internal static long PositionOf(long at)=>at&PositionMask;
+    internal RowsFile FileOf(long at)=>Volatile.Read(ref this.saved)[(int)(at>>PositionBits)-1]!;
     internal void Read(Span<byte> to,long at){
         if(IsSaved(at)){
-            this.FileOf(at).Read(to,at&PositionMask);
+            this.FileOf(at).Read(to,PositionOf(at));
         }else{
             this.spill.Read(to,at);
         }
