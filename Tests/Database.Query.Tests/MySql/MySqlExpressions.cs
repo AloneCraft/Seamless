@@ -36,7 +36,8 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
             Convert("nvarchar(20)",Constant(1.5)),
             Convert("datetime2(3)",new NativeSqlOperator("Collate",[text,Constant("Latin1_General_CI_AS")])),
             Convert("varchar(20)",Convert("datetime",Constant("2024-02-29T12:30:15"))),
-            Convert("datetimeoffset",moment),
+            Convert("date",Convert("datetimeoffset",moment)),
+            Convert("nvarchar(40)",Convert("datetimeoffset",moment)),
             Convert("sql_variant",Constant(1)),
             Convert("date",Constant("29/02/2024")),
             Convert("datetime2(3)",Constant("2024-02-29T12:30:15.1234")),
@@ -53,13 +54,17 @@ public sealed class MySqlExpressions(ITestOutputHelper output){
             Function("REPLACE",text,Constant("A"),Constant("x")),
             Choice(new NativeSqlOperator("Like",[text,Constant("_"),Constant("Chinese_PRC_CI_AS"),Constant(null)])),
             // 同じ比べ方の照合順序が無い。
-            Collated(text,"Japanese_CI_AS"),Collated(text,"Latin1_General_CS_AS"),Collated(text,"Latin1_General_CI_AS_KS_WS"),
+            Collated(text,"Latin1_General_CS_AS"),Collated(text,"Latin1_General_CI_AS_KS_WS"),
             Convert("decimal(9,2)",Constant(1.005)),
             Convert("nvarchar(36)",Convert("uniqueidentifier",Constant("6f9619ff-8b86-d011-b42d-00c04fc964ff")))
         ];
         // 断る理由が式そのものにあることを確かめるため、元の値は書けることを先に見る。
         Assert.Contains("_utf8mb4'abc'",Write(text),StringComparison.Ordinal);
         Assert.Contains("TIMESTAMP",Write(moment),StringComparison.Ordinal);
+        // 時差の無い日時は、時差 0 と見なす。時差のある定数は、書くときに世界標準時へ直す。
+        // 桁の指定の無い型は、MySQL で一番細かい6桁になる。
+        Assert.Equal(Write(moment).Replace("DATETIME(3)","DATETIME(6)",StringComparison.Ordinal),Write(Convert("datetimeoffset",moment)));
+        Assert.Contains("2025-12-31 23:00:00",Write(Convert("datetimeoffset(3)",Constant("2026-01-01 08:00:00 +09:00"))),StringComparison.Ordinal);
         foreach(var expression in refused){
             var error=Assert.Throws<NotSupportedException>(()=>Write(expression));
             Assert.NotEmpty(error.Message);

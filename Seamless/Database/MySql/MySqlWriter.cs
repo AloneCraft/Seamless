@@ -52,7 +52,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         percent?throw new NotSupportedException("割合で先頭の行を取る指定は、MySQL では書けません。")
         // 式は書けない。引数は、負の数だと全部の行、NULL だと0行になり、SQL Server のようにエラーにならない。
         // 手続きの文の先頭の行の数だけは、文の前で調べて変数に入れてある。
-        :count.Length!=0&&count.All(char.IsAsciiDigit)||this.limits.ContainsValue(count)?(""," LIMIT "+count):throw new NotSupportedException("副問い合わせとビューの中の先頭の行の数は、MySQL では定数でしか書けません。");
+        :count.Length!=0&&count.All(char.IsAsciiDigit)||this.limits.ContainsValue(count)?this.First(" LIMIT "+count):throw new NotSupportedException("副問い合わせとビューの中の先頭の行の数は、MySQL では定数でしか書けません。");
 
     // ---- 型 ----
     internal override string Type(string type,int? capacity=null)=>capacity is not null?Text(capacity.Value,byNumber):type switch{
@@ -73,7 +73,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     };
     private static string Text(int length,string? collation){
         var type=length>0?FormattableString.Invariant($"varchar({length})"):"longtext";
-        var rule=collation is null?null:MySqlSupport.Collation(collation);
+        var rule=collation is null?null:MySqlSupport.Nearest(collation);
         // 後ろの空白だけが違うキーを2つ入れられないように、番号順の列は空白を無視する方を使う。
         return type+" CHARACTER SET utf8mb4"+(rule is null?"":" COLLATE "+(rule=="utf8mb4_0900_bin"&&collation!=SqlCollation.Ordinal.Name?"utf8mb4_bin":rule));
     }
@@ -101,7 +101,8 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         "datetime"=>"datetime(3)",
         "smalldatetime"=>"datetime",
         // 7桁目は MySQL に無い。0でない行は、行を書き出すときに止める。
-        "datetime2"=>FormattableString.Invariant($"datetime({Digits(type)})"),
+        // 時差の付いた日時は、世界標準時に直して入れる。MySQL の timestamp は、1970年から2038年までしか入らない。
+        "datetime2" or "datetimeoffset"=>FormattableString.Invariant($"datetime({Digits(type)})"),
         _=>throw new NotSupportedException("同じ動きをする型が MySQL にありません。 "+type)
     };
     private static int Digits(SqlTypeDescriptor type)=>Math.Min(type.Scale??7,(byte)6);
@@ -167,6 +168,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     }
     internal override IReadOnlyList<string> Scalar(NativeScalarFunction function){
         if(function.DiagramFlags is not null||function.NativeSnapshotLanguage is not null||function.ExecuteAsOwner){throw new NotSupportedException("SQL Server にしか無い機能を使うため、ほかの製品の SQL には書けません。");}
+        this.noted=MySqlNotes.None;
         if(function.Parameters.FirstOrDefault(static parameter=>parameter.IsOutput||parameter.DefaultValue is not null) is{} special){throw new NotSupportedException("関数の出力引数と、既定値のある引数は、MySQL の形で書けません。 "+special.Name);}
         var type=NativeTypeSource.Parse(function.ReturnSqlType);
         string text;
@@ -175,6 +177,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
             _=this.types.Of(function.Result);
             text="RETURN "+this.ConvertTo(function.Result,null,type);
         }else{text=this.FunctionBody(function);}
+        this.Report(CompatibilityObjectKind.ScalarFunction,function.Schema,function.Name,function.Parameters);
         return ["CREATE FUNCTION "+this.Relation(function.Schema,function.Name)+"("+this.ParameterList(function.Parameters)+") RETURNS "+Type(type)+" READS SQL DATA "+text];
     }
 
@@ -211,7 +214,7 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         var name=type.Name switch{
             "decimal"=>FormattableString.Invariant($"decimal_{type.Precision??18}_{type.Scale??0}"),
             "null"=>"int",
-            "datetime2"=>FormattableString.Invariant($"datetime2_{Digits(type)}"),
+            "datetime2" or "datetimeoffset"=>FormattableString.Invariant($"datetime2_{Digits(type)}"),
             _=>type.Name
         };
         _=Type(type);
@@ -265,7 +268,10 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
         var name=this.Collation(type);
         return "("+(SqlCollation.Get(name).IgnoresTrailingSpaces?"RTRIM("+text+")":text)+" COLLATE "+Rule(name)+")";
     }
-    private static string Rule(string collation)=>MySqlSupport.Collation(collation)??throw new NotSupportedException("同じ比べ方の照合順序が MySQL にありません。 "+collation);
+    private string Rule(string collation){
+        if(MySqlSupport.IsJapanese(collation)){this.noted|=MySqlNotes.Japanese;}
+        return MySqlSupport.Collation(collation)??throw new NotSupportedException("同じ比べ方の照合順序が MySQL にありません。 "+collation);
+    }
     /// <summary>大小を、文字の番号でなく UTF-16 の順で決める型か。補助文字の並ぶ位置が違う。</summary>
     private bool IsUtf16Order(SqlTypeDescriptor type)=>SqlTypeRules.IsUnicode(type)&&SqlCollation.Get(this.Collation(type)).IsBinary;
     private static string Utf16Order(string text)=>"CAST(CONVERT("+text+" USING utf16) AS BINARY)";
@@ -314,12 +320,15 @@ internal sealed partial class MySqlWriter(NativeTypeSource? given=null):SqlWrite
     private protected override string OrderKey(NativeExpression expression,string? qualifier=null){
         var type=this.types.Get(expression);
         if(type.Name=="uniqueidentifier"){throw new NotSupportedException("uniqueidentifier の並び順は、製品で違います。");}
+        this.NoteOrder(type);
         var text=this.Expression(expression,qualifier);
         if(this.IsUtf16Order(type)){return Utf16Order(SqlCollation.Get(this.Collation(type)).IgnoresTrailingSpaces?"RTRIM("+text+")":text);}
         return this.RowKey(type,text,"並べる");
     }
     // 並べ替えのキーは結果の列を指す。式の中では元の表の列も読まれるので、列の名前だけのとき以外は、外側で並べる。
+    // 結果に出ない列で並べるときは、直前の SELECT が列を選ぶだけの形になっているので、そこで並べる(外側からは見えない)。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>order.Expression is not NativeColumnExpression||SqlTypeRules.IsString(this.types.Get(order.Expression)))
+        orders.All(order=>order.Expression is not NativeColumnExpression{OuterDepth:0} key||columns.Contains(key.Name,StringComparer.Ordinal))
+            &&orders.Any(order=>order.Expression is not NativeColumnExpression||SqlTypeRules.IsString(this.types.Get(order.Expression)))
             ?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }

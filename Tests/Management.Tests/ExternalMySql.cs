@@ -45,6 +45,14 @@ public sealed class ExternalMySql{
             Assert.DoesNotContain(password,error.Message,StringComparison.Ordinal);
         }
         Assert.Equal("Credential",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader"),new Credentials())).Code);
+        // パスワードは保存しない。前に保存した物があっても、使わない。
+        var kept=new Credentials();
+        kept.Write("Seamless.Manager/MySql/db1:3306/reader","reader",password);
+        Assert.Equal("Credential",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader"),kept)).Code);
+        var refused=Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader",password,SavePassword:true),new Credentials()));
+        Assert.Equal("InvalidRequest",refused.Code);
+        Assert.Contains("保存しません",refused.Message,StringComparison.Ordinal);
+        Assert.DoesNotContain(password,refused.Message,StringComparison.Ordinal);
     }
 
     [Fact]public async Task AnUnreachableServerIsExplained(){
@@ -151,14 +159,17 @@ public sealed class ExternalMySql{
         var request=new DatabaseExportRequest("Shop",published.Definition.Id,published.Version,published.ArtifactHash,true,connection,copy.Name);
         var preview=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(static notice=>notice.ToString())));
-        Assert.Equal(("dbo.zoned",true),(Assert.Single(preview.Notices,static notice=>notice.CanOmit).Object,preview.Notices.Single(static notice=>notice.CanOmit).CanOmit));
-        Assert.Equal(["dbo.ahead","dbo.behind","dbo.class","dbo.emptied","dbo.items","dbo.lines","dbo.truncated","dbo.unused"],preview.Tables.Order());
+        // timestamp の列は、書き戻すと世界標準時の日時になる。断らずに、時差が消えることを知らせる。
+        Assert.DoesNotContain(preview.Notices,static notice=>notice.CanOmit);
+        Assert.Contains("元の時差は消えます",Assert.Single(preview.Issues,static issue=>issue.Name=="zoned"&&issue.Code=="MYSQL_TIME_OFFSET").Difference);
+        Assert.Equal(["dbo.ahead","dbo.behind","dbo.class","dbo.emptied","dbo.items","dbo.lines","dbo.truncated","dbo.unused","dbo.zoned"],preview.Tables.Order());
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
-        Assert.Equal([("dbo.ahead",5L),("dbo.behind",3L),("dbo.class",3L),("dbo.emptied",0L),("dbo.items",900L),("dbo.lines",900L),("dbo.truncated",0L),("dbo.unused",0L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
+        Assert.Equal([("dbo.ahead",5L),("dbo.behind",3L),("dbo.class",3L),("dbo.emptied",0L),("dbo.items",900L),("dbo.lines",900L),("dbo.truncated",0L),("dbo.unused",0L),("dbo.zoned",1L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
         foreach(var (table,columns) in new[]{("items","id,note,price,made,HEX(bin),flag+0,code"),("`lines`","id,item,ratio"),("class","id,namespace,note")}){
             var all=$"SELECT CONCAT(COUNT(*),' ',SUM(CRC32(CONCAT_WS('|',{string.Join(",",columns.Split(',').Select(static column=>$"IFNULL({column},'なし')"))})))) FROM {table}";
             Assert.Equal(await server.Read(all),await copy.Read(all));
         }
+        Assert.Equal(await server.Read("SELECT CONCAT(CONVERT_TZ(at,@@session.time_zone,'+00:00'),'') FROM zoned"),(await copy.Read("SELECT CONCAT(at,'') FROM zoned"))!.Replace(".000000","",StringComparison.Ordinal));
         Assert.Equal(MySqlErrorCode.NoReferencedRow2,(await Assert.ThrowsAsync<MySqlException>(()=>copy.Run("INSERT INTO `lines`(item) VALUES(0)"))).ErrorCode);
         foreach(var (table,next) in numbered.Zip(["1","6","6","1","1000"])){
             foreach(var target in new[]{server,copy}){Assert.Equal((table,next),(table,await target.Read($"INSERT INTO {table}(v) VALUES(9);SELECT MAX(id) FROM {table}")));}
@@ -231,8 +242,9 @@ public sealed class ExternalMySql{
         public async ValueTask DisposeAsync()=>await Execute(null,$"DROP DATABASE IF EXISTS {this.Name}");
     }
     private sealed class Credentials:IExternalCredentialStore{
-        public string? Read(string target)=>null;
-        public void Write(string target,string userName,string password){}
+        private readonly Dictionary<string,string> kept=[];
+        public string? Read(string target)=>this.kept.GetValueOrDefault(target);
+        public void Write(string target,string userName,string password)=>this.kept[target]=password;
     }
 }
 /// <summary>実物の MySQL のビュー・関数・手続きを取り込み、C# の答えが実物と同じことを確かめる。</summary>

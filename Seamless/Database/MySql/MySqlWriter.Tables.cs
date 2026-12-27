@@ -54,7 +54,7 @@ internal sealed partial class MySqlWriter{
             case SqlConstraintOperation.Null:return null;
             case SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate or SqlConstraintOperation.SysDateTime or SqlConstraintOperation.SysUtcDateTime:{
                 // smalldatetime は分までで、文字への直し方は設定で変わる。
-                if(type.Name is not("date" or "datetime" or "datetime2")){throw new NotSupportedException("今の日時の既定値は、"+type+" の列には書けません。");}
+                if(type.Name is not("date" or "datetime" or "datetime2" or "datetimeoffset")){throw new NotSupportedException("今の日時の既定値は、"+type+" の列には書けません。");}
                 var now=expression.Operation is SqlConstraintOperation.GetDate or SqlConstraintOperation.SysDateTime?"NOW(6)":"UTC_TIMESTAMP(6)";
                 return expression.Operation is SqlConstraintOperation.GetDate or SqlConstraintOperation.GetUtcDate||type.Name=="datetime"?Ticks(now):now;
             }
