@@ -494,6 +494,7 @@ public sealed class OracleExports(ITestOutputHelper output){
                 // 先頭の1件を取る。文字の順と、番号の順。
                 new("dbo","Last",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Last AS BEGIN SET NOCOUNT ON; SELECT TOP(1) Id FROM dbo.Items ORDER BY Code DESC; END;",false,1,0){SourceObjectType="P "},
                 new("dbo","Oldest",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Oldest AS BEGIN SET NOCOUNT ON; SELECT TOP(1) Id FROM dbo.Items ORDER BY Id; END;",false,1,0){SourceObjectType="P "},
+                new("dbo","ByCode",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.ByCode AS BEGIN SET NOCOUNT ON; SELECT Id FROM dbo.Items ORDER BY Code DESC; END;",false,1,0){SourceObjectType="P "},
                 new("dbo","Matching",RoutineKind.TableFunction,null,[new(1,"@form",Text("nvarchar",10,false),false)],[new(0,"Id",integer,false)],
                 "CREATE FUNCTION dbo.Matching(@form nvarchar(10)) RETURNS TABLE AS RETURN SELECT Id FROM dbo.Items WHERE Code LIKE @form;",false,1,0){SourceObjectType="IF"}]),
             new("Other",[links],[new("Named",[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10),false)],null,"CREATE VIEW Other.Named AS SELECT l.Id,i.Code FROM Other.Links AS l LEFT JOIN dbo.Items AS i ON i.Id=l.Item;"),
@@ -501,14 +502,15 @@ public sealed class OracleExports(ITestOutputHelper output){
         Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m,"abcdefghijklmnopqrstuvwxyz"],[2,"b",6m,"b"],[3,"c",7m,null],[4,"d",null,"品😀"]],["Links"]=[[1,1],[2,9]]});
         using var source=With("a");
         foreach(var issue in source.Generated.Compatibility){output.WriteLine(issue.ToString());}
-        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names" or "Numbered" or "Last" or "Oldest");
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names" or "Numbered" or "Last" or "Oldest" or "ByCode");
         Assert.Empty(Refusals(source));
         // 相手の行が無いときの NULL と見分けるために、コードの列には空の文字列を入れられなくする。
         Assert.Equal([("Items","Code")],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_FILLED_TEXT").Select(static item=>(item.Name,item.Column!)));
         Assert.Equal(["Matching"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_VARIABLE_LIKE").Select(static item=>item.Name));
-        Assert.Equal(["Last","Numbered"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_TEXT_ORDER").Select(static item=>item.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(["ByCode","Last","Numbered"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_TEXT_ORDER").Select(static item=>item.Name).Order(StringComparer.Ordinal));
         await Both(source,target=>{
             Assert.Equal(["4"],target.Returned("BEGIN @dbo.\"Last\"(); END;"));
+            Assert.Equal(["4","3","2","1"],target.Returned("BEGIN @dbo.\"ByCode\"(); END;"));
             Assert.Equal(["1|4","2|3","3|2","4|1"],target.Lines("SELECT \"Id\"||'|'||\"Place\" AS text FROM @dbo.\"Numbered\" ORDER BY \"Id\""));
             Assert.Equal(["1"],target.Returned("BEGIN @dbo.\"Oldest\"(); END;"));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AFirst\" ORDER BY \"Id\""));
