@@ -63,6 +63,24 @@ public sealed class CSharpDatabaseGenerator{
         await ApplyAsync(exported.Statements,"INSERT dbo.Items VALUES(1); DECLARE @rows lists.[Values]; INSERT @rows VALUES(2),(3); EXEC dbo.Total @rows;",5);
     }
 
+    /// <summary>書き出せない表を読むビューは、壊れた文を出さずに理由を付けて断る。式の中で読むビューも同じ。</summary>
+    [Fact]
+    public void VendorSqlRefusesObjectsThatReadRefusedTables(){
+        var number=new NativeColumn("Id","System.Int32",false);
+        var good=new NativeTable("dbo","Good","Good",[number],["Id"]);
+        var broken=new NativeTable("dbo","Broken","Broken",[number],["Id"]){SourceFeatures="[]"};
+        NativeQueryDefinition View(string name,NativeQuery query)=>new(name,"dbo",[],query,default!){IsView=true};
+        var database=new NativeDatabaseDefinition("Refused","",[good,broken],[
+            View("Direct",new(broken,[])),
+            View("Joined",new(good,[new NativeFilter(new NativeBinaryExpression("==",new NativeColumnExpression("Id"),new NativeScalarQuery(new(broken,[new NativeAggregate("Max",new NativeColumnExpression("Id"))]))))])),
+            View("Kept",new(good,[]))
+        ]);
+        var exported=new VendorSqlGenerator().Generate(database,SqlVendor.SqlServer);
+        Assert.Equal(["Kept"],exported.Queries.Select(static query=>query.Name));
+        Assert.DoesNotContain("[Broken]",exported.SchemaSql,StringComparison.Ordinal);
+        Assert.Equal(["Broken","Direct","Joined"],exported.Diagnostics.Select(static item=>item.ObjectName!).Order(StringComparer.Ordinal));
+    }
+
     private static async Task ApplyAsync(IEnumerable<string> statements,string probe,int expected){
         var settings=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")!){InitialCatalog="master",Pooling=false};
         var name="SeamlessSqlCheck_"+Guid.NewGuid().ToString("N");
