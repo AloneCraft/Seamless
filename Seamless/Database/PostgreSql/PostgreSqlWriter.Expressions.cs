@@ -255,6 +255,8 @@ internal sealed partial class PostgreSqlWriter{
             default:throw new NotSupportedException("この型を文字にする書き方が、PostgreSQL にありません。 "+from+(style is null?"":" (書式 "+style.Value.ToString(CultureInfo.InvariantCulture)+")"));
         }
         if(to.Length is>0 and var limit&&limit<longest){value=FormattableString.Invariant($"{Support}fit({value},{limit},{instead})");}
+        // SQL Server は、金額を長さの決まった文字にするときだけ、右へ寄せる。
+        if(from.Name is "money" or "smallmoney"&&to.Name is "char" or "nchar"){value=FormattableString.Invariant($"lpad({value},{to.Length??1})");}
         // 日付は、入りきらない分が切れる。
         return to.Name is "char" or "nchar"||longest==0&&to.Length>0?value+"::"+Type(to):value;
     }
@@ -352,9 +354,13 @@ internal sealed partial class PostgreSqlWriter{
     // 前後の行の値を読む関数の結果は、読む値と代わりの値の、広い方の型になる。決まりを付けた型は、元の型に戻る。
     private protected override string Window(NativeWindowFunction window,string? qualifier)=>base.Window(window,qualifier)
         +(window.Function is "LAG" or "LEAD"&&this.types.Get(window) is{Name:"tinyint" or "smallint" or "real"} type?"::"+(type.Name=="tinyint"?TinyInt:Type(type)):"");
-    // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
-    private protected override string WindowDefault(NativeWindowFunction window,string text)=>
-        this.types.Get(window.Operands[1]).Name is "char" or "nchar"&&this.types.Get(window.Operands[0]).Name is not("char" or "nchar")?this.Text(window.Operands[1],text):text;
+    // 代わりの値は、読む値の型へ直す。PostgreSQL は広い方の型を結果にするので、直さないと列の型が変わる。
+    private protected override string WindowDefault(NativeWindowFunction window,string text){
+        var (value,missing)=(this.types.Get(window.Operands[0]),this.types.Get(window.Operands[1]));
+        // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
+        if(missing.Name is "char" or "nchar"&&value.Name is not("char" or "nchar")){return this.Text(window.Operands[1],text);}
+        return value.Name is "date" or "time"&&missing.Name!=value.Name?text+"::"+Type(value):text;
+    }
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){
             var counted="count("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;

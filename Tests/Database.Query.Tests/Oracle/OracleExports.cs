@@ -118,6 +118,14 @@ public sealed class OracleExports(ITestOutputHelper output){
         // 「@スキーマ.」を、利用者の名前にする。
         private string Named(string sql)=>Regex.Replace(sql,"@(\\w+)\\.",match=>"\""+OracleExporter.Owner(this.Name,match.Groups[1].Value)+"\".",RegexOptions.CultureInvariant);
         internal string[] Lines(string select)=>Lines(this.connection,this.Named(select));
+        /// <summary>手続きが返した行。1行の値を「|」でつなぐ。</summary>
+        internal string[] Returned(string block){
+            using var command=new OracleCommand(this.Named(block),this.connection);
+            using var reader=command.ExecuteReader();
+            var lines=new List<string>();
+            while(reader.Read()){lines.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>reader.IsDBNull(index)?"NULL":System.Convert.ToString(reader.GetValue(index),CultureInfo.InvariantCulture))));}
+            return [..lines];
+        }
         /// <summary>作った利用者としてつなぎ、答えを読む。</summary>
         internal string[] LinesAs(string schema,string select){
             var user="\""+OracleExporter.Owner(this.Name,schema)+"\"";
@@ -407,6 +415,68 @@ public sealed class OracleExports(ITestOutputHelper output){
     }
 
     // ---- ビュー、関数、手続き ----
+    /// <summary>長い値があるので CLOB にした列へ、手続きから、今あるどの行よりも長い値を書ける。</summary>
+    [OracleFact]public async Task AProcedureCanWriteLongerTextThanTheExistingRows(){
+        var notes=new TableCatalog("Notes",[Id(),new(1,"Body",Text("nvarchar",-1),false)],new("PK_Notes",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[notes],[],[new("dbo","Grow",RoutineKind.StoredProcedure,null,[],[],"""
+            CREATE PROCEDURE dbo.Grow AS
+            BEGIN
+                SET NOCOUNT ON;
+                DECLARE @text nvarchar(max);
+                SELECT @text=Body FROM dbo.Notes WHERE Id=1;
+                SET @text=@text+@text;
+                UPDATE dbo.Notes SET Body=@text+N'z' WHERE Id=1;
+            END;
+            """,false,1,0){SourceObjectType="P"}])],order);
+        using var source=Publish(catalog,new(){["Notes"]=[[1,new string('x',3000)],[2,"short"]]});
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            target.RunNamed("BEGIN @dbo.\"Grow\"; END;");
+            Assert.Equal(["6001|z","5|t"],target.Lines("SELECT LENGTH(\"Body\")||'|'||TO_CHAR(SUBSTR(\"Body\",-1)) AS text FROM @dbo.\"Notes\" ORDER BY \"Id\""));
+        });
+    }
+    /// <summary>再帰の問い合わせの手続き(見本の uspGetBillOfMaterials の形)。</summary>
+    [OracleFact]public async Task RecursiveProceduresKeepTheirAnswers(){
+        DatabaseType name=Text("nvarchar",50),amount=Kind("decimal",false,5,8,2),cost=Kind("money",false,8,19,4);
+        var parts=new TableCatalog("Parts",[Id(),new(1,"Assembly",integer with{IsNullable=true},false),new(2,"Component",integer,false),new(3,"Quantity",amount,false)],new("PK_Parts",[new("Id",false)]));
+        var products=new TableCatalog("Products",[Id(),new(1,"Name",name with{IsNullable=false},false),new(2,"Cost",cost,false)],new("PK_Products",[new("Id",false)]));
+        ColumnCatalog[] row=[new(0,"Assembly",integer with{IsNullable=true},false),new(1,"Component",integer with{IsNullable=true},false),new(2,"Description",name,false),
+            new(3,"Total",Kind("decimal",true,17,38,2),false),new(4,"Cost",cost with{IsNullable=true},false),new(5,"Level",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[parts,products],routines:[new("dbo","Materials",RoutineKind.StoredProcedure,null,[new(1,"@Start",integer,false)],row,"""
+            CREATE PROCEDURE [dbo].[Materials] @Start int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH [Cte]([Assembly],[Component],[Description],[Quantity],[Cost],[Level]) AS (
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],0 FROM [dbo].[Parts] b INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                    WHERE b.[Assembly]=@Start
+                    UNION ALL
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component]
+                    INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                )
+                SELECT c.[Assembly],c.[Component],c.[Description],SUM(c.[Quantity]) AS [Total],c.[Cost],c.[Level] FROM [Cte] c
+                GROUP BY c.[Component],c.[Description],c.[Assembly],c.[Level],c.[Cost]
+                ORDER BY c.[Level],c.[Assembly],c.[Component]
+                OPTION (MAXRECURSION 5)
+            END;
+            """,false,1,0){SourceObjectType="P "}])],order);
+        // 部品の 2 は、1 と 3 の両方から使う。7 から先は、5段で終わる列と、6段まである列。20 は自分を部品に持つ。
+        object?[][] tree=[[1,null,1,1m],[2,1,2,2m],[3,1,3,1.5m],[4,3,2,1m],[5,2,4,3m],[6,2,4,0.25m],
+            ..Enumerable.Range(0,6).Select(static step=>new object?[]{10+step,7+step,8+step,1m}),..Enumerable.Range(0,7).Select(static step=>new object?[]{30+step,30+step,31+step,1m}),[50,20,20,1m]];
+        using var source=Publish(catalog,new(){["Parts"]=tree,
+            ["Products"]=[..Enumerable.Range(1,40).Select(static id=>new object?[]{id,"p"+id,id/4m})]});
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            string[] Run(int start)=>target.Returned("BEGIN @dbo.\"Materials\"("+start.ToString(CultureInfo.InvariantCulture)+"); END;");
+            Assert.Equal(["1|2|p2|2|0.5|0","1|3|p3|1.5|0.75|0","2|4|p4|3.25|1|1","3|2|p2|1|0.5|1","2|4|p4|3.25|1|2"],Run(1));
+            Assert.Empty(Run(999));
+            Assert.Equal(6,Run(7).Length);
+            foreach(var start in new[]{30,20}){
+                var error=Assert.ThrowsAny<DbException>(()=>Run(start));
+                Assert.Contains("Number 530, State 1: The statement terminated. The maximum recursion 5 has been exhausted before statement completion.",error.Message,StringComparison.Ordinal);
+            }
+        });
+    }
     [OracleFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){
         var amount=Kind("money",true,8,19,4);
         var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false),new(2,"Price",amount,false),new(3,"Long",Text("nvarchar",30),false)],new("PK_Items",[new("Id",false)]));
@@ -415,10 +485,16 @@ public sealed class OracleExports(ITestOutputHelper output){
         var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[
             new("AFirst",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.AFirst AS SELECT Id,Doubled FROM dbo.ZLast WHERE Doubled>10;"),
             new("ZLast",[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],null,"CREATE VIEW dbo.ZLast AS SELECT Id,Price+Price AS Doubled FROM dbo.Items;"),
+            // 文字の順で番号を付ける。
+            new("Numbered",[new(0,"Id",integer,false),new(1,"Place",Kind("bigint",true,8,19),false)],null,"CREATE VIEW dbo.Numbered AS SELECT Id,ROW_NUMBER() OVER(ORDER BY Code DESC,Id) AS Place FROM dbo.Items;"),
             // 長さの違う文字の列をつなぐ。
             new("Names",[new(0,"Name",Text("nvarchar",30),false)],null,"CREATE VIEW dbo.Names AS SELECT Code AS Name FROM dbo.Items UNION SELECT Long FROM dbo.Items;")
             ],[new("dbo","AsRows",RoutineKind.TableFunction,null,[new(1,"@least",integer,false)],[new(0,"Id",integer,false),new(1,"Doubled",amount,false)],
                 "CREATE FUNCTION dbo.AsRows(@least int) RETURNS TABLE AS RETURN SELECT Id,Price+Price AS Doubled FROM dbo.Items WHERE Id>=@least;",false,1,0){SourceObjectType="IF"},
+                // 先頭の1件を取る。文字の順と、番号の順。
+                new("dbo","Last",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Last AS BEGIN SET NOCOUNT ON; SELECT TOP(1) Id FROM dbo.Items ORDER BY Code DESC; END;",false,1,0){SourceObjectType="P "},
+                new("dbo","Oldest",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.Oldest AS BEGIN SET NOCOUNT ON; SELECT TOP(1) Id FROM dbo.Items ORDER BY Id; END;",false,1,0){SourceObjectType="P "},
+                new("dbo","ByCode",RoutineKind.StoredProcedure,null,[],[new(0,"Id",integer,false)],"CREATE PROCEDURE dbo.ByCode AS BEGIN SET NOCOUNT ON; SELECT Id FROM dbo.Items ORDER BY Code DESC; END;",false,1,0){SourceObjectType="P "},
                 new("dbo","Matching",RoutineKind.TableFunction,null,[new(1,"@form",Text("nvarchar",10,false),false)],[new(0,"Id",integer,false)],
                 "CREATE FUNCTION dbo.Matching(@form nvarchar(10)) RETURNS TABLE AS RETURN SELECT Id FROM dbo.Items WHERE Code LIKE @form;",false,1,0){SourceObjectType="IF"}]),
             new("Other",[links],[new("Named",[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10),false)],null,"CREATE VIEW Other.Named AS SELECT l.Id,i.Code FROM Other.Links AS l LEFT JOIN dbo.Items AS i ON i.Id=l.Item;"),
@@ -426,12 +502,17 @@ public sealed class OracleExports(ITestOutputHelper output){
         Published With(string code)=>Publish(catalog,new(){["Items"]=[[1,code,1.5m,"abcdefghijklmnopqrstuvwxyz"],[2,"b",6m,"b"],[3,"c",7m,null],[4,"d",null,"品😀"]],["Links"]=[[1,1],[2,9]]});
         using var source=With("a");
         foreach(var issue in source.Generated.Compatibility){output.WriteLine(issue.ToString());}
-        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names");
+        Assert.DoesNotContain(source.Generated.Compatibility,static issue=>issue.Name is "AFirst" or "ZLast" or "AsRows" or "Matching" or "Named" or "Twice" or "Names" or "Numbered" or "Last" or "Oldest" or "ByCode");
         Assert.Empty(Refusals(source));
         // 相手の行が無いときの NULL と見分けるために、コードの列には空の文字列を入れられなくする。
         Assert.Equal([("Items","Code")],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_FILLED_TEXT").Select(static item=>(item.Name,item.Column!)));
         Assert.Equal(["Matching"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_VARIABLE_LIKE").Select(static item=>item.Name));
+        Assert.Equal(["ByCode","Last","Numbered"],Prepare(source,new("","any"),[]).Differences.Where(static item=>item.Code=="ORACLE_TEXT_ORDER").Select(static item=>item.Name).Order(StringComparer.Ordinal));
         await Both(source,target=>{
+            Assert.Equal(["4"],target.Returned("BEGIN @dbo.\"Last\"(); END;"));
+            Assert.Equal(["4","3","2","1"],target.Returned("BEGIN @dbo.\"ByCode\"(); END;"));
+            Assert.Equal(["1|4","2|3","3|2","4|1"],target.Lines("SELECT \"Id\"||'|'||\"Place\" AS text FROM @dbo.\"Numbered\" ORDER BY \"Id\""));
+            Assert.Equal(["1"],target.Returned("BEGIN @dbo.\"Oldest\"(); END;"));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @dbo.\"AFirst\" ORDER BY \"Id\""));
             Assert.Equal(["2|12","3|14"],target.Lines("SELECT \"Id\"||'|'||\"Doubled\" AS text FROM @Other.\"Twice\" ORDER BY \"Id\""));
             Assert.Equal(["a","abcdefghijklmnopqrstuvwxyz","b","c","d","品😀","NULL"],target.Lines("SELECT \"Name\" AS text FROM @dbo.\"Names\" ORDER BY NLSSORT(\"Name\",'NLS_SORT=BINARY')"));

@@ -93,6 +93,8 @@ internal static partial class OracleCatalogReader{
         var tables=await Rows(TablesQuery,static row=>new TableRow(row.GetString(0),Yes(row,1),Yes(row,2),Yes(row,3),Yes(row,4),row.GetDecimal(5)>0,row.GetDecimal(6)>0,row.GetDecimal(7)>0)).ConfigureAwait(false);
         var columns=await Rows(ColumnsQuery,static row=>new ColumnRow(row.GetString(0),row.GetString(1),
             new(Text(row,2)??"",Number(row,3)??0,Number(row,4),Number(row,5),Number(row,6)??0,Text(row,7)=="B",Text(row,8)),!row.IsDBNull(9),Yes(row,10),Yes(row,11),Yes(row,12),Yes(row,13),Text(row,14)==EmptyMark&&(Text(row,2) is "CHAR" or "NCHAR" or "VARCHAR2" or "NVARCHAR2" or "CLOB" or "NCLOB" or "RAW" or "BLOB"),Text(row,15))).ConfigureAwait(false);
+        // 番号を自動で付ける列は、桁が書いてなくても整数だけが入る。手で入れた小数は、行を読む前に見つけて止める。
+        columns=[..columns.Select(static column=>column is{Identity:true,Type:{Name:"NUMBER",Precision:null}}?column with{Type=column.Type with{Scale=0}}:column)];
         var identities=await Rows(IdentitiesQuery,static row=>new IdentityRow(row.GetString(0),row.GetString(1),Text(row,2)??"",row.IsDBNull(3)?null:row.GetDecimal(3),row.IsDBNull(4)?1:row.GetDecimal(4),Yes(row,5))).ConfigureAwait(false);
         var indexes=await Rows(IndexesQuery,static row=>new IndexRow(row.GetString(0),row.GetString(1),row.GetString(2),row.GetString(3)=="UNIQUE",row.GetString(4),row.GetString(5)=="DESC",Text(row,6))).ConfigureAwait(false);
         var constraints=await Rows(ConstraintsQuery,static row=>new ConstraintRow(row.GetString(0),row.GetString(1),row.GetString(2),row.GetString(3)=="GENERATED NAME",row.GetString(4)=="ENABLED",Text(row,5)=="VALIDATED",Text(row,6)=="DEFERRABLE",
@@ -199,7 +201,8 @@ internal static partial class OracleCatalogReader{
                 var column=source[index];
                 string? reason="利用者が作った型です。";
                 if(!column.OwnType&&OracleTypes.Map(column.Type,column.Nullable&&!column.Marked,out reason,out var wider) is{} type){
-                    types[index]=type;
+                    // 文字の長さは、C# の列に [MaxLength] で残す。
+                    types[index]=type is{Kind:DatabaseTypeKind.String,MaximumLength:>0}?type with{DeclaresLength=true}:type;
                     if(wider){wide.Add(column);}
                 }else{reasons.Add($"列 {column.Name} ({column.Type}): {reason}");}
                 if(column.Virtual){reasons.Add($"列 {column.Name}: 計算列です。元の DB と同じ型で計算する決まりを、まだ作れません。");}
@@ -210,6 +213,7 @@ internal static partial class OracleCatalogReader{
                 return null;
             }
             this.Explain(table,wide,"WIDER","取り込んだ後は、元の DB が断る値も入ります(桁の多い数、長い文字など)。今ある値は変わりません。");
+            this.Explain(table,source.Where(static column=>OracleTypes.IsOverwide(column.Type)),"NUMBER_DIGITS","C# の decimal(28桁)で持ちます。桁を書かない NUMBER は、整数19桁、小数19桁までです。入りきらない値が1つでもあれば、取り込みを止めます。取り込んだ後は、その範囲を超える値は入りません。");
             this.Explain(table,source.Where(static column=>column.Marked),"EMPTY","NULL を空の文字列として取り込みます。書き出しが付けた印があるためです。");
             this.Explain(table,source.Where(static column=>column.Hidden),"INVISIBLE","元の DB では SELECT * に出ません。取り込んだ後は出ます。");
             return [..source.Select((column,index)=>{

@@ -15,6 +15,7 @@ internal sealed class MySqlVendor:ExternalVendor{
     internal override DatabaseExporter Exporter{get;}=new MySqlDatabaseExporter(static async (text,token)=>await OpenAsync(text,null,token).ConfigureAwait(false));
 
     internal override ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials){
+        if(request.SavePassword){throw new ManagementException("InvalidRequest","接続のパスワードは保存しません。保存の指定を外して、つなぐたびに入れてください。");}
         MySqlConnectionStringBuilder builder;
         try{builder=new(request.ConnectionString);}
         catch(Exception error)when(error is ArgumentException or FormatException or InvalidCastException or OverflowException){
@@ -32,7 +33,8 @@ internal sealed class MySqlVendor:ExternalVendor{
         var shown=new MySqlConnectionStringBuilder(builder.ConnectionString);
         shown.Remove("Database");
         var credential="Seamless.Manager/MySql/"+server+"/"+builder.UserID;
-        var password=request.Password??credentials.Read(credential)??throw new ManagementException("Credential","パスワードを入れてください(資格情報マネージャーに保存がありません)。");
+        // 前の版で保存した物があっても、読まない。
+        var password=request.Password??throw new ManagementException("Credential","パスワードを入れてください。パスワードは保存しません。");
         return new(new MySqlConnectionStringBuilder(builder.ConnectionString){Password=password}.ConnectionString,shown.ConnectionString,credential,server,builder.UserID);
     }
     private static MySqlConnection Connection(string text,string? database){
@@ -83,7 +85,8 @@ internal sealed class MySqlVendor:ExternalVendor{
             "MySQL の証明書を確かめられません。サーバーの証明書を直すか、信頼できる相手なら、「通信の暗号化」で「暗号化し、証明書は確かめない」を選んでください。",
         MySqlErrorCode.UnableToConnectToHost when error.Message.Contains("SSL",StringComparison.Ordinal)=>
             "MySQL が暗号化した通信を受け付けていません。サーバーの設定を直すか、同じ機械の中など暗号化の要らない相手なら、「通信の暗号化」で「暗号化しない」を選んでください。",
-        MySqlErrorCode.UnableToConnectToHost when error.InnerException is MySqlException{ErrorCode:MySqlErrorCode.CommandTimeoutExpired}=>
+        // 通信がつながる前の時間切れには、中の例外が付かない。
+        MySqlErrorCode.UnableToConnectToHost when error.InnerException is MySqlException{ErrorCode:MySqlErrorCode.CommandTimeoutExpired}||error.Message.StartsWith("Connect Timeout expired",StringComparison.Ordinal)=>
             "MySQL の返事が時間内に来ませんでした。サーバーの名前と、ほかの処理で混んでいないかを確かめて、もう一度行ってください。",
         MySqlErrorCode.UnableToConnectToHost=>"MySQL につながりません。サーバーの名前と番号(Port)、起動しているか、通信を受け付けているかを確かめてください。",
         _ when string.IsNullOrEmpty(error.SqlState)=>"MySQL との通信に失敗しました: "+error.Message,

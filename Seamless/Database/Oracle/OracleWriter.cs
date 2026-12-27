@@ -45,7 +45,7 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         return "\""+name+"\"";
     }
     // 手続きの中だけの表は、スキーマの名前が空。
-    internal override string Relation(string schema,string name)=>schema.Length==0?this.Relation(this.schema,this.WorkName(name)):this.Owner(schema)+"."+this.Quote(name);
+    internal override string Relation(string schema,string name)=>schema.Length==0?name==Recursive?this.RecursiveCteName:this.Relation(this.schema,this.WorkName(name)):this.Owner(schema)+"."+this.Quote(name);
     /// <summary>スキーマの中身を持つ、Oracle の利用者の名前。</summary>
     internal string Owner(string schema)=>this.Quote(owners?.GetValueOrDefault(schema)??schema);
     internal override IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>OracleSupport.Statements(statements);
@@ -78,13 +78,15 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     };
     /// <summary>
     /// CLOB か BLOB で持つ型か。長さの決まっていない文字は、短い文字として持つ。CLOB では、比べることも並べることもできないため。
-    /// 入りきらない値のある列は、行を書く前に分かる。その列だけ、目録の長さを大きくして CLOB にする。
+    /// 入りきらない値のある列は、行を書く前に分かる。その列だけ、目録の型を ntext・text・image に変えて CLOB か BLOB にする。
     /// </summary>
     internal static bool IsLarge(SqlTypeDescriptor type)=>type.Name switch{
         "nvarchar" or "varchar" or "varbinary"=>type.Length>Longest(type),
         "text" or "ntext" or "image"=>true,
         _=>false
     };
+    /// <summary>長さの決まっていない型の、長い値も入る形。</summary>
+    internal static SqlTypeDescriptor Widened(SqlTypeDescriptor type)=>new(type.Name switch{"nvarchar"=>"ntext","varchar"=>"text",_=>type.Name},null,null,null,type.Collation);
     private static int Longest(SqlTypeDescriptor type)=>type.Name switch{"varchar"=>maximumText,"varbinary"=>maximumRaw,_=>maximumNational};
     internal static int Capacity(SqlTypeDescriptor type)=>type.Length is>0 and var length?length:Longest(type);
     /// <summary>SQL Server の型に対応する Oracle の型。</summary>
@@ -142,12 +144,13 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
                 this.parameters[parameter.Name]=this.Argument(this.Quote(definition.Name)+"."+this.Quote(parameter.Name),this.types.Variables[parameter.Name]);
             }
         }
+        var recursion=definition.Query.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.returned=this.types.Query(definition.Query);
         this.Results=this.states.Query(definition.Query);
         foreach(var (name,state) in this.Results){
             if(state.IsAmbiguous){throw Ambiguous(name);}
         }
-        return base.SelectOf(definition);
+        return recursion+base.SelectOf(definition);
     }
     private static NotSupportedException Ambiguous(string name)=>new("空の文字列にも NULL にもなる値は、Oracle では見分けられないため書けません。 "+name);
     private Dictionary<string,SqlTypeDescriptor?> returned=[];
@@ -248,7 +251,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
-        return IsOpen(type)&&this.Keeps(expression)?text:this.Typed(text,type);
+        // 桁の決まりの無い数に型を書くと、細かい値を丸めるか、整数の桁が多い値を止めてしまう。
+        return IsOpen(type)?text:this.Typed(text,type);
     }
     private string Typed(string text,SqlTypeDescriptor type){
         var name=Type(type);
@@ -367,5 +371,6 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     }
     // 集合演算の結果は、列の名前でしか並べられない。文字の列で並べるときは、外側で並べる。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
+        // 結果に出さない列で並べるときは、包むとその列が見えなくなる。その形の sql は、集合演算ではない。
+        orders.All(order=>order.Expression is not NativeColumnExpression column||columns.Contains(column.Name))&&orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }

@@ -66,6 +66,13 @@ internal sealed class OracleServer:IAsyncDisposable{
         return result;
     }
 
+    /// <summary>同じ DB への、別の接続を開く。利用者を消すのは、元の接続の側。</summary>
+    internal async Task<OracleServer> AgainAsync(){
+        var result=new OracleServer();
+        _=await result.Run("SET DEFINE OFF\nSET HEADING OFF\nSET FEEDBACK OFF\nSET PAGESIZE 0\nSET LINESIZE 32767\nSET TRIMOUT ON\nSET SERVEROUTPUT ON SIZE UNLIMITED FORMAT WRAPPED\n"+Administrator);
+        return result;
+    }
+
     /// <summary>1つのビューか関数を呼び、答えを読む。</summary>
     internal async Task<CrossAnswer> AskAsync(CrossCase item,OracleDefinition definition,Dictionary<string,string?>? arguments,CrossAnswer expected){
         var call="\""+owner+"\".\""+item.Name+"\"";
@@ -154,6 +161,14 @@ internal sealed class OracleServer:IAsyncDisposable{
         if(type=="number"){type="decimal";}
         return [..lines.Skip(1).Select(line=>Value(line.Split('|')[1],type))];
     }
+    /// <summary>引数の無い手続きを呼び、出した文を読む。失敗したときは、最後にエラーの種類が付く。</summary>
+    /// <param name="capacity">呼ぶ側が決める、文を持てる大きさ。決めなければ、いくらでも持てる。</param>
+    internal async Task<string[]> PrintedAsync(string procedure,int? capacity=null){
+        var lines=await this.Run("DECLARE TYPE texts IS TABLE OF VARCHAR2(32767); spoken texts:=texts(); line VARCHAR2(32767); status INTEGER; finished INTEGER;\nBEGIN\nDBMS_OUTPUT.DISABLE;\nDBMS_OUTPUT.ENABLE("+(capacity?.ToString(CultureInfo.InvariantCulture)??"NULL")+");\n"
+            +"BEGIN \""+owner+"\".\""+procedure+"\"; EXCEPTION WHEN OTHERS THEN status:=SQLCODE; END;\nLOOP DBMS_OUTPUT.GET_LINE(line,finished); EXIT WHEN finished<>0; spoken.EXTEND; spoken(spoken.COUNT):=line; END LOOP;\n"
+            +"DBMS_OUTPUT.DISABLE;\nDBMS_OUTPUT.ENABLE(NULL);\nFOR i IN 1..spoken.COUNT LOOP DBMS_OUTPUT.PUT_LINE('P|'||RAWTOHEX(UTL_I18N.STRING_TO_RAW(TO_NCHAR(spoken(i)),'AL16UTF16'))); END LOOP;\nIF status IS NOT NULL THEN DBMS_OUTPUT.PUT_LINE('F|'||status); END IF;\nROLLBACK;\nEND;\n/");
+        return [..lines.Select(line=>line.StartsWith("P|",StringComparison.Ordinal)?FromHex(line[2..]):line.StartsWith("F|",StringComparison.Ordinal)?"エラー "+ErrorKind(new(int.Parse(line[2..],CultureInfo.InvariantCulture),line)):throw new InvalidOperationException(string.Join("\n",lines)))];
+    }
     /// <summary>文を動かし、失敗すればエラーの種類を返す。</summary>
     internal async Task<string?> TryAsync(string statement){
         try{await this.Execute(statement);return null;}catch(OracleException error){return ErrorKind(error);}
@@ -199,6 +214,8 @@ internal sealed class OracleServer:IAsyncDisposable{
         OracleWriter.Thrown when error.Message.Contains("Number 544, ",StringComparison.Ordinal)=>"numberGiven",
         OracleWriter.Thrown when error.Message.Contains("Number 545, ",StringComparison.Ordinal)=>"numberMissing",
         OracleWriter.Thrown when error.Message.Contains("Number 1014, ",StringComparison.Ordinal)||error.Message.Contains("Number 127, ",StringComparison.Ordinal)=>"rowLimit",
+        OracleWriter.Thrown when error.Message.Contains("Number 8672, ",StringComparison.Ordinal)=>"mergeTwice",
+        OracleWriter.Thrown when error.Message.Contains("Number 530, ",StringComparison.Ordinal)=>"recursionLimit",
         OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",

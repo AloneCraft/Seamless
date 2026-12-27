@@ -1142,6 +1142,7 @@ public sealed partial class NativeDatabaseCompiler{
                 case "MoneyToString" when arguments is [_,var style,var source,var type,var length]:
                     return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Typed(this.TextOf(source),this.Expression(value)),this.StyleOf(style));
                 case "FloatToString" when arguments is [_,var style,var type,var length]:return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Expression(value),this.StyleOf(style));
+                case "GuidToString" when arguments is [_,var type,var length]:return To(Sized(this.TextOf(type),this.NumberOf(length)),this.Expression(value));
                 case "BitToString" or "MoneyToString" or "DecimalToString" or "FloatToString" or "GuidToString" or "BinaryToString" or "DateTimeToString":return this.ToText("nvarchar(max)",call);
                 default:return null;
             }
@@ -1156,9 +1157,9 @@ public sealed partial class NativeDatabaseCompiler{
                 var whole=this.Widened(text,type);
                 return ReferenceEquals(whole,text)?To(type,text):whole;
             }
-            // 数を短い型へ変換すると SQL はエラーになるので、文字にしてから切る C# は、2つの変換のまま書く。型と長さを渡した数は、それだけで1つの変換になる。
+            // 数や識別子を短い型へ変換すると SQL はエラーになるので、文字にしてから切る C# は、2つの変換のまま書く。型と長さを渡した物は、それだけで1つの変換になる。
             var arguments=source.Arguments;
-            if(source.Name is "DecimalToString" or "MoneyToString" or "FloatToString"&&(type!="nvarchar(max)"||arguments.Length>2)){return To(type,this.Expression(value));}
+            if(source.Name is "DecimalToString" or "MoneyToString" or "FloatToString" or "GuidToString"&&(type!="nvarchar(max)"||arguments.Length>2)){return To(type,this.Expression(value));}
             switch(source.Name){
                 case "BitToString" or "GuidToString":return To(type,this.Expression(arguments[0]));
                 case "DecimalToString":return To(type,this.Expression(arguments[0]));

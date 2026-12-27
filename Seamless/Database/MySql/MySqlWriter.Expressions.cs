@@ -29,6 +29,7 @@ internal sealed partial class MySqlWriter{
             NativeSqlOperator{Operator:"GlobalVariable",Operands:[NativeConstantExpression{Value:"TRANCOUNT"}]}=>this.ReadTransactionCount(),
             _=>base.Expression(expression,qualifier)
         };
+        if(this.types.Find(expression)?.Name=="datetimeoffset"){this.noted|=MySqlNotes.Offset;}
         return this.groupKeys?.GetValueOrDefault(text)??text;
     }
     // 書いている文の中で呼ぶ関数。
@@ -100,7 +101,8 @@ internal sealed partial class MySqlWriter{
         if(common.Name=="uniqueidentifier"&&operation is not ("=" or "<>")){throw new NotSupportedException("uniqueidentifier の大小は、製品で違います。");}
         RequireSameDigits(left,first,right,second);
         // 数どうし、日時どうしは、MySQL もそのまま比べる。real だけは、もう片方を real にする。
-        var plain=IsNumber(first)&&IsNumber(second)&&common.Name!="real"||SqlTypeRules.IsTemporal(first)&&SqlTypeRules.IsTemporal(second)||first.Name==second.Name;
+        // 時差の付いた日時は、同じ瞬間かどうかで比べる。時差の無い日時は、世界標準時と見なす。
+        var plain=IsNumber(first)&&IsNumber(second)&&common.Name!="real"||IsMoment(first)&&IsMoment(second)||first.Name==second.Name;
         if(plain){return leftText+" "+operation+" "+rightText;}
         // 文字と数をそのまま比べると、MySQL は両方を浮動小数として読む。
         if(SqlTypeRules.IsString(first)!=SqlTypeRules.IsString(second)&&!SqlTypeRules.IsInteger(common)&&(SqlTypeRules.IsString(first)?left:right) is not NativeConstantExpression{Value:string}){
@@ -109,6 +111,7 @@ internal sealed partial class MySqlWriter{
         return this.ConvertValue(left,leftText,first,common)+" "+operation+" "+this.ConvertValue(right,rightText,second,common);
 
         static bool IsNumber(SqlTypeDescriptor type)=>type.Name=="bit"||SqlTypeRules.IsNumeric(type);
+        static bool IsMoment(SqlTypeDescriptor type)=>type.Name=="datetimeoffset"||SqlTypeRules.IsTemporal(type);
     }
     private string TextComparison(string operation,NativeExpression left,string leftText,NativeExpression right,string rightText,string? collation,bool? ignoresTrailingSpaces){
         var (first,second)=(this.types.Get(left).Collation,this.types.Get(right).Collation);
@@ -122,7 +125,8 @@ internal sealed partial class MySqlWriter{
         if(operation is not ("=" or "<>")&&SqlCollation.Get(collation).IsBinary&&(SqlTypeRules.IsUnicode(this.types.Get(left))||SqlTypeRules.IsUnicode(this.types.Get(right)))){
             return Utf16Order(a)+" "+operation+" "+Utf16Order(b);
         }
-        var rule=" COLLATE "+Rule(collation);
+        var rule=" COLLATE "+this.Rule(collation);
+        if(operation is not ("=" or "<>")&&!SqlCollation.Get(collation).IsBinary){this.noted|=MySqlNotes.Order;}
         if(left is NativeConstantExpression&&right is not NativeConstantExpression){b+=rule;}else{a+=rule;}
         return a+" "+operation+" "+b;
 
@@ -165,7 +169,7 @@ internal sealed partial class MySqlWriter{
         if(SqlTypeRules.IsNull(from)){_=Type(to);return "NULL";}
         if(SqlTypeRules.IsNull(to)){return text;}
         if(SqlTypeRules.IsString(to)){return SqlTypeRules.IsString(from)?this.TextToText(expression,text,from,to):this.ToText(expression,text,from,to,style);}
-        if(SqlTypeRules.IsTemporal(to)){return ToTemporal(expression,text,from,to,style);}
+        if(SqlTypeRules.IsTemporal(to)||to.Name=="datetimeoffset"){return ToTemporal(expression,text,from,to,style);}
         if(style is not (null or 0)){throw Unknown();}
         _=Type(to);
         if(from.Name==to.Name&&from.Name is not ("decimal" or "binary" or "varbinary")){return text;}
@@ -181,6 +185,7 @@ internal sealed partial class MySqlWriter{
                 _=>throw Unknown()
             };
         }
+        if(from.Name=="datetimeoffset"){throw LostOffset("ほかの型へ変換する");}
         if(from.Name!="bit"&&!SqlTypeRules.IsNumeric(from)){throw Unknown();}
         // 符号の無い型のままだと、引き算が負になるときにエラーになる。
         if(from.Name is "bit" or "tinyint"){text="CAST("+text+" AS SIGNED)";}
@@ -198,7 +203,9 @@ internal sealed partial class MySqlWriter{
                 var (wanted,digits)=SqlTypeRules.Shape(to);
                 if(from.Name=="decimal"&&(precision,scale)==(wanted,digits)&&to.Name=="decimal"){return text;}
                 if(to.Name=="decimal"&&digits>=scale&&wanted-digits>=precision-scale||to.Name=="money"&&from.Name=="smallmoney"){return Cast(text,Type(to));}
-                return scale<=MySqlSupport.MaximumScale?Checked(to,text):throw Unknown();
+                if(scale<=MySqlSupport.MaximumScale){return Checked(to,text);}
+                // 関数に渡せる桁で切り捨てても、残す桁がそれより少なければ、四捨五入の答えは変わらない。
+                return digits<MySqlSupport.MaximumScale?Checked(to,FormattableString.Invariant($"TRUNCATE({text},{MySqlSupport.MaximumScale})")):throw Unknown();
             }
             case "float":return "CAST("+text+" AS DOUBLE)";
             case "real":return Checked(to,text);
@@ -236,6 +243,7 @@ internal sealed partial class MySqlWriter{
                 break;
             case "decimal" when style is null or 0:(value,longest)=("CAST("+Shaped()+" AS CHAR)",(from.Precision??18)+3);break;
             case "money" or "smallmoney" when style is null or 0 or 2:(value,longest)=("CAST("+(style==2?Shaped():"ROUND("+Shaped()+",2)")+" AS CHAR)",21);break;
+            case "datetimeoffset":throw LostOffset("文字にする");
             case "date" or "datetime" or "datetime2" or "smalldatetime":(value,longest)=(DateText(text,from,style),0);break;
             default:throw new NotSupportedException("この型を文字にする書き方が、MySQL にありません。 "+from+(style is null?"":" (書式 "+style.Value.ToString(CultureInfo.InvariantCulture)+")"));
         }
@@ -244,6 +252,8 @@ internal sealed partial class MySqlWriter{
             // 日付は、入りきらない分が切れる。
             if(longest==0){return "LEFT("+value+","+size+")";}
             if(limit<longest){value=Support("fit",value,size,instead);}
+            // SQL Server は、金額を長さの決まった文字にするときだけ、右へ寄せる。
+            if(from.Name is "money" or "smallmoney"&&to.Name is "char" or "nchar"){value="LPAD("+value+","+size+",' ')";}
         }
         return value;
 
@@ -268,6 +278,11 @@ internal sealed partial class MySqlWriter{
     }
     private static string ToTemporal(NativeExpression expression,string text,SqlTypeDescriptor from,SqlTypeDescriptor to,int? style){
         if(SqlTypeRules.IsString(from)&&expression is NativeConstantExpression{Value:string constant}){return DateLiteral(constant,to,style);}
+        if(from.Name=="datetimeoffset"&&to.Name!="datetimeoffset"){throw LostOffset(to+" へ変換する");}
+        if(to.Name=="datetimeoffset"&&style is null or 0){
+            // 時差は分までなので、世界標準時に直してから丸めても、同じ桁になる。時差の無い日時は、時差 0 と見なす。
+            return from.Name!=to.Name?ToTemporal(expression,text,from,to with{Name="datetime2"},style):Digits(from)<=Digits(to)?text:Checked(to,text);
+        }
         if(!SqlTypeRules.IsTemporal(from)||style is not (null or 0)){throw new NotSupportedException("この値を日付へ変換する書き方が、MySQL にありません。 "+from+" → "+to);}
         if(from.Name==to.Name&&(from.Scale??7)<=(to.Scale??7)){return text;}
         return to.Name switch{
@@ -280,8 +295,16 @@ internal sealed partial class MySqlWriter{
             _=>throw new NotSupportedException("この値を日付へ変換する書き方が、MySQL にありません。 "+from+" → "+to)
         };
     }
+    // 時差は書き出した DB に残らないので、元の時差での年月日や時刻が要る計算は、同じ答えにできない。
+    private static NotSupportedException LostOffset(string purpose)=>new("時差の付いた日時(datetimeoffset)は、世界標準時に直して書き出します。元の時差は MySQL に残らないので、"+purpose+"ことはできません。"
+        +"たとえば「2026-01-01 08:00 +09:00」は「2025-12-31 23:00」になり、年も日も変わります。使う年月日や時刻を別の列(datetime2 など)に持つと、書き出せます。");
     // 日付の定数は、書くときに読む。読み方が設定で変わる書き方は断る。
     private static string DateLiteral(string text,SqlTypeDescriptor to,int? style){
+        if(to.Name=="datetimeoffset"){
+            string[] moments=["yyyyMMdd","yyyy-MM-dd","yyyy-MM-ddTHH:mm:ss.FFFFFFF","yyyy-MM-dd HH:mm:ss.FFFFFFF","yyyy-MM-ddTHH:mm:ss.FFFFFFFzzz","yyyy-MM-dd HH:mm:ss.FFFFFFFzzz","yyyy-MM-dd HH:mm:ss.FFFFFFF zzz","yyyy-MM-ddTHH:mm:ss.FFFFFFF'Z'"];
+            if(style is not(null or 0)||!DateTimeOffset.TryParseExact(text,moments,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out var moment)){throw new NotSupportedException("日付の定数を読めません。 "+text+" → "+to);}
+            return DateLiteral(moment.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffffff",CultureInfo.InvariantCulture),to with{Name="datetime2"},null);
+        }
         string[] formats=style switch{
             112=>["yyyyMMdd"],
             20 or 120=>["yyyy-MM-dd HH:mm:ss","yyyy-MM-dd"],
@@ -372,6 +395,9 @@ internal sealed partial class MySqlWriter{
     // 番号は符号の無い整数になり、そのまま引くと、0 より小さい答えがエラーになる。
     private protected override string Window(NativeWindowFunction window,string? qualifier)=>
         base.Window(window,qualifier) is var text&&window.Function is "ROW_NUMBER" or "RANK" or "DENSE_RANK"?"CAST("+text+" AS SIGNED)":text;
+    // char(n) の代わりの値は、読む値が char(n) でなければ、後ろの空白が消える。
+    private protected override string WindowDefault(NativeWindowFunction window,string text)=>
+        this.types.Get(window.Operands[1]).Name is "char" or "nchar"&&this.types.Get(window.Operands[0]).Name is not("char" or "nchar")?this.Text(window.Operands[1],text):text;
     private protected override string Aggregate(string function,NativeExpression? operand,string text,bool distinct){
         if(function is "COUNT" or "COUNT_BIG"){return "COUNT("+(distinct?"DISTINCT ":"")+(operand is null?"*":distinct?this.RowKey(operand,text,"数える"):text)+")"+this.Over;}
         var type=this.types.Get(operand!);
@@ -381,6 +407,7 @@ internal sealed partial class MySqlWriter{
             if(!SqlTypeRules.IsString(type)){return function+"("+text+")"+this.Over;}
             // UTF-16 の順で比べ、文字へ戻す。
             if(this.IsUtf16Order(type)){return "CONVERT(CONVERT("+function+"("+Utf16Order(text)+")"+this.Over+" USING utf16) USING utf8mb4)";}
+            this.NoteOrder(type);
             return function+"("+text+" COLLATE "+Rule(this.Collation(type))+")"+this.Over;
         }
         var values=(distinct?"DISTINCT ":"")+text;
@@ -608,6 +635,7 @@ internal sealed partial class MySqlWriter{
             case "DATEPART" when part is not null&&operands.Length==1:return this.Extract(part,operands[0],qualifier);
             case "DATEDIFF" or "DATEDIFF_BIG" when part is not null&&operands.Length==2:{
                 if(part is not ("year" or "quarter" or "month" or "week" or "day" or "hour" or "minute" or "second" or "millisecond")){throw new NotSupportedException("日付のこの単位の差は、MySQL の形で書けません。 "+part);}
+                if(Of(0).Name=="datetimeoffset"||Of(1).Name=="datetimeoffset"){throw LostOffset("日付の差を数える");}
                 if(!SqlTypeRules.IsTemporal(Of(0))||!SqlTypeRules.IsTemporal(Of(1))){throw new NotSupportedException("日付でない値の差は書けません。");}
                 var difference=Support("diff_"+part,Value(0),Value(1));
                 return name=="DATEDIFF"&&part is "minute" or "second" or "millisecond"?Checked(SqlTypeRules.Int,difference):difference;
@@ -617,7 +645,7 @@ internal sealed partial class MySqlWriter{
             // 1つの文の中では、いつ読んでも同じ時刻になる。
             case "GETDATE" when operands.IsEmpty:return Support("datetime","NOW(6)");
             case "GETUTCDATE" when operands.IsEmpty:return Support("datetime","UTC_TIMESTAMP(6)");
-            case "SYSUTCDATETIME" when operands.IsEmpty:return "UTC_TIMESTAMP(6)";
+            case "SYSUTCDATETIME" or "SYSDATETIMEOFFSET" when operands.IsEmpty:return "UTC_TIMESTAMP(6)";
             case "SYSDATETIME" when operands.IsEmpty:return "NOW(6)";
             default:throw new NotSupportedException("関数 "+name+" は、まだ MySQL の形で書けません。");
         }
@@ -647,6 +675,7 @@ internal sealed partial class MySqlWriter{
     }
     private string Extract(string part,NativeExpression operand,string? qualifier){
         var type=this.types.Get(operand);
+        if(type.Name=="datetimeoffset"){throw LostOffset("年月日や時刻を取り出す");}
         if(!SqlTypeRules.IsTemporal(type)){throw new NotSupportedException("日付でない値の、日付の部分は書けません。 "+type);}
         var text=this.Expression(operand,qualifier);
         if(type.Name=="date"&&part is "hour" or "minute" or "second" or "millisecond"){throw new NotSupportedException("date には時刻がありません。");}
@@ -661,6 +690,7 @@ internal sealed partial class MySqlWriter{
     }
     private string AddDate(string part,NativeExpression count,NativeExpression operand,string? qualifier){
         var type=this.types.Get(operand);
+        if(type.Name=="datetimeoffset"){throw LostOffset("日付や時刻を足す");}
         if(!SqlTypeRules.IsTemporal(type)){throw new NotSupportedException("日付でない値には、日付の足し算を書けません。 "+type);}
         var time=part is "hour" or "minute" or "second" or "millisecond";
         if(type.Name=="date"&&time||type.Name=="smalldatetime"||type.Name=="datetime2"&&(type.Scale??7)<3&&part=="millisecond"||part is not ("year" or "quarter" or "month" or "day" or "week" or "dayofyear" or "hour" or "minute" or "second" or "millisecond")){

@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using Seamless.Collections;
 using Seamless.Collections.Persisted;
@@ -141,46 +142,81 @@ internal sealed class WorkRowBuffer<T>:IDisposable where T:struct{
     }
 }
 
-/// <summary>作業表のキー。全部のキーを1つの集合に入れる。少ないうちはメモリーに置き、増えたら Persisted の集合へ移す。</summary>
+/// <summary>作業表のキー。キーごとに、キーの列の値だけを持つ集合を置く。少ないうちはメモリーに置き、増えたら全部の集合を Persisted へ移す。</summary>
 internal sealed class WorkKeySet<TRow>:IDisposable where TRow:struct{
     private readonly ExecutionScope scope;
     private readonly WorkMemory memory;
-    private global::System.Collections.Generic.HashSet<WorkKey<TRow>>? keys=new(WorkRowShape<TRow>.KeyComparer);
+    private readonly Func<TRow,int,TRow> keyOf;
+    private readonly WorkKeyIndex<TRow>[] indexes;
     private global::Seamless.Execution.Store? store;
-    private Seamless.Collections.Persisted.HashSet<WorkKey<TRow>,WorkKeyFormat<TRow>>? disk;
 
-    internal WorkKeySet(ExecutionScope scope){
-        this.scope=scope;
+    /// <param name="scope">手続きの間だけ使える作業領域。</param>
+    /// <param name="shapes">キーごとの、列の組。</param>
+    /// <param name="keyOf">行と、何番目のキーかから、キーの列を比べられる形にそろえた行を作る。</param>
+    internal WorkKeySet(ExecutionScope scope,WorkKeyShape<TRow>[] shapes,Func<TRow,int,TRow> keyOf){
+        (this.scope,this.keyOf)=(scope,keyOf);
+        this.indexes=Array.ConvertAll(shapes,static shape=>shape.CreateIndex());
         this.memory=new(scope);
     }
     /// <summary>キーを1つずつ消せるか。ファイルに移った後は消せないので、作り直す。</summary>
-    internal bool CanRemove=>this.disk is null;
-    private static long BytesOf(WorkKey<TRow> key)=>2L*(Unsafe.SizeOf<WorkKey<TRow>>()+12)+WorkRowShape<TRow>.ExtraBytes(key.Columns);
-    /// <summary>キーを足す。もうあれば false。</summary>
-    internal bool Add(WorkKey<TRow> key){
-        if(this.disk is null){
-            if(this.keys!.Contains(key)){return false;}
-            if(this.memory.TryAdd(BytesOf(key))){return this.keys.Add(key);}
+    internal bool CanRemove=>this.store is null;
+    /// <summary>行の何番目かのキーを足す。もうあれば false。</summary>
+    internal bool Add(TRow row,int key){
+        var (index,columns)=(this.indexes[key],this.keyOf(row,key));
+        if(this.store is null){
+            if(index.TryAddToMemory(columns,this.memory) is{} added){return added;}
             this.Spill();
         }
-        return this.disk!.Add(key);
+        return index.AddToFile(columns);
     }
-    internal void Remove(WorkKey<TRow> key){if(this.keys!.Remove(key)){this.memory.Remove(BytesOf(key));}}
+    /// <summary>行の全部のキーを消す。<see cref="CanRemove"/> のときだけ使う。</summary>
+    internal void Remove(TRow row){
+        for(var key=0;key<this.indexes.Length;key++){this.indexes[key].Remove(this.keyOf(row,key),this.memory);}
+    }
     private void Spill(){
         var store=this.scope.CreateWorkStore();
         try{
-            var disk=store.CreatePersistedHashSet<WorkKey<TRow>,WorkKeyFormat<TRow>>("keys",WorkRowShape<TRow>.KeyComparer);
-            foreach(var key in this.keys!){disk.Add(key);}
-            (this.store,this.disk)=(store,disk);
+            for(var key=0;key<this.indexes.Length;key++){this.indexes[key].Spill(store,"keys"+key.ToString(CultureInfo.InvariantCulture));}
+            this.store=store;
         }catch{
             store.Dispose();
             throw;
         }
-        this.keys=null;
         this.memory.Dispose();
     }
     public void Dispose(){
         this.memory.Dispose();
         this.store?.Dispose();
+    }
+}
+
+/// <summary>キー1つ分の集合。値の組の型はキーの列ごとに違うので、ここの呼び出しは仮想呼び出しになる。</summary>
+internal abstract class WorkKeyIndex<TRow> where TRow:struct{
+    /// <summary>メモリーの集合に足す。もうあれば false。置ける量が足りなければ null。</summary>
+    internal abstract bool? TryAddToMemory(TRow columns,WorkMemory memory);
+    internal abstract bool AddToFile(TRow columns);
+    internal abstract void Remove(TRow columns,WorkMemory memory);
+    internal abstract void Spill(global::Seamless.Execution.Store store,string name);
+}
+internal sealed class WorkKeyIndex<TRow,TKey>(WorkKeyShape<TRow,TKey> shape):WorkKeyIndex<TRow> where TRow:struct{
+    private global::System.Collections.Generic.HashSet<TKey>? keys=[];
+    private Seamless.Collections.Persisted.HashSet<TKey>? disk;
+
+    private long BytesOf(TKey key)=>2L*(Unsafe.SizeOf<TKey>()+12)+shape.ExtraBytes(key);
+    internal override bool? TryAddToMemory(TRow columns,WorkMemory memory){
+        var key=shape.KeyFrom(columns);
+        if(this.keys!.Contains(key)){return false;}
+        if(!memory.TryAdd(this.BytesOf(key))){return null;}
+        return this.keys.Add(key);
+    }
+    internal override bool AddToFile(TRow columns)=>this.disk!.Add(shape.KeyFrom(columns));
+    internal override void Remove(TRow columns,WorkMemory memory){
+        var key=shape.KeyFrom(columns);
+        if(this.keys!.Remove(key)){memory.Remove(this.BytesOf(key));}
+    }
+    internal override void Spill(global::Seamless.Execution.Store store,string name){
+        var disk=store.CreatePersistedHashSet<TKey>(name);
+        foreach(var key in this.keys!){disk.Add(key);}
+        (this.keys,this.disk)=(null,disk);
     }
 }

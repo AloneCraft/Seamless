@@ -40,7 +40,7 @@ internal sealed class OracleInitialValues{
     private bool Run(NativeScalarStatement statement,bool assigned){
         switch(statement){
             case NativeProcedureLocal local:return this.Run(local.Statement,assigned);
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureTransaction or NativeProcedureLoopExit or NativeProcedureWorkTable or NativeProcedureNumberedWorkTable
+            case NativeProcedurePosition or NativeProcedureWith or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureTransaction or NativeProcedureLoopExit or NativeProcedureWorkTable or NativeProcedureNumberedWorkTable
                 or NativeProcedureExplicitNumbers or NativeProcedureTruncate or NativeProcedureCursorClose:return assigned;
             case NativeScalarSet assignment:
                 this.Use(assigned,assignment.Value);
@@ -70,7 +70,16 @@ internal sealed class OracleInitialValues{
                 this.Use(assigned,insert.Rows);
                 return assigned;
             case NativeProcedureUpdate{Reads.IsEmpty:true,Output:null} update:this.Use(assigned,update.Values.Append<NativeExpression?>(update.Predicate));return assigned;
+            case NativeProcedurePrint print:this.Use(assigned,print.Value);return assigned;
+            // 出力引数も、呼ぶ前の値を渡す。
+            case NativeProcedureCall call:
+                this.Use(assigned,call.Arguments.Select(static argument=>argument.Value));
+                return assigned||call.Status is{} status&&this.Names(status)||call.Arguments.Any(argument=>argument is{IsOutput:true,Value:NativeParameterExpression variable}&&this.Names(variable.Name));
             case NativeProcedureDelete delete:this.Use(assigned,delete.Predicate);return assigned;
+            case NativeProcedureMerge merge:
+                this.Use(assigned,new NativeProcedureRows(merge.Source,[]));
+                this.Use(assigned,merge.Rules.SelectMany(static rule=>rule.Values.Append(rule.Test)).Append(merge.On));
+                return assigned;
             // 調べ方を決めていない文は、読むと見なす。
             default:
                 this.read|=!assigned;

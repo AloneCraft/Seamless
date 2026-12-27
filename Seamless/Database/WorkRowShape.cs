@@ -45,57 +45,44 @@ internal static class WorkRowShape<TRow> where TRow:struct{
     /// <summary>行の中身が指している文字と2進の大きさ。</summary>
     internal static long ExtraBytes(TRow row)=>Sizes.Extra?.Invoke(row)??0;
 
-    // ---- 重なりを調べるときの比べ方 ----
-    /// <summary>キーの行の比べ方。2進の列は、入れ物ではなく中身で比べる。</summary>
-    internal static readonly IEqualityComparer<WorkKey<TRow>> KeyComparer=columns.Any(static column=>column.PropertyType==typeof(byte[]))?new BinaryComparer():EqualityComparer<WorkKey<TRow>>.Default;
-    private sealed class BinaryComparer:IEqualityComparer<WorkKey<TRow>>{
-        private readonly Func<TRow,TRow,bool> equal;
-        private readonly Func<TRow,int> hash;
-        internal BinaryComparer(){
-            var (left,right)=(Expression.Parameter(typeof(TRow)),Expression.Parameter(typeof(TRow)));
-            this.equal=Fold<Func<TRow,TRow,bool>>([left,right],Expression.Constant(true),(_,result,column)=>Expression.AndAlso(result,
-                Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Same),[column.PropertyType],Expression.Property(left,column),Expression.Property(right,column)))).Compile();
-            this.hash=Fold<Func<TRow,int>>([left],Expression.Constant(17),(_,result,column)=>
-                Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Mix),[column.PropertyType],result,Expression.Property(left,column))).Compile();
-        }
-        public bool Equals(WorkKey<TRow> left,WorkKey<TRow> right)=>left.Index==right.Index&&this.equal(left.Columns,right.Columns);
-        public int GetHashCode(WorkKey<TRow> key)=>HashCode.Combine(key.Index,this.hash(key.Columns));
+    // ---- 重なりを調べるキー ----
+    private static readonly ConcurrentDictionary<string,WorkKeyShape<TRow>> keys=new();
+    /// <summary>キーの列の組に合う、値の組の扱い方。組み立てた処理は、同じ列の組で使い回す。</summary>
+    internal static WorkKeyShape<TRow> Key(int[] positions)=>keys.GetOrAdd(string.Join(',',positions),static (_,positions)=>{
+        var row=Expression.Parameter(typeof(TRow));
+        // 2進の列は、中身で比べられるように16進の文字にする。
+        var key=Pack(Array.ConvertAll(positions,position=>columns[position].PropertyType==typeof(byte[])
+            ?Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Hex),null,Column(row,position))
+            :Column(row,position)));
+        var value=Expression.Parameter(key.Type);
+        var extra=Enumerable.Range(0,positions.Length).Select(index=>Item(value,index)).Where(static item=>item.Type==typeof(string))
+            .Aggregate((Expression)Expression.Constant(0L),static (total,item)=>Expression.Add(total,Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.TextBytes),null,item)));
+        return (WorkKeyShape<TRow>)Activator.CreateInstance(typeof(WorkKeyShape<,>).MakeGenericType(typeof(TRow),key.Type),BindingFlags.Instance|BindingFlags.NonPublic,null,
+            [Expression.Lambda(key,row).Compile(),Expression.Lambda(extra,value).Compile()],null)!;
+    },positions);
+    // 値の組は8つ目から入れ子になる。
+    private static Expression Pack(Expression[] values){
+        Expression[] parts=values.Length>7?[..values[..7],Pack(values[7..])]:values;
+        var type=Type.GetType("System.ValueTuple`"+parts.Length)!.MakeGenericType(Array.ConvertAll(parts,static part=>part.Type));
+        return Expression.New(type.GetConstructor(Array.ConvertAll(parts,static part=>part.Type))!,parts);
+    }
+    private static Expression Item(Expression value,int position){
+        for(;position>=7;position-=7){value=Expression.Field(value,"Rest");}
+        return Expression.Field(value,"Item"+(position+1));
     }
 
     // ---- ファイルでの形。行の型には属性が無いので、同じ列を持つ値の組にして書く。 ----
     internal static class Format{
         internal static readonly Func<TRow,byte[]> Write;
         internal static readonly FromBytes<TRow> Read;
-        internal static readonly Func<int,TRow,byte[]> WriteKey;
-        internal static readonly FromBytes<WorkKey<TRow>> ReadKey;
         static Format(){
             var row=Expression.Parameter(typeof(TRow));
-            var index=Expression.Parameter(typeof(int));
             var bytes=Expression.Parameter(typeof(ReadOnlySpan<byte>));
             var stored=Pack([..columns.Select(column=>(Expression)Expression.Property(row,column))]);
             Write=Expression.Lambda<Func<TRow,byte[]>>(Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Serialize),[stored.Type],stored),row).Compile();
-            Read=Expression.Lambda<FromBytes<TRow>>(Unpacked(stored.Type,static value=>value),bytes).Compile();
-            var key=Expression.New(typeof(ValueTuple<,>).MakeGenericType(typeof(int),stored.Type).GetConstructor([typeof(int),stored.Type])!,index,stored);
-            WriteKey=Expression.Lambda<Func<int,TRow,byte[]>>(Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Serialize),[key.Type],key),index,row).Compile();
-            var value=Expression.Variable(key.Type);
-            ReadKey=Expression.Lambda<FromBytes<WorkKey<TRow>>>(Expression.Block([value],Expression.Assign(value,Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Deserialize),[key.Type],bytes)),
-                Expression.New(typeof(WorkKey<TRow>).GetConstructor([typeof(int),typeof(TRow)])!,Expression.Field(value,"Item1"),Unpack(Expression.Field(value,"Item2")))),bytes).Compile();
-
-            Expression Unpacked(Type type,Func<Expression,Expression> part){
-                var read=Expression.Variable(type);
-                return Expression.Block([read],Expression.Assign(read,Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Deserialize),[type],bytes)),Unpack(part(read)));
-            }
-            // 値の組は8つ目から入れ子になる。
-            static Expression Pack(Expression[] values){
-                Expression[] parts=values.Length>7?[..values[..7],Pack(values[7..])]:values;
-                var type=Type.GetType("System.ValueTuple`"+parts.Length)!.MakeGenericType(Array.ConvertAll(parts,static part=>part.Type));
-                return Expression.New(type.GetConstructor(Array.ConvertAll(parts,static part=>part.Type))!,parts);
-            }
-            static Expression Unpack(Expression value)=>Expression.New(constructor,columns.Select((_,position)=>{
-                var part=value;
-                for(;position>=7;position-=7){part=Expression.Field(part,"Rest");}
-                return Expression.Field(part,"Item"+(position+1));
-            }));
+            var read=Expression.Variable(stored.Type);
+            Read=Expression.Lambda<FromBytes<TRow>>(Expression.Block([read],Expression.Assign(read,Expression.Call(typeof(WorkRowShape),nameof(WorkRowShape.Deserialize),[stored.Type],bytes)),
+                Expression.New(constructor,columns.Select((_,position)=>Item(read,position)))),bytes).Compile();
         }
     }
 }
@@ -105,30 +92,28 @@ internal delegate T FromBytes<T>(ReadOnlySpan<byte> bytes);
 internal static class WorkRowShape{
     internal static long TextBytes(string? value)=>value is null?0:24+2L*value.Length;
     internal static long BinaryBytes(byte[]? value)=>value is null?0:24+value.Length;
-    internal static bool Same<T>(T left,T right)=>typeof(T)==typeof(byte[])
-        ?left is null||right is null?left is null&&right is null:((byte[])(object)left).AsSpan().SequenceEqual((byte[])(object)right)
-        :EqualityComparer<T>.Default.Equals(left,right);
-    internal static int Mix<T>(int hash,T value){
-        if(value is not byte[] bytes){return HashCode.Combine(hash,value);}
-        var code=new HashCode();
-        code.Add(hash);
-        code.AddBytes(bytes);
-        return code.ToHashCode();
-    }
+    internal static string? Hex(byte[]? value)=>value is null?null:Convert.ToHexString(value);
     internal static byte[] Serialize<T>(T value)=>MemoryPackSerializer.Serialize(value);
     internal static T Deserialize<T>(ReadOnlySpan<byte> bytes)=>MemoryPackSerializer.Deserialize<T>(bytes)!;
 }
 
-/// <summary>作業表のキー1つ。<paramref name="Columns"/> は、キーに入らない列を空にし、キーの列を比べられる形にそろえた行。</summary>
-/// <param name="Index">何番目のキーか。</param>
-/// <param name="Columns">キーの列だけに値がある行。</param>
-internal readonly record struct WorkKey<TRow>(int Index,TRow Columns) where TRow:struct;
+/// <summary>キー1つ分の、列の組。行からキーの列の値だけを取り出して比べる。</summary>
+internal abstract class WorkKeyShape<TRow> where TRow:struct{
+    /// <summary>2つの行のキーが同じか。行は、比べられる形にそろえてから渡す。</summary>
+    internal abstract bool Same(TRow left,TRow right);
+    internal abstract WorkKeyIndex<TRow> CreateIndex();
+}
+/// <typeparam name="TKey">キーの列の値を並べた値の組。1列でも組にするので、NULL を特別に扱わなくてよい。</typeparam>
+internal sealed class WorkKeyShape<TRow,TKey>:WorkKeyShape<TRow> where TRow:struct{
+    internal readonly Func<TRow,TKey> KeyFrom;
+    /// <summary>値の組が指している文字の大きさ。</summary>
+    internal readonly Func<TKey,long> ExtraBytes;
+    internal WorkKeyShape(Func<TRow,TKey> keyFrom,Func<TKey,long> extraBytes)=>(this.KeyFrom,this.ExtraBytes)=(keyFrom,extraBytes);
+    internal override bool Same(TRow left,TRow right)=>EqualityComparer<TKey>.Default.Equals(this.KeyFrom(left),this.KeyFrom(right));
+    internal override WorkKeyIndex<TRow> CreateIndex()=>new WorkKeyIndex<TRow,TKey>(this);
+}
 
 internal readonly struct WorkRowFormat<TRow>:IStrategy<TRow> where TRow:struct{
     public static ReadOnlySpan<byte> Serialize(ref TRow value)=>WorkRowShape<TRow>.Format.Write(value);
     public static TRow Deserialize(ReadOnlySpan<byte> bytes)=>bytes.IsEmpty?default:WorkRowShape<TRow>.Format.Read(bytes);
-}
-internal readonly struct WorkKeyFormat<TRow>:IStrategy<WorkKey<TRow>> where TRow:struct{
-    public static ReadOnlySpan<byte> Serialize(ref WorkKey<TRow> value)=>WorkRowShape<TRow>.Format.WriteKey(value.Index,value.Columns);
-    public static WorkKey<TRow> Deserialize(ReadOnlySpan<byte> bytes)=>bytes.IsEmpty?default:WorkRowShape<TRow>.Format.ReadKey(bytes);
 }

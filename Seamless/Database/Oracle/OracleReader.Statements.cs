@@ -308,8 +308,8 @@ internal sealed partial class OracleReader{
     private static bool Always(OracleSelect select)=>select.GroupBy.Length==0&&select.Having is null&&(Dual(select)||select.Items.Any(static item=>Totals(item.Expression)));
     private static bool Dual(OracleSelect select)=>select.Where is null&&select.From.All(static source=>source is OracleTableSource{Schema:null or "SYS",Name:"DUAL"});
     private static bool Totals(OracleExpression? expression)=>expression switch{
-        OracleCall{Name:"COUNT" or "SUM" or "AVG" or "MIN" or "MAX"}=>true,
-        OracleCall call=>call.Arguments.Any(Totals),
+        OracleCall{Over:null,Name:"COUNT" or "SUM" or "AVG" or "MIN" or "MAX"}=>true,
+        OracleCall call=>call.Arguments.Any(Totals)||call.Over is{} window&&(window.Partition.Any(Totals)||window.Order.Any(static key=>Totals(key.Value))),
         OracleNot not=>Totals(not.Operand),
         OracleMinus minus=>Totals(minus.Operand),
         OracleBinary binary=>Totals(binary.Left)||Totals(binary.Right),

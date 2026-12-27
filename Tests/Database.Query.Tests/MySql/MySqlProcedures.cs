@@ -280,6 +280,61 @@ public sealed class MySqlProcedures(ITestOutputHelper output){
     public async Task MergesFromManyConnectionsLoseNothing(){
         foreach(var (open,shared) in new[]{(false,false),(false,true),(true,false),(true,true)}){await this.MergeTogether(open,shared);}
     }
+    /// <summary>MERGE が行を選んだ直後に、ほかの接続が書き込んでも、何もしないまま成功にならないこと。</summary>
+    [MySqlFact,Trait("Category","LiveMySql")]
+    public async Task MergesDecideEveryRowOnce(){
+        var item=new NativeSqlOperator(NativeProcedureMerge.Item,[Constant("WorkId")]);
+        var journal=database.Tables.Single(static table=>table.Name=="Journal");
+        string[] Paused(string name,params NativeMergeRule[] rules){
+            var statements=Written(Procedure(name,[],new NativeProcedureMerge("dbo","Work",new(journal,[]),Compare("==",Column("Id"),item),[..rules])));
+            // 初めに行を選んだ文のすぐ後で、試験が鍵を放すまで待たせる。
+            const string chosen="FOR UPDATE OF q;";
+            return [..statements.Select(static text=>text.IndexOf(chosen,StringComparison.Ordinal) is>=0 and var at?text.Insert(at+chosen.Length,"DO GET_LOCK('between',30);DO RELEASE_LOCK('between');"):text)];
+        }
+        await using var server=await MySqlServer.CreateAsync(tables,[
+            ("Added",Paused("Added",new(true,true,null,"Update",["Stock"],[Add(Column("Stock"),Constant(1))]),new(false,true,null,"Insert",["Id","Code","Stock"],[item,Constant("new"),Constant(1)]))),
+            ("Changed",Paused("Changed",new(true,true,Compare("<",Column("Stock"),Constant(5)),"Update",["Stock"],[Add(Column("Stock"),Constant(1))]),new(true,true,null,"Update",["Stock"],[Constant(0)])))
+        ]);
+        Assert.Empty(server.Failures);
+        await using var first=server.Connect();
+        await first.OpenAsync();
+        await Execute(first,"DELETE FROM Journal");
+        await Execute(first,"DELETE FROM Work");
+        await Execute(first,"INSERT INTO Work(Id,Code,Stock,Other) VALUES(1,'one',7,NULL)");
+        // 無かった行が、途中で足される。SQL Server と同じく、足そうとして、キーの重なりのエラーになる。
+        await Execute(first,"INSERT INTO Journal(Id,WorkId,Memo) VALUES(1,5,'')");
+        Assert.Equal(1062,await Between("Added","INSERT INTO Work(Id,Code,Stock,Other) VALUES(5,'five',1,NULL)"));
+        Assert.Equal("1:7,5:1",await Execute(first,"SELECT GROUP_CONCAT(Id,':',Stock ORDER BY Id) FROM Work"));
+        // どの決まりが当たるかの値が、途中で変わる。MERGE が終わるまで、待たせる。
+        await Execute(first,"UPDATE Journal SET WorkId=1");
+        Assert.Equal(0,await Between("Changed","UPDATE Work SET Stock=Stock-6 WHERE Id=1"));
+        Assert.Equal("1:-6,5:1",await Execute(first,"SELECT GROUP_CONCAT(Id,':',Stock ORDER BY Id) FROM Work"));
+
+        async Task<int> Between(string procedure,string sql){
+            await using var calling=server.Connect();
+            await using var writing=server.Connect();
+            await calling.OpenAsync();
+            await writing.OpenAsync();
+            await Execute(first,"DO GET_LOCK('between',10)");
+            var call=Execute(calling,$"CALL {procedure}()");
+            while(Convert.ToInt32(await Execute(first,"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE STATE='User lock' AND DB=DATABASE()"),global::System.Globalization.CultureInfo.InvariantCulture)==0){
+                Assert.False(call.IsCompleted);
+                await Task.Delay(10);
+            }
+            var write=Execute(writing,sql);
+            // 待たされない書き込みなら、ここで終わる。
+            await Task.WhenAny(write,Task.Delay(500));
+            await Execute(first,"DO RELEASE_LOCK('between')");
+            await write;
+            try{await call;}catch(MySqlConnector.MySqlException error){return (int)error.Number;}
+            return 0;
+        }
+        static async Task<object?> Execute(global::System.Data.Common.DbConnection connection,string sql){
+            await using var command=connection.CreateCommand();
+            command.CommandText=sql;
+            return await command.ExecuteScalarAsync();
+        }
+    }
     // open は、呼ぶ側の取引の中で動かすか。shared は、もうある行も一緒に書き換えるか。無い行だけなら、順番を待たずに足し合う。
     private async Task MergeTogether(bool open,bool shared){
         // Journal が指す行の Stock を1増やし、無ければ Stock が1の行を足す。どの行も、成功した回数だけ増える。

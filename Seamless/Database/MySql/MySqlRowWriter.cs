@@ -66,6 +66,8 @@ internal sealed class MySqlRowWriter(string table,IReadOnlyList<MySqlRowColumn> 
         DBNull=>"NULL",
         Guid guid=>writer.Literal(guid.ToByteArray()),
         DateTime moment=>type.Name=="date"?Quoted(moment.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture)):Quoted(moment.ToString("yyyy-MM-dd HH:mm:ss.ffffff",CultureInfo.InvariantCulture)),
+        // 元の時差は残らない。同じ瞬間の、世界標準時の日時にする。
+        DateTimeOffset moment=>Quoted(moment.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss.ffffff",CultureInfo.InvariantCulture)),
         TimeSpan time=>Quoted(time.ToString(@"hh\:mm\:ss\.ffffff",CultureInfo.InvariantCulture)),
         _=>writer.Literal(value)
     };
@@ -92,6 +94,7 @@ internal sealed class MySqlRowWriter(string table,IReadOnlyList<MySqlRowColumn> 
             }
             case DateTime moment when type.Name=="date":return moment.TimeOfDay==TimeSpan.Zero?null:"日付の列に、時刻があります。";
             case DateTime moment:return Fits(moment.Ticks,type)?null:"日時の小数が、MySQL の列に入る桁より細かい値があります。";
+            case DateTimeOffset moment:return Fits(moment.Ticks,type)?null:"日時の小数が、MySQL の列に入る桁より細かい値があります。";
             case TimeSpan time:return Fits(time.Ticks,type)?null:"時刻の小数が、MySQL の列に入る桁より細かい値があります。";
             case DBNull or bool or byte or sbyte or short or ushort or int or uint or long or ulong or Guid or byte[]:return null;
             default:return "MySQL の形で書けない値です。 "+value.GetType();

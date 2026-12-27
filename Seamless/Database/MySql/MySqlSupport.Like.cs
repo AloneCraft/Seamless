@@ -78,10 +78,10 @@ internal static partial class MySqlSupport{
                                     IF CHAR_LENGTH(letter)<>1 OR CHAR_LENGTH(later)<>1 OR LOCATE(letter,'{rangeEnds}')=0 OR LOCATE(later,'{rangeEnds}')=0 THEN SIGNAL SQLSTATE '0A000' SET MESSAGE_TEXT='LIKE の [ ] の中の文字の順が、MySQL と違います。'; END IF;
 
             """;
-        // 切れる所の文字だけは、大文字と小文字も同じでなければ合わない。
+        // 切れる所の文字だけは、大文字と小文字も同じでなければ合わない。ひらがなとカタカナ、半角と全角は、同じでよいので、それを分ける utf8mb4_0900_as_cs は使えない。
         var split=binary?"":$"""
                         IF NOT matched AND splits AND plain AND resume=0 AND following=CHAR_LENGTH(pattern) AND SUBSTRING(pattern,following,1)='%'
-                            AND CHAR_LENGTH(item)>1 AND SUBSTRING(item,1,1)=letter COLLATE {(collation=="utf8mb4_0900_as_ci"?"utf8mb4_0900_as_cs":collation)} THEN RETURN 1; END IF;
+                            AND CHAR_LENGTH(item)>1 AND SUBSTRING(item,1,1)=letter COLLATE {(collation=="utf8mb4_0900_as_ci"?"utf8mb4_ja_0900_as_cs":collation)} THEN RETURN 1; END IF;
 
             """;
         return $"""

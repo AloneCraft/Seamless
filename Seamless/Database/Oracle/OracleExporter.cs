@@ -1,6 +1,7 @@
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
+using System.Text.RegularExpressions;
 using Seamless.Database.Compilation;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -21,12 +22,14 @@ internal sealed record OracleExportPlan(IReadOnlyList<ExportTable> Tables,IReadO
 /// Oracle は物を作るたびに取引を確定するので、途中で止めたら、この処理が作った利用者だけを消す。
 /// </summary>
 /// <param name="connect">接続の文字から、開いた接続を作る。</param>
-internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnection>> connect):DatabaseExporter{
+internal sealed partial class OracleExporter(Func<string,CancellationToken,Task<DbConnection>> connect):DatabaseExporter{
     /// <summary>書き出せる、いちばん古い版。真偽の型と、複数の行の VALUES が、23 から使える。</summary>
     internal const int MinimumVersion=23;
     // ほかの利用者の中に物を作るのに要る権限。
     private static readonly string[] privileges=["CREATE USER","DROP USER","GRANT ANY PRIVILEGE","GRANT ANY OBJECT PRIVILEGE","CREATE ANY TABLE","ALTER ANY TABLE","INSERT ANY TABLE","SELECT ANY TABLE","COMMENT ANY TABLE",
         "CREATE ANY INDEX","CREATE ANY VIEW","CREATE ANY PROCEDURE","CREATE ANY SEQUENCE","CREATE ANY TRIGGER"];
+    // 並べ替える値には、比べ方の名前と、NULL の置き場所を必ず書く。BINARY は、C# と同じ順になる。
+    [GeneratedRegex(@"COLLATE UCA1210_\w+( ASC| DESC)? NULLS ",RegexOptions.CultureInvariant)]private static partial Regex TextOrder();
     /// <summary>スキーマの中身を持たせる利用者の名前。</summary>
     internal static string Owner(string database,string schema)=>database+"_"+schema;
     internal override void ValidateName(string database){
@@ -64,14 +67,14 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         var objects=written.Write(candidates,out var problems);
         var script=new OracleSchemaScript(target,candidates,owners,problems);
         if(!options.SchemaOnly&&problems.Count==0&&failures.Count==0){
-            var wide=new List<(string Schema,string Table,string Column,int Length)>();
+            var wide=new HashSet<(string Schema,string Table,string Column)>();
             using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
                     var rows=new OracleExportRows(target,table);
                     foreach(var problem in rows.Problems(read,token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
                     candidates.RemoveWhere(item=>item.Schema==table.Schema&&item.Table==table.Name&&rows.Empties.Contains(item.Column));
-                    wide.AddRange(rows.Longest.Select(item=>(table.Schema,table.Name,item.Key,item.Value)));
+                    wide.UnionWith(rows.Longest.Select(item=>(table.Schema,table.Name,item)));
                 }
             }
             if(wide.Count>0){
@@ -88,10 +91,22 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
         foreach(var problem in problems){failures.Add(problem);}
         IReadOnlyList<OracleStatement> definitions=[];
         try{definitions=Ordered(objects,triggers.Definitions,target,owners);}catch(Exception error)when(error is InvalidDataException or NotSupportedException){failures.Add(new(null,error.Message));}
-        IEnumerable<CompatibilityIssue> patterns=objects.Where(static item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(static sql=>sql.Contains("."+OracleSupport.Package+".like_pattern(",StringComparison.Ordinal)))
-            .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。",[]));
-        return new(tables,issues,[..script.Differences,..triggers.Differences,..patterns],target,owners,script,definitions);
+        CompatibilityIssue[] notices=[
+            ..Using("like_pattern","ORACLE_VARIABLE_LIKE","LIKE の形が変数か列です。Oracle の LIKE には [ ] の指定が無いため、形の中に [ があれば、実行したときにエラーで止めます。"),
+            ..Using("known_error","ORACLE_ERROR_NUMBER","ERROR_NUMBER() か ERROR_STATE() の値を使います。桁あふれか変換の失敗のときは、SQL Server のどの番号になるかが Oracle では決まらないため、実行したときにエラーで止めます。"),
+            ..Using("thrown_text","ORACLE_LONG_ERROR","長くなりうる文でエラーを起こします。Oracle では1,850バイトを超える文が途中で切れるため、超えたときは別のエラーで止めます。TRY の中でも受け止めません。"),
+            ..Containing("DBMS_OUTPUT.PUT_LINE(","ORACLE_PRINT","PRINT の文を DBMS_OUTPUT に書きます。呼ぶ側が DBMS_OUTPUT.ENABLE を先に呼び、手続きが終わった後に読んだときだけ届きます。呼ぶ側の決めた上限を超えると、実行したときにエラーで止めます。"),
+            ..Using("error_text","ORACLE_ERROR_MESSAGE","ERROR_MESSAGE() を使います。THROW などで付けた文は同じですが、DB が付ける文は、Oracle の文(ORA-番号: 文)になります。文を比べたり切り出したりする所を確かめてください。空の文は NULL と見分けられないため、そのまま読むとエラーで止めます。"),
+            ..Matching(TextOrder().IsMatch,"ORACLE_TEXT_ORDER","大文字と小文字などを区別しない文字を並べ替えます。Oracle は並べる順の決まりが違うため、行の順が変わることがあります。先頭の何件かだけを取る所と、番号や順位を付ける所では、選ばれる行や付く番号も変わることがあります。")
+        ];
+        return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions);
 
+        // 補助の関数を使う定義を、下見に出す。
+        IEnumerable<CompatibilityIssue> Using(string function,string code,string notice)=>Containing("."+OracleSupport.Package+"."+function+"(",code,notice);
+        IEnumerable<CompatibilityIssue> Containing(string text,string code,string notice)=>Matching(sql=>sql.Contains(text,StringComparison.Ordinal),code,notice);
+        IEnumerable<CompatibilityIssue> Matching(Func<string,bool> found,string code,string notice)=>objects
+            .Where(item=>item.Definition.Following.Prepend(item.Definition.Definition).Any(found))
+            .Select(item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,code,notice,[]));
         // 参照先を外した外部キーは作れない。
         TableCatalog Kept(string schema,TableCatalog table){
             foreach(var key in table.ForeignKeys.Where(Lost)){
@@ -109,9 +124,9 @@ internal sealed class OracleExporter(Func<string,CancellationToken,Task<DbConnec
             where !column.Type.IsNullable&&column.ComputedDefinition is null&&types.Column(schema.Name,table.Name,column.Name)?.Name is "nvarchar" or "varchar" or "varbinary" select (schema.Name,table.Name,column.Name)];
     }
     // 長さの決まっていない列のうち、短い文字の型に入らない値のある列を、長い値の入る型にする。
-    private static DatabaseCatalog Widened(DatabaseCatalog catalog,List<(string Schema,string Table,string Column,int Length)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
-        Columns=[..table.Columns.Select(column=>wide.FirstOrDefault(item=>item.Schema==schema.Name&&item.Table==table.Name&&item.Column==column.Name) is{Length:>0} found
-            ?column with{Type=column.Type with{MaximumLength=found.Length}}:column)]})]})]};
+    private static DatabaseCatalog Widened(DatabaseCatalog catalog,HashSet<(string Schema,string Table,string Column)> wide)=>catalog with{Schemas=[..catalog.Schemas.Select(schema=>schema with{Tables=[..schema.Tables.Select(table=>table with{
+        Columns=[..table.Columns.Select(column=>wide.Contains((schema.Name,table.Name,column.Name))
+            ?column with{Type=column.Type with{SqlTypeName=column.Type.SqlTypeName switch{"varchar"=>"text","varbinary"=>"image",_=>"ntext"},MaximumLength=null}}:column)]})]})]};
     /// <summary>使われる物が先になる順に並べ、補助の関数と、ほかの利用者の物を使う許可を足す。トリガーは、使う物が全部そろう最後に作る。</summary>
     private static OracleStatement[] Ordered(IReadOnlyList<(ExportSourceDefinition Definition,CompatibilityObjectKind Kind)> objects,IReadOnlyList<ExportSourceDefinition> triggers,DatabaseCatalog catalog,IReadOnlyDictionary<string,string> owners){
         // 書いた文の中の名前は、利用者の名前になっている。

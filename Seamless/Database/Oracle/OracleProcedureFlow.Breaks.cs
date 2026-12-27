@@ -5,7 +5,7 @@ using Seamless.Database.SqlTranslation;
 namespace Seamless.Database.Oracle;
 
 // 取引を確定できなくする種類のエラー。
-// SQL Server は、文字からほかの型への変換(235、241、245、8114、8169)、求められない計算(3623)、再帰の回数切れ(530)、TOP の件数(1014、1031)で失敗すると、取引を取り消ししかできなくする。
+// SQL Server は、文字からほかの型への変換(235、241、245、8114、8169)、求められない計算(3623)、再帰の回数切れ(530)、TOP の件数(1014、1031)、MERGE で同じ行を2回直すこと(8672)で失敗すると、取引を取り消ししかできなくする。
 // キーの重なり、検査、0で割る計算、あふれ、長すぎる文字では、受け止めた後も続けて書ける。
 internal sealed partial class OracleProcedureFlow{
     private bool Breaks(NativeScalarStatement statement)=>statement switch{
@@ -13,6 +13,11 @@ internal sealed partial class OracleProcedureFlow{
             ||insert.Rows is{} rows&&(this.Breaks(rows)||this.Breaks(insert.Schema,insert.Table,insert.Columns,rows.Items)),
         NativeProcedureUpdate update=>this.Breaks(update.Schema,update.Table,update.Columns,update.Values)||update.Predicate is{} predicate&&this.Breaks(predicate),
         NativeProcedureDelete delete=>delete.Predicate is{} predicate&&this.Breaks(predicate),
+        // 直す決まりがあれば、相手の行しだいで 8672 が起きうる。
+        NativeProcedureMerge merge when merge.Rules.Any(static rule=>rule is{Row:true,Item:true,Action:"Update"})=>true,
+        // 相手の列の型は、書いた文だけが知っている。
+        NativeProcedureMerge merge when this.Merges.GetValueOrDefault(merge) is{} read=>this.Breaks(read.Source)||this.Breaks(read.On)
+            ||read.Rules.Any(rule=>rule.Test is{} test&&this.Breaks(test)||this.Breaks(read.Schema,read.Table,rule.Columns,rule.Values)),
         NativeProcedureTruncate{Schema:""}=>false,
         _=>true
     };
@@ -57,7 +62,7 @@ internal sealed partial class OracleProcedureFlow{
     }
     private bool IsBreaking(NativeSqlOperator expression,IReadOnlyList<NativeExpression> operands){
         switch(expression.Operator){
-            case "GlobalVariable" or "ErrorNumber" or "ErrorState" or "Keyword" or "IsNull" or "Exists" or "BooleanValue" or "DecimalLiteral" or "Grouping" or "Collate" or "GroupCollation" or "Like" or "AnsiLike" or "ConcatStrings" or "Len" or "DataLength" or "LTrim" or "RTrim"
+            case "GlobalVariable" or "ErrorNumber" or "ErrorState" or "ErrorMessage" or "Keyword" or "IsNull" or "Exists" or "BooleanValue" or "DecimalLiteral" or "Grouping" or "Collate" or "GroupCollation" or "Like" or "AnsiLike" or "ConcatStrings" or "Len" or "DataLength" or "LTrim" or "RTrim"
                 or NativeProcedureLocal.Reads:return false;
             case "Concat" or "Replace":return operands.Any(operand=>!this.HasText(operand));
             case "Add" or "Subtract" or "Multiply" or NativeSqlOperator.OpenMultiply or "Divide" or "Modulo" or "Round" or "Year" or "Month" or "Day" or "DatePartYear" or "DatePartMonth" or "DatePartDay" or "DatePartIsoWeek"

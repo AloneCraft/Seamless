@@ -96,7 +96,7 @@ internal sealed record OracleContext(string Owner,Func<string,OracleRelation?> R
 /// </summary>
 internal sealed partial class OracleReader(OracleContext context){
     // C# の decimal が、どの値も丸めずに持てる桁。
-    private const int digits=28;
+    private const int digits=OracleTypes.Digits;
     /// <summary>訳せても、元の DB と違う所。</summary>
     internal SortedDictionary<string,string> Notes{get;}=new(StringComparer.Ordinal);
     private Scope? scope;
@@ -116,7 +116,10 @@ internal sealed partial class OracleReader(OracleContext context){
         var name=mapped.SqlTypeName!;
         switch(type.Name){
             case "NUMBER":{
-                var (precision,scale)=(type.Precision!.Value,type.Scale??0);
+                if(OracleTypes.IsOpen(type)||type.Precision is not{} precision){return Unsized(type.Scale==0);}
+                var scale=type.Scale??0;
+                // 28桁を超える値は、取り込むときに止めてある。
+                if(OracleTypes.IsOverwide(type)){return Number("",digits,Math.Max(scale,0)) with{SqlType=name,Written=digits,FromUnsized=true};}
                 return Number("",scale<0?precision-scale:Math.Max(precision,scale),Math.Max(scale,0)) with{SqlType=name,Written=name switch{"smallint"=>5,"int"=>10,"bigint"=>19,_=>mapped.Precision!.Value}};
             }
             case "BOOLEAN":return new("",OracleKind.Boolean,name);
@@ -407,7 +410,7 @@ internal sealed partial class OracleReader(OracleContext context){
         }
     }
     // 桁を書かない数を持つ型 decimal(38,19) の、整数の桁と小数の桁。bigint と足しても、小数の桁が減らない。
-    private const int half=19;
+    private const int half=OracleTypes.HalfDigits;
     /// <summary>桁を書かない数との計算。T-SQL が小数の桁を減らさない型にそろえ、C# の decimal でそのまま計算する。</summary>
     private OracleValue Rough(string operation,OracleValue left,OracleValue right){
         this.Notes["NUMBER_CALCULATION"]="桁を書かない NUMBER の計算は、C# の decimal(28桁)で行います。元の DB は約38桁まで計算するので、28桁を超える値では、端の桁が変わるか、エラーになります。";

@@ -108,6 +108,8 @@ internal sealed partial class OracleWriter{
                     this.switched.Add(numbers.Table);
                     this.Declare(this.ExplicitNumbers(numbers.Table)+" BOOLEAN:=FALSE;");
                     break;
+                // 呼んだ先も @@IDENTITY を変える。
+                case NativeProcedureCall:this.sharesIdentity=true;break;
                 case NativeProcedureInsertRows insert:this.sharesIdentity|=this.Triggered.Contains((insert.Schema,insert.Table));break;
                 case NativeProcedureUpdate update:this.sharesIdentity|=this.Triggered.Contains((update.Schema,update.Table));break;
                 case NativeProcedureDelete delete:this.sharesIdentity|=this.Triggered.Contains((delete.Schema,delete.Table));break;
@@ -143,7 +145,7 @@ internal sealed partial class OracleWriter{
         this.readsIdentity=true;
         return identity;
     }
-    private static bool Inserts(ImmutableArray<NativeScalarStatement> statements)=>OracleProcedureFlow.All(statements).Any(static statement=>statement is NativeProcedureInsertRows);
+    private static bool Inserts(ImmutableArray<NativeScalarStatement> statements)=>OracleProcedureFlow.All(statements).Any(static statement=>statement is NativeProcedureInsertRows or NativeProcedureMerge);
     private static bool Leaves(ImmutableArray<NativeScalarStatement> statements)=>statements.LastOrDefault(static statement=>statement is not NativeProcedurePosition) is NativeProcedureExit or NativeProcedureThrow;
     // この手続きが行を足す表の、番号の列の型。作業表の名前は # か @ で始まるので、本物の表と混ざらない。
     private Dictionary<string,SqlTypeDescriptor> NumberTypes(ImmutableArray<NativeScalarStatement> statements){
@@ -269,9 +271,11 @@ internal sealed partial class OracleWriter{
         for(var index=0;index<row.Length;index++){
             var name=Fetched(open.Name,index);
             var state=this.states.Get(open.Rows.Items[index]);
-            if(state.Large){throw new NotSupportedException("長い文字(CLOB)を1行ずつ読む繰り返しは、まだ Oracle の形で書けません。 "+open.Name);}
+            if(state.Large&&!SqlTypeRules.IsString(row[index])){throw new NotSupportedException("長いバイト列(BLOB)を1行ずつ読む繰り返しは、まだ Oracle の形で書けません。 "+open.Name);}
             // 読んだ値は、そのまま持つ。代入する変数の型には、1行ごとに直す。
             this.Declare(this.Quote(name)+" "+row[index].Name switch{
+                "nvarchar" or "ntext" when state.Large=>"NCLOB",
+                "varchar" or "text" when state.Large=>"CLOB",
                 "null"=>VariableType(row[index]),
                 "nchar" or "char"=>Type(row[index]),
                 "nvarchar" or "ntext"=>FormattableString.Invariant($"NVARCHAR2({maximumNational})"),

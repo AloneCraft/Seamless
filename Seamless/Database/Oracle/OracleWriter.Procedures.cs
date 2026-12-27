@@ -18,12 +18,12 @@ internal sealed partial class OracleWriter{
     private const string condition="\"@@if\"";
     private const string currentRow="\"@@row\"";
     private const string cursor="\"@@result\"";
-    // 取引の始まりを表す場所。
-    private const string beginning="\"@@begin\"";
+    // 取引の始まりを表す場所。同じ名前の場所を作ると、前の場所は消える。呼んだ先の場所とぶつからないように、呼び出しの深さを付ける。
+    private string beginning="";
     // THROW で出したエラーの番号。元の番号は -20000 から -20999 までに入らないので、文の先頭に入れる。
     internal const int Thrown=-20998;
-    // エラーの文は、呼んだ側へ2047バイトまでしか届かない。
-    private const int maximumMessage=2000;
+    // エラーの文は、呼んだ側へは2047バイトまで、CATCH へは番号と状態を合わせて1887バイトまでしか届かない。
+    private const int maximumMessage=1850;
     private readonly List<string> declarations=[];
     private readonly List<string> body=[];
     private readonly Dictionary<string,OracleTextState> procedureResults=new(StringComparer.Ordinal);
@@ -50,13 +50,20 @@ internal sealed partial class OracleWriter{
         var returns=false;
         List<string> tables=[];
         if(IsSelectOnly(definition)){
-            if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
             this.outputs=[];
             this.Return(select);
+            this.shape=new(){Returns=true,Late=!new OracleProcedureFlow(source,this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).IsSafe(definition.Query)};
         }else{
             this.Begin(definition.Schema,definition.Parameters);
             this.Bind(definition.Parameters);
             this.procedureResults.Clear();
+            this.callees.Clear();
+            this.merges.Clear();
+            (this.passed,this.countReads)=(0,0);
+            this.stopsOnError=this.inheritsStop||OracleProcedureFlow.Stops(definition.ProcedureStatements);
+            this.states.Received=this.Received;
+            var height=OracleProcedureFlow.All(definition.ProcedureStatements).OfType<NativeProcedureCall>().Select(call=>this.Callee(call).Height+1).DefaultIfEmpty().Max();
+            this.beginning="\"@@begin"+(height==0?"":height.ToString(CultureInfo.InvariantCulture))+"\"";
             this.states.Variables(definition.ProcedureStatements);
             this.outputs=[..definition.Parameters.Where(static parameter=>parameter.IsOutput).Select(parameter=>this.Quote(parameter.Name)+":="+this.Parameter(parameter.Name)+";")];
             returns=OracleProcedureFlow.ReturnsStatus(definition.ProcedureStatements);
@@ -72,11 +79,14 @@ internal sealed partial class OracleWriter{
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements)).Check(definition.ProcedureStatements);
+            this.shape=new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements),this.Callee,this.stopsOnError){Merges=this.merges}.Check(definition.ProcedureStatements);
+            this.shape=this.shape with{ReturnsStatus=returns,Counts=this.shape.Counts||this.countReads>0,Height=height};
             tables=this.CreateWorkTables();
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
             this.Results=new Dictionary<string,OracleTextState>(this.procedureResults);
         }
+        this.shape=this.shape with{Parameters=[..definition.Parameters.Select(parameter=>(parameter.Name,this.types.Variables[parameter.Name]))],
+            Outputs=definition.Parameters.Where(static parameter=>parameter.IsOutput).ToDictionary(static parameter=>parameter.Name,parameter=>this.states.Parameters[parameter.Name])};
         var parameters=definition.Parameters.Select(parameter=>{
             var type=this.types.Variables[parameter.Name];
             if(parameter.IsOutput){
@@ -160,6 +170,10 @@ internal sealed partial class OracleWriter{
         }
         return rowCount;
     }
+    private string CountTransactions(){
+        this.countReads++;
+        return this.ReadTransactionCount();
+    }
     private string ReadTransactionCount(){
         this.Declare(openTransactions+" NUMBER(10):=0;");
         return openTransactions;
@@ -185,7 +199,16 @@ internal sealed partial class OracleWriter{
     private string Value(NativeExpression expression,SqlTypeDescriptor type){
         _=this.types.Of(expression);
         this.states.Row([],[expression]);
-        return this.ConvertTo(expression,null,type);
+        return this.Enlarged(expression,this.ConvertTo(expression,null,type),type,null);
+    }
+    // 長い文字の変数か列へ入れる値。長い文字は、NULL と長さ0を別に持てる。短い文字では NULL になっている空の文字列を、長さ0に戻す。
+    private string Enlarged(NativeExpression expression,string text,SqlTypeDescriptor type,string? qualifier){
+        var state=this.states.Get(expression);
+        if(!IsLarge(type)||state.Large||SqlTypeRules.IsNull(this.types.Get(expression))){return text;}
+        var convert=SqlTypeRules.IsUnicode(type)?"TO_NCLOB(":"TO_CLOB(";
+        if(!state.Empty){return convert+text+")";}
+        var filled="COALESCE("+convert+text+"),"+convert+"EMPTY_CLOB()))";
+        return state.Null&&this.Present(expression,qualifier) is{} present?"(CASE WHEN "+present+" THEN "+filled+" END)":filled;
     }
     private void Return(string select){
         this.Declare(cursor+" SYS_REFCURSOR;");
@@ -199,7 +222,7 @@ internal sealed partial class OracleWriter{
             case NativeProcedureOption:return;
             case NativeProcedureDeclare declaration:{
                 var type=this.types.Variables[declaration.Name];
-                if(IsLarge(type)){throw new NotSupportedException("長い文字(CLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
+                if(IsLarge(type)&&!SqlTypeRules.IsString(type)){throw new NotSupportedException("長いバイト列(BLOB)の変数は、まだ Oracle の形で書けません。 "+declaration.Name);}
                 this.parameters[declaration.Name]=this.Variable(declaration.Name);
                 this.Declare(this.Variable(declaration.Name)+" "+VariableType(type)+";");
                 return;
@@ -208,7 +231,10 @@ internal sealed partial class OracleWriter{
                 this.Line("SELECT "+this.Value(assignment.Value,this.types.Variables[assignment.Name])+" INTO "+this.Parameter(assignment.Name)+" FROM dual;");
                 return;
             case NativeScalarIf branch:{
+                var reads=this.countReads;
                 this.Line(this.Test(branch.Condition));
+                // 数と定数の比較は、文の流れと一緒に調べる。
+                if(OracleProcedureFlow.IsCounted(branch)){this.countReads=reads;}
                 this.Line("IF "+condition+"=1 THEN");
                 var before=(this.knowsIdentity,this.unsettledIdentity);
                 this.Statements(branch.WhenTrue);
@@ -279,6 +305,8 @@ internal sealed partial class OracleWriter{
                 for(var index=0;index<types.Length;index++){this.Result(result.Columns[index].Name,this.states.Get(result.Rows.Items[index]) with{Long=false});}
                 return;
             }
+            case NativeProcedureCall call:this.Execute(call);return;
+            case NativeProcedurePrint print:this.Print(print.Value);return;
             case NativeProcedureLocal local:this.Statement(local.Statement,out counts);return;
             // 表は、手続きの前に作り、手続きの初めに空にしてある。
             case NativeProcedureWorkTable or NativeProcedureNumberedWorkTable:return;
@@ -308,6 +336,7 @@ internal sealed partial class OracleWriter{
                 counts=this.AfterWrite();
                 return;
             }
+            case NativeProcedureMerge merge:counts=this.Merge(merge);return;
             default:throw new NotSupportedException("この文は、まだ Oracle の形で書けません。 "+statement.GetType().Name["Native".Length..]);
         }
     }
@@ -315,12 +344,12 @@ internal sealed partial class OracleWriter{
     private void Transaction(NativeProcedureTransaction transaction){
         switch(transaction.Action){
             case NativeTransactionAction.Begin:
-                this.Line("SAVEPOINT "+beginning+";");
+                this.Line("SAVEPOINT "+this.beginning+";");
                 this.SetTransactionCount(1);
                 return;
             case NativeTransactionAction.Commit:this.SetTransactionCount(0);return;
             case NativeTransactionAction.Rollback:
-                this.Line("ROLLBACK TO SAVEPOINT "+beginning+";");
+                this.Line("ROLLBACK TO SAVEPOINT "+this.beginning+";");
                 this.SetTransactionCount(0);
                 return;
             case NativeTransactionAction.Save:this.Line("SAVEPOINT "+this.Variable(transaction.Savepoint!)+";");return;
@@ -328,10 +357,12 @@ internal sealed partial class OracleWriter{
         }
     }
     private void Throw(NativeExpression number,NativeExpression message,NativeExpression state){
-        var type=this.types.Of(message);
-        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage-60:type is{Length:>0}&&type.Length*3<=maximumMessage-60;
-        if(!fits){throw new NotSupportedException("長くなりうるエラーの文は、Oracle では途中で切れるため書けません。");}
-        var parts=string.Join("||",TextLiteral("Number ",false),"TO_CHAR("+this.Value(number,SqlTypeRules.Int)+")",TextLiteral(", State ",false),"TO_CHAR("+this.Value(state,SqlTypeRules.Int)+")",TextLiteral(": ",false),"TO_CHAR("+this.Value(message,SqlTypeRules.NVarChar(2000,null))+")");
+        _=this.types.Of(message);
+        var type=this.types.Get(message);
+        var fits=message is NativeConstantExpression{Value:string text}?Encoding.UTF8.GetByteCount(text)<=maximumMessage:type.Length>0&&type.Length*3<=maximumMessage;
+        // 長くなりうる文は、実行したときに長さを調べる。
+        if(!fits&&message is NativeConstantExpression){throw new NotSupportedException("長いエラーの文は、Oracle では途中で切れるため書けません。");}
+        var parts=string.Join("||",TextLiteral("Number ",false),"TO_CHAR("+this.Value(number,SqlTypeRules.Int)+")",TextLiteral(", State ",false),"TO_CHAR("+this.Value(state,SqlTypeRules.Int)+")",TextLiteral(": ",false),fits?"TO_CHAR("+this.Value(message,SqlTypeRules.NVarChar(2000,null))+")":this.Support("thrown_text",this.Value(message,type)));
         const string variable="\"@@message\"";
         this.Declare(variable+" VARCHAR2(2000);");
         this.Line("SELECT "+parts+" INTO "+variable+" FROM dual;");
@@ -343,17 +374,18 @@ internal sealed partial class OracleWriter{
     /// <summary>行を読む SELECT。types より後ろの値は、並べ替えだけに使う。</summary>
     /// <param name="names">列の名前。必要なら、囲んでから渡す。</param>
     private string Lines(NativeProcedureRows rows,IReadOnlyList<SqlTypeDescriptor> types,IReadOnlyList<string> names,ValueWriter convert){
+        var recursion=rows.Source.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.types.Rows(rows.Source,rows.Items);
         this.states.Rows(rows.Source,rows.Items);
-        var (items,from)=this.Rows(rows with{Order=[],Top=null},[]);
+        var (items,from)=this.Rows(rows with{Source=rows.Source with{RecursiveCte=null},Order=[],Top=null},[]);
         if(from.Length==0){from=" FROM dual";}
         var values=types.Select((type,index)=>convert(rows.Items[index],items[index],type)).ToArray();
         var limit=rows.Top is{} top?" FETCH FIRST "+top.ToString(CultureInfo.InvariantCulture)+" ROWS ONLY":"";
-        if(rows.Order.IsEmpty){return "SELECT "+string.Join(",",values.Select((value,index)=>value+" AS "+names[index]))+from+limit;}
+        if(rows.Order.IsEmpty){return recursion+"SELECT "+string.Join(",",values.Select((value,index)=>value+" AS "+names[index]))+from+limit;}
         // 並べる値は、結果の列と同じ名前にならないように、内側で名前を付ける。比べ方は外側に書く。
         var row=this.RowAlias("o");
         var keys=rows.Order.Select(key=>this.SortKey(rows.Items[key.Column],items[key.Column])).ToArray();
-        return "SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)+" AS "+names[index]))
+        return recursion+"SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)+" AS "+names[index]))
             +" FROM (SELECT "+string.Join(",",values.Select(static (value,index)=>value+" AS "+Name("v",index)).Concat(keys.Select(static (key,index)=>key.Text+" AS "+Name("k",index))))+from+")"+this.As(row)
             +" ORDER BY "+string.Join(",",rows.Order.Select((key,index)=>Name("k",index)+keys[index].Collation+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)))+limit;
 
@@ -375,7 +407,7 @@ internal sealed partial class OracleWriter{
         var types=assignment.Targets.Select(target=>this.types.Variables[target]).ToArray();
         // 名前を囲むと、取り込みの文法が FOR … IN (SELECT …) を読めない。Oracle での意味は同じ。
         string[] names=[..targets.Select(static (_,index)=>FormattableString.Invariant($"V{index+1}"))];
-        var select=this.Lines(assignment.Rows,types,names,(expression,text,type)=>this.ConvertValue(expression,text,this.types.Get(expression),type,this.states.Get(expression)));
+        var select=this.Lines(assignment.Rows,types,names,(expression,text,type)=>this.Enlarged(expression,this.ConvertValue(expression,text,this.types.Get(expression),type,this.states.Get(expression)),type,null));
         // SQL Server は1行ごとに変数を書き換えながら進む。Oracle は、初めの値のまま全部の行を読む。
         if(targets.Any(target=>select.Contains(target,StringComparison.Ordinal))){throw new NotSupportedException("代入する変数を、同じ文の中で読む SELECT は、Oracle の形で書けません。");}
         // 行が無ければ変数は変わらず、行が多ければ最後の行の値になる。
@@ -394,21 +426,25 @@ internal sealed partial class OracleWriter{
         this.types.Table(schema,table,row.Columns.Select(static column=>column.Name),expressions);
         this.states.Row(this.states.Columns(row),expressions);
     }
-    private Action Insert(NativeProcedureInsertRows insert){
-        var table=this.Table(insert.Schema,insert.Table);
+    // 行を足すときに書かない列が、黙って違う値になる形を断る。
+    private void RefuseLostColumns(NativeTable table,TableCatalog? known,IReadOnlyList<string> written){
         var columns=this.states.Columns(table);
-        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
-        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name))){
+        foreach(var column in table.Columns.Where(column=>!written.Contains(column.Name))){
             var stored=known?.Columns.FirstOrDefault(item=>item.Name==column.Name);
             // 外した既定値の代わりに NULL が入ると、黙って違う行になってしまう。
-            if(stored is not null&&this.DefaultProblem(insert.Schema,known!,stored) is not null){
-                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+insert.Table+"."+column.Name);
+            if(stored is not null&&this.DefaultProblem(table.Schema,known!,stored) is not null){
+                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+table.Name+"."+column.Name);
             }
             // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
             if(columns[column.Name].Empty&&stored?.DefaultDefinition is null){
-                throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
+                throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+table.Name+"."+column.Name);
             }
         }
+    }
+    private Action Insert(NativeProcedureInsertRows insert){
+        var table=this.Table(insert.Schema,insert.Table);
+        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
+        this.RefuseLostColumns(table,known,insert.Columns);
         var numbers=insert.Schema.Length==0?this.numbered.GetValueOrDefault(insert.Table):null;
         if(insert.Columns.IsEmpty&&numbers is null){
             // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。
@@ -440,18 +476,29 @@ internal sealed partial class OracleWriter{
         var from=this.types.Get(expression);
         var state=this.states.Get(expression);
         var target=this.states.Columns(this.Table(schema,table))[column];
-        if(IsLarge(type)!=state.Large&&SqlTypeRules.IsString(type)||IsLarge(type)&&SqlTypeRules.IsBinary(type)){throw new NotSupportedException("長い文字(CLOB)の列へ書く手続きは、まだ Oracle の形で書けません。 "+table+"."+column);}
+        if(IsLarge(type)&&!SqlTypeRules.IsString(type)){throw new NotSupportedException("長いバイト列(BLOB)の列へ書く手続きは、まだ Oracle の形で書けません。 "+table+"."+column);}
         if(SqlTypeRules.IsBinary(type)&&!SqlTypeRules.IsNull(from)&&type.Length is>0&&(type.Name!="varbinary"||from.Length is not>0||from.Length>type.Length)){
             throw new NotSupportedException("長さの決まったバイト列の列へは、長すぎる値のエラーを同じにできないため書けません。 "+table+"."+column);
         }
         if(SqlTypeRules.IsString(type)&&SqlTypeRules.IsString(from)){
             var limit=type.Length;
             var padded=type.Name is "char" or "nchar";
+            var shortened=state.Large;
             if(padded&&(from.Length is not>0||from.Length>limit)&&!(expression is NativeConstantExpression{Value:string text0}&&text0.Length<=limit)){
                 throw new NotSupportedException("長さの決まった文字の列へは、長すぎる値のエラーを同じにできないため書けません。 "+table+"."+column);
             }
-            text=this.ConvertValue(expression,text,from,padded?type:type with{Length=from.Length is>0?Math.Max(from.Length.Value,Capacity(type)):-1},state);
-            if(!padded&&limit is>0&&(from.Length is not>0||from.Length>limit)&&expression is not NativeConstantExpression){text=Returned(this.Support("to_length",text,limit.Value.ToString(CultureInfo.InvariantCulture)),type);}
+            if(state.Large){
+                // 長い文字は、列に入りきるかを先に調べる。CLOB の列は長さを持てないので、長い列へ入れるときも調べる。
+                if(padded){throw new NotSupportedException("長い文字(CLOB)を、長さの決まった文字の列へ書く手続きは、Oracle の形で書けません。 "+table+"."+column);}
+                if(SqlTypeRules.IsUnicode(from)&&!SqlTypeRules.IsUnicode(type)){throw new NotSupportedException("長い文字(NCLOB)を varchar の列へ書く書き方が、Oracle にありません。 "+table+"."+column);}
+                var size=(limit is>0?limit.Value:0).ToString(CultureInfo.InvariantCulture);
+                if(IsLarge(type)){return SqlTypeRules.IsUnicode(from)==SqlTypeRules.IsUnicode(type)&&(limit is not>0||from.Length is>0&&from.Length<=limit)?text:SqlTypeRules.IsUnicode(type)?this.Support("to_large",text,size):"TO_CLOB("+this.Support("to_large",text,size)+")";}
+                text=Returned(this.Support("to_short",text,size),type);
+                state=OracleTextStates.Shortened(state);
+            }else{text=this.ConvertValue(expression,text,from,padded?type:type with{Length=from.Length is>0?Math.Max(from.Length.Value,Capacity(type)):-1},state);}
+            // 短い文字は、長い文字の列に必ず入る。
+            if(IsLarge(type)){return this.Enlarged(expression,text,type,null);}
+            if(!state.Large&&!shortened&&!padded&&limit is>0&&(from.Length is not>0||from.Length>limit)&&expression is not NativeConstantExpression){text=Returned(this.Support("to_length",text,limit.Value.ToString(CultureInfo.InvariantCulture)),type);}
             if(padded){state=state with{Empty=false};}
         }else{text=this.ConvertValue(expression,text,from,type,state);}
         if(!SqlTypeRules.IsString(type)&&!SqlTypeRules.IsBinary(type)){return text;}

@@ -358,6 +358,36 @@ internal static partial class OracleSupport{
                 RETURN CASE WHEN LENGTH(value)>capacity AND RTRIM(SUBSTR(value,capacity+1)) IS NULL THEN SUBSTR(value,1,capacity) ELSE value END;
             END;
             """),
+        // 長い文字の列へ入れる、長い文字。CLOB の列は長さを持てないので、列の長さのエラーをここで起こす。
+        ("to_large","(value NCLOB,capacity NUMBER) RETURN NCLOB","""
+                too_long EXCEPTION;
+                PRAGMA EXCEPTION_INIT(too_long,-12899);
+            BEGIN
+                IF capacity=0 OR value IS NULL OR DBMS_LOB.GETLENGTH(value)<=capacity THEN RETURN value; END IF;
+                IF NVL(LENGTH(RTRIM(SUBSTR(value,capacity+1))),0)>0 THEN RAISE too_long; END IF;
+                RETURN SUBSTR(value,1,capacity);
+            END;
+            """),
+        // 短い文字の列へ入れる、長い文字。長さの決まっていない列(0)に入りきらない値は、SQL Server では入るので断る。
+        ("to_short","(value NCLOB,capacity NUMBER) RETURN NVARCHAR2","""
+                cut NCLOB:=to_large(value,capacity);
+            BEGIN
+                IF DBMS_LOB.GETLENGTH(cut)>2000 THEN
+            """+" "+refuse+"""
+            '長い文字が、短い文字の列に入りません。'); END IF;
+                RETURN TO_NCHAR(cut);
+            END;
+            """),
+        // THROW の文。CATCH が読める長さを超えると、途中で切れる。
+        ("thrown_text","(value NCLOB) RETURN VARCHAR2","""
+                text VARCHAR2(8000):=TO_CHAR(DBMS_LOB.SUBSTR(value,2000,1));
+            BEGIN
+                IF DBMS_LOB.GETLENGTH(value)>2000 OR LENGTHB(text)>1850 THEN
+            """+" "+refuse+"""
+            'エラーの文が長すぎます。Oracle では、途中で切れます。'); END IF;
+                RETURN text;
+            END;
+            """),
         // NULL を許さない列へ入れる値。空の文字列を持てる列は、Oracle の側では NULL を断れない。
         ("required","(value NVARCHAR2) RETURN NVARCHAR2","""
                 missing EXCEPTION;
@@ -372,6 +402,29 @@ internal static partial class OracleSupport{
                 IF value IS NULL THEN RAISE_APPLICATION_ERROR(-20998,'Number 1014, State 1: A TOP or FETCH clause contains an invalid value.'); END IF;
                 IF value<0 THEN RAISE_APPLICATION_ERROR(-20998,'Number 127, State 1: A TOP N or FETCH rowcount value may not be negative.'); END IF;
                 RETURN value;
+            END;
+            """),
+        // 再帰の問い合わせの、次の段の番号。
+        ("next_level","(value NUMBER,maximum NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value>=maximum THEN RAISE_APPLICATION_ERROR(-20998,'Number 530, State 1: The statement terminated. The maximum recursion '||maximum||' has been exhausted before statement completion.'); END IF;
+                RETURN value+1;
+            END;
+            """),
+        // MERGE が、同じ行を2回以上選んだ。
+        ("merged_twice","(value NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value IS NOT NULL THEN RAISE_APPLICATION_ERROR(-20998,'Number 8672, State 1: The MERGE statement attempted to UPDATE or DELETE the same row more than once.'); END IF;
+                RETURN NULL;
+            END;
+            """),
+        // SQL Server は、外部キーを文の終わりに1回だけ調べる。Oracle の MERGE は、書く途中でも調べる。
+        ("merge_order","(value NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value IS NOT NULL THEN
+            """+" "+refuse+"""
+            '外部キーで指されているキーを、同じ MERGE で消して足し直すか、同じ MERGE で足した行を指しています。Oracle では、書く順によって失敗します。'); END IF;
+                RETURN NULL;
             END;
             """),
         ("substring","(value NVARCHAR2,first NUMBER,size_ NUMBER) RETURN NVARCHAR2","""
@@ -559,6 +612,26 @@ internal static partial class OracleSupport{
                     WHEN code IN (-1,-1476,-1427,-12899) THEN 1
                     WHEN error_number(code,message) IS NOT NULL THEN -1
                 END;
+            END;
+            """),
+        // SQL Server のエラーの文。DB が付ける文は製品で違うので、文の決まっている物のほかは、Oracle の文を返す。
+        ("error_text","(code NUMBER,message VARCHAR2,given VARCHAR2) RETURN NVARCHAR2","""
+            BEGIN
+                RETURN CASE
+                    WHEN code=-20998 THEN TO_NCHAR(REGEXP_REPLACE(given,'^Number -?[0-9]+, State [0-9]+: ?','',1,1))
+                    WHEN code=-1476 THEN N'Divide by zero error encountered.'
+                    WHEN code=-1427 THEN N'Subquery returned more than 1 value. This is not permitted when the subquery follows =, !=, <, <= , >, >= or when the subquery is used as an expression.'
+                    WHEN code=-20997 THEN TO_NCHAR(given)
+                    ELSE TO_NCHAR('ORA-'||LPAD(-code,5,'0')||': '||given)
+                END;
+            END;
+            """),
+        ("known_text","(value NVARCHAR2) RETURN NVARCHAR2","""
+            BEGIN
+                IF value IS NULL THEN
+            """+" "+refuse+"""
+            'エラーの文が空です。Oracle では、NULL と見分けられません。'); END IF;
+                RETURN value;
             END;
             """),
         ("known_error","(value NUMBER) RETURN NUMBER","""

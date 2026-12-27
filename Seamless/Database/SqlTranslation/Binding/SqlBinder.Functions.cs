@@ -650,9 +650,6 @@ internal sealed partial class SqlBinder{
             // 130 と 131 はイスラム暦の日付を読む。ほかの番号は、本物でもエラー 9809 になる。
             throw Unsupported(at,"SQLT110",$"書式の番号 {style} を付けた、文字から {target} への変換");
         }
-        if(source.Name=="uniqueidentifier"&&SqlTypeRules.IsString(target)&&target.Length is >=0 and <36){
-            throw Unsupported(at,"SQLT110",$"36文字より短い {target} への uniqueidentifier の変換(本物ではエラー 8170・8115)");
-        }
         if(style==0&&source.Name is "date" or "datetime2"&&SqlTypeRules.IsString(target)){
             // 書式を書かないときの date と datetime2 は、yyyy-mm-dd の形になる(datetime は Jan  1 2020 の形)。
             style=121;

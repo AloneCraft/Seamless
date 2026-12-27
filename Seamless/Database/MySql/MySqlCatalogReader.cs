@@ -149,7 +149,7 @@ internal static partial class MySqlCatalogReader{
 
         internal DatabaseCatalog Build(){
             var names=rows.Tables.ToLookup(static table=>table.Name,StringComparer.OrdinalIgnoreCase);
-            var definitions=new MySqlDefinitionReader(database.Name!,database.Collation,database.DivisionDigits,this.Relation,name=>[..rows.Columns[name].Select(static column=>(column.Name,column.ColumnType))],
+            var definitions=new MySqlDefinitionReader(database.Name!,database.Version,database.Collation,database.DivisionDigits,this.Relation,name=>[..rows.Columns[name].Select(static column=>(column.Name,column.ColumnType))],
                 rows.Views,rows.Routines,rows.Parameters,rows.Tables.Select(static table=>table.Name),(kind,name,code,text)=>this.Issue(kind,name,null,code,text));
             foreach(var table in rows.Tables){
                 if(names[table.Name].Count()>1){this.Refuse(table,"大文字と小文字だけが違う名前の表が、ほかにあります。");}
@@ -210,7 +210,10 @@ internal static partial class MySqlCatalogReader{
             var types=new DatabaseType[source.Length];
             for(var index=0;index<source.Length;index++){
                 var column=source[index];
-                if(MySqlTypes.Map(column.ColumnType,column.Nullable=="YES",out var reason,out var wider) is{} type){types[index]=type;}
+                if(MySqlTypes.Map(column.ColumnType,column.Nullable=="YES",out var reason,out var wider) is{} type){
+                    // 長さの上限は、キーでない列にも残す。計算列の長さは、式から決まる。
+                    types[index]=type with{DeclaresLength=type is{Kind:DatabaseTypeKind.String,MaximumLength:>0}&&!column.IsComputed};
+                }
                 else if(column.Collation is{} collation&&reason==MySqlTypes.Unmatched(collation)){unmatched.Add(column);}
                 else{reasons.Add($"列 {column.Name} ({column.Declared}): {reason}");}
                 if(wider){wide.Add(column);}

@@ -78,10 +78,7 @@ public sealed class OracleImports(ITestOutputHelper output){
 
     // ---- 型 ----
     [Theory]
-    [InlineData("NUMBER",0,null,null,"桁の決まりが無く")]
-    [InlineData("NUMBER",0,null,0,"桁の決まりが無く")]
-    [InlineData("NUMBER",0,29,0,"全部の桁を持てません")]
-    [InlineData("NUMBER",0,5,-24,"全部の桁を持てません")]
+    [InlineData("NUMBER",0,38,29,"小数の桁を全部は持てません")]
     [InlineData("FLOAT",0,126,null,"小数の桁の決まりが無く")]
     [InlineData("TIMESTAMP(6) WITH LOCAL TIME ZONE",0,null,6,"見る人の時間帯")]
     [InlineData("RAW",8001,null,null,"8000 バイトを超える")]
@@ -91,6 +88,19 @@ public sealed class OracleImports(ITestOutputHelper output){
     public void TypesWithoutTheSameValuesAreRefused(string name,int bytes,int? precision,int? scale,string reason){
         Assert.Null(OracleTypes.Map(new(name,bytes,precision,scale),true,out var problem,out _));
         Assert.Contains(reason,problem);
+    }
+    // 桁を書かない数と、28桁より広い数は、値を調べる前提で decimal にする。
+    [Theory]
+    [InlineData(null,null,"decimal(38,19)")]
+    [InlineData(38,19,"decimal(38,19)")]
+    [InlineData(null,0,"decimal(28,0)")]
+    [InlineData(38,0,"decimal(28,0)")]
+    [InlineData(38,2,"decimal(28,2)")]
+    [InlineData(5,-24,"decimal(28,0)")]
+    public void WideNumbersBecomeDecimals(int? precision,int? scale,string expected){
+        var type=new OracleColumnType("NUMBER",22,precision,scale);
+        Assert.True(OracleTypes.IsOverwide(type));
+        Assert.Equal(expected,Text(OracleTypes.Map(type,false,out _,out _)!));
     }
     // 列ごとの比べ方は、サーバーの設定(MAX_STRING_SIZE)を変えないと付けられない。実物では確かめていない。
     [Theory]
@@ -194,7 +204,7 @@ public sealed class OracleImports(ITestOutputHelper output){
         // 知らせ
         Assert.Equal(["BRIEF","CASE","Case","COMPUTED","BAD_TYPES"],Issues("TABLE").Order(StringComparer.Ordinal).OrderBy(static name=>name switch{"BRIEF"=>0,"CASE"=>1,"Case"=>2,"COMPUTED"=>3,_=>4}));
         var bad=catalog.ImportIssues.Single(static issue=>issue is{Code:"ORACLE_TABLE",Name:"BAD_TYPES"}).Difference;
-        foreach(var column in "ABCDEFG"){Assert.Contains("列 "+column+" (",bad,StringComparison.Ordinal);}
+        foreach(var column in "CDEFG"){Assert.Contains("列 "+column+" (",bad,StringComparison.Ordinal);}
         Assert.Equal(["WORD"],catalog.ImportIssues.Where(static issue=>issue.Code=="ORACLE_DEFAULT").Select(static issue=>issue.Column));
         Assert.Equal(["CHILD_NOTE","ORPHAN_COMPUTED","PARENT_NOTE"],Issues("CONSTRAINT").Order(StringComparer.Ordinal));
         Assert.Equal(["PARENT_BITS","PARENT_EXPRESSION","PARENT_UPPER"],Issues("INDEX").Order(StringComparer.Ordinal));

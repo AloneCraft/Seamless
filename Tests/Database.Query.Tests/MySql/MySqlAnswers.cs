@@ -11,7 +11,7 @@ namespace Database.Verification.Tests.MySql;
 public sealed class MySqlAnswers(ITestOutputHelper output){
     private static Definitions definitions=>Definitions.Shared;
     // 同じ答えになる書き方が無いか、まだ書けないため、理由を出して断る定義。書けるようになったら、ここから外す。
-    private static readonly string[] refused=["CatchFailure","CursorTryInside","FindText","ItemCaller","ItemTotal","LikePrefixSplits",
+    private static readonly string[] refused=["CatchFailure","CursorTryInside","FindText","ItemCaller","ItemTotal",
         "OrdersOf","ReplaceText","TempRules","TempUndoneByError","TempUndoneParts","TextToDateFails",
         "VariableRowsFailed","VariableRowsKept","VariableRowsRules","WithRecursionNames"];
     // 日時の7桁目を持つ行が答えに出る定義。MySQL の日時は6桁までなので、同じ答えにはできない。合格に数えない。
@@ -107,7 +107,7 @@ public sealed class MySqlAnswers(ITestOutputHelper output){
         output.WriteLine($"設定 {modes.Length} 通り|同じ {same}|違う {different.Count}|違うと分かっている {known}|日時の7桁目だけが違う {rounded}|作った定義 {definitions.Written.Count}/{definitions.Cases.Length}");
         Assert.True(different.Count==0,$"{different.Count} 件が SQL Server の答えと違います。\n"+string.Join("\n",different));
     }
-    private static CrossAnswer SixDigits(CrossAnswer answer)=>answer.Results is null?answer:answer with{Results=[..answer.Results.Select(static set=>set with{
+    internal static CrossAnswer SixDigits(CrossAnswer answer)=>answer.Results is null?answer:answer with{Results=[..answer.Results.Select(static set=>set with{
         Rows=[..set.Rows.Select(row=>row.Select((value,index)=>value is not null&&set.Columns[index].Type=="datetime"?PostgreSqlServer.SixDigits(value):value).ToArray())]
     })]};
 }

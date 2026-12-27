@@ -21,6 +21,9 @@ internal sealed partial class PostgreSqlWriter{
     // 直前の文の行数を取る文を足す。@@ROWCOUNT を読めるのは、行数の決まる文のすぐ次だけ。
     private Action? countRows;
     private bool countsRows;
+    // 結果の表をカーソルの名前で返す形か。戻り値も、最後の表として返すか。
+    private bool cursorResults,cursorStatus;
+    private int results;
 
     private static string Variable(string name)=>"\"@"+name.Replace("\"","\"\"",StringComparison.Ordinal)+"\"";
     private IReadOnlyList<string> Procedure(NativeQueryDefinition definition,string select){
@@ -60,8 +63,11 @@ internal sealed partial class PostgreSqlWriter{
         this.procedure=definition.Schema+"."+definition.Name;
         this.BeginBody(definition.Parameters);
         this.BeginNumbers(definition.ProcedureStatements);
-        this.CreateWorkTables();
         var flow=new PostgreSqlProcedureFlow(definition.ProcedureStatements);
+        this.cursorResults=flow.ChooseForm(this.Callee);
+        this.cursorStatus=this.cursorResults&&flow.ReturnsStatus;
+        this.CreateWorkTables();
+        if(this.cursorStatus){this.Declare(status+" integer;");}
         if(flow.ReturnsStatus){this.Line(status+":=0;");}
         this.indent=0;
         this.Statements(definition.ProcedureStatements);
@@ -71,10 +77,16 @@ internal sealed partial class PostgreSqlWriter{
         this.EndNumbers();
         // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
         flow.Check(this.types,source,this.Triggered,this.Callee);
-        this.Shape=new(flow.Columns,flow.ReturnsStatus,flow.Writes,flow.Transacts,flow.FiresTriggers);
+        this.Shape=new(flow.Columns,flow.ReturnsStatus,flow.Writes,flow.Transacts,flow.FiresTriggers){Cursors=this.cursorResults};
         var outputs=definition.Parameters.Any(static parameter=>parameter.IsOutput);
+        if(this.cursorResults){
+            if(outputs){throw new NotSupportedException("行を返しながら、出力引数も返す手続きは、PostgreSQL の形で書けません。");}
+            // 取り消した区間で開いたカーソルは、閉じてしまう。
+            if(flow.ReturnsUndone){throw new NotSupportedException("取り消す取引の中で行を返し、結果の表をカーソルで返す手続きは、PostgreSQL の形で書けません。");}
+            return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,[])+") RETURNS SETOF refcursor LANGUAGE plpgsql AS "+this.Body()];
+        }
         if(flow.Columns is{} columns){
-            if(outputs||flow.ReturnsStatus){throw new NotSupportedException("行を返しながら、出力引数か 0 でない戻り値も返す手続きは、PostgreSQL の形で書けません。");}
+            if(outputs){throw new NotSupportedException("行を返しながら、出力引数も返す手続きは、PostgreSQL の形で書けません。");}
             var row=columns.Select(static column=>(column.Name,Type(NativeTypeSource.Parse(column.SqlType)))).ToArray();
             return ["CREATE FUNCTION "+name+"("+this.ParameterList(definition.Parameters,row)+") RETURNS TABLE("+this.ColumnTypes(row)+") LANGUAGE plpgsql AS "+this.Body()];
         }
@@ -88,6 +100,8 @@ internal sealed partial class PostgreSqlWriter{
         this.declarations.Clear();
         this.body.Clear();
         this.passed=0;
+        this.results=0;
+        (this.cursorResults,this.cursorStatus)=(false,false);
         this.openCursors.Clear();
         this.cursors.Clear();
         this.indent=1;
@@ -244,8 +258,15 @@ internal sealed partial class PostgreSqlWriter{
             }
             case NativeProcedureResult result:{
                 var types=result.Columns.Select(static column=>NativeTypeSource.Parse(column.SqlType)).ToArray();
-                this.Line("RETURN QUERY "+this.Lines(result.Rows,types,this.Returned)+";");
-                counts=this.AfterWrite();
+                var query=this.Lines(result.Rows,types,this.Returned);
+                if(!this.cursorResults){
+                    this.Line("RETURN QUERY "+query+";");
+                    counts=this.AfterWrite();
+                    return;
+                }
+                if(result.Columns.Any(static column=>column.Name.Length==0)){throw new NotSupportedException("名前の無い列を返す手続きは、PostgreSQL の形で書けません。列に名前を付けてください。");}
+                // 表の関数の形と違い、列の名前は問い合わせで決まる。
+                counts=this.OpenResult("SELECT * FROM ("+query+") AS "+this.RowAlias("r")+"("+string.Join(",",result.Columns.Select(column=>this.Quote(column.Name)))+")");
                 return;
             }
             case NativeProcedureAssignment assignment:counts=this.Assign(assignment);return;
@@ -331,6 +352,7 @@ internal sealed partial class PostgreSqlWriter{
                 throw new NotSupportedException("呼び出す手続きの引数と合いません。 "+target.Name+" "+name);
             }
         }
+        if(shape.Cursors){throw new NotSupportedException("結果の表をカーソルで返す手続きを呼ぶ手続きは、PostgreSQL の形で書けません。 "+target.Schema+"."+target.Name);}
         var columns=shape.Columns?.Select(static column=>column.Name).ToArray()??[];
         var (items,received)=(new List<string>(),new List<Action>());
         foreach(var parameter in target.Parameters){
@@ -354,13 +376,28 @@ internal sealed partial class PostgreSqlWriter{
         }
         var routine=this.Relation(target.Schema,target.Name);
         var returned="0";
-        if(shape.Columns is not null){this.Line("RETURN QUERY SELECT * FROM "+routine+"("+string.Join(",",items)+");");}
+        if(shape.Columns is not null){
+            var rows="SELECT * FROM "+routine+"("+string.Join(",",items)+")";
+            if(this.cursorResults){_=this.OpenResult(rows);}
+            else{this.Line("RETURN QUERY "+rows+";");}
+        }
         else{
             if(shape.ReturnsStatus){items.Add(status+" => "+(returned=this.Receive(SqlTypeRules.Int,"0")));}
             this.Line("CALL "+routine+"("+string.Join(",",items)+");");
             foreach(var item in received){item();}
         }
         if(call.Status is{} result){this.Line(this.Parameter(result)+":="+this.ConvertValue(new NativeParameterExpression(result),returned,SqlTypeRules.Int,this.types.Variables[result])+";");}
+    }
+    // 結果の表を1つ、カーソルで返す。全部の行を一度読んで戻すので、行を読むときのエラーは、ここで起きる。
+    private Action OpenResult(string query){
+        var cursor=FormattableString.Invariant($"\"@@result{++this.results}\"");
+        this.Declare(cursor+" refcursor;");
+        this.Line("OPEN "+cursor+" SCROLL FOR "+query+";");
+        this.Line("MOVE FORWARD ALL FROM "+cursor+";");
+        var after=this.body.Count;
+        this.Line("MOVE ABSOLUTE 0 FROM "+cursor+";");
+        this.Line("RETURN NEXT "+cursor+";");
+        return this.After((after,this.Spaces()+"GET DIAGNOSTICS "+rowCount+"=ROW_COUNT;"));
     }
     private string Receive(SqlTypeDescriptor type,string initial){
         var variable=Variable(FormattableString.Invariant($"@out{++this.passed}"));

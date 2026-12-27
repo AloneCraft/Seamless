@@ -27,6 +27,14 @@ internal static partial class OracleTypes{
     // VARCHAR2 は後ろの空白も区別する。CHAR は長さまで空白で埋まり、比べるときは無視する。
     private const string TextCollation="Ordinal";
     private const string PaddedCollation="Latin1_General_BIN2";
+    /// <summary>C# の decimal が、どんな値でも正しく持てる桁。</summary>
+    internal const int Digits=28;
+    /// <summary>桁を書かない数を持つ decimal(38,19) の、整数の桁と小数の桁。bigint と足しても、小数の桁が減らない。</summary>
+    internal const int HalfDigits=19;
+    /// <summary>桁を書かない数か。書き出しは、それを NUMBER(38,19) の列にする。</summary>
+    internal static bool IsOpen(OracleColumnType type)=>type.Name=="NUMBER"&&type is{Precision:null} or{Precision:38,Scale:HalfDigits};
+    /// <summary>値を調べないと、C# の decimal に入るか分からない数の列か。</summary>
+    internal static bool IsOverwide(OracleColumnType type)=>type.Name=="NUMBER"&&(type.Precision is not{} precision||Math.Max(precision-Math.Min(type.Scale??0,0),type.Scale??0)>Digits);
     [GeneratedRegex(@"\ATIMESTAMP\((?<digits>[0-9])\)(?<zone> WITH (?<local>LOCAL )?TIME ZONE)?\z",RegexOptions.CultureInvariant)]private static partial Regex Timestamp();
 
     /// <summary>SeamlessDB の型へ直す。同じにできない型は null を返し、reason に理由を入れる。</summary>
@@ -68,13 +76,18 @@ internal static partial class OracleTypes{
         }
         DatabaseType Fixed(string name,int size,int precision=0,int scale=0,string? collation=null)=>SqlServerTypeMapper.Map(name,nullable,(short)size,(byte)precision,(byte)scale,collation:collation);
         DatabaseType? Number(){
-            if(source.Precision is not{} precision){return Refuse("桁の決まりが無く、値がどこまで大きくなるか決まりません。");}
+            // 桁を書かない数。整数か、整数19桁と小数19桁までの数として持つ。C# の decimal に入りきらない値は、行を読む前に見つけて止める。
+            if(IsOpen(source)||source.Precision is not{} precision){return source.Scale==0?Fixed("decimal",13,Digits):Fixed("decimal",17,38,HalfDigits);}
             var scale=source.Scale??0;
             // NUMBER(5,-2) は、100 の倍数だけが入る7桁の数。NUMBER(2,5) は、小数の先頭の3桁がいつも 0 の数。
             var digits=scale<0?precision-scale:Math.Max(precision,scale);
             wide=scale<0||scale>precision;
             scale=Math.Max(scale,0);
-            if(digits>28){return Refuse("C# の decimal では、全部の桁を持てません。");}
+            if(digits>Digits){
+                // 宣言は広くても、値は入ることが多い。入らない値があれば、行を読む前に止める。
+                if(scale>Digits){return Refuse("C# の decimal では、小数の桁を全部は持てません。");}
+                return Fixed("decimal",13,Digits,scale);
+            }
             if(scale==0&&digits<=18){
                 // 桁の数だけが決まっているので、どれも型の範囲に入る。
                 wide=true;

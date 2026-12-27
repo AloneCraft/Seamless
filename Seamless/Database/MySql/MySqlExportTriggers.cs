@@ -53,7 +53,11 @@ internal sealed class MySqlExportTriggers{
                 if(!SqlServerImportedAfterTriggers.CanBind(catalog,item.Trigger,fullRowTables)){throw new NotSupportedException("SeamlessDB の中で動かせない形のトリガーです。");}
                 RefuseCascade(item,program.Events);
                 if(program.CalledFunctions().Where(function=>!functions.Contains(function)).Select(static function=>function.Schema+"."+function.Name).FirstOrDefault() is{} missing){throw new NotSupportedException("呼び出す関数 "+missing+" を、書き出しません。");}
-                foreach(var action in program.Events){this.texts.Add((item,action,new MySqlWriter(types).Trigger(item.Schema,item.Table,program,action)));}
+                foreach(var action in program.Events){
+                    var body=new MySqlWriter(types);
+                    this.texts.Add((item,action,body.Trigger(item.Schema,item.Table,program,action)));
+                    this.differences.AddRange(body.Notes(CompatibilityObjectKind.Trigger,item.Schema,item.Table.Name).Where(note=>!this.differences.Contains(note)));
+                }
             });
         }
         foreach(var group in this.texts.GroupBy(static text=>(text.Item.Key,text.Action)).ToArray()){this.Try(group.First().Item,failures,()=>this.RefuseMixed([..group]));}
