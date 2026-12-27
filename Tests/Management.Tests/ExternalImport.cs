@@ -1897,23 +1897,15 @@ public sealed class ExternalImport{
             Assert.Equal(new[]{"caught","515"},messages);
             Assert.Equal(originalMessages,messages);
             Assert.Equal("[null]",Assert.Single((await ReadProcedure(insertSql,"SELECT ERROR_NUMBER()")).Rows));
-            const string originalDoomed="""
-                SET XACT_ABORT ON;
-                BEGIN TRANSACTION;
-                DECLARE @value int,@status int;
-                EXEC #WriteEvent NULL,@value OUTPUT;
-                EXEC @status=#WriteEvent -1,@value OUTPUT;
-                SELECT @status AS Status,@value AS Value;
-                ROLLBACK TRANSACTION;
-                SET XACT_ABORT OFF;
-                """;
-            await using(var abort=new SqlCommand("SET XACT_ABORT ON",insertSql)){await abort.ExecuteNonQueryAsync();}
-            await using(var transaction=(SqlTransaction)await insertSql.BeginTransactionAsync()){
-                Assert.Equal(invalid,await CallOutput(insertSql,"dbo.WriteEvent",DBNull.Value,DBNull.Value,transaction));
-                var doomed=await CallOutput(insertSql,"dbo.WriteEvent",-1,DBNull.Value,transaction);
-                Assert.Equal(((object)0,(object?)-1),doomed);
-                Assert.Equal("[0,-1]",Assert.Single((await ReadProcedure(originalSql,originalDoomed)).Rows));
-                await transaction.RollbackAsync();
+            // 直接呼んだ手続きが確定できない取引を残すと、呼び出しの終わりに 3998 で取り消される。
+            foreach(var (connection,name) in new[]{(insertSql,"dbo.WriteEvent"),(originalSql,"#WriteEvent")}){
+                await using(var abort=new SqlCommand("SET XACT_ABORT ON",connection)){await abort.ExecuteNonQueryAsync();}
+                await using(var transaction=(SqlTransaction)await connection.BeginTransactionAsync()){
+                    var error=await Assert.ThrowsAsync<SqlException>(()=>CallOutput(connection,name,DBNull.Value,DBNull.Value,transaction));
+                    Assert.Equal(3998,error.Number);
+                }
+                await using(var count=new SqlCommand("SELECT @@TRANCOUNT",connection)){Assert.Equal(0,await count.ExecuteScalarAsync());}
+                await using(var off=new SqlCommand("SET XACT_ABORT OFF",connection)){await off.ExecuteNonQueryAsync();}
             }
             await using var denied=new SqlConnection(writerSettings.ConnectionString){
                 AccessToken=issuer.CreateToken(OidcDevelopmentIssuer.Audience,viewer.Value,scope:"seamless.database")
