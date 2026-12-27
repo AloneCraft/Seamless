@@ -29,7 +29,8 @@ public static partial class Program{
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("初回設定: setup-local --root <新しい保存先> --admin <管理者> --config <起動設定ファイル> / 既存登録: configure-local --root <保存先> --certificate <pfx> --config <起動設定ファイル> / 起動: serve --config <起動設定ファイル> またはIDE用 serve --workspace-config。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("既存DBへ更新監査を導入: enable-update-audit --root <停止中の管理領域> --database <DB名> --backup <空の退避先> [--operation-id <GUID>] / 結果照会: get-operation --root <停止中の管理領域> --operation-id <GUID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("空DBの公開版を復旧: rebuild-empty-database --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --backup <空の退避先> --verification-copy <空の検証先> --verifier <旧依存DLLで動かす検証用実行ファイル>。");}
-            if(args.Length==0||args[0]=="--help"){Console.WriteLine("主キー付き表の行を保持してDBを現ホスト向けに復旧: rebuild-database-host。引数は rebuild-empty-database と同じです。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("DBの移行を検査だけ: inspect-database-migration --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --work <写しを置く、まだないフォルダー> [--verifier <旧依存DLLで動かす検証用実行ファイル>]。移行の理由、行数、必要な空き、扱えない型、計算列の違いを出します。管理領域は変えません。移せない理由があれば終了コードは 2 です。");}
+            if(args.Length==0||args[0]=="--help"){Console.WriteLine("全部の行と登録クエリを保持してDBを現ホスト向けに復旧: rebuild-database-host。引数は rebuild-empty-database と同じです。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("削除したDBをバックアップから復元: restore-deleted-database --root <停止中の管理領域> --operation-id <削除の操作ID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("署名付きバックアップから同名 DB を復元: restore-database-backup --root <停止中の復元先の管理領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("隔離 Windows VM で復元試験: rehearse-database-backup --machine <VM名> --scratch-root <VM内の作業領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
@@ -54,15 +55,40 @@ public static partial class Program{
             if(args[0] is "migrate-drafts" or "migrate-database-placement"){
                 throw new ManagementException("Unsupported","旧形式のDB配置と下書きの移行は終了しました。新しい管理領域を使用してください。");
             }
-            if(args[0] is "rebuild-empty-database" or "verify-empty-database" or "rebuild-database-host" or "export-database-for-host-rebuild"){
+            if(args[0] is "rebuild-empty-database" or "verify-empty-database" or "rebuild-database-host" or HostRebuildRows.ExportCommand or "inspect-database-migration"){
                 var recoveryRoot=Required("--root");var id=Required("--database-id");var artifact=Required("--artifact");
                 var version=OptionalPositiveNumber("--version")??throw new ArgumentException("--version が必要です。");
-                if(args[0] is "verify-empty-database" or "export-database-for-host-rebuild"){
-                    Console.OutputEncoding=new System.Text.UTF8Encoding(false);
-                    Console.WriteLine(EmptyDatabaseRebuild.Verify(recoveryRoot,id,version,artifact,args[0]=="export-database-for-host-rebuild"?Required("--output"):null));return 0;
+                Console.OutputEncoding=new System.Text.UTF8Encoding(false);
+                if(args[0]==HostRebuildRows.ExportCommand&&Optional("--output") is null){
+                    // 標準出力は行を渡すのに使うので、ほかの部品が書く文字は標準エラーへ回す
+                    using var output=Console.OpenStandardOutput();
+                    using var requests=Console.OpenStandardInput();
+                    Console.SetOut(Console.Error);
+                    EmptyDatabaseRebuild.Serve(recoveryRoot,id,version,artifact,requests,output);
+                    return 0;
+                }else if(args[0]==HostRebuildRows.ExportCommand){
+                    Console.WriteLine(EmptyDatabaseRebuild.Verify(recoveryRoot,id,version,artifact,Required("--output")));
+                    return 0;
+                }else if(args[0]=="verify-empty-database"){
+                    Console.WriteLine(EmptyDatabaseRebuild.Verify(recoveryRoot,id,version,artifact));
+                    return 0;
+                }else{
                 }
                 using var cancellation=new CancellationTokenSource();ConsoleCancelEventHandler commandCancel=(_,eventArgs)=>{eventArgs.Cancel=true;cancellation.Cancel();};Console.CancelKeyPress+=commandCancel;
                 try{
+                    if(args[0]=="inspect-database-migration"){
+                        var report=MigrationInspection.Inspect(recoveryRoot,id,version,artifact,Required("--work"),Optional("--verifier"),cancellation.Token);
+                        Console.WriteLine(JsonSerializer.Serialize(report,new JsonSerializerOptions(ManagementJson.Options){
+                            WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+                            Converters={new System.Text.Json.Serialization.JsonStringEnumConverter()}
+                        }));
+                        if(report.Blocks.Length==0){
+                            return 0;
+                        }else{
+                            return 2;
+                        }
+                    }else{
+                    }
                     var rebuilt=EmptyDatabaseRebuild.Run(recoveryRoot,id,version,artifact,Required("--backup"),Required("--verification-copy"),Required("--verifier"),cancellation.Token,preserveRows:args[0]=="rebuild-database-host");
                     Console.WriteLine(JsonSerializer.Serialize(rebuilt,ManagementJson.Options));return 0;
                 }finally{Console.CancelKeyPress-=commandCancel;}

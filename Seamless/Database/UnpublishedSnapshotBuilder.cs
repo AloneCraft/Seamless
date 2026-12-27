@@ -56,6 +56,28 @@ public abstract partial class DatabaseContainer{
             }
         }
 
+        /// <summary>途中まで入れた表を空にし、最初から入れ直せるようにする。</summary>
+        internal void Clear<TKey,TRecord>(StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct=>
+            this.Clear(table.DirectLongCount,table.DirectClear,table.SeedEqualityIndexes is not null);
+        internal void Clear<TRecord>(StoredTable<TRecord> table) where TRecord:notnull=>
+            this.Clear(table.DirectLongCount,table.DirectClear,table.SeedEqualityIndexes is not null);
+        private void Clear(long rows,Action clear,bool hasIndexes){
+            lock(this.owner.gate){
+                this.Check();
+                if(this.owner.Options.TransactionHistory is not null||hasIndexes||this.migrationWriters.Count!=0){
+                    throw new NotSupportedException("版の履歴か索引を持つ DB では、途中まで入れた表を空にできません。");
+                }else{
+                }
+                try{
+                    clear();
+                    Interlocked.Add(ref this.rowCount,-rows);
+                }catch{
+                    this.failed=true;
+                    throw;
+                }
+            }
+        }
+
         internal MigrationWriter<TRecord> OpenMigrationWriter<TRecord>(StoredTable<TRecord> table) where TRecord:notnull{
             lock(this.owner.gate){
                 this.Check();

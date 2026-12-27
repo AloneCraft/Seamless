@@ -3,8 +3,11 @@
 using System.Buffers.Binary;
 using System.Text.Json.Nodes;
 using Microsoft.SqlServer.Types;
+using Seamless.Collections;
 using Seamless.Database;
+using Seamless.Database.Query;
 using Seamless.Database.Transfer;
+using Seamless.Transactions;
 using Transfer=Seamless.Database.Transfer.RowTransfer;
 namespace Test.Seamless.Database.Transfers;
 /// <summary>版をまたいで DB を移すための、行の受け渡し。</summary>
@@ -16,7 +19,7 @@ public sealed class RowTransfer{
     private static readonly Sample First=new(1,"a😀",new(2026,12,26,1,2,3,TimeSpan.FromHours(-5)),new(2026,12,26,1,2,3,DateTimeKind.Utc),new(2026,12,26),new(1,2,3),TimeSpan.FromTicks(-2),
         -1.50m,new("00112233-4455-6677-8899-aabbccddeeff"),1.5,-2f,(Half)1.5,-2,(UInt128)1<<64,true,'あ',255,-2,-2,65535,uint.MaxValue,-2,ulong.MaxValue,Level.High,[0,255],null,7,new("市",9));
     private static readonly Sample Second=new(2,null,default,default,default,default,default,0m,default,0,0,default,0,0,false,'\0',0,0,0,0,0,0,0,default,null!,5,null,new("",0));
-    // 書き出しの形式 1 は、将来の版がずっと読む約束の形。ここの値を変えてはいけない。形を変えるときは形式の番号を増やし、この試験は残す。
+    // 値の形は、書き出しの形式 1 から同じ。将来の版がずっと読む約束の形なので、ここの値を変えてはいけない。形を変えるときは形式の番号を増やし、この試験は残す。
     private const string FirstBytes="01"
         +"0101000000"+"010300000061003DD800DE"          // int、string（文字数と UTF-16）
         +"0180FF2EC31563DF08D4FE"                          // DateTimeOffset：世界標準時の時刻と、時差 -300 分
@@ -66,16 +69,17 @@ public sealed class RowTransfer{
             Transfer.Export(database,directory,Receipt);
             Assert.Equal(["manifest.json","table-0001.rows","table-0002.rows"],Directory.EnumerateFiles(directory).Select(Path.GetFileName).Order(StringComparer.Ordinal));
             // 表は名前の順。Others は空の表
-            Assert.Equal("5345414D524F57530100000001000000"+"FFFFFFFF"+new string('0',48),Hex(File.ReadAllBytes(Path.Combine(directory,"table-0001.rows"))));
+            Assert.Equal("5345414D524F57530200000001000000"+"FFFFFFFF"+new string('0',48),Hex(File.ReadAllBytes(Path.Combine(directory,"table-0001.rows"))));
             var rows=Hex(File.ReadAllBytes(Path.Combine(directory,"table-0002.rows")));
-            Assert.StartsWith("5345414D524F57530100000002000000",rows);
+            Assert.StartsWith("5345414D524F57530200000002000000",rows);
             // 表に入れるときに、時差は0に、小数は 1.5 にそろう
             Assert.Contains(FirstBytes.Replace("DF08D4FE","DF080000").Replace("0196000000000000000000000000000280","010F000000000000000000000000000180"),rows);
             // 行の値から別のプログラム（Python の xxhash）で求めた和
             const string sum="E028BD7B08207F1D424B907995BFE145";
             Assert.EndsWith("FFFFFFFF"+"0200000000000000"+Hex(Convert.FromHexString(sum).AsEnumerable().Reverse().ToArray()),rows);
             var manifest=JsonNode.Parse(File.ReadAllText(Path.Combine(directory,"manifest.json")))!;
-            Assert.Equal(1,(int)manifest["exportFormat"]!);
+            Assert.Equal(2,(int)manifest["exportFormat"]!);
+            Assert.Empty(manifest["identities"]!.AsArray());
             Assert.Equal(Environment.Version.Major,(int)manifest["source"]!["dotnet"]!);
             Assert.Equal(Receipt,(string)manifest["source"]!["receipt"]!);
             var table=manifest["tables"]![1]!;
@@ -178,7 +182,7 @@ public sealed class RowTransfer{
         {"行が足りない","件数が違います"},{"終わりの件数","件数が違います"},{"終わりの和","検査用の数の和"},{"後ろに余分","余分なデータ"},
         {"先頭の印","先頭が正しくありません"},{"表のファイルの入れ替え","先頭が正しくありません"},
         {"目録の件数","件数が違います"},{"目録の和","検査用の数の和"},{"目録の列","列が違います"},{"目録の見本","列 At の値を書く形が"},{"目録の表","表が一致しません"},
-        {"目録がない","目録がありません"},{"壊れた目録","目録を読めません"},{"違う番号","書き出しの形式は 2"},{"違う DB","取り込む対象と一致しません"},{"余分なファイル","目録と一致しません"}
+        {"目録がない","目録がありません"},{"壊れた目録","目録を読めません"},{"違う番号","書き出しの形式は 3"},{"目録の種類","表が一致しません"},{"目録の和がない","数の和がありません"},{"違う DB","取り込む対象と一致しません"},{"余分なファイル","目録と一致しません"}
     };
     [Theory,MemberData(nameof(Damages)),Trait("Category","Integration")]public void Import_Damaged(string damage,string message){
         var root=TestPath.Directory<RowTransfer>(nameof(Import_Damaged),damage);
@@ -221,6 +225,276 @@ public sealed class RowTransfer{
             }
             Assert.Contains("一致しません",DatabaseAssertions.Throws<InvalidDataException>(()=>transfer.Verify(target,default)).Message);
         }
+    }
+    [Fact,Trait("Category","Integration")]public void Kinds(){
+        // キーのない表、集計の表、公開していない表、取引を通さない表、実行時に作った表
+        var root=TestPath.Directory<RowTransfer>(nameof(Kinds));
+        var directory=Path.Combine(root,"out");
+        using(var source=new KindsDatabase(Options(Path.Combine(root,"source")))){
+            FillKinds(source);
+            Transfer.Export(source,directory,Receipt);
+        }
+        var tables=JsonNode.Parse(File.ReadAllText(Path.Combine(directory,"manifest.json")))!["tables"]!.AsArray();
+        Assert.Equal([("Hidden","keyedTable",1),("Pairs","table",2),("Related","keyedTable",1),("Rows","keyedTable",1),("Labels","keyedSet",2),("Words","set",3),
+            ("~runtime-sql-v1.catalog","runtimeCatalog",3),("~runtime-sql-v1.rows","runtimeRows",3)],
+            tables.Select(static table=>((string)table!["name"]!,(string)table["kind"]!,(int)table["rows"]!)));
+        // 値1つだけの行は、名前のない列1つ
+        Assert.Equal(("","System.String"),((string)tables[5]!["columns"]![0]!["name"]!,(string)tables[5]!["columns"]![0]!["type"]!));
+        using var transfer=new Transfer(directory,Receipt);
+        using(var target=new KindsDatabase(Options(Path.Combine(root,"target")))){
+            transfer.Import(target,default);
+        }
+        using(var reopened=new KindsDatabase(Options(Path.Combine(root,"target")))){
+            transfer.Verify(reopened,default);
+            CheckKinds(reopened);
+            // 続きの番号と、新しい表も使える
+            using(var transaction=reopened.RuntimeSql.BeginTransaction()){
+                Assert.Equal(5,reopened.RuntimeSql.InsertRow("dbo","Notes",[4,"続き"]));
+                _=reopened.RuntimeSql.CreateTable("dbo","More",[new("Id","int",false)]);
+                transaction.Commit();
+            }
+            Assert.Contains("一致しません",DatabaseAssertions.Throws<InvalidDataException>(()=>transfer.Verify(reopened,default)).Message);
+        }
+        {
+            // 取引を通さない表の行が1つ違う
+            using var changed=new KindsDatabase(Options(Path.Combine(root,"changed")));
+            transfer.Import(changed,default);
+            transfer.Verify(changed,default);
+            Assert.True(changed.Labels.RemoveKey(2));
+            Assert.True(changed.Labels.Add(new(2,"別")));
+            Assert.Contains("表 Labels",DatabaseAssertions.Throws<InvalidDataException>(()=>transfer.Verify(changed,default)).Message);
+        }
+        {
+            // プロパティにない表の行を、黙って落とさない
+            using var undeclared=new UndeclaredDatabase(Options(Path.Combine(root,"undeclared")));
+            var refused=Path.Combine(root,"refused");
+            Assert.Contains("Lost",DatabaseAssertions.Throws<NotSupportedException>(()=>Transfer.Export(undeclared,refused,Receipt)).Message);
+            Assert.False(Directory.Exists(refused));
+        }
+    }
+    [Fact,Trait("Category","Integration")]public void Pipe(){
+        var root=TestPath.Directory<RowTransfer>(nameof(Pipe));
+        using var source=new KindsDatabase(Options(Path.Combine(root,"source")));
+        FillKinds(source);
+        {
+            // 切れずに最後まで。取り込みと照合で、同じ接続から2回読む
+            var connections=0;
+            var target=Path.Combine(root,"target");
+            using var transfer=new Transfer(new RowPipe(()=>Connect(source,ref connections,long.MaxValue)),Receipt);
+            Move(transfer,target);
+            Assert.Equal((1,0),(connections,transfer.Retries));
+        }
+        {
+            // どの表の途中で切れても、その表だけをやり直す。目録の後ろの、表のバイト数で切る場所を決める
+            var connections=0;
+            var limits=new Queue<long>([30,250,330,400,470,560,700,1200]);
+            RowPipeConnection Next(){
+                if(!limits.TryDequeue(out var limit)){
+                    limit=long.MaxValue;
+                }else{
+                }
+                return Connect(source,ref connections,limit);
+            }
+            // 1つの表は3回までなので、切れる回数を表ごとに分ける
+            using var transfer=new Transfer(new RowPipe(Next),Receipt);
+            Move(transfer,Path.Combine(root,"cut"));
+            Assert.Equal(connections-1,transfer.Retries);
+            Assert.InRange(transfer.Retries,5,8);
+        }
+        {
+            // 同じ表が続けて切れるときは、3回目であきらめる
+            var connections=0;
+            using var transfer=new Transfer(new RowPipe(()=>Connect(source,ref connections,30)),Receipt);
+            using var target=new KindsDatabase(Options(Path.Combine(root,"broken")));
+            Assert.Contains("途中で切れています",DatabaseAssertions.Throws<InvalidDataException>(()=>transfer.Import(target,default)).Message);
+            Assert.Equal((3,2),(connections,transfer.Retries));
+        }
+        {
+            // つなぎ直したら、別の DB になっていた
+            using var other=new KindsDatabase(Options(Path.Combine(root,"other")));
+            var connections=0;
+            RowPipeConnection Next(){
+                if(connections==0){
+                    return Connect(source,ref connections,30);
+                }else{
+                    return Connect(other,ref connections,long.MaxValue);
+                }
+            }
+            using var transfer=new Transfer(new RowPipe(Next),Receipt);
+            using var target=new KindsDatabase(Options(Path.Combine(root,"changed")));
+            Assert.Contains("目録が前と違いました",DatabaseAssertions.Throws<InvalidDataException>(()=>transfer.Import(target,default)).Message);
+        }
+        void Move(Transfer transfer,string directory){
+            using(var target=new KindsDatabase(Options(directory))){
+                transfer.Import(target,default);
+            }
+            using(var reopened=new KindsDatabase(Options(directory))){
+                transfer.Verify(reopened,default);
+                CheckKinds(reopened);
+            }
+        }
+    }
+    /// <param name="limit">目録の後に届くバイト数の上限。</param>
+    private static RowPipeConnection Connect(DatabaseContainer source,ref int connections,long limit){
+        connections++;
+        var connection=RowPipe.Connect(source,Receipt);
+        return connection with{Rows=new CutStream(connection.Rows,limit)};
+    }
+    /// <summary>目録の後、決めたバイト数で終わる流れ。</summary>
+    private sealed class CutStream(Stream input,long limit):Stream{
+        private readonly byte[] head=new byte[sizeof(int)];
+        private long position;
+        public override int Read(Span<byte> buffer){
+            if(this.position<this.head.Length){
+                input.ReadExactly(this.head);
+                this.head.CopyTo(buffer);
+                this.position=this.head.Length;
+                return this.head.Length;
+            }else{
+            }
+            var end=this.head.Length+BinaryPrimitives.ReadInt32LittleEndian(this.head)+limit;
+            if(end<0){
+                end=long.MaxValue;
+            }else{
+            }
+            var count=input.Read(buffer[..(int)Math.Min(buffer.Length,end-this.position)]);
+            this.position+=count;
+            return count;
+        }
+        public override int Read(byte[] buffer,int offset,int count)=>this.Read(buffer.AsSpan(offset,count));
+        public override bool CanRead=>true;
+        public override bool CanSeek=>false;
+        public override bool CanWrite=>false;
+        public override long Length=>throw new NotSupportedException();
+        public override long Position{get=>throw new NotSupportedException();set=>throw new NotSupportedException();}
+        public override void Flush(){
+        }
+        public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+        public override void SetLength(long value)=>throw new NotSupportedException();
+        public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+    }
+    [Fact,Trait("Category","Integration")]public void Computed(){
+        // 計算して保存した列を、この版で計算し直して比べる
+        var root=TestPath.Directory<RowTransfer>(nameof(Computed));
+        using var source=new Orders(Options(Path.Combine(root,"source")));
+        using(var snapshot=source.BeginUnpublishedSnapshot()){
+            // LineTotal は 数量×単価。2行目だけ、別の版で計算したかのように違う
+            snapshot.Insert(source.Details,new(new(1,1),new(2026,12,27),3,7,1.50m,4.50m,3m,1m,2m,new(2026,12,27)));
+            snapshot.Insert(source.Details,new(new(1,2),new(2026,12,27),3,7,1.50m,4.49m,3m,1m,2m,new(2026,12,27)));
+            snapshot.Complete();
+        }
+        using var next=new Orders(Options(Path.Combine(root,"next")));
+        using var transfer=new Transfer(new RowPipe(()=>RowPipe.Connect(source,Receipt)),Receipt);
+        var results=transfer.CompareComputed(next,static _=>{
+            GeneratedRowExpression<global::AdventureWorks2017.Tables.Purchasing.PurchaseOrderDetail>.Evaluate=static (row,ordinal)=>ordinal switch{
+                6=>row.OrderQty*row.UnitPrice,
+                9=>row.ReceivedQty-row.RejectedQty,
+                _=>throw new ArgumentOutOfRangeException(nameof(ordinal))
+            };
+            return null;
+        },default);
+        transfer.Finish();
+        Assert.Equal([("Details","LineTotal",2,1),("Details","StockedQty",2,0)],results.Select(static result=>(result.Table,result.Column,(int)result.Rows,(int)result.Different)));
+        Assert.All(results,static result=>Assert.Null(result.Unchecked));
+        Assert.Contains("保存した値 4.49",results[0].Example);
+        Assert.Contains("計算し直した値 4.5",results[0].Example);
+        {
+            // 計算し直せないときは、違いなしにしないで理由を付ける
+            using var skipped=new Transfer(new RowPipe(()=>RowPipe.Connect(source,Receipt)),Receipt);
+            Assert.All(skipped.CompareComputed(next,static _=>"式を読めません",default),static result=>Assert.Equal((2L,"式を読めません"),(result.Rows,result.Unchecked)));
+            Assert.All(skipped.CompareComputed(next,static _=>null,default),static result=>Assert.Contains("宣言にありません",result.Unchecked));
+        }
+        // 終わったら評価器を外すので、保存した値がそのまま読める
+        Assert.Equal(4.49m,source.Details.Single(static row=>row.PurchaseOrderDetailID==2).LineTotal);
+    }
+    [Fact,Trait("Category","Integration")]public async Task StoredChanges(){
+        var root=TestPath.Directory<RowTransfer>(nameof(StoredChanges));
+        var closed=Path.Combine(root,"closed");
+        var crashed=Path.Combine(root,"crashed");
+        using(var database=new KindsDatabase(Options(closed))){
+            FillKinds(database);
+            using(var transaction=database.BeginTransaction()){
+                database.Rows.Insert(new("途中",2));
+                transaction.Commit();
+            }
+            // 閉じる前のファイルは、電源が切れたときと同じ形
+            foreach(var path in Directory.EnumerateFiles(closed,"*",SearchOption.AllDirectories).Where(static path=>!path.EndsWith(".lock",StringComparison.Ordinal))){
+                var target=Path.Combine(crashed,Path.GetRelativePath(closed,path));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                using var from=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
+                using var to=File.Create(target);
+                from.CopyTo(to);
+            }
+        }
+        Assert.Equal(new(0,0,0),DatabaseContainer.ReadStoredChanges(closed,"audit-v1"));
+        var before=Files(crashed);
+        var changes=DatabaseContainer.ReadStoredChanges(crashed,"audit-v1");
+        Assert.InRange(changes.Unapplied,1,100);
+        Assert.Equal((0L,0L),(changes.Undecided,changes.Unsent));
+        // 調べるだけで、直さない
+        Assert.Equal(before,Files(crashed));
+        Assert.Empty(DatabaseContainer.FindMigrationReasons(closed));
+        {
+            // 準備を書いた所で止まり、確定が書かれていない取引
+            var undecided=Path.Combine(root,"undecided");
+            await using(var journal=new PreparedTransactionJournal(Path.Combine(undecided,"wal-prepared-v1"),failureInjection:static _=>throw new IOException("止まった"))){
+                _=await Assert.ThrowsAsync<TransactionCommitException>(()=>journal.CommitAsync(Guid.NewGuid(),[new(0,1,WalMutation.Insert,"試験",[1],[2])]).AsTask());
+            }
+            Assert.Equal(new(0,1,0),DatabaseContainer.ReadStoredChanges(undecided,"audit-v1"));
+        }
+        {
+            // 別の .NET の大きい版で書いた保存
+            var store=Path.Combine(closed,"store-v2","store.json");
+            var json=JsonNode.Parse(File.ReadAllText(store))!;
+            json["Saved"]!["Dotnet"]=9;
+            File.WriteAllText(store,json.ToJsonString());
+            Assert.Contains(".NET の大きい版が違います",Assert.Single(DatabaseContainer.FindMigrationReasons(closed)));
+        }
+        static string[] Files(string directory)=>[..Directory.EnumerateFiles(directory,"*",SearchOption.AllDirectories).Order(StringComparer.Ordinal)
+            .Select(static path=>path+" "+Convert.ToHexString(global::System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))];
+    }
+    internal sealed class Orders(DatabaseContainerOptions options):DatabaseContainer(options){
+        public Table<global::AdventureWorks2017.Keys.Purchasing.PurchaseOrderDetail,global::AdventureWorks2017.Tables.Purchasing.PurchaseOrderDetail> Details=>
+            this.Table<global::AdventureWorks2017.Keys.Purchasing.PurchaseOrderDetail,global::AdventureWorks2017.Tables.Purchasing.PurchaseOrderDetail>(static row=>new(row.PurchaseOrderID,row.PurchaseOrderDetailID));
+        protected override void EnsureTransactionSchema()=>_=this.Details;
+    }
+    private static void FillKinds(KindsDatabase database){
+        using(var transaction=database.BeginTransaction()){
+            database.Rows.Insert(new("東京",1));
+            database.Pairs.Insert(new("あ",1));
+            database.Pairs.Insert(new("あ",2));
+            database.FillHidden(new("隠れた行",7));
+            database.FillRelated(new("集計",3));
+            transaction.Commit();
+        }
+        Assert.True(database.Labels.Add(new(1,"赤")));
+        Assert.True(database.Labels.Add(new(2,"")));
+        Assert.True(database.Words.Add("a😀"));
+        Assert.True(database.Words.Add("é"));
+        Assert.True(database.Words.Add(""));
+        var sql=database.RuntimeSql;
+        using(var transaction=sql.BeginTransaction()){
+            _=sql.CreateTable("dbo","Dropped",[new("Id","int",false)]);
+            _=sql.InsertRow("dbo","Dropped",[1]);
+            sql.DropTable("dbo","Dropped");
+            _=sql.CreateTable("dbo","Notes",[new("Id","int",false,IsPrimaryKey:true),new("Text","nvarchar",true,50)]);
+            _=sql.CreateTable("dbo","Empty",[new("Amount","decimal",false,Precision:10,Scale:2)]);
+            _=sql.InsertRow("dbo","Notes",[1,"メモ"]);
+            _=sql.InsertRow("dbo","Notes",[2,null]);
+            _=sql.InsertRow("dbo","Notes",[3,""]);
+            transaction.Commit();
+        }
+    }
+    private static void CheckKinds(KindsDatabase database){
+        Assert.Equal([new Address("あ",1),new Address("あ",2)],database.Pairs.OrderBy(static row=>row.Number));
+        Assert.Equal(new Address("集計",3),database.Related.Single());
+        Assert.Equal(new Address("東京",1),database.Rows[1]);
+        Assert.Equal(new Address("隠れた行",7),database.ReadHidden(7));
+        Assert.Equal([new TransferLabel(1,"赤"),new TransferLabel(2,"")],database.Labels.OrderBy(static row=>row.Key));
+        Assert.Equal(["","a😀","é"],database.Words.Order(StringComparer.Ordinal));
+        var sql=database.RuntimeSql;
+        Assert.Equal(["Empty","Notes"],sql.Tables.Select(static table=>table.Name).Order(StringComparer.Ordinal));
+        Assert.Equal([(2L,1,"メモ"),(3L,2,null),(4L,3,"")],sql.ReadRows("dbo","Notes",sql.SchemaRevision).OrderBy(static row=>row.RowId).Select(static row=>(row.RowId,(int)row.Values[0]!,(string?)row.Values[1])));
     }
     private static string ExportSamples(string root){
         var directory=Path.Combine(root,"out");
@@ -298,6 +572,12 @@ public sealed class RowTransfer{
             case "目録の表":
                 Change(static json=>json["tables"]![1]!["name"]="Missing");
                 break;
+            case "目録の種類":
+                Change(static json=>json["tables"]![1]!["kind"]="keyedSet");
+                break;
+            case "目録の和がない":
+                Change(static json=>json["tables"]![1]!["check"]=null);
+                break;
             case "目録がない":
                 File.Delete(manifest);
                 break;
@@ -305,7 +585,7 @@ public sealed class RowTransfer{
                 File.WriteAllText(manifest,File.ReadAllText(manifest)[..^20]);
                 break;
             case "違う番号":
-                Change(static json=>json["exportFormat"]=2);
+                Change(static json=>json["exportFormat"]=3);
                 break;
             case "違う DB":
                 break;
@@ -337,6 +617,30 @@ public sealed class RowTransfer{
     internal readonly record struct Place(int Id,SqlHierarchyId Node,SqlHierarchyId? Optional,SqlGeometry Shape,SqlGeography Location);
     internal readonly record struct Times(int Id,FieldSet<DateTimeOffset> Points,FieldSet<string> Tags);
     internal readonly record struct Undecided(int Id,System.Numerics.Complex Value);
+    internal sealed class KindsDatabase(DatabaseContainerOptions options):RuntimeSqlDatabaseContainer(options,"row-transfer-kinds"){
+        public Table<int,Address> Rows=>this.Table<int,Address>(static row=>row.Number);
+        public Table<Address> Pairs=>this.Table<Address>();
+        public Relation<int,Address> Related=>this.Relation<int,Address>(static row=>row.Number);
+        public global::Seamless.Database.Set<int,TransferLabel> Labels=>this.Set<int,TransferLabel>();
+        public global::Seamless.Database.Set<string> Words=>this.Set<string>();
+        private Table<int,Address> Hidden=>this.Table<int,Address>(static row=>row.Number);
+        internal void FillRelated(Address row)=>AssignRelation(this.Related,new([row]));
+        internal void FillHidden(Address row)=>this.Hidden.Insert(row);
+        internal Address ReadHidden(int number)=>this.Hidden[number];
+        protected override void EnsureTransactionSchema(){
+            _=this.Rows;
+            _=this.Pairs;
+            _=this.Related;
+            _=this.Hidden;
+        }
+    }
+    internal sealed class UndeclaredDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
+        public Table<int,Address> Rows=>this.Table<int,Address>(static row=>row.Number);
+        protected override void EnsureTransactionSchema(){
+            _=this.Rows;
+            _=this.Table<int,Address>(static row=>row.Number,"Lost");
+        }
+    }
     internal sealed class SampleDatabase(DatabaseContainerOptions options):DatabaseContainer(options){
         public Table<int,Sample> Rows=>this.Table<int,Sample>(static row=>row.Id);
         public Table<int,Address> Others=>this.Table<int,Address>(static row=>row.Number);
@@ -358,3 +662,6 @@ public sealed class RowTransfer{
         protected override void EnsureTransactionSchema()=>_=this.Rows;
     }
 }
+/// <summary>取引を通さない表の行。文字列を持つ行は、MemoryPack の生成コードがないと保存できない。</summary>
+[global::MemoryPack.MemoryPackable]
+internal readonly partial record struct TransferLabel(int Key,string Text):IRecord<int>;

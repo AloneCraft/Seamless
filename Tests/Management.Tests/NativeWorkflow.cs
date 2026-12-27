@@ -14,7 +14,7 @@ public sealed class NativeWorkflow{
         namespace Tables{public partial struct Row{[Key] public partial int Id{get;}public partial int Value{get;}}}
         }
         """)],[]));
-    private static Definition Query(string id,string body,bool writes=false)=>new(id,"Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","using System.Linq;using Seamless.Management.Server;namespace Model;public static class Query{public static int Run(ManagementExecutionContext context){"+body+"}}")],[]),writes);
+    internal static Definition Query(string id,string body,bool writes=false)=>new(id,"Native",DefinitionKind.Query,"Model.Query","Run",new("1",[new("query.cs","using System.Linq;using Seamless.Management.Server;namespace Model;public static class Query{public static int Run(ManagementExecutionContext context){"+body+"}}")],[]),writes);
     internal static OperationInfo Publish(Seamless.Management.Server.ManagementService service,UserAccount user,Definition definition,long revision=0,long version=0){var draft=service.SaveDraft(user,new(definition,revision,version));var preview=service.Preview(user,new(definition.Id,draft.Revision));Assert.True(preview.CanApply,string.Join("\n",preview.Diagnostics.Select(item=>item.Message)));var result=service.Apply(user,new(definition.Id,draft.Revision,preview.Token,Guid.NewGuid()));Assert.True(result.State==OperationState.Succeeded,result.State+": "+result.Error);return result;}
     private static ExecuteRequest Request(string id,string? validation=null,long? revision=null)=>new(id,validation,JsonSerializer.SerializeToElement(new{}),DraftRevision:revision);
     [Fact]public void TransactionsAndRecovery(){

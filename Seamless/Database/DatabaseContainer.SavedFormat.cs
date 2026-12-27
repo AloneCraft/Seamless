@@ -1,11 +1,74 @@
 using System.Reflection;
 using Seamless.Collections;
 using Seamless.Collections.Serializers;
+using Seamless.Execution;
 using Seamless.Execution.Codecs;
+using Seamless.Transactions;
 using ExecutionStore=global::Seamless.Execution.Store;
 namespace Seamless.Database;
 // 設計：Document/refactoring-designs/20261226-版が変わったときのDBの移行.md の4章
+/// <summary>閉じている DB の、保存と変更記録のずれ。</summary>
+/// <param name="Unapplied">最後の保存に入っていない、確定した変更の記録の数。</param>
+/// <param name="Undecided">準備だけが書かれ、確定も取り消しも決まっていない取引の数。</param>
+/// <param name="Unsent">監査ログへまだ転記していない記録の数。</param>
+internal sealed record StoredChanges(long Unapplied,long Undecided,long Unsent);
 public abstract partial class DatabaseContainer{
+    /// <summary>この版では直接開けない理由。どの保存も開けるなら空。ファイルには触らない。</summary>
+    /// <param name="root">DB のデータのフォルダー。</param>
+    internal static string[] FindMigrationReasons(string root)=>[..
+        from name in new[]{"store-v2","store-mvcc-v1",DirectSetDirectoryName}
+        let state=ExecutionStore.ReadSavedState(Path.Combine(root,name))
+        where state is not null
+        from reason in SavedFormat.FindMigrationReasons(state.Value.Saved)
+        select $"{name}: {reason}"
+    ];
+    /// <summary>正しく閉じた DB なら、どれも 0 になる。ファイルには触らない。</summary>
+    /// <param name="root">DB のデータのフォルダー。</param>
+    /// <param name="consumer">監査ログの転記先の名前。</param>
+    internal static StoredChanges ReadStoredChanges(string root,string consumer){
+        long applied=0;
+        var tables=new Dictionary<int,long>();
+        if(ExecutionStore.ReadSavedState(Path.Combine(root,"store-v2"))?.Components.GetValueOrDefault(SharedCheckpoint.ComponentName) is {} state){
+            (applied,var own)=SharedCheckpoint.ReadPositions(state);
+            // 前の保存のときに開いていなかった表は、自分の位置を持つ
+            foreach(var (name,lsn) in own){
+                tables[TransactionTableId(name)]=lsn;
+            }
+        }else{
+        }
+        long unapplied=0;
+        long lastLsn=0;
+        var prepared=new HashSet<Guid>();
+        var metadata=new List<long>();
+        var wal=Path.Combine(root,"wal-v2");
+        foreach(var record in WalInspection.Read(wal).Concat(WalInspection.Read(Path.Combine(root,"wal-prepared-v1")))){
+            lastLsn=Math.Max(lastLsn,record.Lsn);
+            if(record.Draft.IsPreparation){
+                // 最後の保存より前の準備は、確定したか、取り消しが決まっている
+                if(record.Lsn>applied){
+                    prepared.Add(record.Draft.Id);
+                }else{
+                }
+                continue;
+            }else{
+                prepared.Remove(record.Draft.Id);
+            }
+            if(record.Draft.Metadata.Length!=0){
+                metadata.Add(record.Lsn);
+            }else{
+            }
+            if(record.Lsn>applied||record.Draft.Entries.Any(entry=>tables.TryGetValue(entry.TableId,out var start)&&record.Lsn>start)){
+                unapplied++;
+            }else{
+            }
+        }
+        long unsent=0;
+        if(WalInspection.ReadAcknowledged(wal,consumer,lastLsn) is {} acknowledged){
+            unsent=metadata.Count(lsn=>lsn>acknowledged);
+        }else{
+        }
+        return new(unapplied,prepared.Count,unsent);
+    }
     /// <summary>保存先のファイルを変える前に、開いてよい版かを確かめる。</summary>
     private void CheckSavedStores(){
         if(this.Options.StorageMode!=DatabaseStorageMode.Storage){

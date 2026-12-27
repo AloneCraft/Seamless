@@ -80,8 +80,8 @@ public sealed class CodecRegistry{
         }
     }
     /// <summary>
-    /// <see cref="Get"/> が書く値から、先頭の型の指紋を除いた形。版をまたぐ受け渡し（Database の RowTransfer）が、書き出しの形式 1 として使う。
-    /// 値の形を変えるときは、書き出しの形式の番号も増やし、前の番号を読む道を残す。
+    /// <see cref="Get"/> が書く値から、先頭の型の指紋を除いた形。版をまたぐ受け渡し（Database の RowTransfer）が、書き出しの形式 1 から使う。
+    /// 値の形を変えるときは、書き出しの形式の番号も増やす。
     /// </summary>
     internal global::Seamless.Execution.Codecs.IAdapter<T> GetValue<T>(){
         if(this.UsesRecordGraphSerialization){
@@ -89,6 +89,12 @@ public sealed class CodecRegistry{
         }else{
             _=this.Get<T>();
             return new CanonicalCodec<T>(this,[]);
+        }
+    }
+    /// <summary>この型を、登録した変換で書くか。</summary>
+    internal bool HasCodec(Type type){
+        lock(this.gate){
+            return this.registered.ContainsKey(type);
         }
     }
     /// <summary>列1つの型の説明。<see cref="GetValue"/> が書くバイトの意味が分かるように、保存の型の指紋にはない、中の列の名前と型引数も入れる。</summary>

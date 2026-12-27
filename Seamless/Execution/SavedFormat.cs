@@ -56,6 +56,22 @@ internal sealed record SavedFormat(int Number,int Dotnet,string[] Runtimes,strin
             return saved;
         }
     }
+    /// <summary>この版では直接開けない理由。なければ空。.NET とライブラリの小さい版だけの違いは、開くときに見本で確かめるので含めない。</summary>
+    internal static IEnumerable<string> FindMigrationReasons(SavedFormat? saved){
+        if(saved is null){
+            yield return "保存に、.NET の版と保存の形の記録がありません。";
+            yield break;
+        }else{
+        }
+        if(saved.Dotnet!=Environment.Version.Major){
+            yield return $".NET の大きい版が違います。保存は {saved.Dotnet}、このホストは {Environment.Version.Major} です。";
+        }else{
+        }
+        if(saved.Number!=CurrentNumber||saved.SampleRule!=RowShape.SampleRule){
+            yield return $"保存形式の番号が違います。保存は {saved.Number}（見本の作り方 {saved.SampleRule}）、このホストは {CurrentNumber}（見本の作り方 {RowShape.SampleRule}）です。";
+        }else{
+        }
+    }
     /// <summary>.NET の大きい版が違うときの文。DB とバックアップで使う。</summary>
     internal static string WrongDotnet(string what,int dotnet)=>
         $"この{what}は .NET {dotnet} で保存されています。今のアプリは .NET {Environment.Version.Major} です。保存したデータは、同じ大きい版の .NET でだけ開けます。ファイルは変更していません。開くには .NET {dotnet} で動くアプリを使ってください。{NoTool}";

@@ -817,6 +817,26 @@ public sealed class Store:IDisposable{
             return null;
         }
     }
+    /// <summary>
+    /// 開けない版の保存も含めて、版の記録と、最後の保存の子資源の状態を読む。保存がなければ null。版の違いは止めず、呼ぶ側が調べる。
+    /// </summary>
+    internal static (SavedFormat? Saved,IReadOnlyDictionary<string,string> Components)? ReadSavedState(string directory){
+        var path=Path.Combine(directory,ManifestFileName);
+        if(!File.Exists(path)){
+            return null;
+        }else{
+        }
+        try{
+            var manifest=JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(path));
+            if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
+                throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
+            }else{
+                return (manifest.Saved,manifest.Checkpoints.LastOrDefault()?.Components??new(StringComparer.Ordinal));
+            }
+        }catch(JsonException error){
+            throw new InvalidDataException($"保存の目録を読めません。場所: {path}",error);
+        }
+    }
     private static Manifest CheckManifest(Manifest? manifest,string path,bool ignoresDotnet=false){
         if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
             throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");

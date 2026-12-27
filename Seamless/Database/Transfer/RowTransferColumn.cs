@@ -1,32 +1,34 @@
-using System.Reflection;
 using System.Text.Json.Serialization;
 using Seamless.Collections;
 using Seamless.Database.SqlServer.Functions;
 using Seamless.Execution;
 namespace Seamless.Database.Transfer;
 /// <summary>
-/// 書き出しの目録の、列1つ。番号は宣言した順に1から数え、行の中もこの順に書く。
+/// 書き出しの目録の、列1つ。番号は宣言した順に1から数え、行の中もこの順に書く。値1つだけの行（<c>Set&lt;string&gt;</c> など）は、名前が空の列1つになる。
 /// 集合（<see cref="FieldSet{T}"/>）の要素のように、中のバイトがまだ .NET の並びに頼る列があるので、型の説明のほかに、決まった値を書いた見本も比べる。
 /// </summary>
 /// <param name="Samples">見本の値を書いたバイト。書けない値は null。登録した変換で書く型（SQL Server 固有の型など）を含む列は、形が変換の名前で決まるので、見本を持たない。</param>
 internal sealed record RowTransferColumn(int Id,string Name,string Type,[property:JsonIgnore(Condition=JsonIgnoreCondition.WhenWritingNull)]string?[]? Samples=null){
     /// <summary>行の型の列。書き出す形が決まっていない型があれば <see cref="NotSupportedException"/>。</summary>
     internal static RowTransferColumn[] Describe(string table,Type row){
-        if(FieldTypes.IsSystem(row)&&!RowSamples.IsTuple(row)){
-            throw new NotSupportedException($"表 {table} の行の型 {row} は .NET の型なので、書き出せません。");
+        var codecs=SqlServerUdtBinary.CreateRegistry();
+        if(IsValue(codecs,row)){
+            return [Describe(codecs,"",row,1,Refuse(()=>codecs.DescribeValue(row),$"表 {table}"))];
         }else{
         }
-        var codecs=SqlServerUdtBinary.CreateRegistry();
         var fields=RowSamples.Fields(row).ToArray();
         var columns=new RowTransferColumn[fields.Length];
         for(var i=0;i<fields.Length;i++){
             var name=RowSamples.ColumnName(fields[i]);
-            columns[i]=Describe(codecs,fields[i],i+1,Refuse(()=>codecs.DescribeValue(fields[i].FieldType),$"表 {table} の列 {name}"));
+            columns[i]=Describe(codecs,name,fields[i].FieldType,i+1,Refuse(()=>codecs.DescribeValue(fields[i].FieldType),$"表 {table} の列 {name}"));
         }
         // 列どうしの組み合わせや、行の型そのものが理由のときは、ここで見つかる
         _=Refuse(()=>codecs.DescribeValue(row),$"表 {table}");
         return columns;
     }
+    /// <summary>行の全体が1つの値か。列に分けて書かないので、中の列を目録に並べない。</summary>
+    private static bool IsValue(CodecRegistry codecs,Type row)=>
+        codecs.HasCodec(row)||!row.IsValueType||row.IsEnum||FieldTypes.IsSystem(row)&&!RowSamples.IsTuple(row);
     private static string Refuse(Func<string> describe,string place){
         try{
             return describe();
@@ -34,8 +36,8 @@ internal sealed record RowTransferColumn(int Id,string Name,string Type,[propert
             throw new NotSupportedException($"{place} には、書き出す形が決まっていない型があります。{error.Message}",error);
         }
     }
-    private static RowTransferColumn Describe(CodecRegistry codecs,FieldInfo field,int id,string type){
-        var column=new RowTransferColumn(id,RowSamples.ColumnName(field),type);
+    private static RowTransferColumn Describe(CodecRegistry codecs,string name,Type value,int id,string type){
+        var column=new RowTransferColumn(id,name,type);
         if(type.Contains("|custom:",StringComparison.Ordinal)){
             return column;
         }else{
@@ -43,7 +45,7 @@ internal sealed record RowTransferColumn(int Id,string Name,string Type,[propert
         var samples=new string?[RowSamples.Count];
         for(var i=0;i<samples.Length;i++){
             try{
-                samples[i]=Convert.ToHexString(codecs.EncodeValue(field.FieldType,RowSamples.Create(field.FieldType,i)));
+                samples[i]=Convert.ToHexString(codecs.EncodeValue(value,RowSamples.Create(value,i)));
             }catch(Exception error) when(error is not OutOfMemoryException){
                 // 利用者の変換が受け付けない値は、「書き出せない」と記録する。別の版で書き出せるようになっても、違いとして見つかる
                 samples[i]=null;
@@ -59,11 +61,15 @@ internal sealed record RowTransferColumn(int Id,string Name,string Type,[propert
         }else{
         }
         var codecs=SqlServerUdtBinary.CreateRegistry();
-        var fields=RowSamples.Fields(row).ToArray();
+        Type[] types=[row];
+        if(!IsValue(codecs,row)){
+            types=[..RowSamples.Fields(row).Select(static field=>field.FieldType)];
+        }else{
+        }
         for(var i=0;i<saved.Length;i++){
             if(saved[i] with{Samples=null}!=current[i] with{Samples=null}){
                 throw new InvalidDataException($"表 {table} の列が違います。書き出しは {saved[i].Id} 番の {saved[i].Name}（{saved[i].Type}）、取り込む表は {current[i].Id} 番の {current[i].Name}（{current[i].Type}）です。");
-            }else if(!SameSamples(codecs,fields[i].FieldType,saved[i].Samples,current[i].Samples)){
+            }else if(!SameSamples(codecs,types[i],saved[i].Samples,current[i].Samples)){
                 throw new InvalidDataException($"表 {table} の列 {current[i].Name} の値を書く形が、書き出したときと違います。書き出した版と同じ Seamless と .NET で取り込んでください。");
             }else{
             }

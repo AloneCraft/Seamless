@@ -514,6 +514,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
 
     internal void DirectSet(TKey key,TRecord record)=>this.rows[key]=record;
     internal bool DirectRemove(TKey key)=>this.rows.Remove(key);
+    internal void DirectClear()=>this.rows.Clear();
     internal bool DirectTryGetValue(TKey key,out TRecord record)=>this.rows.TryGetValue(key,out record);
     internal long DirectLongCount=>this.rows.GetLongCount();
     // rows は、この読取に固定されたストア世代を参照する。件数不明時に再集計はしない。
