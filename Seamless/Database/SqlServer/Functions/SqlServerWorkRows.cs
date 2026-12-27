@@ -21,7 +21,7 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
 
     private protected SqlServerWorkRows(IProcedureExecution sql,string name,ResultColumn[] columns,string[][] keys,Func<TRow,bool>[] broken,(string Column,decimal Start,decimal Step)? number)
         :this(sql,new WorkRules<TRow>(name,columns,keys),broken,number){}
-    private SqlServerWorkRows(IProcedureExecution sql,WorkRules<TRow> rules,Func<TRow,bool>[] broken,(string Column,decimal Start,decimal Step)? number):base(sql.WorkScope,rules.KeyCount,rules.KeyOf){
+    private SqlServerWorkRows(IProcedureExecution sql,WorkRules<TRow> rules,Func<TRow,bool>[] broken,(string Column,decimal Start,decimal Step)? number):base(sql.WorkScope,rules.Keys,rules.KeyOf){
         ArgumentNullException.ThrowIfNull(broken);
         (this.Sql,this.rules,this.broken)=(sql,rules,broken);
         if(number is{} counted){
@@ -189,7 +189,7 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
 
         // 直した行、足す行の順に、書いた後の行として決まりを調べる。
         IEnumerable<TRow> Added(){
-            using var keys=this.HasKeys&&updated.Count+changes.Inserted.Count!=0?new WorkKeySet<TRow>(this.Sql.WorkScope):null;
+            using var keys=this.HasKeys&&updated.Count+changes.Inserted.Count!=0?this.CreateKeySet():null;
             if(keys is not null){
                 for(var position=0L;position<this.Count;position++){
                     if(!changes.Deleted.Contains(Mark(position))&&!changes.Updated.ContainsKey(Mark(position))){AddKeys(this.At(position));}
@@ -209,10 +209,7 @@ public abstract class SqlServerWorkRows<TRow>:WorkRows<TRow> where TRow:struct{
                 AddKeys(row);
             }
             void AddKeys(TRow row){
-                if(keys is null){return;}
-                for(var key=0;key<this.rules.KeyCount;key++){
-                    if(!keys.Add(new(key,this.rules.KeyOf(row,key)))){throw this.rules.Duplicate(row,key);}
-                }
+                if(keys is not null&&this.TryFindDuplicate(keys,row,out var key)){throw this.rules.Duplicate(row,key);}
             }
         }
     }
@@ -272,7 +269,7 @@ internal sealed class WorkRules<TRow> where TRow:struct{
         fit=Enumerable.Range(0,WorkRowShape<TRow>.Count).Any(static index=>Method(index) is not null)?WorkRowShape<TRow>.Rebuild<Func<TRow,WorkRules<TRow>,bool,TRow>>(row,[row,rules,strict],(index,value)=>
             Method(index) is{} method?Expression.Call(rules,method,null,value,Expression.Constant(index),strict):null).Compile():null;
         project=WorkRowShape<TRow>.Rebuild<Func<TRow,WorkRules<TRow>,bool[],TRow>>(row,[row,rules,chosen],(index,value)=>
-            Expression.Condition(Expression.ArrayIndex(chosen,Expression.Constant(index)),Method(index) is null?value:Expression.Call(rules,nameof(Comparable),null,value,Expression.Constant(index)),Expression.Default(value.Type))).Compile();
+            Method(index) is null?null:Expression.Condition(Expression.ArrayIndex(chosen,Expression.Constant(index)),Expression.Call(rules,nameof(Comparable),null,value,Expression.Constant(index)),value)).Compile();
 
         static string? Method(int index)=>WorkRowShape<TRow>.TypeOf(index)==typeof(string)?nameof(FitText):WorkRowShape<TRow>.TypeOf(index)==typeof(byte[])?nameof(FitBinary)
             :WorkRowShape<TRow>.TypeOf(index)==typeof(DateTime?)?nameof(FitDate):null;
@@ -294,7 +291,8 @@ internal sealed class WorkRules<TRow> where TRow:struct{
         this.chosen=Array.ConvertAll(this.keys,key=>Array.ConvertAll([..Enumerable.Range(0,columns.Length)],index=>key.Contains(index)));
     }
     internal string Name{get;}
-    internal int KeyCount=>this.keys.Length;
+    /// <summary>重なってはいけない列の組。列は位置で指す。</summary>
+    internal int[][] Keys=>this.keys;
     internal int Position(string name)=>Array.FindIndex(this.columns,column=>column.Name==name) is>=0 and var position
         ?position:throw new ArgumentException($"列 {name} が {this.Name} にありません。",nameof(name));
     internal SqlType TypeOf(int index)=>this.columns[index].SqlType!;
@@ -312,7 +310,7 @@ internal sealed class WorkRules<TRow> where TRow:struct{
     }
     /// <summary>キーを比べるためだけに、列の型に合わせた行。合わない値は、そのままにする。</summary>
     internal TRow Fit(TRow row)=>fit is null?row:fit(row,this,false);
-    /// <summary>何番目かのキーの列だけを、列の照合順序で比べられる形にして残した行。NULL どうしは同じになる。</summary>
+    /// <summary>何番目かのキーの列を、列の照合順序で比べられる形にそろえた行。ほかの列は使わない。</summary>
     internal TRow KeyOf(TRow row,int key)=>project(row,this,this.chosen[key]);
     internal SqlFunctionException Duplicate(TRow row,int key){
         var values=string.Join(", ",this.keys[key].Select(column=>WorkRowShape<TRow>.ValueOf(row,column) switch{null=>"<NULL>",IFormattable value=>value.ToString(null,CultureInfo.InvariantCulture),var value=>value}));

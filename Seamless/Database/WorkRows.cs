@@ -11,18 +11,18 @@ namespace Seamless.Database;
 /// <typeparam name="TRow">1行。作るときの引数が列の順に並ぶ record struct。</typeparam>
 public abstract class WorkRows<TRow> where TRow:struct{
     private readonly ExecutionScope scope;
-    private readonly int keyCount;
+    private readonly WorkKeyShape<TRow>[] shapes;
     private readonly Func<TRow,int,TRow> keyOf;
     private WorkRowBuffer<TRow> rows;
     // null なら、次に要るときに、いまの行から作り直す。
     private WorkKeySet<TRow>? keys;
 
     /// <param name="scope">手続きの間だけ使える作業領域。</param>
-    /// <param name="keyCount">重なってはいけない列の組の数。</param>
-    /// <param name="keyOf">行と、何番目のキーかから、比べる列だけに値がある行を作る。</param>
-    private protected WorkRows(ExecutionScope scope,int keyCount,Func<TRow,int,TRow> keyOf){
+    /// <param name="uniqueColumns">重なってはいけない列の組。列は、行の型での位置で指す。</param>
+    /// <param name="keyOf">行と、何番目のキーかから、キーの列を比べられる形にそろえた行を作る。</param>
+    private protected WorkRows(ExecutionScope scope,int[][] uniqueColumns,Func<TRow,int,TRow> keyOf){
         ArgumentNullException.ThrowIfNull(scope);
-        (this.scope,this.keyCount,this.keyOf)=(scope,keyCount,keyOf);
+        (this.scope,this.shapes,this.keyOf)=(scope,Array.ConvertAll(uniqueColumns,WorkRowShape<TRow>.Key),keyOf);
         this.rows=this.CreateBuffer();
     }
     private WorkRowBuffer<TRow> CreateBuffer()=>new(this.scope,WorkRowShape<TRow>.ExtraBytes);
@@ -94,7 +94,7 @@ public abstract class WorkRows<TRow> where TRow:struct{
     private protected void Remove(WorkRowBuffer<long> positions){
         if(positions.Count==0){return;}
         if(this.keys is{CanRemove:true}){
-            foreach(var position in positions.Read(positions.Count)){this.RemoveKeys(this.rows[position]);}
+            foreach(var position in positions.Read(positions.Count)){this.keys.Remove(this.rows[position]);}
         }else{this.ForgetKeys();}
         if(!this.KeepsReplaced&&this.rows.CanEdit){
             this.rows.Remove(positions.Read(positions.Count));
@@ -127,32 +127,35 @@ public abstract class WorkRows<TRow> where TRow:struct{
     private protected TRow At(long position)=>this.rows[position];
 
     // ---- 重なり ----
-    private protected bool HasKeys=>this.keyCount!=0;
+    private protected bool HasKeys=>this.shapes.Length!=0;
+    /// <summary>この表と同じキーを持つ、空の集合を作る。使い終わったら呼んだ側が片付ける。</summary>
+    private protected WorkKeySet<TRow> CreateKeySet()=>new(this.scope,this.shapes,this.keyOf);
     /// <summary>行のキーを足す。重なったら true を返し、何番目のキーかを <paramref name="key"/> に入れる。そのときは、続けて <see cref="ForgetKeys"/> を呼ぶ。</summary>
     private protected bool TryFindDuplicate(TRow row,out int key){
-        if(this.keyCount!=0){this.PrepareKeys();}
+        if(this.HasKeys){this.PrepareKeys();}
         return this.TryFindDuplicate(this.keys,row,out key);
     }
-    private bool TryFindDuplicate(WorkKeySet<TRow>? target,TRow row,out int key){
-        for(key=0;key<this.keyCount;key++){
-            if(!target!.Add(new(key,this.keyOf(row,key)))){return true;}
+    /// <summary>渡した集合に行のキーを足す。重なったら true。</summary>
+    private protected bool TryFindDuplicate(WorkKeySet<TRow>? target,TRow row,out int key){
+        for(key=0;key<this.shapes.Length;key++){
+            if(!target!.Add(row,key)){return true;}
         }
         return false;
     }
     /// <summary>行を入れ替えた後の全部の行で、重なりを調べる。重なったら、そのキーと行を返す。行を入れ替えただけなら重ならない。</summary>
     private protected bool TryFindDuplicate(WorkRowBuffer<long> positions,WorkRowBuffer<TRow> changed,out int key,out TRow duplicate){
         (key,duplicate)=(0,default);
-        if(this.keyCount==0||!KeysChange()){return false;}
+        if(!this.HasKeys||!KeysChange()){return false;}
         this.PrepareKeys();
         if(this.keys!.CanRemove){
-            foreach(var position in positions.Read(positions.Count)){this.RemoveKeys(this.rows[position]);}
+            foreach(var position in positions.Read(positions.Count)){this.keys.Remove(this.rows[position]);}
             foreach(var row in changed.Read(changed.Count)){
                 if(this.TryFindDuplicate(this.keys,row,out key)){duplicate=row;return true;}
             }
             return false;
         }
         this.ForgetKeys();
-        var next=new WorkKeySet<TRow>(this.scope);
+        var next=this.CreateKeySet();
         try{
             var index=0L;
             for(var position=0L;position<this.rows.Count;position++){
@@ -173,8 +176,8 @@ public abstract class WorkRows<TRow> where TRow:struct{
         bool KeysChange(){
             for(var index=0L;index<positions.Count;index++){
                 var (before,after)=(this.rows[positions[index]],changed[index]);
-                for(var item=0;item<this.keyCount;item++){
-                    if(!WorkRowShape<TRow>.KeyComparer.Equals(new(item,this.keyOf(before,item)),new(item,this.keyOf(after,item)))){return true;}
+                for(var item=0;item<this.shapes.Length;item++){
+                    if(!this.shapes[item].Same(this.keyOf(before,item),this.keyOf(after,item))){return true;}
                 }
             }
             return false;
@@ -187,7 +190,7 @@ public abstract class WorkRows<TRow> where TRow:struct{
     }
     private void PrepareKeys(){
         if(this.keys is not null){return;}
-        var keys=new WorkKeySet<TRow>(this.scope);
+        var keys=this.CreateKeySet();
         try{
             foreach(var row in this.Read()){
                 if(this.TryFindDuplicate(keys,row,out _)){throw new InvalidOperationException("作業表の行のキーが重なっています。");}
@@ -197,8 +200,5 @@ public abstract class WorkRows<TRow> where TRow:struct{
             throw;
         }
         this.keys=keys;
-    }
-    private void RemoveKeys(TRow row){
-        for(var key=0;key<this.keyCount;key++){this.keys!.Remove(new(key,this.keyOf(row,key)));}
     }
 }
