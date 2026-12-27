@@ -183,7 +183,6 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
     }
 
     private BoundQuery Select(Pg.SelectStmt query,BoundScope? outer,bool outermost){
-        if(query.WindowClause.Count>0){throw this.Unsupported(-1,"窓関数は、変換できません。");}
         // DISTINCT だけなら、空の要素が1つ入る。
         if(query.DistinctClause.Any(static item=>item is{NodeCase:not Pg.Node.NodeOneofCase.None})){throw this.Unsupported(-1,"DISTINCT ON は、残る行を同じに決められないため、変換できません。");}
         var count=this.Limit(query,outermost,outer);
@@ -195,14 +194,19 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
             var group=this.Group(query,outer,keys,null);
             var (select,types)=(group.Select,group.Types);
             if(count is null){
-                this.types[select]=[..types];
-                return select;
+                var settled=this.Settle(select);
+                this.types[settled]=[..types];
+                return settled;
             }
-            if(select.Distinct||select.HasAggregates||select.GroupBy.Count>0){
+            var sorts=select.Distinct||select.HasAggregates||select.GroupBy.Count>0||select.SelectItems.Any(static item=>HasWindows(item.Expression))?null
+                :this.WithWindows(query,select.Scope,()=>query.SortClause.Select(node=>this.SortKey(node.SortBy,this.OutputColumn(node.SortBy.Node,select,types,names:true)??this.Value(node.SortBy.Node,select.Scope))).ToArray());
+            // OVER は LIMIT より前に計算するので、OVER のある問い合わせは、派生表に包んでから並べる。
+            if(sorts is null||sorts.Any(static key=>HasWindows(key.Value.Expression))){
                 var visible=types.Count;
-                return this.Sorted(query,select,types,visible,this.Positions(query,group),count);
+                var positions=this.WithWindows(query,select.Scope,()=>this.Positions(query,group));
+                return this.Sorted(query,this.Settle(select),types,visible,positions,count);
             }
-            select.Top=Top(count,query.SortClause.Select(node=>this.SortKey(node.SortBy,this.OutputColumn(node.SortBy.Node,select,types,names:true)??this.Value(node.SortBy.Node,select.Scope))));
+            select.Top=Top(count,sorts);
             if(this.aggregates>0){throw this.Unsupported(-1,"ORDER BY の中だけの集約は、変換できません。");}
             this.types[select]=[..types];
             return select;
@@ -223,6 +227,7 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         if(condition is not null){select.Where=BoundTree.PushDownJoinConditions(condition,from,scope);}
         if(this.aggregates>0){throw this.Unsupported(-1,"WHERE か結合の条件の中の集約は、変換できません。");}
         var types=new List<PgType>();
+        this.WithWindows(query,scope,()=>{
         foreach(var node in query.TargetList){
             var target=node.ResTarget;
             if(target.Val is{ColumnRef:{} reference}&&reference.Fields[^1].AStar is not null){
@@ -231,6 +236,9 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
             }
             Add(target.Name.Length>0?target.Name:this.NameOf(target.Val),this.Value(target.Val,scope));
         }
+        return 0;
+        });
+        if(active is not null&&select.SelectItems.Any(static item=>HasWindows(item.Expression))){throw this.Unsupported(-1,"GROUPING SETS、ROLLUP、CUBE と OVER の組み合わせは、変換できません。");}
         if(select.SelectItems.Count==0){throw this.Unsupported(-1,"列の無い SELECT は、変換できません。");}
         var values=new List<BoundExpression>();
         foreach(var node in keys){
@@ -295,18 +303,24 @@ internal sealed partial class PgBinder(TranslationCatalog catalog,PgSyntax synta
         if(sort.UseOp.Count>0){throw this.Unsupported(sort.Location,"ORDER BY … USING は、変換できません。");}
         // 偽、真の順に並ぶ。
         if(key.Type.Name=="bool"){key=new(new BoundConvert(key.Expression,SqlTypeRules.Int,0),PgType.Int4);}
-        if(!IsOrdered(key.Type)){throw this.Unsupported(sort.Location,$"{key.Type} の順は、元の DB の設定で変わるか、同じ順にできないため、変換できません。");}
+        if(key.Type.IsText){
+            // 言語ごとの順は作れないので、文字の番号の順にする。断らずに知らせる。
+            if(!key.ByteOrder&&!this.Warnings.Any(static item=>item.Code=="PGT_TEXT_ORDER")){
+                this.Warnings.Add(new(TranslationSeverity.Warning,"PGT_TEXT_ORDER","文字の並び順は、文字の番号の順になります。元の DB が言語ごとの順なら並びが違い、LIMIT などで選ぶ行が変わることがあります。",1,1));
+            }
+        }else if(!IsOrdered(key.Type)){throw this.Unsupported(sort.Location,$"{key.Type} の順は、元の DB の設定で変わるか、同じ順にできないため、変換できません。");}
         var descending=sort.SortbyDir==Pg.SortByDir.SortbyDesc;
         return(key,descending,sort.SortbyNulls==Pg.SortByNulls.First||sort.SortbyNulls!=Pg.SortByNulls.Last&&descending);
     }
-    private static BoundTop Top(BoundExpression count,IEnumerable<(PgValue Value,bool IsDescending,bool NullsFirst)> keys){
+    private static BoundTop Top(BoundExpression count,IEnumerable<(PgValue Value,bool IsDescending,bool NullsFirst)> keys)=>new(count,false,Order(keys));
+    private static List<(BoundExpression,bool)> Order(IEnumerable<(PgValue Value,bool IsDescending,bool NullsFirst)> keys){
         var order=new List<(BoundExpression,bool)>();
         foreach(var (key,descending,nullsFirst) in keys){
             // PostgreSQL は、何も書かなければ NULL を一番大きい値として並べる。
             order.Add((new BoundCase([(new BoundIsNull(key.Expression,false),Integer(nullsFirst?0:1))],Integer(nullsFirst?1:0),SqlTypeRules.Int),false));
             order.Add((key.Expression,descending));
         }
-        return new(count,false,order);
+        return order;
     }
     // 並べるキーの、結果の列での位置。結果に無いキーは、後ろに列を足す。
     private int[] Positions(Pg.SelectStmt query,Grouped group){

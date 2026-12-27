@@ -8,9 +8,9 @@ internal sealed partial class PgBinder{
     private PgValue Function(Pg.FuncCall call,BoundScope? scope){
         string[] parts=[..call.Funcname.Select(static part=>part.String.Sval)];
         var name=parts[^1];
-        if(call.Over is not null){throw this.Unsupported(call.Location,"窓関数は、変換できません。");}
         if(call.AggOrder.Count>0||call.AggWithinGroup||call.FuncVariadic){throw this.Unsupported(call.Location,$"関数 {name} のこの呼び方は、変換できません。");}
-        if(parts.Length>1&&parts[0]!="pg_catalog"){return this.Imported(call,parts,scope);}
+        if(parts.Length>1&&parts[0]!="pg_catalog"){return call.Over is null?this.Imported(call,parts,scope):throw this.Unsupported(call.Location,$"OVER を付けた {name} は、変換できません。");}
+        if(call.Over is not null){return this.Window(name,call,scope);}
         if(name is "now" or "transaction_timestamp"&&call.Args.Count==0&&this.Clock is not null){return this.Moment(Pg.SQLValueFunctionOp.SvfopCurrentTimestamp)!;}
         if(name is "count" or "sum" or "avg" or "min" or "max" or "bool_and" or "bool_or" or "every"){return this.Aggregate(name,call,scope);}
         if(call.AggStar||call.AggDistinct||call.AggFilter is not null){throw this.Unsupported(call.Location,$"集約 {name} は、変換できません。");}
@@ -38,11 +38,12 @@ internal sealed partial class PgBinder{
     }
 
     // ---- 集約 ----
-    private PgValue Aggregate(string name,Pg.FuncCall call,BoundScope? scope){
+    // OVER を付けた集約は行をまとめないので、まとめた値を引数にできる。
+    private PgValue Aggregate(string name,Pg.FuncCall call,BoundScope? scope,bool over=false){
         var filter=call.AggFilter is{} condition?this.Condition(condition,scope):null;
         var before=this.aggregates;
         PgValue? argument=call.AggStar?null:call.Args is [var single]?this.Known(this.Value(single,scope)):throw this.Unsupported(call.Location,$"集約 {name} の引数の数が違います。");
-        if(this.aggregates!=before){throw this.Unsupported(call.Location,"集約の中の集約は、変換できません。");}
+        if(!over&&this.aggregates!=before){throw this.Unsupported(call.Location,"集約の中の集約は、変換できません。");}
         this.aggregates++;
         if(name=="count"){
             // 条件に合わない行を NULL にすると、数えられない。
