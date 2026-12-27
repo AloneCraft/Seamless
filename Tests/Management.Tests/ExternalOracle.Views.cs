@@ -38,6 +38,12 @@ public sealed partial class ExternalOracle{
         "INSERT INTO orders VALUES(5,NULL,NULL,NULL,0,2.5,DATE'1999-12-31',TO_CLOB(' '),NULL,0)",
         "INSERT INTO orders VALUES(6,3,2.5,2,7,3.5,DATE'2024-12-31'+86399/86400,NULL,NULL,NULL)",
         "INSERT INTO orders VALUES(7,99,2.45,-1,8,-2.5,DATE'2020-02-29',NULL,NULL,NULL)",
+        // 桁を書かない数、整数だけの数、28桁より広い数。
+        "CREATE TABLE loose(id INTEGER PRIMARY KEY,n NUMBER,w NUMBER(38,2),k INTEGER)",
+        "INSERT INTO loose VALUES(1,12.345678901,98765432109876543210.25,3)",
+        "INSERT INTO loose VALUES(2,-0.0000000000123,NULL,1234567890123456789012345678)",
+        "INSERT INTO loose VALUES(3,NULL,-1.5,NULL)",
+        "INSERT INTO loose VALUES(4,1234567890123456789.123456789,0,-7)",
     ];
     private static readonly (string Name,string Sql)[] textViews=[
         // 選ぶ列と名前
@@ -229,8 +235,32 @@ public sealed partial class ExternalOracle{
         ("over_left","SELECT c.id,g.n,NVL(g.n,0) a,u.a b,u.s FROM customers c LEFT JOIN grouped g ON g.customer=c.id LEFT JOIN (SELECT id,a,'k' s FROM used_blank WHERE id>3) u ON u.id=c.id"),
         ("member_names","SELECT c FROM rounded"),
         ("over_rounded","SELECT d+1 a,h*2 b FROM rounded WHERE b IS NOT NULL"),
+        // 桁を書かない列。
+        ("loose_all","SELECT * FROM loose"),
+        ("loose_sums","SELECT id,n+1 a,n-0.5 b,w+1 c,NVL(k,0) d,ROUND(n,3) e,CASE WHEN n>10 THEN 'big' WHEN n IS NULL THEN 'none' ELSE 'small' END f,ABS(k) g FROM loose"),
+        ("loose_totals","SELECT COUNT(n) a,SUM(ROUND(n,2)) b,MAX(n) c,MIN(k) d,MAX(w) e FROM loose"),
+        ("loose_joined","SELECT l.id,o.total FROM loose l LEFT JOIN orders o ON o.id=l.k"),
     ];
     // 同じにならないので、理由を付けて断るビュー。
+    private static readonly (string Name,string Sql)[] windowViews=[
+        // OVER。NULL は、書かなければ一番大きい値として並ぶ。
+        ("numbered","SELECT id,ROW_NUMBER() OVER(ORDER BY id) a,ROW_NUMBER() OVER(PARTITION BY customer ORDER BY total DESC,id) b,ROW_NUMBER() OVER(ORDER BY taken,id) c,ROW_NUMBER() OVER(ORDER BY taken DESC,id) d FROM orders"),
+        ("numbered_nulls","SELECT id,ROW_NUMBER() OVER(ORDER BY qty NULLS FIRST,id DESC) a,ROW_NUMBER() OVER(ORDER BY qty DESC NULLS LAST,id) b,RANK() OVER(ORDER BY customer) c,DENSE_RANK() OVER(ORDER BY customer DESC) d FROM orders"),
+        ("ranked","SELECT id,RANK() OVER(ORDER BY city) a,DENSE_RANK() OVER(ORDER BY city) b,RANK() OVER(PARTITION BY parent ORDER BY name) c,DENSE_RANK() OVER(PARTITION BY city ORDER BY NVL(parent,0)) d FROM customers"),
+        ("ranked_parts","SELECT id,COUNT(*) OVER(PARTITION BY city) a,COUNT(*) OVER(PARTITION BY marked) b,COUNT(marked) OVER(PARTITION BY code) c,COUNT(*) OVER(PARTITION BY TRUNC(born,'YYYY'),flag) d FROM customers"),
+        ("neighbors","SELECT id,LAG(total) OVER(ORDER BY id) a,LEAD(total,2) OVER(ORDER BY id) b,LAG(qty,1,0) OVER(PARTITION BY customer ORDER BY id) c,LEAD(taken) OVER(ORDER BY id) d,LEAD(id,1,-1) OVER(ORDER BY id) e,LAG(qty,1,total) OVER(ORDER BY id) f,LAG(id,0) OVER(ORDER BY id) g FROM orders"),
+        ("neighbor_texts","SELECT id,LAG(name) OVER(ORDER BY id) a,LAG(req,1,'none') OVER(ORDER BY id) b,LEAD(nat,1,N'?') OVER(ORDER BY id DESC) c,LAG(marked) OVER(ORDER BY id) d,LAG(name||'x') OVER(ORDER BY id)||'y' e FROM customers"),
+        ("totals","SELECT id,SUM(qty) OVER() a,SUM(total) OVER(PARTITION BY customer) b,COUNT(qty) OVER(PARTITION BY customer) c,MIN(taken) OVER() d,MAX(price) OVER(PARTITION BY customer) e,SUM(qty) OVER(PARTITION BY id) f FROM orders"),
+        ("running","SELECT id,SUM(qty) OVER(ORDER BY id) a,SUM(total) OVER(PARTITION BY customer ORDER BY id DESC) b,COUNT(*) OVER(ORDER BY customer) c,MAX(total) OVER(ORDER BY taken) d,SUM(id) OVER(ORDER BY customer NULLS FIRST) e FROM orders"),
+        ("framed","SELECT id,SUM(qty) OVER(ORDER BY id ROWS 1 PRECEDING) a,SUM(id) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) b,COUNT(*) OVER(ORDER BY id ROWS BETWEEN 2 FOLLOWING AND 3 FOLLOWING) c,MAX(id) OVER(ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) d,MIN(total) OVER(ORDER BY id ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) e FROM orders"),
+        ("ranged","SELECT id,SUM(id) OVER(ORDER BY customer RANGE UNBOUNDED PRECEDING) a,SUM(id) OVER(ORDER BY customer RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) b,SUM(id) OVER(ORDER BY customer RANGE CURRENT ROW) c,SUM(id) OVER(ORDER BY customer RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) d FROM orders"),
+        ("averaged","SELECT id,ROUND(AVG(total) OVER(PARTITION BY customer),2) a,ROUND(AVG(qty) OVER(ORDER BY id),4) b,ROUND(100*total/SUM(total) OVER(),3) c,ROUND(AVG(price) OVER(ORDER BY id ROWS 2 PRECEDING),1) d FROM orders"),
+        ("numbered_first","SELECT id,customer,total FROM (SELECT o.*,ROW_NUMBER() OVER(PARTITION BY customer ORDER BY id DESC) rn FROM orders o) WHERE rn=1"),
+        ("numbered_groups","SELECT customer,s,RANK() OVER(ORDER BY s DESC) r FROM (SELECT customer,SUM(id) s FROM orders GROUP BY customer)"),
+        ("numbered_joined","SELECT c.id,o.id o,ROW_NUMBER() OVER(PARTITION BY c.id ORDER BY o.id) n,COUNT(o.id) OVER(PARTITION BY c.id) m FROM customers c LEFT JOIN orders o ON o.customer=c.id"),
+        ("numbered_computed","SELECT id,ROW_NUMBER() OVER(ORDER BY id)+10 a,CASE WHEN COUNT(*) OVER(PARTITION BY customer)>1 THEN 'many' ELSE 'one' END b,SUM(CASE WHEN qty>0 THEN qty ELSE 0 END) OVER(PARTITION BY MOD(id,2)) c FROM orders"),
+        ("constant_window","SELECT id,COUNT(*) OVER(PARTITION BY 1 ORDER BY NULL) a,SUM(id) OVER(PARTITION BY 'x',customer) b FROM orders")
+    ];
     private static readonly (string Name,string Sql,string Reason)[] refusedViews=[
         ("bad_division","SELECT total/3 a FROM orders","ROUND"),
         ("bad_average","SELECT AVG(total) a FROM orders","ROUND"),
@@ -238,8 +268,6 @@ public sealed partial class ExternalOracle{
         ("bad_thirds","SELECT ROUND(id/3*3) a FROM orders","ROUND"),
         ("bad_rownum","SELECT id FROM orders WHERE ROWNUM<3","ROWNUM"),
         ("bad_fetch","SELECT id FROM orders ORDER BY id FETCH FIRST 2 ROWS ONLY","FETCH"),
-        ("bad_window","SELECT id,ROW_NUMBER() OVER(ORDER BY id) r FROM orders","OVER"),
-        ("bad_window_sum","SELECT id,SUM(qty) OVER(PARTITION BY customer) r FROM orders","OVER"),
         ("bad_tree","SELECT id,LEVEL l FROM customers START WITH parent IS NULL CONNECT BY PRIOR id=parent","CONNECT BY"),
         ("bad_recursive","WITH n(i) AS(SELECT 1 FROM dual UNION ALL SELECT i+1 FROM n WHERE i<3) SELECT i FROM n",""),
         ("bad_rollup","SELECT customer,COUNT(*) n FROM orders GROUP BY ROLLUP(customer)","ROLLUP"),
@@ -284,12 +312,29 @@ public sealed partial class ExternalOracle{
     ];
 
     // 答えが変わりうることを知らせるビュー。
+    // OVER の、同じ答えにできない形。
+    private static readonly (string Name,string Sql,string Reason)[] refusedWindows=[
+        ("bad_first_value","SELECT id,FIRST_VALUE(qty) OVER(ORDER BY id) r FROM orders","FIRST_VALUE の OVER"),
+        ("bad_tile","SELECT id,NTILE(3) OVER(ORDER BY id) r FROM orders","NTILE の OVER"),
+        ("bad_percent","SELECT id,PERCENT_RANK() OVER(ORDER BY id) r FROM orders","PERCENT_RANK の OVER"),
+        ("bad_ratio","SELECT id,RATIO_TO_REPORT(id) OVER() r FROM orders","SUM(…) OVER (…) で割り"),
+        ("bad_ignored","SELECT id,LAG(qty) IGNORE NULLS OVER(ORDER BY id) r FROM orders","IGNORE NULLS"),
+        ("bad_range","SELECT id,SUM(qty) OVER(ORDER BY id RANGE 2 PRECEDING) r FROM orders","値の差"),
+        ("bad_backward","SELECT id,SUM(qty) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) r FROM orders","終わりより後"),
+        ("bad_unordered","SELECT id,ROW_NUMBER() OVER(ORDER BY NULL) r FROM orders","行の順を決める ORDER BY"),
+        ("bad_distinct","SELECT id,COUNT(DISTINCT customer) OVER() r FROM orders","DISTINCT …) の OVER"),
+        ("bad_kept","SELECT customer,MAX(qty) KEEP(DENSE_RANK LAST ORDER BY id) r FROM orders GROUP BY customer","KEEP"),
+        ("bad_unrounded","SELECT id,AVG(total) OVER() r FROM orders","桁を決めずに"),
+        ("bad_text_max","SELECT id,MAX(name) OVER() r FROM customers","絵文字などの順")
+    ];
     private static readonly (string Name,string Code)[] noted=[("CASES","ORACLE_TEXT_CASE"),("PLACES","ORACLE_TEXT_LENGTH"),("LIKE_HALVES","ORACLE_LIKE_LETTER"),("ORDERED","ORACLE_VIEW_ORDER")];
     /// <summary>実物のビューと、取り込んで C# にしたビューと、それをもう一度 Oracle へ書き出したビューが、同じ行を返す。</summary>
     [ExternalOracleFact]public Task ImportedTextViewsGiveTheAnswersOfOracle()=>this.CompareViews(textViews,refusedViews[..(refusedViews.Length/2)]);
     [ExternalOracleFact]public Task ImportedNumberViewsGiveTheAnswersOfOracle()=>this.CompareViews(numberViews,refusedViews[(refusedViews.Length/2)..]);
     [ExternalOracleFact]public Task ImportedJoinedViewsGiveTheAnswersOfOracle()=>this.CompareViews(joinedViews,[]);
     [ExternalOracleFact]public Task ImportedUsualViewsGiveTheAnswersOfOracle()=>this.CompareViews(usualViews,[]);
+    /// <summary>OVER の番号、順位、前後の行、集計。</summary>
+    [ExternalOracleFact]public Task ImportedWindowViewsGiveTheAnswersOfOracle()=>this.CompareViews(windowViews,refusedWindows);
     /// <summary>今の時刻を読むビューは、読むたびに、その時の時刻を返す。</summary>
     [ExternalOracleFact]public async Task ImportedClocksKeepMoving(){
         await using var server=await Origin.CreateAsync("CREATE TABLE marks(id NUMBER(4) PRIMARY KEY)","INSERT INTO marks VALUES(1)","CREATE VIEW moments AS SELECT id,SYSDATE seen FROM marks",
@@ -337,7 +382,7 @@ public sealed partial class ExternalOracle{
         static string Named(string name)=>name.Split('(')[0].ToUpperInvariant();
         void Add((string Name,string Sql) view){
             if(all.Contains(view)){return;}
-            foreach(var needed in textViews.Concat(numberViews).Concat(joinedViews).Concat(usualViews).Concat(refusedViews.Select(static view=>(view.Name,view.Sql)))){
+            foreach(var needed in textViews.Concat(numberViews).Concat(joinedViews).Concat(usualViews).Concat(windowViews).Concat(refusedViews.Concat(refusedWindows).Select(static view=>(view.Name,view.Sql)))){
                 if(needed!=view&&global::System.Text.RegularExpressions.Regex.IsMatch(view.Sql,"(?:FROM|JOIN) "+needed.Name.Split('(')[0]+"\\b")){Add(needed);}
             }
             all.Add(view);

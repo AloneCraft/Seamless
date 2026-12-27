@@ -52,6 +52,8 @@ internal sealed partial class OracleWriter{
             }
             case "decimal":
                 if(from.Name=="decimal"&&from.Precision==to.Precision&&from.Scale==to.Scale&&(IsOpen(to)||!this.Keeps(expression))){return text;}
+                // 整数の桁が19より多い値も、桁を書かない数として持つ。小数の桁は減らないので、丸める所は無い。
+                if(from.Name=="decimal"&&IsOpen(to)&&from.Scale<=to.Scale&&from.Precision-from.Scale>to.Precision-to.Scale&&!this.Keeps(expression)){return text;}
                 return "CAST("+(approximate?this.Support("to_exact",text):text)+" AS "+Type(to)+")";
             case "money" or "smallmoney":return from.Name=="smallmoney"?text:this.Money(approximate?this.Support("to_exact",text):text,to);
             case "float":return "CAST("+text+" AS BINARY_DOUBLE)";

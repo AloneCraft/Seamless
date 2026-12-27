@@ -251,7 +251,8 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
         }
         var type=this.types.Get(expression);
         if(type==NativeExpressionTypes.Condition){throw new NotSupportedException("条件は、そのままでは結果の列にできません。");}
-        return IsOpen(type)&&this.Keeps(expression)?text:this.Typed(text,type);
+        // 桁の決まりの無い数に型を書くと、細かい値を丸めるか、整数の桁が多い値を止めてしまう。
+        return IsOpen(type)?text:this.Typed(text,type);
     }
     private string Typed(string text,SqlTypeDescriptor type){
         var name=Type(type);
@@ -370,5 +371,6 @@ internal sealed partial class OracleWriter(NativeTypeSource source,IReadOnlySet<
     }
     // 集合演算の結果は、列の名前でしか並べられない。文字の列で並べるときは、外側で並べる。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
+        // 結果に出さない列で並べるときは、包むとその列が見えなくなる。その形の sql は、集合演算ではない。
+        orders.All(order=>order.Expression is not NativeColumnExpression column||columns.Contains(column.Name))&&orders.Any(order=>SqlTypeRules.IsString(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }

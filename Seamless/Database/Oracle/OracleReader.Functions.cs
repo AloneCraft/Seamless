@@ -19,6 +19,7 @@ internal sealed partial class OracleReader{
     private OracleValue Call(OracleCall call){
         var name=call.Name;
         if(name.StartsWith('%')){return this.Attribute(call);}
+        if(call.Over is{} window){return this.Over(call,window);}
         if(name is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX"){return this.Aggregate(call);}
         if(call.Distinct||call.Star){throw Refuse($"{name} のこの形は、変換できません。");}
         var values=call.Arguments.Select(this.Value).ToArray();
@@ -332,35 +333,38 @@ internal sealed partial class OracleReader{
     }
 
     // ---- 集計 ----
-    private OracleValue Aggregate(OracleCall call){
+    /// <param name="over">集計の後ろに書く OVER。まとめる集計なら空。</param>
+    private OracleValue Aggregate(OracleCall call,string over=""){
         var scope=this.scope??throw Refuse($"ここでは集計の {call.Name} を使えません。");
-        scope.Aggregated=true;
-        if(call.Star){return Number("COUNT(*)",9,0) with{NotNull=true,Least=0};}
+        var groups=over.Length==0;
+        scope.Aggregated|=groups;
+        if(call.Star){return Number($"COUNT(*){over}",9,0) with{NotNull=true,Least=0};}
         if(call.Arguments.Length!=1){throw Refuse($"{call.Name} の引数の数が違います。");}
-        scope.Aggregates++;
+        // OVER の集計は、まとめた後の行を読む。
+        scope.Aggregates+=groups?1:0;
         OracleValue value;
-        try{value=Whole(this.Value(call.Arguments[0]));}finally{scope.Aggregates--;}
+        try{value=Whole(this.Value(call.Arguments[0]));}finally{scope.Aggregates-=groups?1:0;}
         var distinct=call.Distinct?"DISTINCT ":"";
         if(call.Name=="COUNT"){
             if(value.Kind==OracleKind.Null){throw Refuse("COUNT(NULL) は変換できません。");}
             if(call.Distinct&&value.Kind is OracleKind.Bytes or OracleKind.Double or OracleKind.Zoned){throw Refuse("浮動小数、バイト列、時間帯のある日時の COUNT(DISTINCT …) は、まだ変換できません。");}
-            return Number(!call.Distinct&&value.NotNull&&(value.Word is not null||value.Constant is not null)?"COUNT(*)":$"COUNT({distinct}{value.Sql})",9,0) with{NotNull=true,Least=0};
+            return Number(!call.Distinct&&value.NotNull&&(value.Word is not null||value.Constant is not null)?$"COUNT(*){over}":$"COUNT({distinct}{value.Sql}){over}",9,0) with{NotNull=true,Least=0};
         }
         if(value.Kind==OracleKind.Null){return Null;}
         if(call.Name is "MIN" or "MAX"){
             if(value.Kind==OracleKind.Text&&(!value.National||value.Padded)){throw Refuse($"VARCHAR2 と CHAR の {call.Name} は、絵文字などの順が C# と違うため、変換できません。NVARCHAR2 なら変換できます。");}
-            return value.Kind is OracleKind.Number or OracleKind.Date or OracleKind.Timestamp or OracleKind.Text?value with{Sql=$"{call.Name}({value.Sql})",NotNull=false,Open=null,Word=null,Constant=null}:throw Refuse($"この種類の値の {call.Name} は、まだ変換できません。");
+            return value.Kind is OracleKind.Number or OracleKind.Date or OracleKind.Timestamp or OracleKind.Text?value with{Sql=$"{call.Name}({value.Sql}){over}",NotNull=false,Open=null,Word=null,Constant=null}:throw Refuse($"この種類の値の {call.Name} は、まだ変換できません。");
         }
         if(value.Kind!=OracleKind.Number){throw Mixed(value);}
         if(value.IsUnsized){
-            var sum=value with{Sql=$"SUM({distinct}{value.Sql})",NotNull=false};
-            return call.Name=="SUM"?sum:new("",OracleKind.Number,"decimal"){Ratio=new(sum,Number($"NULLIF(COUNT({distinct}{value.Sql}),0)",9,0),half,$"AVG({distinct}{Widened(value,false).Sql})",half)};
+            var sum=value with{Sql=$"SUM({distinct}{value.Sql}){over}",NotNull=false};
+            return call.Name=="SUM"?sum:new("",OracleKind.Number,"decimal"){Ratio=new(sum,Number($"NULLIF(COUNT({distinct}{value.Sql}){over},0)",9,0),half,$"AVG({distinct}{Widened(value,false).Sql}){over}",half)};
         }
         // 10億行までの合計が入る桁。入らなければ、黙って変わらずにエラーになる。
         var precision=Math.Min(digits,value.Precision+9);
         var total=Number("",precision,value.Scale);
-        total=total.SqlType=="decimal"?total with{Sql=$"CAST(SUM({distinct}{Typed(value,"decimal").Sql}) AS decimal({Text(precision)},{Text(value.Scale)}))"}:total with{Sql=$"SUM({distinct}{Typed(value,"bigint").Sql})"};
+        total=total.SqlType=="decimal"?total with{Sql=$"CAST(SUM({distinct}{Typed(value,"decimal").Sql}){over} AS decimal({Text(precision)},{Text(value.Scale)}))"}:total with{Sql=$"SUM({distinct}{Typed(value,"bigint").Sql}){over}"};
         if(call.Name=="SUM"){return total;}
-        return new("",OracleKind.Number,"decimal"){Ratio=new(total,Number($"NULLIF(COUNT({distinct}{value.Sql}),0)",9,0),value.Whole,$"AVG({distinct}{Typed(value,"decimal").Sql})",Math.Max(6,value.Scale))};
+        return new("",OracleKind.Number,"decimal"){Ratio=new(total,Number($"NULLIF(COUNT({distinct}{value.Sql}){over},0)",9,0),value.Whole,$"AVG({distinct}{Typed(value,"decimal").Sql}){over}",Math.Max(6,value.Scale))};
     }
 }

@@ -117,6 +117,7 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                     var expression=column.ComputedExpression??throw new NotSupportedException("計算列の式を読み取れません。 "+column.ComputedDefinition);
                     this.RefuseIdentity(expression);
                     text+=" GENERATED ALWAYS AS ("+writer.Computed(schema,table.Name,this.columns,expression,type)+") "+(column.IsComputedPersisted?"STORED":"VIRTUAL");
+                    differences.AddRange(writer.Notes(CompatibilityObjectKind.Column,schema,table.Name,column.Name).Where(static note=>note.Code!="MYSQL_TIME_OFFSET"));
                 }
                 if(!column.Type.IsNullable){text+=" NOT NULL";}
                 if(column.IsIdentity){text+=" AUTO_INCREMENT";}
@@ -125,6 +126,10 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                     differences.Add(new(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"MYSQL_DEFAULT",$"既定値を書き出しません。この列に値を書かないで行を足すと、"
                         +(column.Type.IsNullable?"NULL が入ります。":"エラーになります(strict でない sql_mode では、0 や空の文字が入ります)。")+$"元の値: {column.DefaultDefinition}。理由: {problem}",[]));
                 }else if(column.DefaultDefinition is not null&&writer.Default(schema,table.Name,column,type) is{} value){text+=" DEFAULT ("+value+")";}
+                if(type.Name=="datetimeoffset"){
+                    differences.Add(new(CompatibilityObjectKind.Column,schema,table.Name,column.Name,"MYSQL_TIME_OFFSET","時差の付いた日時は、世界標準時の日時にして入れます。元の時差は消えます。"
+                        +"たとえば「2026-01-01 08:00 +09:00」は「2025-12-31 23:00」になります。値を足すときと読むときも、世界標準時として扱ってください。",[]));
+                }
                 this.parts.Add(text);
             }catch(NotSupportedException error){throw Refused("列 "+column.Name,error.Message);}
         }
@@ -173,6 +178,12 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
             if(size>maximumKeyBytes){throw new NotSupportedException(string.Create(CultureInfo.InvariantCulture,$"MySQL のキーの長さは {maximumKeyBytes} バイトまでです。文字は1つ4バイトと数えて {size} バイトになります。 {string.Join(", ",keys.Select(static key=>key.Name))}"));}
             if(expressions.Count>maximumKeyParts){throw new NotSupportedException("NULL を許す列が多い一意の決まりは、MySQL の索引の列の数の上限を超えます。");}
             this.parts.Add(head+" ("+this.Keys(keys)+")");
+            foreach(var name in keys.Select(static key=>key.Name)){
+                if(this.TypeOf(name) is var text&&SqlTypeRules.IsString(text)&&MySqlSupport.KeyDifference(text.Collation??types.DefaultCollation) is{} difference
+                    &&!differences.Any(item=>(item.Schema,item.Name,item.Column,item.Code)==(schema,table.Name,name,"MYSQL_TEXT_KEY"))){
+                    differences.Add(new(CompatibilityObjectKind.Column,schema,table.Name,name,"MYSQL_TEXT_KEY","値の重なりを断る文字の列です。文字の比べ方が、MySQL と少し違います。"+difference,[]));
+                }
+            }
             this.firstColumns.Add(keys[0].Name);
             if(needed){this.parts.Add("UNIQUE KEY "+writer.Quote(uniquePrefix+(++this.strict).ToString(CultureInfo.InvariantCulture))+" ("+string.Join(",",expressions)+")");}
         }
@@ -185,7 +196,7 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
             "binary" or "varbinary" or "uniqueidentifier"=>"X''",
             "real" or "float"=>"0E0",
             "date"=>"DATE'1000-01-01'",
-            "datetime" or "datetime2" or "smalldatetime"=>"TIMESTAMP'1000-01-01 00:00:00'",
+            "datetime" or "datetime2" or "smalldatetime" or "datetimeoffset"=>"TIMESTAMP'1000-01-01 00:00:00'",
             "time"=>"TIME'00:00:00'",
             _=>"0"
         };
@@ -243,6 +254,8 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
                     throw new NotSupportedException("外部キーが自動で書き換える列 "+moved+" は、MySQL では CHECK に使えません。");
                 }
                 this.parts.Add(this.Constraint(check.Name,check.IsSystemNamed)+"CHECK ("+writer.Check(schema,table.Name,this.columns,expression,out var guarded)+")"+(check.IsDisabled?" NOT ENFORCED":""));
+                var notes=writer.Notes(CompatibilityObjectKind.Constraint,schema,table.Name);
+                if(!check.IsDisabled){differences.AddRange(notes.Where(note=>note.Code!="MYSQL_TIME_OFFSET"&&!differences.Contains(note)));}
                 if(guarded&&!check.IsDisabled){this.Differ("CHECK_LIKE",$"CHECK {check.Name} は、LIKE で探す文字のすぐ後ろに、濁点などを別の文字で付けた値も断ります。");}
             }catch(NotSupportedException error){throw Refused("CHECK "+check.Name,error.Message);}
         }

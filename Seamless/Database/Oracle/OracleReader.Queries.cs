@@ -25,6 +25,7 @@ internal sealed partial class OracleReader{
         if(type.Name=="NUMBER"&&type.Precision is null){
             if(value.Kind==OracleKind.Null){type=type with{Precision=9,Scale=0};}
             // 計算の結果には、桁の決まりが無い。式から数えた桁にする。
+            else if(value.IsUnsized){type=type with{Scale=value.Scale==0?0:null};}
             else if(value.Kind==OracleKind.Number){type=type with{Precision=value.Scale==0?Math.Max(value.Precision,9):value.Precision,Scale=value.Scale};}
         }
         var shape=Shape(type);
@@ -188,7 +189,7 @@ internal sealed partial class OracleReader{
         OracleLike like=>Names(like.Operand).Concat(Names(like.Pattern)),
         OracleCase choice=>Names(choice.Input).Concat(choice.Branches.SelectMany(static branch=>Names(branch.When).Concat(Names(branch.Then)))).Concat(Names(choice.Else)),
         OracleCast cast=>Names(cast.Operand),
-        OracleCall call=>call.Arguments.SelectMany(Names),
+        OracleCall call=>call.Arguments.Concat(call.Over?.Partition??[]).Concat(call.Over?.Order.Select(static key=>key.Value)??[]).SelectMany(Names),
         _=>[]
     };
     // 外部結合で、相手の行が無いことのある表の列。
