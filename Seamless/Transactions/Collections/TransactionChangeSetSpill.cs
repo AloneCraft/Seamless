@@ -25,6 +25,7 @@ internal sealed class TransactionChangeSetSpill:IDisposable{
         }catch{this.data.Dispose();throw;}
     }
     internal long Position{get{this.Check();return this.data.Length;}}
+    internal int Count=>this.count;
     private void Check(){if(this.faulted){throw new InvalidOperationException("The transaction spill is faulted.");}}
     private static ulong Hash(ReadOnlySpan<byte> key,ulong hash=InitialHash){
         foreach(var value in key){hash=unchecked((hash^value)*1099511628211);}
@@ -141,11 +142,12 @@ internal sealed class TransactionChangeSetSpill:IDisposable{
         var value=this.scope.Rent(header.ValueLength);
         try{this.data.ReadExactly(value.Memory.Span);return value;}catch{value.Dispose();throw;}
     }
-    internal IEnumerable<(OwnedBuffer Key,OwnedBuffer Change)> Entries(){
+    internal IEnumerable<(OwnedBuffer Key,OwnedBuffer Change)> Entries(int skip=0){
         var end=this.Position;
         for(long offset=0;offset<end;){
             this.Check();var header=this.ReadHeader(offset);offset+=header.Size;
             if(header.Previous!=0){continue;}
+            if(skip>0){skip--;continue;}
             using var key=this.scope.Rent(header.KeyLength);this.data.ReadExactly(key.Memory.Span);
             if(!this.TryGet(key.Memory.Span,out var address)){throw new InvalidDataException("Missing transaction spill key.");}
             using var change=this.ReadValue(address);yield return(key,change);

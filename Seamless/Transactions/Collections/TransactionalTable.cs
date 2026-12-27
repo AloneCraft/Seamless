@@ -93,13 +93,20 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
     internal sealed class Changes:ITableChanges<TKey,TRecord>{
         private readonly TransactionalTable<TKey,TRecord> table;
         private readonly TransactionContext? context;
-        private TransactionChangeSet<TKey,TRecord> changes;
+        private readonly TransactionChangeSet<TKey,TRecord> stored;
+        private bool disposed;
+        private TransactionChangeSet<TKey,TRecord> changes{get{ObjectDisposedException.ThrowIf(this.disposed,this);return this.stored;}}
         private readonly ResourceReservation walMemory;
-        public Changes(TransactionalTable<TKey,TRecord> table,TransactionContext? context=null){this.table=table;this.context=context;this.changes=new(table.resources,table.memoryLimit);this.walMemory=table.resources.Budget.ReserveMemory(0);}
-        public ITransactionChanges CreateSnapshot(){
+        public Changes(TransactionalTable<TKey,TRecord> table,TransactionContext? context=null):this(table,context,new(table.resources,table.memoryLimit)){}
+        private Changes(TransactionalTable<TKey,TRecord> table,TransactionContext? context,TransactionChangeSet<TKey,TRecord> stored){this.table=table;this.context=context;this.stored=stored;this.walMemory=table.resources.Budget.ReserveMemory(0);}
+        public IDisposable CreateUndoPoint(){this.context?.ThrowIfUnavailable();return this.changes.CreateUndoPoint();}
+        public ITransactionChanges Rewind(IDisposable point){
             this.context?.ThrowIfUnavailable();
-            var snapshot=new Changes(this.table,this.context);
-            try{var changes=this.changes.CreateSnapshot();snapshot.changes.Dispose();snapshot.changes=changes;return snapshot;}catch{snapshot.Dispose();throw;}
+            this.changes.RollbackToUndoPoint((TransactionChangeSet<TKey,TRecord>.UndoPoint)point);
+            var restored=new Changes(this.table,this.context,this.stored);
+            this.disposed=true;
+            this.walMemory.Dispose();
+            return restored;
         }
         public bool HasPendingWrites=>!this.changes.IsEmpty;
         internal long? TryGetKnownRowCount()=>this.context is{IsReadOnly:true,Domain:null}&&this.changes.IsEmpty
@@ -198,7 +205,11 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             return entries;
         }
         public void Apply(){this.context?.EnsureWritable();foreach(var pair in this.changes.Enumerate()){if(pair.Value.Deleted){this.table.remove(pair.Key);}else{this.table.write(pair.Key,pair.Value.Record);}}}
-        public void Dispose(){try{this.changes.Dispose();}finally{this.walMemory.Dispose();}}
+        public void Dispose(){
+            if(this.disposed){return;}
+            this.disposed=true;
+            try{this.stored.Dispose();}finally{this.walMemory.Dispose();}
+        }
     }
 }
 /// <summary>取引の中の表。関係代入(<c>tx.dbo.T = …</c>)では、この取引の私有の変更として差分を書く。</summary>

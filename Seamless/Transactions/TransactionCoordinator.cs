@@ -681,7 +681,11 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         if(this.state.Aborted){throw new InvalidOperationException("The transaction is rollback-only.");}
         var point=new Savepoint(name,this.SavepointMetadata(name));
         try{
-            foreach(var pair in this.state.Changes){point.Changes.Add(pair.Key,pair.Value.CreateSnapshot());}
+            foreach(var pair in this.state.Changes){
+                // 表の変更は位置だけを覚える。独自の参加者は中身を写す。
+                if(pair.Value is Collections.ITableChanges changes){point.Changes.Add(pair.Key,changes.CreateUndoPoint());}
+                else{point.Changes.Add(pair.Key,pair.Value.CreateSnapshot());}
+            }
             foreach(var change in this.state.Extra){point.Extra.Add(change.CreateSnapshot());}
             this.state.Savepoints.Add(point);
         }catch{point.Dispose();throw;}
@@ -693,16 +697,33 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         if(this.state.Aborted){throw new InvalidOperationException("The transaction is rollback-only.");}
         var index=this.state.Savepoints.FindLastIndex(point=>string.Equals(point.Name,name,StringComparison.Ordinal));
         if(index<0){throw new KeyNotFoundException("Savepoint not found: "+name);}
+        var target=this.state.Savepoints[index];
         var restored=new Savepoint(name,this.SavepointMetadata(name));
         try{
-            foreach(var pair in this.state.Savepoints[index].Changes){restored.Changes.Add(pair.Key,pair.Value.CreateSnapshot());}
-            foreach(var change in this.state.Savepoints[index].Extra){restored.Extra.Add(change.CreateSnapshot());}
+            // 失敗し得る写しを先に全部作り、今の変更にはその後で触る。
+            foreach(var pair in target.Changes){if(pair.Value is ITransactionChanges copied){restored.Changes.Add(pair.Key,copied.CreateSnapshot());}}
+            foreach(var change in target.Extra){restored.Extra.Add(change.CreateSnapshot());}
         }catch{restored.Dispose();throw;}
-        foreach(var change in this.state.Changes.Values.Concat(this.state.Extra)){change.Dispose();}
-        this.state.Changes.Clear();this.state.Extra.Clear();
-        foreach(var pair in restored.Changes){this.state.Changes.Add(pair.Key,pair.Value);}
-        this.state.Extra.AddRange(restored.Extra);restored.Changes.Clear();restored.Extra.Clear();
-        restored.Dispose();
+        var current=new Dictionary<ITransactionParticipant,ITransactionChanges>(this.state.Changes);
+        try{
+            this.state.Changes.Clear();
+            // 参加した順を保存点の時点と同じにする。
+            foreach(var pair in target.Changes){
+                if(restored.Changes.Remove(pair.Key,out var copied)){this.state.Changes.Add(pair.Key,(ITransactionChanges)copied);continue;}
+                this.state.Changes.Add(pair.Key,((Collections.ITableChanges)current[pair.Key]).Rewind(pair.Value));
+                current.Remove(pair.Key);
+            }
+            // 残りは、写しに置き換えた参加者の古い中身と、保存点の後で初めて使った表。
+            foreach(var change in current){change.Value.Dispose();current.Remove(change.Key);}
+            foreach(var change in this.state.Extra){change.Dispose();}
+            this.state.Extra.Clear();
+            this.state.Extra.AddRange(restored.Extra);restored.Extra.Clear();
+        }catch{
+            // 一部の表だけが戻った中身を確定させない。まだ戻していない分は、取引の終了で片付ける。
+            this.state.Aborted=true;
+            this.state.Extra.AddRange(current.Values);
+            throw;
+        }finally{restored.Dispose();}
         for(var item=this.state.Savepoints.Count-1;item>index;item--){this.state.Savepoints[item].Dispose();this.state.Savepoints.RemoveAt(item);}
     }
     public void ReleaseSavepoint(string name)=>this.ReleaseSavepoint(name,allowOwnedOperation:false);
@@ -864,7 +885,8 @@ public sealed partial class TransactionScope:IAsyncDisposable{
     }
     private sealed class Savepoint(string name,global::Seamless.Execution.ResourceReservation? memory=null):IDisposable{
         internal string Name{get;}=name;
-        internal Dictionary<ITransactionParticipant,ITransactionChanges> Changes{get;}=[];
+        /// <summary>表は戻る位置、独自の参加者は中身の写し (<see cref="ITransactionChanges"/>)。</summary>
+        internal Dictionary<ITransactionParticipant,IDisposable> Changes{get;}=[];
         internal List<ITransactionChanges> Extra{get;}=[];
         public void Dispose(){
             List<Exception>? errors=null;

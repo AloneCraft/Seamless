@@ -110,10 +110,12 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
     private sealed partial class Changes:ITableChanges<TKey,TRecord>,IVersionedTransactionChanges{
         private readonly VersionedTransactionalTable<TKey,TRecord> table;
         private readonly TransactionContext context;
-        private TransactionChangeSet<TKey,TRecord> changes;
+        private readonly TransactionChangeSet<TKey,TRecord> stored;
+        private TransactionChangeSet<TKey,TRecord> changes{get{ObjectDisposedException.ThrowIf(this.disposed,this);return this.stored;}}
         private readonly global::System.Collections.Generic.HashSet<ScanState> scans=[];
         private bool disposed;
-        internal Changes(VersionedTransactionalTable<TKey,TRecord> table,TransactionContext context){this.table=table;this.context=context;this.changes=new(table.resources,table.memoryLimit);}
+        internal Changes(VersionedTransactionalTable<TKey,TRecord> table,TransactionContext context):this(table,context,new(table.resources,table.memoryLimit)){}
+        private Changes(VersionedTransactionalTable<TKey,TRecord> table,TransactionContext context,TransactionChangeSet<TKey,TRecord> stored){this.table=table;this.context=context;this.stored=stored;}
         public bool HasPendingWrites=>!this.changes.IsEmpty;
         public (bool Found,TRecord Row) Read(TKey key){
             this.context.ThrowIfUnavailable();key=this.table.Normalize(key);using var encoded=this.table.resources.Encode(key);this.context.ObserveRead(this.table,encoded.Memory.Span);
@@ -145,9 +147,14 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             this.context.EnsureWritable();key=this.table.Normalize(key);if(!this.Read(key).Found){return false;}
             using var encoded=this.table.resources.Encode(key);this.context.ObserveWrite(this.table,encoded.Memory.Span);this.changes.Set(this.table.keyCodec.Decode(encoded.Memory.Span),new(true,default!));return true;
         }
-        public ITransactionChanges CreateSnapshot(){
-            this.context.ThrowIfUnavailable();var copy=new Changes(this.table,this.context);
-            try{var changes=this.changes.CreateSnapshot();copy.changes.Dispose();copy.changes=changes;return copy;}catch{copy.Dispose();throw;}
+        public IDisposable CreateUndoPoint(){this.context.ThrowIfUnavailable();return this.changes.CreateUndoPoint();}
+        public ITransactionChanges Rewind(IDisposable point){
+            this.context.ThrowIfUnavailable();
+            this.changes.RollbackToUndoPoint((TransactionChangeSet<TKey,TRecord>.UndoPoint)point);
+            var restored=new Changes(this.table,this.context,this.stored);
+            this.disposed=true;
+            this.CloseScans();
+            return restored;
         }
         public IEnumerable<TRecord> Rows(QueryScanInput? input=null){
             this.context.ThrowIfUnavailable();this.context.ObserveTableRead(this.table);
@@ -257,7 +264,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         public void Apply()=>throw new NotSupportedException("Versioned changes require atomic domain installation.");
         public void Dispose(){
             if(this.disposed){return;}this.disposed=true;
-            try{this.CloseScans();}finally{this.changes.Dispose();}
+            try{this.CloseScans();}finally{this.stored.Dispose();}
         }
         private sealed class Preparation:PreparedTransactionParticipant{
             internal readonly Changes Owner;

@@ -6,10 +6,16 @@ using Seamless.Execution;
 namespace Seamless.Transactions.Collections;
 
 public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnull{
-    private Dictionary<ReadOnlyMemory<byte>,EncodedEntry>? encodedChanges;
-    private long encodedPayloadBytes;
+    private TransactionChangeMap<ReadOnlyMemory<byte>,EncodedEntry>? encodedChanges;
     internal bool UsesEncodedRecords{get;}
-    private readonly record struct EncodedEntry(OwnedBuffer Key,OwnedBuffer Change);
+    private readonly record struct EncodedEntry(OwnedBuffer Key,OwnedBuffer Change):ITransactionChangeValue{
+        public long KeyBytes=>this.Key.MemoryBytes;
+        public long ChangeBytes=>this.Change.MemoryBytes;
+        public void DisposeKey()=>this.Key.Dispose();
+        public void DisposeChange()=>this.Change.Dispose();
+    }
+    /// <summary>行と、戻すために残した値を管理する分。バッファは自分で予約を持つ。</summary>
+    private static long EncodedMetadata(int count,int retained)=>checked(256L+count*384L+retained*128L);
 
     private sealed class EncodedKeyComparer:IEqualityComparer<ReadOnlyMemory<byte>>{
         internal static readonly EncodedKeyComparer Instance=new();
@@ -23,8 +29,9 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
             if(!spilled.TryGet(encodedKey.Memory.Span,out var offset)){change=default;return false;}
             change=this.ReadChange(offset);return true;
         }
-        if(!this.encodedChanges!.TryGetValue(encodedKey.Memory,out var entry)){change=default;return false;}
-        change=this.Decode(entry.Change.Memory.Span);return true;
+        var index=this.encodedChanges!.IndexOf(encodedKey.Memory);
+        if(index<0){change=default;return false;}
+        change=this.Decode(this.encodedChanges.At(index).Value.Change.Memory.Span);return true;
     }
 
     private void SetEncoded(TKey key,TransactionChange<TRecord> change){
@@ -36,20 +43,24 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
     /// <summary>true の場合はバッファの所有を引き取る。上書きでは保存済みのキーを維持する。</summary>
     private bool StoreEncoded(OwnedBuffer key,OwnedBuffer change){
         if(this.spill is{} spilled){spilled.Set(key.Memory.Span,change.Memory.Span);return false;}
-        var found=this.encodedChanges!.TryGetValue(key.Memory,out var previous);
-        var count=this.encodedChanges.Count;if(!found){count=checked(count+1);}
-        var metadata=checked(256L+count*384L);
-        var payload=checked(this.encodedPayloadBytes+change.MemoryBytes);
-        if(found){payload=checked(payload-previous.Change.MemoryBytes);}else{payload=checked(payload+key.MemoryBytes);}
+        var changes=this.encodedChanges!;
+        var index=changes.IndexOf(key.Memory);
+        var count=changes.Count;var retained=changes.RetainedCount;
+        var payload=checked(changes.Bytes+change.MemoryBytes);
+        // 保存点のために残す値は、上書きの後もメモリーに居るので引かない。
+        if(index<0){count=checked(count+1);payload=checked(payload+key.MemoryBytes);}
+        else if(changes.MustRetain(index)){retained=checked(retained+1);}
+        else{payload-=changes.At(index).Value.ChangeBytes;}
+        var metadata=checked(this.undoPoints.Count*UndoPointBytes+EncodedMetadata(count,retained));
         if(checked(metadata+payload)>this.memoryLimit){this.Spill();this.spill!.Set(key.Memory.Span,change.Memory.Span);return false;}
         var before=this.memory.Bytes;
         try{this.memory.Resize(metadata);}
         catch(ResourceLimitException){this.Spill();this.spill!.Set(key.Memory.Span,change.Memory.Span);return false;}
-        var storedKey=key;if(found){storedKey=previous.Key;}
-        try{this.encodedChanges[key.Memory]=new(storedKey,change);}
-        catch{this.memory.Resize(before);throw;}
-        this.encodedPayloadBytes=payload;
-        if(found){key.Dispose();previous.Change.Dispose();}
+        try{
+            if(index<0){changes.Add(key.Memory,new(key,change));}
+            else{changes.Overwrite(index,new(changes.At(index).Value.Key,change));}
+        }catch{this.memory.Resize(before);throw;}
+        if(index>=0){key.Dispose();}
         return true;
     }
 
@@ -68,11 +79,20 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
     }
 
     private IEnumerable<EncodedEntry> EncodedEntries(){
-        if(this.spill is{} spilled){
-            foreach(var entry in spilled.Entries()){yield return new(entry.Key,entry.Change);}
-            yield break;
+        var rewinds=this.rewinds;
+        var index=0;
+        if(this.encodedChanges is{} changes){
+            var count=changes.Count;
+            while(this.encodedChanges is not null){
+                if(index==count){yield break;}
+                yield return changes.At(index++).Value;
+                this.CheckEnumeration(rewinds,count);
+            }
         }
-        foreach(var entry in this.encodedChanges!.Values){this.Check();yield return entry;}
+        foreach(var entry in this.spill!.Entries(index)){
+            yield return new(entry.Key,entry.Change);
+            this.CheckEnumeration(rewinds,null);
+        }
     }
 
     private IEnumerable<KeyValuePair<TKey,TransactionChange<TRecord>>> EnumerateEncodedValues(){
@@ -92,8 +112,7 @@ public sealed partial class TransactionChangeSet<TKey,TRecord> where TKey:notnul
     }
 
     private void ReleaseEncodedMemory(){
-        if(this.encodedChanges is null){return;}
-        foreach(var entry in this.encodedChanges.Values){try{entry.Change.Dispose();}finally{entry.Key.Dispose();}}
-        this.encodedChanges.Clear();this.encodedChanges=null;this.encodedPayloadBytes=0;
+        this.encodedChanges?.Clear();
+        this.encodedChanges=null;
     }
 }
