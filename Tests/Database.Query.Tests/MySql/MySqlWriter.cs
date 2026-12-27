@@ -8,6 +8,14 @@ namespace Database.Verification.Tests.MySql;
 /// <summary>製品をまたぐ試験の C# から、今の MySQL の書き手が何を書けて、何を断るかを一覧にする。MySQL は要らない。</summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class MySqlWriter(ITestOutputHelper output){
+    [Fact]public void SupportFunctionBodiesUseOneLineEnding(){
+        // 読み戻すときは本文をそのまま比べる。ソースの改行(Windows は CRLF)が本文に入ると、別の環境で書き出した DB を見分けられない。
+        foreach(var name in new[]{"like_0900_bin","like_0900_ai_ci","like_0900_as_ci","like_0900_as_cs","like_ja_0900_as_cs","round_double","datetime"}){
+            var definition=Seamless.Database.MySql.MySqlSupport.Definition(name);
+            Assert.NotNull(definition);
+            Assert.DoesNotContain("\r",definition);
+        }
+    }
     [Fact,Trait("Category","Unit")]
     public void Object(){
         var tables=CrossProductFiles.Tables();
