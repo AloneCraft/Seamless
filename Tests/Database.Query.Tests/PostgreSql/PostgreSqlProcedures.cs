@@ -92,6 +92,75 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         return string.Join("|",parts);
     }
 
+    // ---- 結果の表をカーソルで返す手続き ----
+    /// <summary>結果の表を2つ以上返す手続きと、行と 0 でない戻り値を返す手続きは、カーソルの名前を順に返す関数になること。</summary>
+    [PostgreSqlFact,Trait("Category","LivePostgreSql")]
+    public async Task ProceduresWithSeveralResultsReturnCursors(){
+        NativeProcedureResult Codes()=>new(Rows([Column("Code"),Column("Id")],1,false),[new("Code","nvarchar(10)")]);
+        NativeProcedureResult Stocks()=>new(Rows([Column("Stock"),Column("Id")],1,false),[new("Stock","int")]);
+        NativeProcedureResult Value(int number)=>Result(Constant(number));
+        var table=new NativeProcedureNumberedWorkTable(new("#t",[new("No","int",false,null),new("V","int",false,null)],[],[]),"No",1,1);
+        var kept=new NativeProcedureResult(new(new(new("","#t","#t",[Whole("No"),Whole("V")],[]),[]),[Column("No"),Column("V")]){Order=[new(0,false)]},[new("No","int"),new("V","int")]);
+        var one=Compare("==",id,Constant(1));
+        NativeQueryDefinition[] items=[
+            Procedure("Two",[],Result([new("A","int"),new("B","nvarchar(5)")],Constant(1),Constant("x")),Codes()),
+            Procedure("WithStatus",[],Value(7),new NativeProcedureExit(Constant(2))),
+            // 戻り値が 0 の道でも、最後の表は戻り値。
+            Procedure("SomeStatus",[Input("id","int")],new NativeScalarIf(one,[Value(5),new NativeProcedureExit(Constant(9))],[]),Value(6)),
+            // 前に返した表は、後の書き込みの前の値のまま。行数は、直前の表の行の数。
+            Procedure("Snapshot",[],declareN,Stocks(),Update("Stock",Constant(50)),Stocks(),Set("n",rowCount),Result(n)),
+            Procedure("Kept",[],table,Fill("#t",Constant(4),Constant(5)),kept,kept),
+            // 経路で、表の数が違う。
+            Procedure("Uneven",[Input("id","int")],new NativeScalarIf(one,[Value(1),Value(2)],[Value(3)])),
+            Procedure("Early",[Input("id","int")],new NativeScalarIf(one,[new NativeProcedureExit(null)],[]),Value(1),Value(2)),
+            Procedure("Through",[],Call("Returns"),Value(8)),
+            Procedure("Broken",[],Result(Divide(Constant(1),Constant(0))),Value(1))
+        ];
+        await using var server=await this.Create([called.Single(static item=>item.Name=="Returns"),..items]);
+        Assert.Empty(server.Failures);
+        await server.Run("DELETE FROM dbo.\"Journal\";DELETE FROM dbo.\"Work\";INSERT INTO dbo.\"Work\"(\"Id\",\"Code\",\"Stock\") VALUES(1,'b',10),(2,'a',20);");
+        await using var connection=server.Connect();
+        await connection.OpenAsync();
+        Assert.Equal("A,B:1,x|Code:b;a",await Sets("Two"));
+        Assert.Equal("V0:7|@@return:2",await Sets("WithStatus"));
+        Assert.Equal("V0:5|@@return:9",await Sets("SomeStatus","1"));
+        Assert.Equal("V0:6|@@return:0",await Sets("SomeStatus","2"));
+        // 2回呼んでも、前の呼び出しのカーソルを閉じていれば、同じ結果になる。
+        for(var call=0;call<2;call++){Assert.Equal("No,V:1,4;2,5|No,V:1,4;2,5",await Sets("Kept"));}
+        Assert.Equal("V0:1|V0:2",await Sets("Uneven","1"));
+        Assert.Equal("V0:3",await Sets("Uneven","2"));
+        Assert.Equal("",await Sets("Early","1"));
+        Assert.Equal("V0:1|V0:2",await Sets("Early","2"));
+        Assert.Equal("A,B:1,x|V0:8",await Sets("Through"));
+        Assert.Equal("Stock:10;20|Stock:50;50|V0:2",await Sets("Snapshot"));
+        // 表を読むときのエラーは、後で読むときではなく、手続きの呼び出しで起きる。
+        await using(var command=new Npgsql.NpgsqlCommand("SELECT c::text FROM dbo.\"Broken\"() AS c",connection)){
+            Assert.Equal("22012",(await Assert.ThrowsAsync<Npgsql.PostgresException>(()=>command.ExecuteScalarAsync())).SqlState);
+        }
+
+        // 取引の中で呼び、返った名前の順に全部読んで、閉じる。
+        async Task<string> Sets(string name,string arguments=""){
+            await using var transaction=await connection.BeginTransactionAsync();
+            var cursors=(await Read("SELECT c::text FROM dbo.\""+name+"\"("+arguments+") AS c")).Rows.Select(static row=>"\""+row.Replace("\"","\"\"",StringComparison.Ordinal)+"\"").ToArray();
+            var sets=new List<string>();
+            foreach(var cursor in cursors){
+                var (columns,rows)=await Read("FETCH ALL FROM "+cursor);
+                sets.Add(columns+":"+string.Join(";",rows));
+            }
+            foreach(var cursor in cursors){await Read("CLOSE "+cursor);}
+            await transaction.CommitAsync();
+            return string.Join("|",sets);
+        }
+        async Task<(string Columns,List<string> Rows)> Read(string sql){
+            await using var command=new Npgsql.NpgsqlCommand(sql,connection);
+            await using var reader=await command.ExecuteReaderAsync();
+            var columns=string.Join(",",Enumerable.Range(0,reader.FieldCount).Select(reader.GetName));
+            var rows=new List<string>();
+            while(await reader.ReadAsync()){rows.Add(string.Join(",",Enumerable.Range(0,reader.FieldCount).Select(index=>Convert.ToString(reader.GetValue(index),global::System.Globalization.CultureInfo.InvariantCulture))));}
+            return (columns,rows);
+        }
+    }
+
     // ---- 手続きから呼ぶ手続き ----
     /// <summary>引数の省略、出力引数、戻り値、返す行、失敗を、呼び出した先から受け取ること。</summary>
     [PostgreSqlFact,Trait("Category","LivePostgreSql")]
@@ -230,13 +299,13 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("対応しない",[insert,commit]),
             ("場合によって取引を",[declareN,begin,insert,new NativeScalarIf(Compare("==",n,Constant(1)),[commit],[]),commit]),
             ("同じ並びの中にある",[declareN,begin,insert,undo]),
-            ("2つ以上返す",[Result(Constant(1)),Result(Constant(2))]),
             ("返さないとき",[declareN,new NativeScalarIf(Compare("==",n,Constant(1)),[Result(Constant(1))],[])]),
             ("返さないとき",[declareN,new NativeScalarIf(Compare("==",n,Constant(1)),[new NativeProcedureExit(null)],[]),Result(Constant(1))]),
             ("繰り返しの中で行を",[declareN,new NativeProcedureWhile(Compare("==",n,Constant(1)),[Result(Constant(1))])]),
             ("違う列を返す",[declareN,new NativeScalarIf(Compare("==",n,Constant(1)),[Result([new("A","int")],Constant(1))],[Result([new("B","int")],Constant(1))])]),
             ("CATCH の後も続く",[new NativeProcedureCatch([Result(Constant(1))],[])]),
-            ("0 でない戻り値も",[Result(Constant(1)),new NativeProcedureExit(Constant(2))]),
+            ("取り消す取引の中で行を返し",[begin,Result(Constant(1)),rollback,Result(Constant(2))]),
+            ("カーソルで返す手続きを呼ぶ",[Call("TwoSets")]),
             ("名前の無い列",[Result([new("","int")],Constant(1))]),
             ("同じ名前の列",[Result([new("A","int"),new("A","int")],Constant(1),Constant(2))]),
             ("一意の列を",[Update("Id",Add(Column("Id"),Constant(1)))]),
@@ -254,7 +323,6 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
             ("もう一度取引を始める",[begin,Call("InTransaction"),commit]),
             ("CATCH の最初で取り消さない",[new NativeProcedureCatch([Call("InTransaction")],[])]),
             ("互いを呼び合う",[Call("Itself")]),
-            ("2つ以上返す",[Result(Constant(1)),Call("Returns")]),
             ("を書き出せません",[Call("Unknown")]),
             ("表の決まりが分からない",[Merge(Compare("==",Column("Id"),Item("Id")),Change("Id",Item("Stock")))]),
             ("手続きの中だけの表への MERGE",[work("#t"),Merge(Compare("==",Column("Id"),Item("Id")),new NativeMergeRule(true,true,null,"Delete",[],[])) with{Schema="",Table="#t"}]),
@@ -285,7 +353,9 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
         Assert.Contains("トリガーも番号を",Assert.Throws<NotSupportedException>(()=>new PostgreSqlWriter(new(catalog,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","OnlyNumbers")}}.Object(scoped,[])).Message,StringComparison.Ordinal);
         Assert.Contains("トリガーのある表への MERGE",Assert.Throws<NotSupportedException>(()=>new PostgreSqlWriter(new(catalog,database)){Triggered=new global::System.Collections.Generic.HashSet<(string Schema,string Table)>{("dbo","Work")}}.Object(moves,[])).Message,StringComparison.Ordinal);
         Assert.Contains("既定値の無い引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{DefaultValue=Constant(1)},Input("b","int")],insert))).Message,StringComparison.Ordinal);
-        Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],Result(Constant(1))))).Message,StringComparison.Ordinal);
+        foreach(var results in new[]{1,2}){
+            Assert.Contains("出力引数",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[Input("a","int") with{IsOutput=true}],[..Enumerable.Repeat(Result(Constant(1)),results)]))).Message,StringComparison.Ordinal);
+        }
         Assert.Contains("所有者",Assert.Throws<NotSupportedException>(()=>Write(Procedure("Refused",[],insert) with{ExecuteAsOwner=true})).Message,StringComparison.Ordinal);
     }
 
@@ -327,7 +397,7 @@ public sealed class PostgreSqlProcedures(ITestOutputHelper output){
     private static readonly NativeDatabaseDefinition database=new("CrossProduct","",[
         new("dbo","Work","Work",[Whole("Id"),new("Code","System.String",false){LogicalMaximumLength=10},new("Amount","System.Decimal",true){FixedDecimalPrecision=9,FixedDecimalScale=2},Whole("Stock")],["Id"]){SourceFeatures="[]"},
         new("dbo","Journal","Journal",[Whole("Id"),Whole("WorkId"),new("Note","System.String",true){LogicalMaximumLength=20}],["Id"])
-    ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
+    ],[..called,Procedure("Itself",[],Call("Itself")),Procedure("TwoSets",[],Result(Constant(1)),Result(Constant(2))),Procedure("Unknown",[],new NativeProcedureRaise(Constant("a"),Constant(16),Constant(1),[]))]);
     private static NativeColumn Whole(string name)=>new(name,"System.Int32",false);
     // 表の決まりを読む目録。
     private static readonly DatabaseCatalog catalog=Described("NO_ACTION");

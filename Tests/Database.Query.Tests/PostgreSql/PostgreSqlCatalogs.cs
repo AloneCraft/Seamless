@@ -117,6 +117,11 @@ public sealed class PostgreSqlCatalogs(ITestOutputHelper output){
         // 読んだ目録から、取り込みの C# を作れること。
         var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(IViewTranslator.For(catalog)));
         Assert.NotEmpty(generated.Files);
+        // キーや索引に使わない文字の列にも、長さの上限を書く。長さの無い列には書かない。
+        var all=string.Join("\n",generated.Files.Select(static file=>file.Content.ToString()));
+        Assert.Matches(@"MaxLength\(20\)\]\s*public partial string\? v\{",all);
+        Assert.Matches(@"MaxLength\(5\)\]\s*public partial string\? c(_[0-9A-F]+)?\{",all);
+        Assert.DoesNotMatch(@"MaxLength\([0-9]+\)\]\s*public partial string\? v0\{",all);
         foreach(var issue in generated.Compatibility.Except(catalog.ImportIssues)){output.WriteLine($"C# {issue.Code} {issue.Name} {issue.Column} {issue.Difference}");}
     }
 

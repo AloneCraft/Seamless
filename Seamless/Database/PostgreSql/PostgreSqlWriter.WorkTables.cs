@@ -32,6 +32,11 @@ internal sealed partial class PostgreSqlWriter{
     });
     // SQL Server では1回の呼び出しの中だけの表。初めに全部作り、終わる所で消す。エラーで終われば、作ったことも取り消される。
     private void CreateWorkTables(){
+        // カーソルで返す形では、返すときに表を消せない。前の呼び出しの分を、初めに消す。
+        if(this.cursorResults){
+            foreach(var table in source.WorkTables){this.DropLeft("TABLE",this.WorkRelation(table.Name));}
+            foreach(var name in this.numbered.Keys){this.DropLeft("SEQUENCE",this.NumberRelation(name));}
+        }
         foreach(var table in source.WorkTables){
             this.TableRow("",table.Name,[..table.Broken]);
             var name=this.WorkRelation(table.Name);
@@ -39,7 +44,7 @@ internal sealed partial class PostgreSqlWriter{
             var parts=table.Columns.Select(column=>this.Quote(column.Name)+" "+this.ColumnType(this.ColumnType("",table.Name,column.Name))
                     +(numbers?.Column==column.Name?" DEFAULT nextval("+numbers.Value.Sequence+") NOT NULL":column.IsNullable?"":" NOT NULL"))
                 .Concat(table.Broken.Select(broken=>"CHECK (NOT "+this.Expression(broken)+")"));
-            this.Line("CREATE TEMPORARY TABLE "+name+" ("+string.Join(",",parts)+");");
+            this.Line("CREATE TEMPORARY TABLE "+name+" ("+string.Join(",",parts)+")"+(this.cursorResults?" ON COMMIT DROP;":";"));
             foreach(var key in table.Keys){
                 this.Line("CREATE UNIQUE INDEX ON "+name+" ("+string.Join(",",key.Columns.Select(column=>this.IndexKey(column,this.ColumnType("",table.Name,column))))+") NULLS NOT DISTINCT;");
             }
@@ -47,11 +52,21 @@ internal sealed partial class PostgreSqlWriter{
     }
     // 手続きを終える前の後片付け。開いたカーソルが読んでいる表は消せないので、先に閉じる。
     private void LeaveProcedure(){
-        if(source.WorkTables.IsEmpty){return;}
-        foreach(var name in Enumerable.Reverse(this.openCursors)){this.Line("CLOSE "+Cursor(name)+";");}
-        this.Line("DROP TABLE "+string.Join(",",source.WorkTables.Select(table=>this.WorkRelation(table.Name)))+";");
-        if(this.numbered.Count!=0){this.Line("DROP SEQUENCE "+string.Join(",",this.numbered.Keys.Select(this.NumberRelation))+";");}
+        if(!source.WorkTables.IsEmpty){
+            foreach(var name in Enumerable.Reverse(this.openCursors)){this.Line("CLOSE "+Cursor(name)+";");}
+            // 返したカーソルが読んでいる表は、消せない。取引の終わりか、次の呼び出しで消える。
+            if(!this.cursorResults){
+                this.Line("DROP TABLE "+string.Join(",",source.WorkTables.Select(table=>this.WorkRelation(table.Name)))+";");
+                if(this.numbered.Count!=0){this.Line("DROP SEQUENCE "+string.Join(",",this.numbered.Keys.Select(this.NumberRelation))+";");}
+            }
+        }
+        if(this.cursorStatus){
+            this.Declare("\"@@status\" refcursor;");
+            this.Line("OPEN \"@@status\" FOR SELECT "+status+" AS "+status+";");
+            this.Line("RETURN NEXT \"@@status\";");
+        }
     }
+    private void DropLeft(string kind,string relation)=>this.Line("IF to_regclass("+this.Literal(relation)+") IS NOT NULL THEN DROP "+kind+" "+relation+"; END IF;");
 
     private void OpenCursor(NativeProcedureCursorOpen open){
         this.types.Rows(open.Rows.Source,open.Rows.Items);

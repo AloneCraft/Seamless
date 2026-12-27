@@ -134,7 +134,19 @@ public sealed class PostgreSqlViews{
         ("r_regex","SELECT id FROM app.customers WHERE name ~ '^a'","正規表現"),
         ("r_text_order","SELECT id FROM app.customers WHERE name>'a'","COLLATE"),
         ("r_text_max","SELECT max(name) AS v FROM app.customers","同じ順"),
-        ("r_window","SELECT row_number() OVER(ORDER BY id) AS v FROM app.customers","窓関数"),
+        ("r_window_ties","SELECT row_number() OVER(ORDER BY day) AS v FROM app.orders","1つに決まりません"),
+        ("r_window_lag","SELECT lag(id) OVER(PARTITION BY customer_id ORDER BY day) AS v FROM app.orders","1つに決まりません"),
+        ("r_window_rows","SELECT sum(qty) OVER(ORDER BY day ROWS 1 PRECEDING) AS v FROM app.orders","1つに決まりません"),
+        ("r_window_no_order","SELECT row_number() OVER() AS v FROM app.orders","ORDER BY が要ります"),
+        ("r_window_no_order_rows","SELECT sum(qty) OVER(ROWS 1 PRECEDING) AS v FROM app.orders","ORDER BY の無い ROWS"),
+        ("r_window_range","SELECT sum(qty) OVER(ORDER BY id RANGE 1 PRECEDING) AS v FROM app.orders","OVER の範囲"),
+        ("r_window_groups","SELECT sum(qty) OVER(ORDER BY id GROUPS 1 PRECEDING) AS v FROM app.orders","GROUPS と EXCLUDE"),
+        ("r_window_exclude","SELECT sum(qty) OVER(ORDER BY id ROWS 1 PRECEDING EXCLUDE CURRENT ROW) AS v FROM app.orders","GROUPS と EXCLUDE"),
+        ("r_window_ntile","SELECT ntile(2) OVER(ORDER BY id) AS v FROM app.orders","ntile"),
+        ("r_window_first","SELECT first_value(qty) OVER(ORDER BY id) AS v FROM app.orders","first_value"),
+        ("r_window_offset","SELECT lag(qty,id) OVER(ORDER BY id) AS v FROM app.orders","整数の定数"),
+        ("r_window_text_max","SELECT max(name) OVER() AS v FROM app.customers","同じ順"),
+        ("r_window_rollup","SELECT customer_id,rank() OVER(ORDER BY count(*)) AS v FROM app.orders GROUP BY ROLLUP(customer_id)","GROUPING SETS"),
         ("r_distinct_on","SELECT DISTINCT ON(customer_id) customer_id,id FROM app.orders ORDER BY customer_id,id","DISTINCT ON"),
         ("r_recursive","WITH RECURSIVE t(n) AS(SELECT 1 UNION ALL SELECT n+1 FROM t WHERE n<3) SELECT n FROM t","取り込む物の中にありません"),
         ("r_now","SELECT now() AS v","今の日時"),
@@ -156,7 +168,36 @@ public sealed class PostgreSqlViews{
         ("r_depends","SELECT v FROM app.r_upper","r_upper")
     ];
 
+    // OVER を使うビュー。順番が1つに決まる形と、同じ順位の行がまとまる形。
+    internal static readonly (string Name,string Query)[] windows=[
+        ("w_numbers","SELECT id,row_number() OVER(ORDER BY id) AS a,row_number() OVER(PARTITION BY customer_id ORDER BY id DESC) AS b,rank() OVER(ORDER BY day) AS c,dense_rank() OVER(ORDER BY day DESC) AS d,rank() OVER(PARTITION BY customer_id ORDER BY qty NULLS FIRST) AS e FROM app.orders"),
+        ("w_near","SELECT id,lag(qty) OVER(ORDER BY id) AS a,lead(price,2) OVER(ORDER BY id) AS b,lag(qty,1,-1) OVER(PARTITION BY customer_id ORDER BY id) AS c,lead(day,1,date '2000-01-01') OVER(ORDER BY day,id) AS d,lag(qty,0) OVER(ORDER BY id) AS e FROM app.orders"),
+        ("w_defaults","SELECT o.id,lag(o.day,1,date '2001-02-03') OVER w AS d,lag(o.clock,1,time '01:02:03') OVER w AS t,lag(o.at,1,timestamp '2001-02-03 04:05:06') OVER w AS s,lag(o.at,2,date '2001-02-03') OVER w AS sd,lag(o.price,1,7.25) OVER w AS p,lag(o.qty,1,100) OVER w AS q,lag(c.name,1,'none') OVER w AS n,lag(c.active,1,true) OVER w AS b,lag(c.score,1,0.5) OVER w AS f,lag(c.big,1,1) OVER w AS g,lag(c.small,1,2) OVER w AS m,lag(c.key,1) OVER w AS u FROM app.orders o LEFT JOIN app.customers c ON c.id=o.customer_id WINDOW w AS(ORDER BY o.id)"),
+        ("w_whole","SELECT id,count(*) OVER() AS n,count(price) OVER(PARTITION BY customer_id) AS c,sum(qty) OVER(PARTITION BY customer_id) AS s,sum(price) OVER() AS p,avg(qty) OVER() AS a,min(day) OVER(PARTITION BY customer_id) AS low,max(price) OVER() AS high,bool_and(qty>0) OVER(PARTITION BY customer_id) AS every_plus,bool_or(qty>5) OVER() AS any_big FROM app.orders"),
+        ("w_running","SELECT id,sum(qty) OVER(ORDER BY day) AS peers,count(*) OVER(ORDER BY customer_id) AS n,sum(price) OVER(PARTITION BY customer_id ORDER BY id) AS total,avg(price) OVER(ORDER BY id) AS mean,max(qty) OVER(ORDER BY day DESC NULLS LAST) AS high,sum(qty) FILTER(WHERE price>0) OVER(ORDER BY id) AS paid FROM app.orders"),
+        ("w_frames","SELECT id,sum(qty) OVER(ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS a,sum(qty) OVER(ORDER BY id ROWS 2 PRECEDING) AS b,sum(qty) OVER(ORDER BY id ROWS BETWEEN 2 FOLLOWING AND UNBOUNDED FOLLOWING) AS c,count(price) OVER(ORDER BY id ROWS BETWEEN 3 PRECEDING AND 2 PRECEDING) AS d,sum(qty) OVER(ORDER BY day RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS e,sum(qty) OVER(ORDER BY day RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS f FROM app.orders"),
+        ("w_named","SELECT id,row_number() OVER w AS a,sum(qty) OVER(w ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS b,rank() OVER(p ORDER BY day) AS c,count(*) OVER p AS d FROM app.orders WINDOW p AS(PARTITION BY customer_id),w AS(p ORDER BY id)"),
+        ("w_grouped","SELECT customer_id,sum(qty) AS s,rank() OVER(ORDER BY sum(qty) DESC) AS r,sum(sum(qty)) OVER() AS all_qty,count(*) OVER() AS g,row_number() OVER(ORDER BY customer_id) AS n,lag(max(day)) OVER(ORDER BY customer_id) AS before FROM app.orders GROUP BY customer_id"),
+        ("w_total","SELECT count(*) AS n,count(*) OVER() AS groups,sum(sum(qty)) OVER() AS all_qty FROM app.orders GROUP BY qty"),
+        ("w_over_total","SELECT sum(sum(qty)) OVER() AS s,max(count(*)) OVER() AS m FROM app.orders"),
+        ("w_constant","SELECT id,sum(qty) OVER(ORDER BY 1) AS s,count(*) OVER(PARTITION BY customer_id ORDER BY 'x'::text) AS n,max(qty) OVER(ORDER BY 2 RANGE CURRENT ROW) AS m FROM app.orders"),
+        ("w_distinct","SELECT DISTINCT customer_id,count(*) OVER(PARTITION BY customer_id) AS n FROM app.orders"),
+        ("w_first","SELECT id,row_number() OVER(ORDER BY id DESC) AS n FROM app.orders ORDER BY id LIMIT 3"),
+        ("w_order","SELECT id,qty FROM app.orders ORDER BY rank() OVER(ORDER BY qty DESC),id LIMIT 3"),
+        ("w_picked","SELECT x.id,x.customer_id FROM (SELECT id,customer_id,row_number() OVER(PARTITION BY customer_id ORDER BY day DESC NULLS LAST,id) AS n FROM app.orders) x WHERE x.n=1"),
+        ("w_computed","SELECT id,qty-avg(qty) OVER(PARTITION BY customer_id) AS off,CASE WHEN row_number() OVER(ORDER BY id)>2 THEN 'late' ELSE 'early' END AS t,COALESCE(sum(tax) OVER(ORDER BY id),0) AS tax FROM app.orders")
+    ];
+
     [PostgreSqlFact]public async Task ViewsReturnTheSameRows()=>await Same(Tables,translated);
+    [PostgreSqlFact]public async Task WindowsReturnTheSameRows()=>await Same(Tables,windows);
+    // 文字の順で並べて行を選ぶビュー。断らずに訳し、並び順の違いを知らせる。
+    private static readonly (string Name,string Query)[] worded=[
+        ("t_first","SELECT id,name FROM app.customers ORDER BY name NULLS LAST,id LIMIT 1"),
+        ("t_union","SELECT name FROM app.customers UNION SELECT note FROM app.customers ORDER BY 1 NULLS LAST LIMIT 3"),
+        ("t_grouped","SELECT note,count(*) AS n FROM app.customers GROUP BY note ORDER BY note DESC NULLS LAST LIMIT 2"),
+        ("t_number","SELECT id,row_number() OVER(ORDER BY name NULLS FIRST,id) AS n FROM app.customers")
+    ];
+    [PostgreSqlFact]public async Task RowsChosenByTextOrderAreTranslatedWithANotice()=>await Same(Tables,worded,"PGT_TEXT_ORDER");
     [PostgreSqlFact]public async Task FunctionsReturnTheSameValues(){
         var (tables,views)=Calculated();
         await Same(tables,views);
@@ -184,14 +225,15 @@ public sealed class PostgreSqlViews{
             ("dates","SELECT id,extract(year FROM day) AS y,extract(week FROM day) AS w,extract(isoyear FROM day) AS iy,extract(isodow FROM day) AS iw,extract(dow FROM day) AS dw,extract(doy FROM day) AS dy,extract(quarter FROM day) AS q,extract(decade FROM day) AS de,extract(century FROM day) AS ce,day+n AS dn,day-at::date AS dd,date_trunc('week',at) AS tw,date_trunc('quarter',at) AS tq,date_trunc('second',at) AS ts,extract(second FROM at) AS s FROM app.v WHERE day>'0001-02-01'")
         ]);
     }
-    private static async Task Same(string tables,(string Name,string Query)[] views){
+    private static async Task Same(string tables,(string Name,string Query)[] views,string? notice=null){
         await using var origin=await Create(tables,views);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         Assert.Empty(catalog.ImportIssues!.Where(static issue=>issue.Code!="POSTGRESQL_TEXT_ORDER"));
         foreach(var managed in new[]{true,false}){
             var options=new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true};
             var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
-            AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code is not("PGT_ORDER" or "PGT_FLOAT_SUM")).Select(static issue=>issue.Name+": "+issue.Difference)));
+            AssertNone(string.Join("\n",generated.Compatibility.Where(issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code is not("PGT_ORDER" or "PGT_FLOAT_SUM")&&issue.Code!=notice).Select(static issue=>issue.Name+": "+issue.Difference)));
+            if(notice is not null){Assert.Equal(views.Length,generated.Compatibility.Count(issue=>issue.Code==notice&&issue.Kind==CompatibilityObjectKind.View));}
             Assert.Equal(views.Select(static view=>view.Name).Order(StringComparer.Ordinal),generated.Views.Select(static view=>view.SourceName).Order(StringComparer.Ordinal));
             await PostgreSqlFunctionImports.CheckPolicy(generated);
             var context=new AssemblyLoadContext(nameof(PostgreSqlViews),isCollectible:true);

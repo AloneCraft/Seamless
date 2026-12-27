@@ -66,6 +66,13 @@ internal sealed class PostgreSqlSchemaScript{
         if(numbers.Length>0){
             this.Differs(CompatibilityObjectKind.Column,"",catalog.Name,null,"SEQUENCE_POSITION","独立した番号(シーケンス)は、取り込んだときの位置から続けます。公開した後に使った番号とは重なります。対象: "+string.Join("、",numbers.Take(5).Select(static item=>item.Schema+"."+item.Name))+(numbers.Length>5?$" など {numbers.Length} 個":""));
         }
+        // 文字の番号の順でない列は、並び順が元の製品と同じとは限らない。断らずに知らせる。
+        var worded=catalog.Schemas.SelectMany(schema=>schema.Tables.SelectMany(table=>table.Columns
+            .Where(column=>column.Type.Kind==DatabaseTypeKind.String&&(column.Type.Collation??catalog.DefaultCollation) is{} name&&!SqlServer.Functions.SqlCollation.Get(name).IsBinary)
+            .Select(column=>schema.Name+"."+table.Name+"."+column.Name))).ToArray();
+        if(worded.Length>0){
+            this.Differs(CompatibilityObjectKind.Column,"",catalog.Name,null,"TEXT_ORDER","文字の並び順は、書き出し先の照合順序の決まりになります。SeamlessDB や SQL Server とは記号などの順が違うことがあり、ORDER BY の並びや、TOP 1 などで選ぶ行が変わることがあります。対象の列: "+string.Join("、",worded));
+        }
         if(this.timed.Count>0){
             this.Differs(CompatibilityObjectKind.Column,"",catalog.Name,null,"DEFAULT_TIME","既定値の今の時刻は、1つの INSERT で入れた行どうしでも、少しずつ違う時刻になります。SQL Server では同じ時刻です。対象の表: "+string.Join("、",this.timed.Take(5))+(this.timed.Count>5?$" など {this.timed.Count} 個":""));
         }
