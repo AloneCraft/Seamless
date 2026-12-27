@@ -37,7 +37,7 @@ internal sealed class PipelineStage(
     internal bool ElementNeedsEvaluation { get; init; }
     // Reverse の手前に、何かを書き換えるか例外を出しうるラムダがあり、元の順に評価してからでないと逆順に読めないか。
     internal bool NeedsForwardEvaluation { get; init; }
-    // 並べ替えを含む問い合わせのどこかに、何かを書き換えるラムダがあるか。あれば、鍵を評価しないことも、評価の順序を変えることもできない。
+    // 並べ替えか Reverse を含む問い合わせのどこかに、何かを書き換えるラムダがあるか。あれば、鍵を評価しないことも、評価の順序を変えることもできない。
     internal bool WritesInQuery { get; init; }
     internal EnumeratedSourcePlan? InnerWhere { get; init; }
     public string? KeyType { get; } = keyType;

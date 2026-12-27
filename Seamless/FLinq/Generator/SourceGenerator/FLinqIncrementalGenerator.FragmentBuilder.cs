@@ -2639,6 +2639,10 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         return false;
     }
+    /// <summary>展開せず、元の System.Linq の呼び出しのまま残す呼び出しか。</summary>
+    internal static bool StaysSystemCall(InvocationExpressionSyntax invocation,SemanticModel semanticModel) =>
+        ContinuesConditionalAccess(invocation)||SystemEvaluationAnalysis.IsKept(invocation,semanticModel);
+
     private bool TryFindSystemLinqInvocation(
         SyntaxNode node,
         SemanticModel semanticModel,
@@ -2647,7 +2651,7 @@ public sealed partial class FLinqIncrementalGenerator {
         foreach(var candidate in node.DescendantNodesAndSelf().OfType<InvocationExpressionSyntax>()) {
             if(semanticModel.GetSymbolInfo(candidate).Symbol is IMethodSymbol candidateMethod
                 &&SystemLinqEnumerableメソッド判定(candidateMethod)
-                &&!ContinuesConditionalAccess(candidate)) {
+                &&!StaysSystemCall(candidate,semanticModel)) {
                 invocation=candidate;
                 method=candidateMethod;
                 return true;

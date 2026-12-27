@@ -39,6 +39,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         return new AlgebraicRewriter(model,changes).Visit(node) as TSyntax??node;
     }
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
+        // 元の System.Linq の呼び出しのまま残す問い合わせは、形を変えると評価する要素も変わる。
+        if(SystemEvaluationAnalysis.IsKept(node,this.model)){return node;}
         var replacement=this.RewriteInvocation(node);
         if(replacement is null){return base.VisitInvocationExpression(node);}
         this.changes?.Add((node,replacement));
@@ -84,6 +86,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(!FusableTerminals.Contains(opName)||opArgs.Count!=0) return false;
         if(Strip(opReceiver) is not InvocationExpressionSyntax whereInv) return false;
         if(!this.TryGetWhereRunMember(whereInv,out var pred,out var whereSource)) return false;
+        if(SystemEvaluationAnalysis.ChangesWhenPredicateIsFused(whereSource,pred,this.model)) return false;
         result=OptimizationStageGraphs.MarkFused(CreateCall(whereSource,opName,pred),whereInv,node,"Algebraic.WhereTerminalFusion");
         return true;
     }
@@ -269,7 +272,8 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         // 間に Where や Select があるか、値を使う終端なら、System.Linq は並べ替えの鍵を全件評価し、その後で後ろの段を並べ替えた順に評価する。
         // 何かを書き換えるラムダが1つでもあれば、鍵を評価しないことと順序が変わることで結果が変わりうるので消さない。
         if((!countOnlyTerminal||intermediateStages.Any(static stage=>stage.MethodName is not ("AsEnumerable" or "Take" or "Skip")))
-            &&EvaluationEffectAnalysis.HasWriteBefore(node,this.model)){
+            &&(EvaluationEffectAnalysis.HasWriteBefore(node,this.model)
+                ||!countOnlyTerminal&&EvaluationEffectAnalysis.HasEffectBefore(node,this.model))){
             return false;
         }else{
         }
@@ -1052,6 +1056,12 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     private bool IsReceiverOfEnumerableCall(ExpressionSyntax node) {
         if(node.Parent is not MemberAccessExpressionSyntax ma||ma.Expression!=node) return false;
         if(ma.Parent is not InvocationExpressionSyntax outer) return false;
+        if(ma.Name.Identifier.ValueText=="Reverse"&&node is InvocationExpressionSyntax stage&&this.TryGetEnumerableExtensionCall(stage,out _,out var receiver,out _)
+            &&this.model.GetTypeInfo(receiver).Type is {} type&&type.GetMembers("Reverse").Any(static member => member is IMethodSymbol{IsStatic:false})) {
+            // 段を省くと、列を逆順にする拡張メソッドではなく、元の List をその場で並べ替える List.Reverse に結び付く。
+            return false;
+        } else {
+        }
         return this.TryGetEnumerableExtensionCall(outer,out _,out _,out _);
     }
     // Count()/LongCount() と整数リテラル 0/1 の比較を Any()/!Any() へ。Count(pred) は Any(pred)。

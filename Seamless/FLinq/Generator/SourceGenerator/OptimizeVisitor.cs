@@ -297,6 +297,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     }
     // Query lowering and carrier optimization details.
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
+        if(SystemEvaluationAnalysis.IsKept(node,this.model)){return node;}
         var optimized = this.TryOptimizeInvocation(node);
         if(optimized is null){return base.VisitInvocationExpression(node);}
         this.changes?.Add((node,optimized));

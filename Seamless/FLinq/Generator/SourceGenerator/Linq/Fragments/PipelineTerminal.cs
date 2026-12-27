@@ -342,6 +342,19 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         return count%2!=0;
     }
 
+    private bool HasReverseAfterFilter() {
+        var seenFilter = false;
+        foreach(var stage in pipeline.Stages) {
+            if(IsDirectSpanFilterStage(stage)) {
+                seenFilter=true;
+            } else if(seenFilter&&stage.Kind==PipelineStageKind.Reverse) {
+                return true;
+            } else {
+            }
+        }
+        return false;
+    }
+
     private bool IsPipelineReversed() {
         var count = 0;
         for(var i = 0;i<pipeline.Stages.Count;i++) {
@@ -557,6 +570,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         var seenFilter = false;
         var seenStatefulFilter = false;
         var seenReverse = false;
+        var seenReverseAfterFilter = false;
         // DistinctBy は先頭でもキーを評価し、Contains は各キーの最初の要素だけを調べる。
         // Reverse の後ろに順序に依存する段(TakeWhile / SkipWhile / Distinct / DistinctBy)があるとき、逆順に走査する描画だけが正しい。
         // 逆順に対応するのは First / FirstOrDefault / ElementAt / ToArray / ToList / ToHashSet だけ。Count / Any / Sum などの描画は前から走査する。
@@ -581,8 +595,14 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
             switch(stage.Kind) {
                 case PipelineStageKind.AsEnumerable:
                 case PipelineStageKind.Cast:
+                    break;
                 case PipelineStageKind.Take:
                 case PipelineStageKind.Skip:
+                    if(seenReverseAfterFilter&&!reversalAwareTerminal) {
+                        // 前から走査する描画では、逆順にした列の先頭から数えられない。
+                        return false;
+                    } else {
+                    }
                     break;
                 case PipelineStageKind.DefaultIfEmpty:
                     if(terminalKind is not (PipelineTerminalKind.Count or PipelineTerminalKind.LongCount or PipelineTerminalKind.Any or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Sum)) {
@@ -593,7 +613,13 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
                     if(seenStatefulFilter) {
                         return false;
                     }
+                    if(stage.WritesInQuery&&!reversalAwareTerminal) {
+                        // 後ろのラムダが何かを書き換えるときは、件数や最大値だけを求めるときも、逆順に評価する。
+                        return false;
+                    } else {
+                    }
                     seenReverse=true;
+                    seenReverseAfterFilter|=seenFilter;
                     break;
                 case PipelineStageKind.TakeLast:
                 case PipelineStageKind.SkipLast:
@@ -2492,6 +2518,11 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
         if(this.CanUseDirectSpanPipelineTop1Order(out var orderStageIndex)) {
             return this.RenderDirectSpanPipelineTop1Order(actualVariableName,actualTypeName,orderStageIndex);
         }
+        if(this.HasReverseAfterFilter()) {
+            // 前から絞り込みながら読む描画では、絞り込んだ後の逆順の先頭を選べない。
+            return null;
+        } else {
+        }
         var sourceName = $"__pipelineSrc{this.result}";
         if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
             return null;
@@ -2616,6 +2647,11 @@ if({{arrayExprFirst}}.Length==0) {
         }
         if(this.CanUseDirectSpanPipelineTop1Order(out var orderStageIndex)) {
             return this.RenderDirectSpanPipelineTop1Order(actualVariableName,actualTypeName,orderStageIndex);
+        }
+        if(this.HasReverseAfterFilter()) {
+            // 前から絞り込みながら読む描画では、絞り込んだ後の逆順の先頭を選べない。
+            return null;
+        } else {
         }
         var sourceName = $"__pipelineSrc{this.result}";
         if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
@@ -2888,15 +2924,9 @@ if({{arrayExprFod}}.Length==0) {
         if(pipeline.Stages.Any(static s => s.Kind is PipelineStageKind.Prepend or PipelineStageKind.Append)) {
             return null;
         }
-        var seenFilter = false;
-        for(var i = 0;i<pipeline.Stages.Count;i++) {
-            var stage = pipeline.Stages[i];
-            if(IsDirectSpanFilterStage(stage)) {
-                seenFilter=true;
-            } else if(seenFilter&&stage.Kind==PipelineStageKind.Reverse) {
-                return null;
-            } else {
-            }
+        if(this.HasReverseAfterFilter()) {
+            return null;
+        } else {
         }
         var sourceName = $"__pipelineSrc{this.result}";
         if(this.TryGetDirectSourceSpanSetupForScalar(sourceName,out var sourceExpression,out var directSpanExpression) is null) {
@@ -2907,6 +2937,7 @@ if({{arrayExprFod}}.Length==0) {
         var sliceIndices = this.GetPrefixSliceStageIndices();
         var indexName = $"__pipelineIndex{this.result}";
         var sourceItemName = this.SourceItemName();
+        var hasFilter = pipeline.Stages.Any(IsDirectSpanFilterStage);
         var countName = $"__count{this.result}";
         var foundVar = $"__found{this.result}";
         var targetIndexVar = $"__targetIndex{this.result}";
@@ -2918,7 +2949,7 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"        var {spanName}={directSpanExpression};");
         this.AppendDirectSpanPipelineSlices(builder,spanName,"        ",sliceIndices);
         this.AppendDirectSpanPipelineScalarInit(builder,spanName,"        ",sliceIndices);
-        if(!seenFilter) {
+        if(!hasFilter) {
             var actualIdx = isReversed ? $"({spanName}.Length-1-{targetIndexVar})" : targetIndexVar;
             builder.AppendLine($"        if((uint)({actualIdx})<(uint){spanName}.Length) {{");
             builder.AppendLine($"            var {sourceItemName}={spanName}[{actualIdx}];");

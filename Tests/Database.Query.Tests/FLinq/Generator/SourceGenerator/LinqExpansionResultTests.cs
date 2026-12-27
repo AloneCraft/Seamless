@@ -114,11 +114,96 @@ public sealed class LinqExpansionResultTests{
     [InlineData("var n=0;var made=rows.OrderBy(row=>n++).Where(row=>row.N>0).Count();return made+\"/\"+n;")]
     [InlineData("return string.Join(\",\",new[]{(1,1.0m),(1,1.00m),(2,3m)}.Distinct().Where(v=>v.Item2.ToString()!=\"1.0\").Select(v=>v.Item2));")]
     [InlineData("return string.Join(\",\",new[]{(1,1.0m),(1,1.00m),(2,3m)}.Distinct().Where(v=>v.Item2>0.5m&&v.Item1<2).Select(v=>v.Item2));")]
+    [InlineData("var n=0;var made=rows.Reverse().MaxBy(row=>row.N*n++)!.N;return made+\"/\"+n;")]
+    [InlineData("Taken=0;var made=rows.Reverse().Select(row=>row.N*2+Tick(row.N)).Max();return made+\"/\"+Taken;")]
     public void EvaluationOrderAndCountAreKept(string body)=>AssertSameResult("F(rows)","private static object F(Row[] rows){"+body+"}"+"""
         private static int Taken;
         private static int Tick(int value){Taken++;return value*10+Taken;}
         public sealed record Pair(int A,int B);
         public sealed class Same(int key,int value):IEquatable<Same>{public int K=key,V=value;public bool Equals(Same? other)=>other!.K==this.K;public override int GetHashCode()=>this.K;}
+        """);
+
+    // 位置で要素を選ぶ演算は、System.Linq が選ばない要素のラムダを呼ばないことがある。手前のラムダに副作用があるときは元の呼び出しのまま残す。
+    [Theory]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Last();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).LastOrDefault();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Reverse().First();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).ElementAt(1);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).ElementAtOrDefault(1);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).ElementAt(^1);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).TakeLast(2).Sum();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).SkipLast(1).Sum();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Take(1..3).Sum();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Skip(1).Last();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Append(5).Last();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Reverse().Skip(1).Single(v=>v<10);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Select(v=>v+1).Last();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.OrderBy(row=>-row.N).Select(row=>row.N*10+n++).Last();return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Where(row=>n++<9).Last().N;return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.GroupBy(row=>row.N%2+n++).First().Key;return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var items=rows.Select(row=>row.N*10+n++);return items.Last()+\"/\"+n;",false)]
+    [InlineData("var n=0;var items=from row in rows select row.N*10+n++;return items.Last()+\"/\"+n;",false)]
+    [InlineData("var made=Enumerable.Range(0,3).Select(v=>10/v).Last();return made;",false)]
+    [InlineData("var made=rows.Select(row=>10/(row.N+1)).TakeLast(2).Sum();return made;",false)]
+    [InlineData("Taken=0;var made=rows.OrderBy(row=>row.Name).Select(row=>Tick(row.N)).ElementAt(1);return made+\"/\"+Taken;",false)]
+    [InlineData("var n=0;var made=rows.OrderBy(row=>row.N+n++).Contains(rows[0]);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.OrderBy(row=>row.N+n++).Last(row=>row.N<2).N;return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N+n++).Append(7).Contains(7);return made+\"/\"+n;",false)]
+    [InlineData("var n=0;var items=rows.Select(row=>row.N*10+n++).Reverse();return items.First()+\"/\"+n;",false)]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N*10+n++).Last();return made+\"/\"+n+rows.Sum(row=>row.N);",true)]
+    [InlineData("var n=0;var made=rows.Select(row=>rows.Select(other=>other.N*10+n++).Last()+row.N).ToArray();return string.Join(\",\",made)+\"/\"+n;",true)]
+    [InlineData("var n=0;var made=rows.GroupBy(row=>row.N%2).Select(group=>group.Select(row=>row.N*10+n++).ElementAt(0)).ToArray();return string.Join(\",\",made)+\"/\"+n;",true)]
+    [InlineData("int Pick()=>rows.Select(row=>Tick(row.N)).ElementAt(^1);Taken=0;return Pick()+\"/\"+Taken+rows.Count(row=>row.N>0);",true)]
+    [InlineData("return rows.Select(row=>row.N*10).Last();",true)]
+    [InlineData("return rows.Where(row=>row.N>0).Select(row=>row.N*10).LastOrDefault();",true)]
+    [InlineData("return rows.Select(row=>row.N*10).Reverse().First();",true)]
+    [InlineData("return rows.Select(row=>row.N*10).ElementAt(1);",true)]
+    [InlineData("return rows.Select(row=>row.N*10).TakeLast(2).Sum();",true)]
+    [InlineData("return rows.Select(row=>10/(row.N+1)).Last();",true)]
+    [InlineData("return rows.OrderBy(row=>row.Name).Last().N;",true)]
+    public void ElementsNotPickedAreNotEvaluated(string body,bool expanded)=>AssertSameResult("F(rows)","private static object F(Row[] rows){"+body+"}"+"""
+        private static int Taken;
+        private static int Tick(int value){Taken++;return value*10+Taken;}
+        """,expanded);
+
+    // 取り込んだメンバーの問い合わせが元の呼び出しのまま残るときも、本体は生成できる。
+    [Fact]
+    public void KeptQueriesOfInlinedMembersAreCopied()=>AssertSameResult("F(rows)+Taken","""
+        private static int F(Row[] source)=>source.Select(row=>row.N*10+Taken++).ElementAt(^1);
+        private static int Taken;
+        """);
+
+    // Where の後ろの Reverse に続く First・Skip・Take は、絞り込んだ後の末尾から数える。
+    [Theory]
+    [InlineData("rows.Where(row=>row.N>0).Reverse().Take(5).First().N")]
+    [InlineData("rows.Where(row=>row.N>0).Reverse().Take(2).FirstOrDefault()!.N")]
+    [InlineData("rows.Where(row=>row.N>0).Reverse().Skip(1).Max(row=>row.N)")]
+    [InlineData("rows.Where(row=>row.N>=0).Take(2).Reverse().Skip(1).Sum(row=>row.N)")]
+    [InlineData("rows.Where(row=>row.N>=0).Reverse().Take(1).Any(row=>row.N==0)")]
+    public void ReverseAfterFilterCountsFromTheEnd(string query)=>AssertSameResult(query);
+
+    // 段を省いても、元の List をその場で並べ替える List.Reverse に結び付かない。
+    [Theory]
+    [InlineData("rows.ToList().AsEnumerable().Reverse().Select(row=>row.N).ToArray()")]
+    [InlineData("rows.ToList().Skip(0).Reverse().Select(row=>row.N).First()")]
+    public void RemovedStagesDoNotBindToListReverse(string query)=>AssertSameResult(query);
+
+    // 前の Select が読む変数を後ろの Select が書き換えるときは、1つにまとめない。
+    [Theory]
+    [InlineData("var n=1;var made=rows.Select(row=>row.N*n).Select(v=>n++*v).Sum();return made+\"/\"+n;")]
+    [InlineData("var n=1;var made=rows.Select(row=>row.N+n).Select(v=>n+++v).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.OrderBy(row=>row.Name).Select(row=>row.N*3+n++).Where(v=>v%3!=1).First();return made+\"/\"+n;")]
+    public void ProjectionReadingAWrittenVariableIsNotMerged(string body)=>AssertSameResult("F(rows)","private static object F(Row[] rows){"+body+"}");
+
+    // 1つのラムダで2回読む値の一時変数は、同じ式を入れ子の2か所へ書き出しても名前が重ならない。
+    [Theory]
+    [InlineData("rows.OrderByDescending(row=>row.Twice+(row.Twice+row.N)).First().N")]
+    [InlineData("rows.OrderBy(row=>row.Twice*row.Twice).ThenBy(row=>row.Twice+row.Twice).First().N")]
+    [InlineData("rows.Where(row=>row.Twice*row.Twice>0).OrderBy(row=>row.Twice*row.Twice).Select(row=>row.Twice+row.Twice).ToArray()")]
+    [InlineData("rows.MinBy(row=>row.Twice*row.Twice).N")]
+    public void ReusedValuesHaveDistinctNames(string query)=>AssertSameResult(query.Replace("rows.","items.Value(rows).",StringComparison.Ordinal),"""
+        internal static class items{public static Item[] Value(Row[] rows)=>Array.ConvertAll(rows,row=>new Item{N=row.N});}
+        public sealed class Item{public int N;public int Twice{get{return this.N*2+1;}}}
         """);
 
     // メンバーの型へ変換した値と、メンバーを書き直した record の値は、元の引数の式と違う。

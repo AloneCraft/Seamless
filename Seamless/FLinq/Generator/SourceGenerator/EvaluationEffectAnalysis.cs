@@ -258,6 +258,17 @@ internal static class EvaluationEffectAnalysis{
     internal static bool HasWrite(LambdaExpressionSyntax lambda,SemanticModel model)=>
         !TryGetLambdaBody(lambda,out var body)||(EffectOf(body,model,crossElement:false)&EvaluationEffect.Writes)!=0;
 
+    /// <summary>デリゲートの引数を1回呼んだときに起こりうること。中身が分からないものは、何かを書き換えるとみなす。</summary>
+    internal static EvaluationEffect EffectOfDelegate(ExpressionSyntax argument,SemanticModel model){
+        if(argument is LambdaExpressionSyntax lambda&&TryGetLambdaBody(lambda,out var body)){
+            return EffectOf(body,model,crossElement:false);
+        }else if(model.GetSymbolInfo(argument).Symbol is IMethodSymbol{IsStatic:true,MethodKind:MethodKind.Ordinary} method){
+            return new Walker(model,null,null,false,0).BodyEffect(method);
+        }else{
+            return EvaluationEffect.Writes;
+        }
+    }
+
     private static bool HasLambdaWith(InvocationExpressionSyntax invocation,SemanticModel model,EvaluationEffect wanted){
         ExpressionSyntax current=invocation;
         while(Strip(current) is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} call){
@@ -290,7 +301,7 @@ internal static class EvaluationEffectAnalysis{
         return (EffectOf(query,model,crossElement:false)&EvaluationEffect.Writes)==0;
     }
 
-    private static EvaluationEffect EffectOf(ExpressionSyntax expression,SemanticModel model,bool crossElement){
+    internal static EvaluationEffect EffectOf(ExpressionSyntax expression,SemanticModel model,bool crossElement){
         if(expression.SyntaxTree!=model.SyntaxTree||model.GetOperation(expression) is not{} operation){
             return EvaluationEffect.Writes;
         }else{
@@ -376,6 +387,11 @@ internal static class EvaluationEffectAnalysis{
             }else{
             }
             effects[index]=EffectOf(leaves[index].Expression,model,crossElement);
+            if(shape is LeafCarrierShape&&(effects[index]&~EvaluationEffect.Reads)!=0){
+                // メンバーに分けず値1つだけを渡す形は、書き込みや例外がありうればまとめない。
+                return false;
+            }else{
+            }
         }
         return true;
     }
@@ -649,7 +665,7 @@ internal static class EvaluationEffectAnalysis{
         }
 
         private bool TryAddCarrierRead(IOperation operation){
-            if(shape is null||operation.Syntax is not ExpressionSyntax syntax||!TryGetPath(syntax,out var path)||path.Count==0){
+            if(shape is null||operation.Syntax is not ExpressionSyntax syntax||!TryGetPath(syntax,out var path)){
                 return false;
             }else{
             }
@@ -846,7 +862,7 @@ internal static class EvaluationEffectAnalysis{
         }
 
         // ソースにある、本体が式1つのメンバーは、中まで見る。
-        private EvaluationEffect BodyEffect(ISymbol member){
+        internal EvaluationEffect BodyEffect(ISymbol member){
             if(member is IPropertySymbol{OriginalDefinition.PartialImplementationPart:{} implementation}){
                 member=implementation;
             }else{

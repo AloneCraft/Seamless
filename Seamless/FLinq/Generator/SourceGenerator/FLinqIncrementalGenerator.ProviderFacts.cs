@@ -96,7 +96,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
     }
 
-    private static bool IsTransactionEntryType(INamedTypeSymbol? type)=>type is not null
+    internal static bool IsTransactionEntryType(INamedTypeSymbol? type)=>type is not null
         &&(type.Name=="TypedTransaction"&&IsDatabaseOwnerType(type.ContainingType)
             ||type.Name.StartsWith("SchemaView",StringComparison.Ordinal)&&IsTransactionEntryType(type.ContainingType));
 

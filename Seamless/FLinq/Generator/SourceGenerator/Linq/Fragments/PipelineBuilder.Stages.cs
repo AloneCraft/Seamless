@@ -120,6 +120,7 @@ internal static partial class PipelineBuilder {
             case "Reverse":
                 stages.Add(new PipelineStage(PipelineStageKind.Reverse,null,null,currentElementType,currentElementType){
                     NeedsForwardEvaluation=EvaluationEffectAnalysis.HasEffectBefore(invocation,semanticModel),
+                    WritesInQuery=EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel),
                 });
                 return true;
             case "DefaultIfEmpty":

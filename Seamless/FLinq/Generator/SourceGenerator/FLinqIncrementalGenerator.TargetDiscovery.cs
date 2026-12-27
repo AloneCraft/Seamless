@@ -614,6 +614,11 @@ public sealed partial class FLinqIncrementalGenerator {
                 continue;
             }
 
+            // 位置で要素を選ぶ問い合わせも、手前のラムダに副作用があれば元のまま残る。
+            if(SystemEvaluationAnalysis.IsKept(invocation,semanticModel)) {
+                continue;
+            }
+
             // 静的呼び出し（SystemEnumerable.Method(source, ...)）は基本的に最適化対象外。
             // ただし Range/Repeat/Empty は「ソース生成 root」なので、Consume 直ループ等へ落とせる。
             if(invokedMethod.ReducedFrom is null
@@ -661,7 +666,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 : methodSyntax.ExpressionBody is not null
                     ? methodSyntax.ExpressionBody.Expression.DescendantNodesAndSelf()
                     : global::System.Linq.Enumerable.Empty<SyntaxNode>();
-            if(queryBodyNodes.OfType<QueryExpressionSyntax>().Any()) {
+            if(queryBodyNodes.OfType<QueryExpressionSyntax>().Any(query => !SystemEvaluationAnalysis.IsKept(query,semanticModel))) {
                 hasEnumerableCall=true;
             }
         }

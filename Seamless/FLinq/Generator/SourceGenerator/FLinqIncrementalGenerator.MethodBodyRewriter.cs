@@ -132,7 +132,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         this.state.LinqInvocationCount+=関係代入の数;
-        if(this.state.LinqInvocationCount==0) {
+        if(this.state.LinqInvocationCount==0&&!OnlySystemCallsRemain(メソッド構文,セマンティックモデル)) {
             return false;
         }
 
@@ -160,6 +160,8 @@ public sealed partial class FLinqIncrementalGenerator {
         // 機械的な名前(__it2_1 など)を、人が書いたような名前に付け替える。UnsafeAccessor の宣言はこのあとで足すので、外部の名前は触らない。
         this.state.StaticMethods=GeneratedLocalInitializers.Simplify(this.state.StaticMethods);
         本体=GeneratedLocalInitializers.Simplify(本体,methodBody:true);
+        this.state.StaticMethods=GeneratedReusedValueNames.Separate(this.state.StaticMethods,this.state.UsedIdentifiers);
+        本体=GeneratedReusedValueNames.Separate(本体,this.state.UsedIdentifiers,methodBody:true);
         GeneratedNameRenamer.Rename(ref this.state.StaticMethods,ref 本体,this.state.UserIdentifiers,GeneratedNames.Current?.PreferredLocals,this.state.ProfileBodyRenames);
         // 構造体の中で自分のメンバーを使うときは this. を付けて揃える(付けると意味が変わる所は付けない)。
         this.state.StaticMethods=GeneratedThisQualifier.Qualify(this.state.StaticMethods);
@@ -2339,6 +2341,14 @@ public sealed partial class FLinqIncrementalGenerator {
         return $"{prefix}{typeName} {string.Join(", ",variables)};";
     }
 
+    // 取り込んだメンバーの LINQ が、すべて元の System.Linq の呼び出しのまま残すものだったか。展開するものが無くても、本体はそのまま正しい。
+    private static bool OnlySystemCallsRemain(SyntaxNode body,SemanticModel semanticModel) {
+        var calls = body.DescendantNodes().OfType<InvocationExpressionSyntax>()
+            .Where(invocation => semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method&&SystemLinqEnumerableメソッド判定(method.ReducedFrom??method))
+            .ToArray();
+        return calls.Length!=0&&calls.All(invocation => SystemEvaluationAnalysis.IsKept(invocation,semanticModel));
+    }
+
     /// <summary>
     /// 文の直下にある「最も外側の」 LINQ 拡張メソッド呼び出しを出現順に列挙する。
     /// <br/>除外条件:
@@ -2354,7 +2364,7 @@ public sealed partial class FLinqIncrementalGenerator {
             .OfType<InvocationExpressionSyntax>()
             // 拡張メソッド呼び出し、または Range/Repeat/Empty root を対象とし、out/ref パラメータ持ちは除外する
             .Where(invocation => SystemLinqEnumerable呼び出し判定(invocation,semanticModel)
-                &&!ContinuesConditionalAccess(invocation)
+                &&!StaysSystemCall(invocation,semanticModel)
                 &&semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
                 &&(method.ReducedFrom is not null||IsKnownEnumerableRootMethod(method)||IsStaticSystemEnumerableLowerable(method)
                     ||PipelineBuilder.IsStaticRangeUnionCount(semanticModel,invocation,method)
@@ -2406,7 +2416,7 @@ public sealed partial class FLinqIncrementalGenerator {
         return expression.DescendantNodesAndSelf()
             .OfType<InvocationExpressionSyntax>()
             .Where(invocation => SystemLinqEnumerable呼び出し判定(invocation,semanticModel)
-                &&!ContinuesConditionalAccess(invocation)
+                &&!StaysSystemCall(invocation,semanticModel)
                 &&semanticModel.GetSymbolInfo(invocation).Symbol is IMethodSymbol method
                 &&(method.ReducedFrom is not null||IsKnownEnumerableRootMethod(method)||IsStaticSystemEnumerableLowerable(method)
                     ||PipelineBuilder.IsStaticRangeUnionCount(semanticModel,invocation,method)
