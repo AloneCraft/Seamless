@@ -60,9 +60,10 @@ public sealed partial class OracleProcedures{
             // 番号の列。足した行だけが、番号を順に使う。
             ("Numbered","Numbers",[Into("Numbers",Compare("==",Column("V"),From("V")),Rule(false,true,null,"Insert",("V",From("V"))))],"1,,7;1,,8;1,,9","9","0;1;2|2"),
             ("NumberLost","Items",[declareN,begin,Into("Items",byId,add),Set("n",new NativeSqlOperator("IsNullValue",[lastNumber,Constant(5)])),Logged(n),commit],"4,x,8",three,three+";4,x,8|5"),
-            // 受け止めた後も、失敗した MERGE の書き込みだけが消える。
-            ("Caught","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;1,y,9;3,z,30",three,"1,a,1;2,b,2;3,c,30|8672"),
-            ("CaughtKey","Items",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;7,b,9",three,three+"|2627"),
+            // 同じ行を2回直すエラーは、取引を確定できなくする。全体を取り消せば、書ける。
+            ("CaughtWhole","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber),rollback,begin]),Logged(n),commit],"1,x,8;1,y,9;3,z,30",three,three+"|8672"),
+            // キーの重なりは、受け止めた後も続けられる。失敗した MERGE の書き込みだけが消える。
+            ("CaughtKey","Items",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,Rule(true,true,null,"Delete"),add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;7,b,9",three,three+"|2627"),
             ("HalfUndone","Items",[declareN,begin,Into("Items",byId,raise),save,Into("Items",byId,gone),Set("n",rowCount),undoHalf,Logged(n),commit],"1,x,8",three,"1,a,8;2,b,2;3,c,3|2"),
             // 手続きの中だけの表。
             ("Worked","Items",[whole,Work("#w",Constant(1),Constant(2)),new NativeProcedureLocal(Into("#w",Compare("==",Column("V"),From("N")),
@@ -191,7 +192,9 @@ public sealed partial class OracleProcedures{
             ("NULL を許す列へは",[Into("Feed",Compare("==",Column("N"),From("N")),Rule(true,true,null,"Update",("Code",Constant(""))))]),
             // 失敗しうる文なので、前後の書き込みと1つの取引に入れる。
             ("前の書き込みが",[Into("Items",byId,raise),Into("Items",byId,gone)]),
-            ("開いたまま終わる",[begin,Into("Items",byId,raise)])
+            ("開いたまま終わる",[begin,Into("Items",byId,raise)]),
+            // SQL Server では、同じ行を2回直すエラーの後、取引に書けない。
+            ("取引の全体を取り消さずに続ける",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit])
         ];
         var unexpected=new List<string>();
         foreach(var (reason,statements) in items){
