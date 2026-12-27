@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using Npgsql;
 using Seamless.Database.Compilation;
 using Seamless.Database.PostgreSql;
 
@@ -24,6 +25,8 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     private readonly Dictionary<string,string[]> parameters=[];
     // PROCEDURE として作った手続き。行を返す手続きは FUNCTION になる。
     private string[] procedures=[];
+    // 結果の表をカーソルで返す手続き。
+    private string[] cursors=[];
     private CrossTable[] tables=[];
     /// <summary>PostgreSQL の版。</summary>
     internal string Version{get;private set;}="";
@@ -48,6 +51,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
                 result.parameters.Add(line.Key,[..line.Select(static item=>item[1])]);
             }
             result.procedures=[..Lines(await result.Run("COPY (SELECT proname FROM pg_proc WHERE pronamespace='dbo'::regnamespace AND prokind='p') TO STDOUT"))];
+            result.cursors=[..Lines(await result.Run("COPY (SELECT proname FROM pg_proc WHERE pronamespace='dbo'::regnamespace AND proretset AND prorettype='refcursor'::regtype) TO STDOUT"))];
         }catch{
             await result.DisposeAsync();
             throw;
@@ -119,6 +123,7 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
             call+="("+string.Join(",",(arguments??[]).Select(argument=>Quote(names.Single(name=>name.TrimStart('@').Equals(argument.Key,StringComparison.OrdinalIgnoreCase)))+"=>"+(argument.Value is null?"NULL":"'"+argument.Value.Replace("'","''",StringComparison.Ordinal)+"'")))+")";
         }
         if(this.procedures.Contains(item.Name)){return await this.Call(call);}
+        if(this.cursors.Contains(item.Name)){return await this.Fetch(call,ordered);}
         var select="SELECT "+(scalar?call+" AS \"Value\"":"* FROM "+call);
         string output;
         try{
@@ -131,6 +136,38 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
         var columns=Lines(parts[0]).Select(static line=>line.Split('\t')).Select(static line=>new CrossResultColumn(line[0],Neutral(line[1]),line[1],true)).ToArray();
         string?[][] rows=[..Lines(parts[1]).Select(line=>line.Split('\t').Select((value,index)=>Read(value,columns[index].Type)).ToArray())];
         return scalar?new(ValueType:columns[0].Type,ValueSqlServer:columns[0].SqlServer,Value:rows[0][0]):new([new(columns,ordered,rows)],Returned:item.Kind=="procedure"?"0":null);
+    }
+    // 呼ぶ側の決まった形。取引の中で呼び、返った名前の順に FETCH ALL で読む。最後の "@@return" の表は戻り値。
+    private async Task<CrossAnswer> Fetch(string call,bool ordered){
+        await using var connection=new NpgsqlConnection(new NpgsqlConnectionStringBuilder(this.connection.ConnectionString){Database=this.name,Pooling=false}.ConnectionString);
+        await connection.OpenAsync();
+        var sets=new List<CrossResult>();
+        var returned="0";
+        try{
+            await using var transaction=await connection.BeginTransactionAsync();
+            foreach(var name in (await Rows("SELECT * FROM "+call)).Rows.Select(static row=>row[0]!).ToArray()){
+                var (columns,rows)=await Rows("FETCH ALL FROM "+Quote(name));
+                if(columns is[{Name:"@@return"}]){returned=rows.Single()[0]!;continue;}
+                sets.Add(new(columns,ordered&&sets.Count==0,[..rows.Select(row=>row.Select((value,index)=>value is null?null:Typed(value,columns[index].Type)).ToArray())]));
+            }
+            await transaction.CommitAsync();
+        }catch(PostgresException error){
+            return new(Error:new(ErrorKind(new(error.SqlState,"ERROR:  "+error.MessageText+"\nDETAIL:  "+error.Detail)),0));
+        }
+        return new([..sets],Returned:returned);
+
+        async Task<(CrossResultColumn[] Columns,List<string?[]> Rows)> Rows(string sql){
+            // 値は、psql と同じ文字の形で受け取る。
+            await using var command=new NpgsqlCommand(sql,connection){AllResultTypesAreUnknown=true};
+            await using var reader=await command.ExecuteReaderAsync();
+            CrossResultColumn[] columns=[..Enumerable.Range(0,reader.FieldCount).Select(index=>{
+                var type=reader.GetDataTypeName(index);
+                return new CrossResultColumn(reader.GetName(index),type is "refcursor"?"string":Neutral(type),type,true);
+            })];
+            var rows=new List<string?[]>();
+            while(await reader.ReadAsync()){rows.Add([..Enumerable.Range(0,reader.FieldCount).Select(index=>reader.IsDBNull(index)?null:reader.GetString(index))]);}
+            return (columns,rows);
+        }
     }
     /// <summary>式を1つずつ計算し、値の文字を返す。失敗した式は、エラーの種類を返す。</summary>
     internal async Task<string?[]> CalculateAsync(IReadOnlyList<string> expressions){
@@ -158,7 +195,9 @@ internal sealed partial class PostgreSqlServer:IAsyncDisposable{
     // COPY の文字の形を、値に戻す。
     private static string? Read(string text,string type){
         if(text=="\\N"){return null;}
-        text=Regex.Replace(text,@"\\(.)",static match=>match.Groups[1].Value switch{"b"=>"\b","f"=>"\f","n"=>"\n","r"=>"\r","t"=>"\t","v"=>"\v",var other=>other});
+        return Typed(Regex.Replace(text,@"\\(.)",static match=>match.Groups[1].Value switch{"b"=>"\b","f"=>"\f","n"=>"\n","r"=>"\r","t"=>"\t","v"=>"\v",var other=>other}),type);
+    }
+    private static string? Typed(string text,string type){
         return type switch{
             "bool"=>text=="t"?"true":"false",
             "decimal"=>CrossValue.Text(global::System.Data.SqlTypes.SqlDecimal.Parse(text),type),
