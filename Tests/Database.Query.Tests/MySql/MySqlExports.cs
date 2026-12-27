@@ -66,7 +66,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         return result;
     }
     private static readonly Dictionary<string,(TableCatalog Table,string Reason)> refused=new(){
-        ["型"]=(new("T",[Column("a","time",5,16,7)],null),"同じ動きをする型"),
+        ["型"]=(new("T",[Column("a","xml",-1)],null),"同じ動きをする型"),
         ["増える幅"]=(new("T",[Number("a",1,2)],new("PK",Keys("a"))),"1ずつ増えない"),
         ["負の番号"]=(new("T",[Number("a",-5)],new("PK",Keys("a"))),"0 以下"),
         ["番号の CHECK"]=(new("T",[Number("a")],new("PK",Keys("a")),null,null,[Check("CK","([a]>(0))")]),"番号の列を使う式"),

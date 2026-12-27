@@ -159,14 +159,17 @@ public sealed class ExternalMySql{
         var request=new DatabaseExportRequest("Shop",published.Definition.Id,published.Version,published.ArtifactHash,true,connection,copy.Name);
         var preview=await transfer.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(static notice=>notice.ToString())));
-        Assert.Equal(("dbo.zoned",true),(Assert.Single(preview.Notices,static notice=>notice.CanOmit).Object,preview.Notices.Single(static notice=>notice.CanOmit).CanOmit));
-        Assert.Equal(["dbo.ahead","dbo.behind","dbo.class","dbo.emptied","dbo.items","dbo.lines","dbo.truncated","dbo.unused"],preview.Tables.Order());
+        // timestamp の列は、書き戻すと世界標準時の日時になる。断らずに、時差が消えることを知らせる。
+        Assert.DoesNotContain(preview.Notices,static notice=>notice.CanOmit);
+        Assert.Contains("元の時差は消えます",Assert.Single(preview.Issues,static issue=>issue.Name=="zoned"&&issue.Code=="MYSQL_TIME_OFFSET").Difference);
+        Assert.Equal(["dbo.ahead","dbo.behind","dbo.class","dbo.emptied","dbo.items","dbo.lines","dbo.truncated","dbo.unused","dbo.zoned"],preview.Tables.Order());
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
-        Assert.Equal([("dbo.ahead",5L),("dbo.behind",3L),("dbo.class",3L),("dbo.emptied",0L),("dbo.items",900L),("dbo.lines",900L),("dbo.truncated",0L),("dbo.unused",0L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
+        Assert.Equal([("dbo.ahead",5L),("dbo.behind",3L),("dbo.class",3L),("dbo.emptied",0L),("dbo.items",900L),("dbo.lines",900L),("dbo.truncated",0L),("dbo.unused",0L),("dbo.zoned",1L)],written.Rows.Select(static table=>(table.Key,table.Value)).Order());
         foreach(var (table,columns) in new[]{("items","id,note,price,made,HEX(bin),flag+0,code"),("`lines`","id,item,ratio"),("class","id,namespace,note")}){
             var all=$"SELECT CONCAT(COUNT(*),' ',SUM(CRC32(CONCAT_WS('|',{string.Join(",",columns.Split(',').Select(static column=>$"IFNULL({column},'なし')"))})))) FROM {table}";
             Assert.Equal(await server.Read(all),await copy.Read(all));
         }
+        Assert.Equal(await server.Read("SELECT CONCAT(CONVERT_TZ(at,@@session.time_zone,'+00:00'),'') FROM zoned"),(await copy.Read("SELECT CONCAT(at,'') FROM zoned"))!.Replace(".000000","",StringComparison.Ordinal));
         Assert.Equal(MySqlErrorCode.NoReferencedRow2,(await Assert.ThrowsAsync<MySqlException>(()=>copy.Run("INSERT INTO `lines`(item) VALUES(0)"))).ErrorCode);
         foreach(var (table,next) in numbered.Zip(["1","6","6","1","1000"])){
             foreach(var target in new[]{server,copy}){Assert.Equal((table,next),(table,await target.Read($"INSERT INTO {table}(v) VALUES(9);SELECT MAX(id) FROM {table}")));}
