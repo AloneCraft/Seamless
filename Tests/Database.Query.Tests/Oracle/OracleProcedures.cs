@@ -9,7 +9,7 @@ namespace Database.Verification.Tests;
 
 /// <summary>共通の正解に出てこない手続きの形を、意味の並びから書いて確かめる。</summary>
 [Collection(OracleCollection.Name),global::Seamless.FLinq.LinqIntercept(false)]
-public sealed class OracleProcedures(ITestOutputHelper output){
+public sealed partial class OracleProcedures(ITestOutputHelper output){
     private static readonly NativeParameterExpression id=new("id"),code=new("code"),n=new("n"),x=new("x");
     private static readonly NativeProcedureDeclare declareN=new("n","int");
     private static readonly NativeSqlOperator rowCount=new("GlobalVariable",[Constant("ROWCOUNT")]),open=new("GlobalVariable",[Constant("TRANCOUNT")]);

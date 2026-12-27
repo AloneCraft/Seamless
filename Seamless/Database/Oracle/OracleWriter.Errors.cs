@@ -80,11 +80,12 @@ internal sealed partial class OracleWriter{
         var written=reached.Select(static statement=>statement switch{
             NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
             NativeProcedureUpdate update=>(update.Schema,update.Table),
+            NativeProcedureMerge merge=>(merge.Schema,merge.Table),
             _=>(Schema:"",Table:"")
         }).ToHashSet();
-        var deleted=reached.OfType<NativeProcedureDelete>().ToArray();
+        var deleted=reached.Where(static statement=>statement is NativeProcedureDelete||statement is NativeProcedureMerge merge&&merge.Rules.Any(static rule=>rule.Action=="Delete")).ToArray();
         // トリガーは、ほかの表へも書く。消したときに NULL を入れる外部キーも、ほかの表を変える。
-        var all=deleted.Any(delete=>this.Triggered.Contains((delete.Schema,delete.Table)))||written.Any(this.Triggered.Contains)
+        var all=deleted.OfType<NativeProcedureDelete>().Any(delete=>this.Triggered.Contains((delete.Schema,delete.Table)))||written.Any(this.Triggered.Contains)
             ||deleted.Length>0&&source.Catalog?.Schemas.SelectMany(static schema=>schema.Tables).SelectMany(static table=>table.ForeignKeys).Any(static key=>key.DeleteAction is "SET_NULL" or "SET NULL")==true;
         return [..this.UniqueIndexes.Where(index=>all||written.Contains((index.Schema,index.Table))).Select(index=>"("+(owners?.GetValueOrDefault(index.Schema)??index.Schema)+"."+index.Name+")").Distinct().Order(StringComparer.Ordinal)];
     }

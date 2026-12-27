@@ -59,6 +59,7 @@ internal sealed partial class OracleWriter{
             this.Bind(definition.Parameters);
             this.procedureResults.Clear();
             this.callees.Clear();
+            this.merges.Clear();
             (this.passed,this.countReads)=(0,0);
             this.stopsOnError=this.inheritsStop||OracleProcedureFlow.Stops(definition.ProcedureStatements);
             this.states.Received=this.Received;
@@ -79,7 +80,7 @@ internal sealed partial class OracleWriter{
             else{foreach(var output in this.outputs){this.Line(output);}}
             if(this.body.Count==0){this.Line("NULL;");}
             // 式の型は、書くときに決まる。失敗しうる文は、書いた後で調べる。
-            this.shape=new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements),this.Callee,this.stopsOnError).Check(definition.ProcedureStatements);
+            this.shape=new OracleProcedureFlow(source,this.types,this.states,this.Triggered,this.NumberTypes(definition.ProcedureStatements),this.Callee,this.stopsOnError){Merges=this.merges}.Check(definition.ProcedureStatements);
             this.shape=this.shape with{ReturnsStatus=returns,Counts=this.shape.Counts||this.countReads>0,Height=height};
             tables=this.CreateWorkTables();
             foreach(var output in definition.Parameters.Where(static parameter=>parameter.IsOutput)){this.Result("@"+output.Name.TrimStart('@'),this.states.Parameters[output.Name]);}
@@ -336,6 +337,7 @@ internal sealed partial class OracleWriter{
                 counts=this.AfterWrite();
                 return;
             }
+            case NativeProcedureMerge merge:counts=this.Merge(merge);return;
             default:throw new NotSupportedException("この文は、まだ Oracle の形で書けません。 "+statement.GetType().Name["Native".Length..]);
         }
     }
@@ -424,21 +426,25 @@ internal sealed partial class OracleWriter{
         this.types.Table(schema,table,row.Columns.Select(static column=>column.Name),expressions);
         this.states.Row(this.states.Columns(row),expressions);
     }
-    private Action Insert(NativeProcedureInsertRows insert){
-        var table=this.Table(insert.Schema,insert.Table);
+    // 行を足すときに書かない列が、黙って違う値になる形を断る。
+    private void RefuseLostColumns(NativeTable table,TableCatalog? known,IReadOnlyList<string> written){
         var columns=this.states.Columns(table);
-        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
-        foreach(var column in table.Columns.Where(column=>!insert.Columns.Contains(column.Name))){
+        foreach(var column in table.Columns.Where(column=>!written.Contains(column.Name))){
             var stored=known?.Columns.FirstOrDefault(item=>item.Name==column.Name);
             // 外した既定値の代わりに NULL が入ると、黙って違う行になってしまう。
-            if(stored is not null&&this.DefaultProblem(insert.Schema,known!,stored) is not null){
-                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+insert.Table+"."+column.Name);
+            if(stored is not null&&this.DefaultProblem(table.Schema,known!,stored) is not null){
+                throw new NotSupportedException("既定値を書き出せなかった列を省く INSERT は、違う値が入るため書けません。 "+table.Name+"."+column.Name);
             }
             // 空の文字列を持てる列は、Oracle では NULL を許す。書かない列が NULL になると、黙って空の文字列になってしまう。
             if(columns[column.Name].Empty&&stored?.DefaultDefinition is null){
-                throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+insert.Table+"."+column.Name);
+                throw new NotSupportedException("必ず値の要る文字の列を書かない INSERT は、Oracle の形で書けません。 "+table.Name+"."+column.Name);
             }
         }
+    }
+    private Action Insert(NativeProcedureInsertRows insert){
+        var table=this.Table(insert.Schema,insert.Table);
+        var known=source.Catalog?.Schemas.FirstOrDefault(schema=>schema.Name==insert.Schema)?.Tables.FirstOrDefault(item=>item.Name==insert.Table);
+        this.RefuseLostColumns(table,known,insert.Columns);
         var numbers=insert.Schema.Length==0?this.numbered.GetValueOrDefault(insert.Table):null;
         if(insert.Columns.IsEmpty&&numbers is null){
             // DEFAULT VALUES の書き方は無い。計算列でない列の1つに DEFAULT と書くと、ほかの列も書かないので同じ行になる。

@@ -76,6 +76,10 @@ internal sealed class OracleInitialValues{
                 this.Use(assigned,call.Arguments.Select(static argument=>argument.Value));
                 return assigned||call.Status is{} status&&this.Names(status)||call.Arguments.Any(argument=>argument is{IsOutput:true,Value:NativeParameterExpression variable}&&this.Names(variable.Name));
             case NativeProcedureDelete delete:this.Use(assigned,delete.Predicate);return assigned;
+            case NativeProcedureMerge merge:
+                this.Use(assigned,new NativeProcedureRows(merge.Source,[]));
+                this.Use(assigned,merge.Rules.SelectMany(static rule=>rule.Values.Append(rule.Test)).Append(merge.On));
+                return assigned;
             // 調べ方を決めていない文は、読むと見なす。
             default:
                 this.read|=!assigned;
