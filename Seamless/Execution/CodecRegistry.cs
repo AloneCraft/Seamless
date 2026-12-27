@@ -79,6 +79,42 @@ public sealed class CodecRegistry{
             this.codecs[typeof(T)]=codec;return codec;
         }
     }
+    /// <summary>
+    /// <see cref="Get"/> が書く値から、先頭の型の指紋を除いた形。版をまたぐ受け渡し（Database の RowTransfer）が、書き出しの形式 1 として使う。
+    /// 値の形を変えるときは、書き出しの形式の番号も増やし、前の番号を読む道を残す。
+    /// </summary>
+    internal global::Seamless.Execution.Codecs.IAdapter<T> GetValue<T>(){
+        if(this.UsesRecordGraphSerialization){
+            throw new InvalidOperationException("The record graph profile has no canonical value form.");
+        }else{
+            _=this.Get<T>();
+            return new CanonicalCodec<T>(this,[]);
+        }
+    }
+    /// <summary>列1つの型の説明。<see cref="GetValue"/> が書くバイトの意味が分かるように、保存の型の指紋にはない、中の列の名前と型引数も入れる。</summary>
+    internal string DescribeValue(Type type){
+        lock(this.gate){
+            return this.Schema(type,new HashSet<Type>(),true);
+        }
+    }
+    /// <summary>列1つを、<see cref="GetValue"/> の行の中と同じ形で書く。</summary>
+    internal byte[] EncodeValue(Type type,object? value){
+        var counter=new Encoder(default,true);
+        this.Write(type,value,ref counter);
+        var bytes=new byte[counter.Position];
+        var writer=new Encoder(bytes,false);
+        this.Write(type,value,ref writer);
+        return bytes;
+    }
+    internal object? DecodeValue(Type type,ReadOnlySpan<byte> bytes){
+        var reader=new Decoder(bytes);
+        var value=this.Read(type,ref reader);
+        if(reader.Remaining!=0){
+            throw new InvalidDataException("Trailing codec data.");
+        }else{
+            return value;
+        }
+    }
     /// <summary>クエリの途中結果を一時ファイルへ退避するときの変換。読み戻すと、そろえていない元の値になる。書ける型は <see cref="Get"/> と同じ。</summary>
     internal global::Seamless.Execution.Codecs.IAdapter<T> GetOriginal<T>(){
         // 参照形式のほかの変換は、もともと値をそろえない
@@ -107,17 +143,17 @@ public sealed class CodecRegistry{
         lock(this.gate){if(this.graphBudget is null){return EqualityComparer<T>.Default;}}
         return(Codecs.RecordGraphCodec<T>)this.Get<T>();
     }
-    private string Schema(Type type,HashSet<Type> visiting){
+    private string Schema(Type type,HashSet<Type> visiting,bool describes=false){
         if(this.registered.TryGetValue(type,out var custom)){return PersistedTypeIdentity.FullName(type)+"|custom:"+custom.FormatId;}
         if(type.IsPointer||type.IsByRefLike||!visiting.Add(type)){throw new CodecUnavailableException(type);}
         // 列を1つずつ書くこの形では、先頭の要素しか見えず、残りが黙って消える
         if(IsInlineArray(type)){throw new CodecUnavailableException(type,$"{type} は [InlineArray] の構造体で、要素を全部書く形が決まっていないので保存できません。この型の変換を登録してください。");}
         try{
             var nullable=Nullable.GetUnderlyingType(type);
-            if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting);}
-            if(type.IsEnum){return PersistedTypeIdentity.FullName(type)+"|enum:"+this.Schema(Enum.GetUnderlyingType(type),visiting);}
+            if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting,describes);}
+            if(type.IsEnum){return PersistedTypeIdentity.FullName(type)+"|enum:"+this.Schema(Enum.GetUnderlyingType(type),visiting,describes);}
             if(IsScalar(type)){return PersistedTypeIdentity.FullName(type);}
-            if(type.IsArray&&type.GetArrayRank()==1){return "array:"+this.Schema(type.GetElementType()!,visiting);}
+            if(type.IsArray&&type.GetArrayRank()==1){return "array:"+this.Schema(type.GetElementType()!,visiting,describes);}
             var anonymous=IsAnonymous(type);
             if(!anonymous&&!IsOpened(type)){throw new CodecUnavailableException(type);}
             var fields=this.GetMembers(type);
@@ -130,9 +166,22 @@ public sealed class CodecRegistry{
                 var identity=type;
                 if(type.IsGenericType){identity=type.GetGenericTypeDefinition();}
                 prefix=PersistedTypeIdentity.AssemblySimpleName(identity)+":"+PersistedTypeIdentity.FullName(identity);
+                if(describes&&type.IsGenericType){
+                    prefix+="<"+string.Join(",",type.GetGenericArguments().Select(Collections.RowSamples.NameOf))+">";
+                }else{
+                }
             }
-            return prefix+"{"+string.Join(";",fields.Select((member,index)=>(index+1)+":"+this.Schema(MemberType(member),visiting)))+"}";
+            return prefix+"{"+string.Join(";",fields.Select((member,index)=>(index+1)+":"+ColumnPrefix(member,describes)+this.Schema(MemberType(member),visiting,describes)))+"}";
         }finally{visiting.Remove(type);}
+    }
+    private static string ColumnPrefix(MemberInfo member,bool describes){
+        if(!describes){
+            return "";
+        }else if(member is FieldInfo field){
+            return Collections.RowSamples.ColumnName(field)+"=";
+        }else{
+            return member.Name+"=";
+        }
     }
     private static bool IsScalar(Type type)=>type==typeof(string)||type==typeof(Guid)||type==typeof(decimal)||IsDecided(type)||Type.GetTypeCode(type) is TypeCode.Boolean or TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Char or TypeCode.Single or TypeCode.Double or TypeCode.DateTime;
     /// <summary>.NET の中の持ち方でなく、Seamless が書く形を決めている値型。</summary>

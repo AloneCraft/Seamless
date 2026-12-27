@@ -39,7 +39,7 @@ internal static class EmptyDatabaseRebuild{
         using var store=new ManagementStore(root,owner,true);
         var active=Target(store,id,version,artifact,empty:!preserveRows);
         var receipt=Receipt(store.InstanceId,id,version,artifact);
-        var transfer=preserveRows?Path.Combine(verificationCopy,"host-rebuild-rows.bin"):null;
+        var transfer=preserveRows?Path.Combine(verificationCopy,"host-rebuild-rows"):null;
         RequireVerified(verifier,verificationCopy,receipt,id,version,artifact,cancellation,transfer);
         using var rows=transfer is null?null:new HostRebuildRows(transfer,receipt);
         var nextVersion=checked(version+1);
