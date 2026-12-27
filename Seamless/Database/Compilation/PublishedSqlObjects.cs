@@ -710,6 +710,19 @@ internal sealed record PublishedSqlObjects(NativeSourceFile[] Files,string[] Def
     private static IEnumerable<(string Schema,string Name)> TableDependencies(NativeExpression expression)=>
         expression is NativeScalarQuery scalar?ReferencedTables(scalar.Query):Operands(expression).SelectMany(TableDependencies);
 
+    /// <summary>問い合わせと、手続きや関数の本体が読み書きする表。</summary>
+    internal static IEnumerable<(string Schema,string Name)> TablesUsedBy(NativeQueryDefinition query){
+        var statements=(query.ProcedureStatements.IsDefault?[]:query.ProcedureStatements)
+            .Concat(query.Plpgsql?.Statements??[]).Concat(query.TableFunction?.Statements??[]).SelectMany(ProcedureStatements).ToArray();
+        return ReferencedTables(query.Query)
+            .Concat(statements.OfType<NativeTableFunctionInsert>().SelectMany(static insert=>ReferencedTables(insert.Query)))
+            .Concat(statements.OfType<NativeProcedureInsert>().Select(static item=>(item.Schema,item.Table)))
+            .Concat(statements.OfType<NativeProcedureMerge>().Select(static item=>(item.Schema,item.Table)))
+            .Concat(statements.OfType<NativeProcedureTruncate>().Select(static item=>(item.Schema,item.Table)))
+            .Concat(statements.SelectMany(WrittenTables))
+            .Concat(statements.SelectMany(OwnExpressions).SelectMany(TableDependencies));
+    }
+
     private static IEnumerable<(string Schema,string Name)> ReferencedTables(NativeQuery query){
         if(query.Table is{} source){yield return (source.Schema,source.Name);}
         if(query.RecursiveCte is{} cte){

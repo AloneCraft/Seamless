@@ -30,6 +30,8 @@ internal abstract class SqlWriter{
     internal virtual IEnumerable<string> Schemas(IEnumerable<string> names)=>[];
     /// <summary>statements より先に実行する文。書いた文の中で使う補助の物を作る。</summary>
     internal virtual IReadOnlyList<string> Prerequisites(IEnumerable<string> statements)=>[];
+    /// <summary>書いた手続きが使う表の型と、その作成文。手続きより先に作る。</summary>
+    internal virtual IReadOnlyList<(string Schema,string Sql)> TableTypes=>[];
     /// <summary>ビュー・関数・手続きの定義。製品によっては、1つの定義が複数の文になる。queries は同じ DB の定義の全部。</summary>
     internal virtual IReadOnlyList<string> Object(NativeQueryDefinition definition,IEnumerable<NativeQueryDefinition> queries){
         if(SqlServer.SqlServerWriter.Dedicated(definition,queries) is not null||definition.TableFunction is not null){

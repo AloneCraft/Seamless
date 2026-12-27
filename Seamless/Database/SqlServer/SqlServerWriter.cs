@@ -179,7 +179,7 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false,Na
     }
     internal override IReadOnlyList<string> Object(NativeQueryDefinition definition,IEnumerable<NativeQueryDefinition> queries){
         if(Dedicated(definition,queries) is{} dedicated){return [dedicated];}
-        var writer=new SqlServerWriter(definition is{IsProcedure:true,ExecuteAsOwner:true},source);
+        var writer=new SqlServerWriter(definition is{IsProcedure:true,ExecuteAsOwner:true},source){tableTypes=this.tableTypes};
         if(definition.TableFunction is{} function){return [writer.TableFunction(definition,function)];}
         return writer.Routine(definition,writer.SelectOf(definition));
     }
@@ -220,7 +220,17 @@ internal sealed partial class SqlServerWriter(bool allowTemporalRestore=false,Na
         if(definition.ColumnstoreMaintenance is{} columnstore){return columnstore.ToSql(definition.Schema,definition.Name);}
         return null;
     }
-    internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select)=>[this.RoutineText(definition,select)];
+    internal override IReadOnlyList<string> Routine(NativeQueryDefinition definition,string select){
+        foreach(var parameter in definition.Parameters){
+            if(parameter.TableType is{} type){this.Use(type);}
+        }
+        return [this.RoutineText(definition,select)];
+    }
+    // 表の型は、列とキーが C# の定義にあるので、手続きと一緒に作る。
+    private Dictionary<(string Schema,string Name),NativeTableType> tableTypes=[];
+    private void Use(NativeTableType type)=>this.tableTypes.TryAdd((type.Schema,type.Name),type);
+    internal override IReadOnlyList<(string Schema,string Sql)> TableTypes=>this.tableTypes.Values
+        .Select(type=>(type.Schema,"CREATE TYPE "+type.SqlName+" AS TABLE ("+string.Join(",",this.TableParts(type.Columns,type.Keys,null))+");")).ToArray();
     private string RoutineText(NativeQueryDefinition definition,string sql){
         var name=this.Relation(definition.Schema,definition.Name);
         if(!definition.ProcedureStatements.IsDefault&&definition.ProcedureOptions==SqlServerProcedureOptions.None){

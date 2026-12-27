@@ -307,6 +307,8 @@ internal sealed partial class PostgreSqlWriter(NativeTypeSource source):SqlWrite
         return this.IsUtf16Order(type)?Utf16Order(this.RowKey(type,text,"並べる")):this.RowKey(expression,text,"並べる");
     }
     // PostgreSQL の ORDER BY では、結果の列の名前を式の中で使えない。文字の列で並べるときは、外側で並べる。
+    // 結果に出ない列で並べるときは、直前の SELECT が列を選ぶだけの形になっているので、そこで並べる(外側からは見えない)。
     private protected override string Ordered(string sql,string[] columns,IReadOnlyList<NativeOrdering> orders)=>
-        orders.Any(order=>IsCharacters(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
+        orders.All(order=>order.Expression is not NativeColumnExpression{OuterDepth:0} key||columns.Contains(key.Name,StringComparer.Ordinal))
+            &&orders.Any(order=>IsCharacters(this.types.Get(order.Expression)))?"SELECT "+this.ColumnList(columns)+" FROM ("+sql+")"+this.As(this.RowAlias("o"))+this.Order(orders):base.Ordered(sql,columns,orders);
 }

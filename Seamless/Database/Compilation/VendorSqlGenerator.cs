@@ -20,7 +20,8 @@ public sealed class VendorSqlGenerator{
         var statements=ImmutableArray.CreateBuilder<string>();
         var available=new HashSet<NativeTable>();
         var writer=SqlWriter.Create(vendor,new(null,database));
-        statements.AddRange(writer.Schemas(database.Tables.Select(static table=>table.Schema).Distinct(StringComparer.Ordinal)));
+        var tableSchemas=database.Tables.Select(static table=>table.Schema).Distinct(StringComparer.Ordinal).ToArray();
+        statements.AddRange(writer.Schemas(tableSchemas));
         foreach(var table in database.Tables){
             try{
                 var primaryKey=PrimaryKey(table,writer,vendor);
@@ -35,9 +36,18 @@ public sealed class VendorSqlGenerator{
                 available.Add(table);
             }catch(NotSupportedException error){diagnostics.Add(new("SQL_UNSUPPORTED_TYPE",error.Message,NativeDiagnosticSeverity.Unsupported,table.Name,null));}
         }
+        // 断った表を使う物は、作れない文になるので出さない。
+        var refused=database.Tables.Where(table=>!available.Contains(table)).Select(static table=>(table.Schema,table.Name)).ToHashSet();
+        var beforeObjects=statements.Count;
         var queries=ImmutableArray.CreateBuilder<GeneratedVendorQuery>();
         foreach(var query in database.Queries){
             if(query.Query.Table is{} table&&!available.Contains(table)){diagnostics.Add(new("SQL_DEPENDENCY_UNAVAILABLE","The source table could not be exported.",NativeDiagnosticSeverity.Unsupported,query.Name,query.Source));continue;}
+            if(PublishedSqlObjects.TablesUsedBy(query).Where(refused.Contains).Distinct().ToArray() is{Length:>0} missing){
+                diagnostics.Add(new("SQL_DEPENDENCY_UNAVAILABLE",
+                    $"書き出せない表 {string.Join(", ",missing.Select(static item=>item.Schema+"."+item.Name))} を使うため、書き出せません。",
+                    NativeDiagnosticSeverity.Unsupported,query.Name,query.Source));
+                continue;
+            }
             try{
                 writer.RequireForm(query.Plpgsql);
                 if(query.TransactionalProcedure is not null||query.TableFunction is not null||query.RoleMaintenance is not null||query.PolicyRemoval is not null||query.PolicyApplication is not null||query.AuditMaintenance is not null||
@@ -56,6 +66,9 @@ public sealed class VendorSqlGenerator{
                 statements.AddRange(routine);
             }catch(NotSupportedException error){diagnostics.Add(new("SQL_UNSUPPORTED_QUERY",error.Message,NativeDiagnosticSeverity.Unsupported,query.Name,query.Source));}
         }
+        var types=writer.TableTypes;
+        statements.InsertRange(beforeObjects,[..writer.Schemas(types.Select(static type=>type.Schema).Distinct(StringComparer.Ordinal).Except(tableSchemas,StringComparer.Ordinal)),
+            ..types.Select(static type=>type.Sql)]);
         statements.InsertRange(0,writer.Prerequisites(statements));
         return new(vendor,database.SourceFingerprint,string.Join("\n\n",statements),queries.ToImmutable(),diagnostics.ToImmutable()){Statements=statements.ToImmutable()};
     }

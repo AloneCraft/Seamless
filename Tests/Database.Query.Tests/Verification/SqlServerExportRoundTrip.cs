@@ -4507,6 +4507,42 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         }finally{context.Unload();}
     }
 
+    /// <summary>履歴の表の文字の列は、今の表と同じ長さで書き出す。違うと SQL Server は版の記録を始められない(13525)。</summary>
+    [SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task ManagedImportKeepsTextLengthsOfHistoryTables(){
+        DatabaseType id=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),time=new(DatabaseTypeKind.DateTime,false,Scale:7,SqlTypeName:"datetime2");
+        DatabaseType text=new(DatabaseTypeKind.String,false,MaximumLength:20,SqlTypeName:"nvarchar",Collation:"Latin1_General_100_CI_AS");
+        ColumnCatalog[] columns=[new(0,"Id",id,false),new(1,"Code",text,false),new(2,"Note",text,false),new(3,"From",time,false),new(4,"To",time,false)];
+        var current=new TableCatalog("Current",columns,new("PK_Current",[new("Id",false)])){
+            UniqueKeys=[new("UQ_Current_Code",[new("Code",false)])],
+            TemporalPeriod=new SqlTemporalPeriod("From","To",false,false,"dbo","History",-1,"INFINITE")
+        };
+        var catalog=new DatabaseCatalog("TemporalLength",[new("dbo",[current,new TableCatalog("History",columns,null)])],"Latin1_General_100_CI_AS");
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(catalog,new ViewImportOptions(new SqlServerViewTranslator()){PreserveDuplicateRows=true});
+        SqlServerSchemaScript script;
+        var context=new AssemblyLoadContext("TemporalLength",isCollectible:true);
+        try{
+            var assembly=TranslatedViewImport.Compile(context,generated);
+            script=SqlServerSchemaScript.Create(SeamlessCatalogReader.Read(assembly.GetType(generated.TypeFullName,true)!).Catalog);
+        }finally{context.Unload();}
+        var master=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")!){InitialCatalog="master",Pooling=false};
+        var name="SeamlessSqlCheck_"+Guid.NewGuid().ToString("N");
+        await using var server=new SqlConnection(master.ConnectionString);
+        await server.OpenAsync();
+        await Run(server,$"CREATE DATABASE [{name}]");
+        try{
+            master.InitialCatalog=name;
+            await using var target=new SqlConnection(master.ConnectionString);
+            await target.OpenAsync();
+            foreach(var statement in script.Tables.Concat(script.TemporalStatements)){await Run(target,statement);}
+        }finally{await Run(server,$"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;DROP DATABASE [{name}]");}
+
+        static async Task Run(SqlConnection connection,string sql){
+            await using var command=new SqlCommand(sql,connection){CommandTimeout=120};
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     [Fact]
     public void TemporalDefinitionSurvivesGeneratedAssembly(){
         var columns=new ColumnCatalog[]{
