@@ -45,9 +45,7 @@ public sealed partial class OracleProcedures{
             "1,x,;2,y,;3,z,6;4,p,6;5,q,","1,a,1;2,b,2;3,c,3;6,f,6","1,a,1;3,c,100;4,n,0|4")];
         var answers=new Dictionary<string,string>{
             // 書く順で結果が変わるため、Oracle では止める形。SQL Server は、文の終わりの状態だけを調べるので通る。
-            ["ReplacedInUse"]="2,x,8;3,c,3|3",["HandedInUse"]="1,a,1;2,n,2;3,c,3;9,b,2|2",["TakenInUse"]="2,c,3|3",["Tree"]=tree+";4,1,;5,4,|2",["Grafted"]="1,,1;2,1,2;3,4,3;4,,|2",
-            // 同じ行を2回直すエラーは、受け止めても、開いている取引を確定できなくする。その後の書き込みは 3930 で失敗し、取引の全体が消える。
-            ["Caught"]="doomed|1,a,1;2,b,2;3,c,3"
+            ["ReplacedInUse"]="2,x,8;3,c,3|3",["HandedInUse"]="1,a,1;2,n,2;3,c,3;9,b,2|2",["TakenInUse"]="2,c,3|3",["Tree"]=tree+";4,1,;5,4,|2",["Grafted"]="1,,1;2,1,2;3,4,3;4,,|2"
         };
         await this.Compare([..items.Select(item=>(item.Name,this.SqlServerText(MergeProcedure(item.Name,item.Statements)),item.Table,
             new[]{("Feed",item.Feed),(item.Table=="Feed"?"Items":item.Table,item.Before)},answers.GetValueOrDefault(item.Name,item.Expected)))]);
