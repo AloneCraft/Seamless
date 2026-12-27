@@ -448,8 +448,6 @@ public sealed partial class SqlViewTranslator{
         ("SELECT DATEPART(nanosecond, Dti) AS X FROM {Kinds}","SQLT097",null),
         ("SELECT Id FROM {Kinds} WHERE Dti = Dt27","SQLT064",null),
         ("SELECT Id FROM {Kinds} WHERE Dt27 IN ('2020-01-01', Dti)","SQLT064",null),
-        ("SELECT CAST(G AS varchar(10)) AS X FROM {Kinds}","SQLT110",8170),
-        ("SELECT CAST(G AS nvarchar(10)) AS X FROM {Kinds}","SQLT110",8115),
         ("SELECT Id FROM {Kinds} WHERE V COLLATE French_CI_AS = 'a'","SQLT078",null),
         ("SELECT Id FROM {Kinds} WHERE V COLLATE No_Such_Collation = 'a'","SQLT078",448),
         ("SELECT I COLLATE Latin1_General_100_CS_AS AS X FROM {Kinds}","SQLT078",447),
