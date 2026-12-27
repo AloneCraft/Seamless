@@ -64,11 +64,27 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         var enclosing=(this.row,this.grouped);
         try{
             this.grouped=false;
+            if(query.RecursiveCte is{} cte){this.Recursion(cte,[..cte.Columns.Select(types.Query(cte.Anchor).GetValueOrDefault)]);}
             this.row=query.Singleton is not null?new(StringComparer.Ordinal){["Value"]=default}
+                :!query.RecursiveSourceColumns.IsDefault?query.RecursiveSourceColumns.ToDictionary(static name=>name,this.recursive.GetValueOrDefault,StringComparer.Ordinal)
                 :query.Table is{} table?this.Columns(table):[];
             foreach(var stage in query.Stages){this.Stage(stage);}
             return this.rows[query]=query.VisibleResultColumns is{} count&&count<this.row.Count?this.row.Take(count).ToDictionary(StringComparer.Ordinal):this.row;
         }finally{(this.row,this.grouped)=enclosing;}
+    }
+    // 再帰の問い合わせの、前の段の行の列。
+    private Dictionary<string,OracleTextState> recursive=[];
+    /// <summary>再帰の問い合わせの列の意味を、始まりの行と次の段の行から集める。次の段は自分の列を読むので、変わらなくなるまで繰り返す。</summary>
+    internal void Recursion(NativeRecursiveCte cte,IReadOnlyList<SqlTypeDescriptor?> kinds){
+        var known=Held(this.Query(cte.Anchor));
+        while(true){
+            this.recursive=known;
+            var next=Held(this.Query(cte.Step));
+            var merged=known.ToDictionary(static pair=>pair.Key,pair=>Either(pair.Value,next[pair.Key]),StringComparer.Ordinal);
+            if(merged.All(pair=>pair.Value==known[pair.Key])){return;}
+            known=merged;
+        }
+        Dictionary<string,OracleTextState> Held(Dictionary<string,OracleTextState> values)=>cte.Columns.Select((name,index)=>KeyValuePair.Create(name,kinds[index] is{} type?OracleTextStates.Held(values[name],type):values[name])).ToDictionary(StringComparer.Ordinal);
     }
     /// <summary>問い合わせの行を1行ずつ使う式。</summary>
     internal void Rows(NativeQuery query,IEnumerable<NativeExpression> items)=>this.Row(this.Query(query),items);
@@ -79,7 +95,7 @@ internal sealed class OracleTextStates(NativeTypeSource source,NativeExpressionT
         try{foreach(var item in items){_=this.Of(item);}}finally{(this.row,this.grouped)=enclosing;}
     }
     /// <summary>表の列。</summary>
-    internal Dictionary<string,OracleTextState> Columns(NativeTable table)=>table.Columns.ToDictionary(static column=>column.Name,column=>this.Column(table,column),StringComparer.Ordinal);
+    internal Dictionary<string,OracleTextState> Columns(NativeTable table)=>table.Columns.ToDictionary(static column=>column.Name,column=>table is{Schema:"",Name:OracleWriter.Recursive}?this.recursive.GetValueOrDefault(column.Name):this.Column(table,column),StringComparer.Ordinal);
     private void Stage(NativeQueryStage stage){
         // 同じ段の実体が2か所にあり、行が違えば、どちらの意味もありうる。
         this.rows[stage]=this.rows.TryGetValue(stage,out var known)
