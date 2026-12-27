@@ -39,7 +39,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         ["TempInBranch"]="返す行の計算が失敗しうる",["VariableRowsSame"]="返す行の計算が失敗しうる",["TempUndoneParts"]="表変数へ書く",["VariableRowsKept"]="表変数へ書く",
         // 表の形の引数。
         ["ItemTotal"]="表の形の引数は",["ItemCaller"]="呼び出す手続き dbo.ItemTotal を書き出せません。 表の形の引数は",
-        ["WithRecursionNames"]="返す行の計算が失敗しうる"
+        ["WithRecursionNames"]="代入する変数を、同じ文の中で読む"
     };
     [Theory,InlineData(false,"PartOfText","UnionAllLongest","UnionLengths"),InlineData(true,"ExtremeText","NeighborTexts"),Trait("Category","Unit")]
     public void OnlyKnownDefinitionsAreRefused(bool empties,params string[] ambiguous){
