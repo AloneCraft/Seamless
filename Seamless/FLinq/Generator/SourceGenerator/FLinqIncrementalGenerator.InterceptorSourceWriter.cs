@@ -182,6 +182,10 @@ public sealed partial class FLinqIncrementalGenerator {
                         if(ビュー関数の書き写せない式を報告する(target,書き写せない式,ローカル静的メソッド群+"\n"+ローカル本体,diagnostics)){
                             continue;
                         }
+                        if(非公開の型を報告する(target,ローカル静的メソッド群+"\n"+ローカル本体,diagnostics)){
+                            continue;
+                        }else{
+                        }
                         var 書き出し開始=builder.Length;
                         if(!string.IsNullOrWhiteSpace(ローカル静的メソッド群)) {
                             インデント付き追記(builder,ローカル静的メソッド群,"    ");
@@ -512,6 +516,32 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         var location = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
         diagnostics.Add(Diagnostic.Create(展開失敗警告Descriptor,location,target.Method.Name));
+    }
+
+    /// <summary>
+    /// 生成コードに、生成コードからは見えない型の名前が残っていればエラーを出す。呼び出し側は差し替えを出さない。
+    /// 非公開の型の名前を書けるのはその型を宣言した型の中だけなので、対象のメソッドを囲む型とその基底型の中だけを調べる。
+    /// </summary>
+    private static bool 非公開の型を報告する(Linq傍受対象型 target,string generated,List<Diagnostic> diagnostics) {
+        var code=System.Text.RegularExpressions.Regex.Replace(generated,"//[^\n]*",string.Empty);
+        for(var outer=target.Method.ContainingType;outer is not null;outer=outer.ContainingType){
+            for(var declaring=outer;declaring is not null;declaring=declaring.BaseType){
+                foreach(var nested in declaring.GetTypeMembers()){
+                    if(IsVisibleFromGeneratedCode(nested)){
+                        continue;
+                    }else{
+                    }
+                    var name=nested.ToDisplayString(完全修飾形式.WithGenericsOptions(SymbolDisplayGenericsOptions.None));
+                    if(System.Text.RegularExpressions.Regex.IsMatch(code,System.Text.RegularExpressions.Regex.Escape(name)+@"(?!\w)")){
+                        var location=target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
+                        diagnostics.Add(Diagnostic.Create(非公開の型Descriptor,location,target.Method.Name,nested.ToDisplayString()));
+                        return true;
+                    }else{
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static string RenderUnsupportedLocalMethodBody(IReadOnlyList<string> unsupportedMethods) {

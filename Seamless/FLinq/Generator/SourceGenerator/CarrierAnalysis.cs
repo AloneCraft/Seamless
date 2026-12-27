@@ -83,6 +83,10 @@ internal static class CarrierAnalysis {
         if(!SatisfiesLiftPolicy(shape,rewriter.ResolvedCounts,policy)) {
             return false;
         }
+        // 評価の順序と回数が変わり、結果が変わりうる形はまとめない。
+        if(policy==LiftPolicy.ProjectionMerge&&(model is null||!EvaluationEffectAnalysis.CanMerge(consumer,producer,shape,model))) {
+            return false;
+        }
         // 1つの式にまとめると、両方のラムダが宣言する同じ名前の変数(パターンの変数・out var)が重なる。
         if(DeclaresSameLocalTwice(lifted)) {
             return false;
@@ -315,7 +319,9 @@ internal static class CarrierAnalysis {
             }
             // 位置パラメータと同名の読み取り可能プロパティが実在することも確認して二重に固める。
             foreach(var parameter in constructor.Parameters) {
-                if(!recordType.GetMembers(parameter.Name).OfType<IPropertySymbol>().Any(static p => p.GetMethod is not null)) {
+                if(!recordType.GetMembers(parameter.Name).OfType<IPropertySymbol>().Any(static p => p.GetMethod is not null
+                    // 同じ名前のプロパティを自分で書いた record({get;}=A*2 など)は、引数と違う値を持ちうる。
+                    &&!p.DeclaringSyntaxReferences.Any(static reference => reference.GetSyntax() is PropertyDeclarationSyntax))) {
                     return false;
                 }
             }

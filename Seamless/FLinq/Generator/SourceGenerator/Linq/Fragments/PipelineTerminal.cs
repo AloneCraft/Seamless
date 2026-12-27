@@ -489,7 +489,7 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
             if(kind is PipelineStageKind.OrderBy or PipelineStageKind.OrderByDescending or PipelineStageKind.ThenBy or PipelineStageKind.ThenByDescending) {
                 // 並べ替えの後ろで途中で止まり、止まるまでにラムダを評価するなら(Where の後の Any など)、並べ替えた順で評価しないと
                 // System.Linq と別の要素にラムダを評価する(例外の有無が変わる)ので、順序を捨てられない(要素ごとに System.Linq に合わせる方針)。
-                if(!demand.After[i].AllowsDroppingOrder) {
+                if(pipeline.Stages[i].WritesInQuery||!demand.After[i].AllowsDroppingOrder) {
                     return false;
                 }
                 seenOrder=true;
@@ -541,6 +541,17 @@ internal sealed partial class PipelineTerminal(int 番号,PipelineEnumerable pip
     }
 
     private bool CanUseDirectSpanPipelineScalarScan() {
+        // System.Linq の Reverse は、先頭か末尾だけを使う終端を除き、手前の段を元の順に全件評価してから逆順に返す。
+        if(pipeline.Stages.Any(static stage=>stage.NeedsForwardEvaluation)
+            &&terminalKind is not (PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault)){
+            return false;
+        }else{
+        }
+        // 直接の走査は Append / Prepend の要素の式をその場に書くので、評価の時点と回数が変わる。
+        if(pipeline.Stages.Any(static stage=>stage.ElementNeedsEvaluation)){
+            return false;
+        }else{
+        }
         var isTop1Order = this.CanUseDirectSpanPipelineTop1Order(out var orderIdx);
         var canIgnoreOrder = this.CanIgnoreOrderForTerminal();
         var seenFilter = false;

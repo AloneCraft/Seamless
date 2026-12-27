@@ -33,6 +33,12 @@ internal sealed class PipelineStage(
     // インデックスベースで直接走査する specialize パスを使う。
     public bool InnerIsArray { get; } = innerIsArray;
     public bool InnerIsList { get; } = innerIsList;
+    // Append / Prepend の要素の式を、問い合わせの前に1回だけ評価する必要があるか(呼び出しや書き換える変数を含む)。
+    internal bool ElementNeedsEvaluation { get; init; }
+    // Reverse の手前に、何かを書き換えるか例外を出しうるラムダがあり、元の順に評価してからでないと逆順に読めないか。
+    internal bool NeedsForwardEvaluation { get; init; }
+    // 並べ替えを含む問い合わせのどこかに、何かを書き換えるラムダがあるか。あれば、鍵を評価しないことも、評価の順序を変えることもできない。
+    internal bool WritesInQuery { get; init; }
     internal EnumeratedSourcePlan? InnerWhere { get; init; }
     public string? KeyType { get; } = keyType;
     public bool UsesIndex { get; } = usesIndex;

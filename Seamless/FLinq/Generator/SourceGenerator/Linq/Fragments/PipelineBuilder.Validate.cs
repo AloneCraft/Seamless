@@ -106,7 +106,7 @@ internal static partial class PipelineBuilder {
                 orderIndex=i;
             }
         }
-        if(setIndex<0||orderIndex<0||orderIndex>setIndex) {
+        if(setIndex<0||orderIndex<0||orderIndex>setIndex||stages.Any(static stage => stage.WritesInQuery)) {
             return false;
         }
         for(var i = 0;i<setIndex;i++) {

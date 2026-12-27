@@ -67,6 +67,16 @@ public sealed partial class FLinqIncrementalGenerator {
         defaultSeverity: DiagnosticSeverity.Warning,
         isEnabledByDefault: true,
         description: "対象メソッドは yield return または await などの非インライン構文を含むため、FLinq のインラインゼロアロケーション最適化から除外され、素の System.Linq にフォールバックしました.");
+    // 生成コードは元の型の外に置くので、private・protected・file の型の名前を書けない。生成コードのコンパイルエラーにせず、理由を示す。
+    private static readonly DiagnosticDescriptor 非公開の型Descriptor = new(
+        id: "FLINQ009",
+        title: "非公開の型を使う LINQ は展開できません",
+        messageFormat: "'{0}' の LINQ を展開した生成コードから、非公開の型 '{1}' を参照できません。型を internal にするか、メソッドに [LinqIntercept(false)] を付けてください。",
+        category: "Tsavorite.Performance",
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true,
+        description: "生成コードは元の型の外に置くため、private・protected・file の型の名前を書けません.",
+        customTags: new[] { WellKnownDiagnosticTags.NotConfigurable });
     // ビュー・関数(DB の IReader への拡張メンバー)を呼び出し側へ取り込めなかったときのエラー。展開せずに実行時へ回すことはしない(設計 I9)。
     // 本体を取り込めない場合と、取り込んだ本体のラムダの中の呼び出しを生成コードへ書き写せない場合の両方で出し、差し替えは出さない。
     private static readonly DiagnosticDescriptor ビュー関数展開失敗Descriptor = new(

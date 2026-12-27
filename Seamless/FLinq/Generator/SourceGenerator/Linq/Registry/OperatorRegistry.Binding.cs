@@ -102,7 +102,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 expression=string.Empty;
                 return false;
             }
-            expression=RenderExpressionForGeneratedMethod(syntax,this.buildContext.SemanticModel,this.buildContext.ContainingType,this.unsafeAccessorCollector,this.replacementMap);
+            expression=this.pipeline.RenderPipelineValue(syntax,this.buildContext.SemanticModel,this.buildContext.ContainingType,this.unsafeAccessorCollector,this.replacementMap);
             consumed=true;
             return true;
         }

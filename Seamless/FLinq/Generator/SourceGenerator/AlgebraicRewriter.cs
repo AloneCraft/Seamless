@@ -266,6 +266,13 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
             return false;
         }else{
         }
+        // 間に Where や Select があるか、値を使う終端なら、System.Linq は並べ替えの鍵を全件評価し、その後で後ろの段を並べ替えた順に評価する。
+        // 何かを書き換えるラムダが1つでもあれば、鍵を評価しないことと順序が変わることで結果が変わりうるので消さない。
+        if((!countOnlyTerminal||intermediateStages.Any(static stage=>stage.MethodName is not ("AsEnumerable" or "Take" or "Skip")))
+            &&EvaluationEffectAnalysis.HasWriteBefore(node,this.model)){
+            return false;
+        }else{
+        }
         // 途中で止まる終端(Any / All / Contains)は、止まるまでにラムダを評価するなら(述語つきの終端、Where、Contains の手前の Select など)、
         // 並べ替え・Reverse を消すと System.Linq と別の要素にラムダを評価する(例外の有無が変わる)。要素ごとに System.Linq に合わせるので消さない。
         // 整数/decimal Sumの途中overflowによる停止は上の型判定で順序を保持する。
@@ -292,6 +299,31 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         }
         result=CreateCallWithArgumentList(rewritten,terminalName,node.ArgumentList);
         return true;
+    }
+    // System.Linq が、飛ばす要素や使わない値にも選択子を呼ぶ段か。その選択子が何かを書き換えるなら、呼ばないと結果が変わる。
+    private bool IsEvaluatedWithEffect(LambdaExpressionSyntax selector,ExpressionSyntax source){
+        while(Strip(source) is InvocationExpressionSyntax invocation&&this.TryGetEnumerableExtensionCall(invocation,out var name,out var receiver,out _)){
+            if(name=="Select"){
+                source=receiver;
+            }else{
+                return name is "Where" or "SelectMany" or "Join" or "GroupJoin" or "TakeWhile" or "SkipWhile"
+                    &&EvaluationEffectAnalysis.HasWrite(selector,this.model);
+            }
+        }
+        return false;
+    }
+    // System.Linq の Any は、手前の段が数を手軽に数えられないとき、最初の要素を選択子ごと評価する。
+    // Skip・Take・並べ替えなどは手前の段しだいなので、さかのぼって調べる。
+    private bool IsEvaluatedByAnyWithEffect(LambdaExpressionSyntax selector,ExpressionSyntax source){
+        while(Strip(source) is InvocationExpressionSyntax invocation&&this.TryGetEnumerableExtensionCall(invocation,out var name,out var receiver,out _)){
+            if(name is "Where" or "SelectMany" or "Join" or "GroupJoin" or "TakeWhile" or "SkipWhile" or "Distinct" or "DistinctBy"
+                or "Union" or "UnionBy" or "Except" or "ExceptBy" or "Intersect" or "IntersectBy" or "GroupBy" or "Zip" or "OfType"){
+                return EvaluationEffectAnalysis.HasWrite(selector,this.model);
+            }else{
+                source=receiver;
+            }
+        }
+        return false;
     }
     // source より手前に、引数(ラムダ・メソッドグループ・比較器など)を取る Enumerable の段があるか。リテラルの引数だけの段は呼び出しを持たない。
     private bool HasUpstreamCallback(ExpressionSyntax source){
@@ -407,7 +439,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(innerName!="Select"||innerArgs.Count!=1||!TryGetSingleParamLambda(innerArgs[0],out var lambda)){
             return false;
         }
-        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)){
+        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)||this.IsEvaluatedByAnyWithEffect(lambda,innerSource)){
             return false;
         }
         result=CreateCall(OptimizationStageGraphs.MarkRemoved(innerSource,innerInv,"Algebraic.UnusedSelectRemoval"),"Any");
@@ -732,7 +764,7 @@ internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
         if(innerName!="Select"||innerArgs.Count!=1||!TryGetSingleParamLambda(innerArgs[0],out var lambda)){
             return false;
         }
-        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)){
+        if(EvaluationMarkAnalysis.ContainsNoHoist(lambda,this.model)||this.IsEvaluatedWithEffect(lambda,innerSource)){
             return false;
         }
         var skipped=CreateCall(innerSource,"Skip",outerArgs[0].Expression);

@@ -370,6 +370,7 @@ internal sealed partial class PipelineEnumerable {
     // 述語・選択子を評価する順が逆になるので、.NoHoist があれば使わない。
     private string? RenderSpanReverseConsume(string consumerName) {
         if(stages.Count(static stage => stage.Kind==PipelineStageKind.Reverse)!=1
+            ||stages.Any(static stage => stage.NeedsForwardEvaluation)
             ||source.TreeContainsNoHoist()
             ||stages.Any(static stage => stage.Kind!=PipelineStageKind.Reverse
                 &&(stage.Kind is not (PipelineStageKind.Select or PipelineStageKind.Where)

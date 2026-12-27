@@ -88,6 +88,85 @@ public sealed class LinqExpansionResultTests{
     [InlineData("int n;if(rows.Length>2){n=1;}else{n=2;}var made=rows.Select(row=>new{row.N}).GroupBy(v=>v.N%2+n).Select(group=>group.Key+group.Sum(v=>v.N+n)).ToArray();return string.Join(\",\",made);")]
     public void LambdasShareOuterVariables(string body)=>AssertSameResult("F(rows)","private static string F(Row[] rows){"+body+"}");
 
+    // 2つの段を1つにまとめたり、条件を先に評価したりしても、書き換える変数を読む順序と、関数を呼ぶ回数は変わらない。
+    [Theory]
+    [InlineData("var n=1;int F(){n++;return 0;}var made=rows.Select(row=>new{row.N,k=F()}).Select(v=>v.N*n+v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;Func<int> f=()=>{n++;return 0;};var made=rows.Select(row=>new{row.N,k=f()}).Select(v=>v.N*n+v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;var made=rows.Select(row=>new{row.N,k=++n}).Select(v=>n+v.N*v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>new{row.N,k=F(row.N)}).Select(v=>v.k*10+v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>new{row.N,k=F(row.N)}).Select(v=>v.N).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>new{row.N,k=F(row.N)}).Select(v=>v.N>1?v.k:0).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>new{row.N,k=F(row.N)}).Select(v=>rows.Count(other=>other.N==v.k)).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>(row.N,k:F(row.N))).Select(v=>v.N*n+v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=1;int F(int v){n++;return v;}var made=rows.Select(row=>new Pair(row.N,F(row.N))).Select(v=>v.A*n+v.B).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var made=rows.Select(row=>new{row,k=row.N}).Select(v=>rows.Where(other=>other.N>0).Select(other=>other.N+v.k)).ToArray();rows[0].N=100;return string.Join(\",\",made.Select(v=>v.Sum()));")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N,k=n}).Where(v=>n++<9&&v.k<2).Select(v=>v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=0;int F(int v){n++;return v;}var made=rows.Join(rows,row=>row.N,row=>row.N,(a,b)=>new{a,b}).Where(v=>F(v.a.N+v.b.N)>=0&&v.a.N>1).Select(v=>v.b.N).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("Taken=0;var made=rows.Join(rows,row=>0,row=>0,(a,b)=>new{a,b}).Where(v=>v.b.N>=Taken).Select(v=>{Taken++;return v.a.N*10+v.b.N;}).ToArray();return string.Join(\",\",made)+\"/\"+Taken;")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N,k=n++}).OrderByDescending(v=>v.N).Where(v=>v.k>n-3).Select(v=>v.N*10+v.k).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("var n=0;int F(int v){n++;return v;}var made=rows.OrderBy(row=>F(-row.N)).Where(row=>row.N<n).Select(row=>row.N).Max();return made+\"/\"+n;")]
+    [InlineData("Taken=0;var made=rows.Select(row=>Tick(row.N)).Reverse().ToArray();return string.Join(\",\",made)+\"/\"+Taken;")]
+    [InlineData("var n=0;var made=rows.Where(row=>row.N<9).Select(row=>row.N*10+n++).Skip(1).ToArray();return string.Join(\",\",made)+\"/\"+n;")]
+    [InlineData("return rows.Select(row=>new Same(1,row.N)).ToArray().Distinct().Where(v=>v.V>0).Count();")]
+    [InlineData("var n=0;var made=rows.Distinct().Select(row=>n++).Any();return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.Where(row=>row.N>=0).Take(2).Reverse().Select(row=>n++).Any();return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.Take(2).Select(row=>n++).Any();return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.OrderBy(row=>n++).Where(row=>row.N>0).Count();return made+\"/\"+n;")]
+    [InlineData("return string.Join(\",\",new[]{(1,1.0m),(1,1.00m),(2,3m)}.Distinct().Where(v=>v.Item2.ToString()!=\"1.0\").Select(v=>v.Item2));")]
+    [InlineData("return string.Join(\",\",new[]{(1,1.0m),(1,1.00m),(2,3m)}.Distinct().Where(v=>v.Item2>0.5m&&v.Item1<2).Select(v=>v.Item2));")]
+    public void EvaluationOrderAndCountAreKept(string body)=>AssertSameResult("F(rows)","private static object F(Row[] rows){"+body+"}"+"""
+        private static int Taken;
+        private static int Tick(int value){Taken++;return value*10+Taken;}
+        public sealed record Pair(int A,int B);
+        public sealed class Same(int key,int value):IEquatable<Same>{public int K=key,V=value;public bool Equals(Same? other)=>other!.K==this.K;public override int GetHashCode()=>this.K;}
+        """);
+
+    // メンバーの型へ変換した値と、メンバーを書き直した record の値は、元の引数の式と違う。
+    [Theory]
+    [InlineData("rows.Select(row=>new ValueTuple<long,int>(row.N*1000000,row.N)).Select(v=>v.Item1*1000000).ToArray()","")]
+    [InlineData("rows.Select(row=>new Wide(row.N*1000000)).Select(v=>v.A*1000000).ToArray()","public sealed record Wide(long A);")]
+    [InlineData("rows.Select(row=>new Twice(row.N)).Select(v=>v.A).ToArray()","public sealed record Twice(int A){public int A{get;}=A*2;}")]
+    public void ConvertedMembersKeepTheirValue(string query,string members)=>AssertSameResult(query,members);
+
+    // 後ろや前に足す匿名型の値も、列の要素と同じ形に写す。値の式は、読むかどうかによらず1回だけ評価する。
+    [Theory]
+    [InlineData("rows.Select(row=>new{row.N}).Append(new{N=9}).All(v=>v.N>=n++)")]
+    [InlineData("rows.Select(row=>new{row.N}).Prepend(new{N=9}).All(v=>v.N>=n++)")]
+    [InlineData("rows.Select(row=>new{row.N}).Append(new{N=9}).Any(v=>v.N<n++)")]
+    [InlineData("rows.Select(row=>new{row.N}).Prepend(new{N=9}).Append(new{N=8}).Count(v=>v.N>n++)")]
+    [InlineData("rows.Select(row=>new{row.N}).Prepend(new{N=9}).Append(new{N=8}).Sum(v=>v.N*n++)")]
+    [InlineData("rows.ToList().Select(row=>new{row.N}).Append(new{N=9}).All(v=>v.N>=n++)")]
+    [InlineData("rows.Select(row=>new{row.N}).Append(made).All(v=>v.N>=n++)")]
+    [InlineData("rows.Select(row=>new{row.N,K=new{row.Name}}).Append(new{N=9,K=new{Name=\"q\"}}).All(v=>v.N+v.K.Name.Length>=n++)")]
+    [InlineData("rows.Select(row=>row.N).Append(F()).All(v=>v>5)")]
+    [InlineData("rows.Select(row=>new{row.N}).Append(new{N=F()}).All(v=>v.N>=0)")]
+    public void AddedElementsAreReadLikeTheOthers(string query)=>AssertSameResult("G(rows)",
+        "private static object G(Row[] rows){var n=0;var calls=0;int F(){calls++;return 9;}var made=new{N=7};var result="+query+";return result+\"/\"+n+\"/\"+calls+made.N+F();}");
+
+    // 生成コードから見えない型を使うときは、生成コードのコンパイルエラーではなく、理由の分かるエラーにする。
+    [Theory]
+    [InlineData("rows.Select(Next().Add).ToArray()")]
+    [InlineData("rows.Select(row=>Next().Add(row)).ToArray()")]
+    [InlineData("rows.Select(new Hidden(2).Add).ToArray()")]
+    [InlineData("rows.Select(Hidden.One).ToArray()")]
+    public void HiddenTypesAreReported(string query){
+        var source=Declarations+$$"""
+            [global::Seamless.FLinq.LinqIntercept(true)]
+            public sealed class Target{
+                private sealed class Hidden(int step){public int Add(Row row)=>row.N+step;public static int One(Row row)=>1;}
+                private static Hidden Next()=>new(3);
+                public static object? Query({{Parameters}})=>{{query}};
+            }
+            public static class Caller{public static object? Run({{Parameters}})=>Target.Query(text,names,seq,rows);}
+            """;
+        GeneratorTestHelpers.CreateDriver().WithUpdatedParseOptions(Options).RunGeneratorsAndUpdateCompilation(Compile(source),out var output,out var diagnostics);
+        var diagnostic=Assert.Single(diagnostics);
+        Assert.Equal("FLINQ009",diagnostic.Id);
+        Assert.Equal(DiagnosticSeverity.Error,diagnostic.Severity);
+        Assert.Contains("Target.Hidden",diagnostic.GetMessage(),StringComparison.Ordinal);
+        Assert.DoesNotContain(output.GetDiagnostics(),static error=>error.Severity==DiagnosticSeverity.Error);
+    }
+
     // 型引数を持つ型の名前は、入れ子の型の中でも文の中でも、型引数ごと完全な名前になる。
     [Theory]
     [InlineData("Inner.F(rows)","public sealed class Inner{public static int F(Row[] rows)=>new List<Row>(rows.Where(row=>row.N>0)).Count;}")]

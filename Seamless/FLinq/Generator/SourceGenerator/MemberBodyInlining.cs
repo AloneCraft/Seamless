@@ -229,7 +229,7 @@ internal static class MemberBodyInlining{
         &&IsDatabaseReaderInterface(reader);
 
     /// <summary>DB の生成器が作る IReader と、それを実装する Reader・TypedTransaction・スキーマの入口か。</summary>
-    private static bool IsDatabaseEntryType(ITypeSymbol? type)=>
+    internal static bool IsDatabaseEntryType(ITypeSymbol? type)=>
         type is INamedTypeSymbol named&&(IsDatabaseReaderInterface(named)||named.AllInterfaces.Any(IsDatabaseReaderInterface));
 
     private static bool IsDatabaseReaderInterface(INamedTypeSymbol type)=>

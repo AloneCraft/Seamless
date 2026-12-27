@@ -704,7 +704,7 @@ public sealed partial class FLinqIncrementalGenerator {
         // List<Order> のような型は、型引数だけを先に書き換えると List が残って見つからなくなる。長いものから、型の全体を書き換える。
         foreach(var generic in allNodes.OfType<GenericNameSyntax>().OrderByDescending(static generic=>generic.Span.Length)){
             if(!IsQualifiedName(generic)&&!IsInsideNameof(generic)&&semanticModel.GetSymbolInfo(generic).Symbol is INamedTypeSymbol genericType&&!GenerationPipeline.ContainsAnonymousType(genericType)){
-                text=ReplaceTypeNameForGeneratedMethod(text,NormalizeExpressionText(generic.ToString()),genericType.ToDisplayString(完全修飾形式));
+                text=ReplaceTypeNameForGeneratedMethod(text,NormalizeExpressionText(generic.ToString()),QualifiedNameForCreation(generic,genericType));
             }else{
             }
         }
@@ -1120,6 +1120,17 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         return GeneratedTextReferences.Replace(text,pattern,newText);
     }
+
+    // new ValueTuple<long,int>(…) を new (long,int)(…) と書くと構文エラーになるので、作る式の型は組の書き方にしない。
+    private static string QualifiedNameForCreation(GenericNameSyntax name,INamedTypeSymbol type){
+        if(type.IsTupleType&&name.Ancestors().TakeWhile(static node=>node is NameSyntax or ObjectCreationExpressionSyntax).Any(static node=>node is ObjectCreationExpressionSyntax)){
+            return "global::System.ValueTuple<"+string.Join(", ",type.TypeArguments.Select(static argument=>argument.ToDisplayString(完全修飾形式)))+">";
+        }else{
+            return type.ToDisplayString(完全修飾形式);
+        }
+    }
+
+    internal static bool IsVisibleFromGeneratedCode(INamedTypeSymbol type)=>!type.IsFileLocal&&CanAccessFromGeneratedCode(type);
 
     private static bool CanAccessFromGeneratedCode(ISymbol symbol) {
         for(var current = symbol;current is not null&&current is not INamespaceSymbol;current=current.ContainingSymbol) {
