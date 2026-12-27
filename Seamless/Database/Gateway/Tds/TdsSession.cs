@@ -702,6 +702,13 @@ public sealed partial class TdsSession{
         };
     }
     private static SqlQueryException UnsupportedProcedureCall()=>new("This procedure invocation is unavailable in protected TDS.",40515);
+    // 手続きを直接呼ぶ RPC は、それだけで1つのまとまりになる。SQL Server は、まとまりの終わりに取り消ししかできない取引が残っていれば、取り消して 3998 を返す。
+    private IReadOnlyList<QueryResult> EndProcedureCall(IReadOnlyList<QueryResult> results){
+        if(this.sessionContext.TransactionState>=0){return results;}
+        this.sessionContext.Dispose();
+        this.sessionContext.LastTransactionOperation=10;
+        return [..results,QueryResult.Failed(new SqlQueryException("An uncommittable transaction was detected at the end of the batch and has been rolled back.",3998))];
+    }
     private (IReadOnlyList<QueryResult>,IReadOnlyList<TdsRpcParameter>) ExecuteRpc(TdsRpcRequest rpc,AuthorizationLease? authorization=null,Action<int>? publishReturnStatus=null,bool beginInDynamicBatch=false){
         var protectedRequest=this.Protection is not null;
         if(protectedRequest){
@@ -717,8 +724,8 @@ public sealed partial class TdsSession{
                 if(this.ExecuteProtectedMetadataProcedure(target,metadataArguments,authorization) is{} metadata){return([metadata],[]);}
                 var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
                 if(!rpc.Parameters.Any(static argument=>argument.Output)){
-                    return(this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,
-                        (parameters,_)=>BindNamedOrPositionalValues(parameters,Arguments(0)),publishReturnStatus:publishReturnStatus),[]);
+                    return(this.EndProcedureCall(this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,
+                        (parameters,_)=>BindNamedOrPositionalValues(parameters,Arguments(0)),publishReturnStatus:publishReturnStatus)),[]);
                 }
                 var requested=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
                 IReadOnlyList<TdsRpcParameter> outputs=[];
@@ -729,7 +736,7 @@ public sealed partial class TdsSession{
                         var type=ReceivedType(rpc.Parameters[ordinal].Type,parameter.Type,target,catalog);
                         return new TdsRpcParameter(rpc.Parameters[ordinal].Name,type,SqlScalarConversion.AssignOutput(values[parameter.Name],parameter.Type,type),true){Ordinal=ordinal};
                     }).OrderBy(parameter=>parameter.Ordinal).ToArray(),publishReturnStatus);
-                return(results,outputs);
+                return(this.EndProcedureCall(results),outputs);
             }
         }
         var p=rpc.Parameters;

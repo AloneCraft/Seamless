@@ -491,6 +491,28 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
                 UPDATE dbo.Item SET Name=(SELECT TOP 1 Name FROM dbo.Item WHERE Id=3) WHERE Id=1;
             END
             """,With(),With(Date("@when","2026-01-02"))),
+        new("dbo.p_merge_twice","""
+            CREATE PROCEDURE dbo.p_merge_twice @catch int AS
+            BEGIN
+                SET NOCOUNT ON;
+                INSERT dbo.Log(Text) VALUES(N'before');
+                IF @catch=1
+                BEGIN
+                    BEGIN TRY
+                        MERGE dbo.Item AS t USING (SELECT 1 AS Id UNION ALL SELECT 1) AS s ON t.Id=s.Id
+                        WHEN MATCHED THEN UPDATE SET Qty=5;
+                    END TRY
+                    BEGIN CATCH
+                        DECLARE @state int=XACT_STATE(),@number int=ERROR_NUMBER();
+                        PRINT CONCAT(N'catch ',@number,N' ',@state);
+                    END CATCH
+                END
+                ELSE
+                    MERGE dbo.Item AS t USING (SELECT 1 AS Id UNION ALL SELECT 1) AS s ON t.Id=s.Id
+                    WHEN MATCHED THEN UPDATE SET Qty=5;
+                PRINT 'end';
+            END
+            """,With(Int("@catch",1)),Inside(Int("@catch",1)),Strict(Int("@catch",1)),With(Int("@catch",0)),Inside(Int("@catch",0)),Strict(Int("@catch",0)))
     ];
 
     // AdventureWorks2016 の従業員の更新。表は、手続きが触る列と制約だけを写したもの。
