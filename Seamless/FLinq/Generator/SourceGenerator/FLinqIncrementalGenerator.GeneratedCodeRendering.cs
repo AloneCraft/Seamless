@@ -396,11 +396,16 @@ public sealed partial class FLinqIncrementalGenerator {
     /// コンパイル時定数値を C# リテラルテキストに変換する。
     /// 浮動小数は <c>"R"</c> 書式でラウンドトリップ保証、文字列は逐語的文字列リテラル (<c>@"…"</c>) に変換する。
     /// </summary>
-    private static string RenderConstantValue(object? value) => value switch {
+    internal static string RenderConstantValue(object? value) => value switch {
         null => "null",
         string text => "@\""+text.Replace("\"","\"\"",StringComparison.Ordinal)+"\"",
         char ch => "'"+ch.ToString().Replace("\\","\\\\",StringComparison.Ordinal).Replace("'","\\'",StringComparison.Ordinal)+"'",
         bool boolean => boolean ? "true" : "false",
+        // NaN と無限大は数字のリテラルで書けない("NaNd" はコンパイルできない)。
+        float single when float.IsNaN(single) => "float.NaN",
+        float single when float.IsInfinity(single) => single>0 ? "float.PositiveInfinity" : "float.NegativeInfinity",
+        double number when double.IsNaN(number) => "double.NaN",
+        double number when double.IsInfinity(number) => number>0 ? "double.PositiveInfinity" : "double.NegativeInfinity",
         float single => single.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+"f",
         double number => number.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+"d",
         decimal number => number.ToString(System.Globalization.CultureInfo.InvariantCulture)+"m",
@@ -409,6 +414,63 @@ public sealed partial class FLinqIncrementalGenerator {
         uint number => number.ToString(System.Globalization.CultureInfo.InvariantCulture)+"U",
         _ => Convert.ToString(value,System.Globalization.CultureInfo.InvariantCulture)??"default!",
     };
+
+    /// <summary>
+    /// 保存先の集合を引くキーを描画する。定数は、保存先の入口がそろえた後の形で書く(<c>1.00m</c> は <c>1m</c>)。
+    /// 定数でない式と、もうそろっている定数は、<paramref name="rendered"/> のまま返す。
+    /// 保存先と静的に分かる入力だけを対象にする。<c>IEnumerable&lt;T&gt;</c> の実体は、桁まで比べる比較子を持つ集合かもしれず、キーを変えると結果が変わる。
+    /// </summary>
+    private static string RenderStoredSetKey(Enumerable source,ExpressionSyntax expression,SemanticModel semanticModel,string rendered){
+        var root=source;
+        if(source is PipelineEnumerable pipeline&&pipeline.Stages.All(static stage=>stage.Kind==PipelineStageKind.AsEnumerable)){
+            root=pipeline.Source;
+        }else{
+        }
+        if(root is not ProviderNativeRootBase native||native.NativeContainsExpression(rendered) is null){
+            return rendered;
+        }else{
+        }
+        // 利用者が定義した変換は、1.00m と 1m を別の値にすることがある。数値どうしと Nullable への変換だけを通す。
+        var keyType=semanticModel.GetTypeInfo(expression).ConvertedType;
+        if(keyType is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable){
+            keyType=nullable.TypeArguments[0];
+        }else{
+        }
+        if(keyType?.SpecialType is not (SpecialType.System_Single or SpecialType.System_Double or SpecialType.System_Decimal)){
+            return rendered;
+        }else{
+        }
+        return NormalizedConstant(semanticModel.GetConstantValue(expression).Value)??rendered;
+    }
+
+    /// <summary>そろえた形がバイトの違う値になる定数だけ、そろえた形を返す。形は <c>ScalarNormalization</c> と同じ。</summary>
+    private static string? NormalizedConstant(object? value)=>value switch{
+        // C# の double.NaN は符号の付いた NaN なので、そろえた形はビットで書く。
+        float single when float.IsNaN(single)=>"global::System.BitConverter.Int32BitsToSingle(0x7fc00000)",
+        double number when double.IsNaN(number)=>"global::System.BitConverter.Int64BitsToDouble(0x7ff8000000000000L)",
+        float single when single==0&&1/single<0=>"0f",
+        double number when number==0&&1/number<0=>"0d",
+        decimal number=>NormalizedDecimal(number),
+        _=>null,
+    };
+
+    private static string? NormalizedDecimal(decimal value){
+        // 要素3は桁数と符号。どちらも無い値は、もうそろっている。
+        if(decimal.GetBits(value)[3]==0){
+            return null;
+        }else{
+        }
+        if(value==0){
+            return "0m";
+        }else{
+        }
+        var text=value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if(text.IndexOf('.')<0||text[text.Length-1]!='0'){
+            return null;
+        }else{
+        }
+        return text.TrimEnd('0').TrimEnd('.')+"m";
+    }
 
     private static string RenderParameterDefault(IParameterSymbol parameter){
         var type=parameter.Type.ToDisplayString(完全修飾形式);

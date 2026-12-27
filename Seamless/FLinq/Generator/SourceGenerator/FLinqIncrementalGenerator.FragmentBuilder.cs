@@ -256,6 +256,7 @@ public sealed partial class FLinqIncrementalGenerator {
             containingType,
             unsafeAccessorCollector);
         if(arguments.Count==offset+1) {
+            value=RenderStoredSetKey(source,arguments[offset].Expression,semanticModel,value);
             fragment=new Contains(uniqueNumber++,source,value,"bool");
             return true;
         }

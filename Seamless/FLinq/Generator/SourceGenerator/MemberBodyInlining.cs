@@ -307,6 +307,7 @@ internal static class MemberBodyInlining{
             int number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
             long number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
             decimal number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
+            double number when double.IsNaN(number)||double.IsInfinity(number)=>SyntaxFactory.ParseExpression(FLinqIncrementalGenerator.RenderConstantValue(number)),
             double number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
             _=>null!,
         };

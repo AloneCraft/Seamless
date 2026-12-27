@@ -116,7 +116,103 @@ public sealed class LinqExpansionResultTests{
     [InlineData("static string F(string[] names)=>string.Join(\"|\",Lines(\"a,b\"));static string[] Lines(string columns,string? order=null,int length=1,bool upper=false)=>columns.Split(',').Select(name=>name+order+length+upper).ToArray();")]
     public void OmittedArgumentsUseTheirDefaultValues(string members)=>AssertSameResult("F(names)",members);
 
-    private static void AssertSameResult(string query,string members="",bool expanded=true){
+    // 呼び出し側から見えない定数は、値をコードへ書き写す。NaN と無限大は数字のリテラルでは書けない。
+    [Theory]
+    [InlineData("double","double.NaN")]
+    [InlineData("double","double.PositiveInfinity")]
+    [InlineData("double","double.NegativeInfinity")]
+    [InlineData("double","-0.0")]
+    [InlineData("float","float.NaN")]
+    [InlineData("float","float.PositiveInfinity")]
+    [InlineData("float","float.NegativeInfinity")]
+    [InlineData("float","-0f")]
+    public void ConstantsKeepTheirValue(string type,string value){
+        var bits=type=="double"?"BitConverter.DoubleToInt64Bits":"BitConverter.SingleToInt32Bits";
+        AssertSameResult($"names.Select(v=>{bits}(Limit)).Concat(names.Select(v=>{bits}(v.Length+Limit))).ToArray()",$"private const {type} Limit={value};");
+    }
+    // 省いた引数の既定値も書き写す。
+    [Theory]
+    [InlineData("double","double.NaN")]
+    [InlineData("double","double.PositiveInfinity")]
+    [InlineData("double","double.NegativeInfinity")]
+    [InlineData("float","float.NaN")]
+    [InlineData("float","float.NegativeInfinity")]
+    public void DefaultValuesThatAreNotNumbersAreWritten(string type,string value){
+        var bits=type=="double"?"BitConverter.DoubleToInt64Bits":"BitConverter.SingleToInt32Bits";
+        AssertSameResult("F(names)",$"static string F(string[] names)=>string.Join(\"|\",Lines(names));static string[] Lines(string[] names,{type} limit={value})=>names.Select(name=>name+{bits}(limit)).ToArray();");
+    }
+    // 結果として返す定数は、桁も -0.0 もそのまま。
+    [Theory]
+    [InlineData("names.Select(v=>1.00m).ToArray()")]
+    [InlineData("names.Select(v=>Price).ToArray()")]
+    [InlineData("names.Select(v=>BitConverter.DoubleToInt64Bits(-0.0)).ToArray()")]
+    [InlineData("names.GroupBy(v=>1.00m).Select(g=>g.Key).ToArray()")]
+    [InlineData("names.Select(v=>1.0m).Append(1.00m).Distinct().ToArray()")]
+    public void ReturnedConstantsKeepTheirForm(string query)=>AssertSameResult(query,"private const decimal Price=2.50m;");
+
+    private const string PersistedSet="global::Seamless.Collections.Persisted.Set";
+    private const string TsavoriteSet="global::Seamless.Collections.Tsavorite.HashSet";
+    // 保存先の集合を引く定数は、保存した値と同じ形で書く。もうそろっている定数、定数でない値、利用者の変換を通る値は変えない。
+    [Theory]
+    [InlineData(PersistedSet,"decimal","1.00m","1m")]
+    [InlineData(TsavoriteSet,"decimal","1.00m","1m")]
+    [InlineData(TsavoriteSet,"decimal","-1.50m","-1.5m")]
+    [InlineData(TsavoriteSet,"decimal","0.00m","0m")]
+    [InlineData(TsavoriteSet,"decimal","-0.0m","0m")]
+    [InlineData(TsavoriteSet,"decimal","100m","100m")]
+    [InlineData(TsavoriteSet,"decimal","1.5m","1.5m")]
+    [InlineData(TsavoriteSet,"decimal","79228162514264337593543950335m","79228162514264337593543950335m")]
+    [InlineData(TsavoriteSet,"decimal","0.0000000000000000000000000010m","0.000000000000000000000000001m")]
+    [InlineData(TsavoriteSet,"decimal","1","1")]
+    [InlineData(TsavoriteSet,"decimal","Price","2.5m")]
+    [InlineData(TsavoriteSet,"decimal?","1.00m","1m")]
+    [InlineData(TsavoriteSet,"double","-0.0","0d")]
+    [InlineData(TsavoriteSet,"double","-0f","0f")]
+    [InlineData(TsavoriteSet,"double","1.50","1.50")]
+    [InlineData(TsavoriteSet,"double","double.PositiveInfinity","double.PositiveInfinity")]
+    [InlineData(PersistedSet,"double","double.NaN","global::System.BitConverter.Int64BitsToDouble(0x7ff8000000000000L)")]
+    [InlineData(TsavoriteSet,"double","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
+    [InlineData(TsavoriteSet,"float","-0f","0f")]
+    [InlineData(TsavoriteSet,"float","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
+    [InlineData(TsavoriteSet,"int","5","5")]
+    [InlineData(TsavoriteSet,"Money","1.00m","1.00m")]
+    public void ConstantKeysOfStoredSetsAreNormalized(string set,string type,string key,string written){
+        const string members="""
+            private const decimal Price=2.50m;
+            public readonly record struct Money(decimal Amount){public static implicit operator Money(decimal amount)=>new(amount);}
+            """;
+        foreach(var added in new[]{key,"default"}){
+            foreach(var call in new[]{$"set.AsEnumerable().Contains({key})",$"Enumerable.Contains(set,{key})"}){
+                var create=set==PersistedSet
+                    ?$"using var set=global::Seamless.Collections.Persisted.Store.CreateTempSet<{type}>();set.Append({added});"
+                    :$"using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<{type}>(store);using var set=data.Create();set.Add({added});";
+                var generated=AssertSameResult("F()",members+$$"""
+                    static bool F(){{{create}}return Has(set);}
+                    static bool Has({{set}}<{{type}}> set)=>{{call}};
+                    """);
+                Assert.Contains($"(set).Contains({written})",generated,StringComparison.Ordinal);
+            }
+        }
+    }
+    // 中身の分からない列は、桁まで比べる集合かもしれない。配列は C# の等しさで比べる。どれも定数を書き換えない。
+    [Theory]
+    [InlineData("IEnumerable<decimal>","new HashSet<decimal>(new ByScale()){1m}")]
+    [InlineData("IEnumerable<decimal>","new HashSet<decimal>(new ByScale()){1.00m}")]
+    [InlineData("IEnumerable<decimal>","new List<decimal>{1m}")]
+    [InlineData("decimal[]","new[]{1m}")]
+    public void ConstantsSearchedInOtherSourcesKeepTheirForm(string type,string values){
+        var generated=AssertSameResult("F()",$$"""
+            private sealed class ByScale:IEqualityComparer<decimal>{
+                public bool Equals(decimal left,decimal right)=>left==right&&left.Scale==right.Scale;
+                public int GetHashCode(decimal value)=>value.GetHashCode();
+            }
+            static bool F()=>Has({{values}});
+            static bool Has({{type}} source)=>source.Contains(1.00m);
+            """);
+        Assert.Contains("1.00m",generated,StringComparison.Ordinal);
+    }
+
+    private static string AssertSameResult(string query,string members="",bool expanded=true){
         var source=Declarations+$$"""
             [global::Seamless.FLinq.LinqIntercept(true)]
             public sealed class Target{
@@ -134,6 +230,7 @@ public sealed class LinqExpansionResultTests{
         // 置き換えが無ければ、元の LINQ どうしを比べただけになる。
         Assert.Equal(expanded,result.GeneratedTrees.Any(static tree=>tree.ToString().Contains("InterceptsLocationAttribute(1,",StringComparison.Ordinal)));
         Assert.Equal(expected,Run(output));
+        return string.Concat(result.GeneratedTrees.Select(static tree=>tree.ToString()));
     }
 
     private static Compilation Compile(params string[] sources)=>

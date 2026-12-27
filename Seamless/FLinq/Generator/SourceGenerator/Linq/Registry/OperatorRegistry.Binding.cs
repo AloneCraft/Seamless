@@ -107,6 +107,16 @@ public sealed partial class FLinqIncrementalGenerator {
             return true;
         }
 
+        internal bool TryBuildStoredSetKeyArgument(Enumerable source,int relativeIndex,string? parameterName,out string expression,out bool consumed){
+            if(!this.TryBuildExpressionArgument(relativeIndex,parameterName,out expression,out consumed)
+                ||!this.TryGetArgument(this.argumentStartIndex+relativeIndex,out var syntax)){
+                return false;
+            }else{
+            }
+            expression=RenderStoredSetKey(source,syntax,this.SemanticModel,expression);
+            return true;
+        }
+
         internal bool TryGetResultElementType(out string elementType) {
             elementType=string.Empty;
             if(!this.pipeline.列挙要素型取得(this.method.ReturnType,out var symbol,out _)) {
