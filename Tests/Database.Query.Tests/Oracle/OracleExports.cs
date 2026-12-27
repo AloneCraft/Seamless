@@ -118,6 +118,14 @@ public sealed class OracleExports(ITestOutputHelper output){
         // 「@スキーマ.」を、利用者の名前にする。
         private string Named(string sql)=>Regex.Replace(sql,"@(\\w+)\\.",match=>"\""+OracleExporter.Owner(this.Name,match.Groups[1].Value)+"\".",RegexOptions.CultureInvariant);
         internal string[] Lines(string select)=>Lines(this.connection,this.Named(select));
+        /// <summary>手続きが返した行。1行の値を「|」でつなぐ。</summary>
+        internal string[] Returned(string block){
+            using var command=new OracleCommand(this.Named(block),this.connection);
+            using var reader=command.ExecuteReader();
+            var lines=new List<string>();
+            while(reader.Read()){lines.Add(string.Join("|",Enumerable.Range(0,reader.FieldCount).Select(index=>reader.IsDBNull(index)?"NULL":System.Convert.ToString(reader.GetValue(index),CultureInfo.InvariantCulture))));}
+            return [..lines];
+        }
         /// <summary>作った利用者としてつなぎ、答えを読む。</summary>
         internal string[] LinesAs(string schema,string select){
             var user="\""+OracleExporter.Owner(this.Name,schema)+"\"";
@@ -425,6 +433,48 @@ public sealed class OracleExports(ITestOutputHelper output){
         await Both(source,target=>{
             target.RunNamed("BEGIN @dbo.\"Grow\"; END;");
             Assert.Equal(["6001|z","5|t"],target.Lines("SELECT LENGTH(\"Body\")||'|'||TO_CHAR(SUBSTR(\"Body\",-1)) AS text FROM @dbo.\"Notes\" ORDER BY \"Id\""));
+        });
+    }
+    /// <summary>再帰の問い合わせの手続き(見本の uspGetBillOfMaterials の形)。</summary>
+    [OracleFact]public async Task RecursiveProceduresKeepTheirAnswers(){
+        DatabaseType name=Text("nvarchar",50),amount=Kind("decimal",false,5,8,2),cost=Kind("money",false,8,19,4);
+        var parts=new TableCatalog("Parts",[Id(),new(1,"Assembly",integer with{IsNullable=true},false),new(2,"Component",integer,false),new(3,"Quantity",amount,false)],new("PK_Parts",[new("Id",false)]));
+        var products=new TableCatalog("Products",[Id(),new(1,"Name",name with{IsNullable=false},false),new(2,"Cost",cost,false)],new("PK_Products",[new("Id",false)]));
+        ColumnCatalog[] row=[new(0,"Assembly",integer with{IsNullable=true},false),new(1,"Component",integer with{IsNullable=true},false),new(2,"Description",name,false),
+            new(3,"Total",Kind("decimal",true,17,38,2),false),new(4,"Cost",cost with{IsNullable=true},false),new(5,"Level",integer with{IsNullable=true},false)];
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[parts,products],routines:[new("dbo","Materials",RoutineKind.StoredProcedure,null,[new(1,"@Start",integer,false)],row,"""
+            CREATE PROCEDURE [dbo].[Materials] @Start int AS
+            BEGIN
+                SET NOCOUNT ON;
+                WITH [Cte]([Assembly],[Component],[Description],[Quantity],[Cost],[Level]) AS (
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],0 FROM [dbo].[Parts] b INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                    WHERE b.[Assembly]=@Start
+                    UNION ALL
+                    SELECT b.[Assembly],b.[Component],p.[Name],b.[Quantity],p.[Cost],[Level]+1 FROM [Cte] c INNER JOIN [dbo].[Parts] b ON b.[Assembly]=c.[Component]
+                    INNER JOIN [dbo].[Products] p ON b.[Component]=p.[Id]
+                )
+                SELECT c.[Assembly],c.[Component],c.[Description],SUM(c.[Quantity]) AS [Total],c.[Cost],c.[Level] FROM [Cte] c
+                GROUP BY c.[Component],c.[Description],c.[Assembly],c.[Level],c.[Cost]
+                ORDER BY c.[Level],c.[Assembly],c.[Component]
+                OPTION (MAXRECURSION 5)
+            END;
+            """,false,1,0){SourceObjectType="P "}])],order);
+        // 部品の 2 は、1 と 3 の両方から使う。7 から先は、5段で終わる列と、6段まである列。20 は自分を部品に持つ。
+        object?[][] tree=[[1,null,1,1m],[2,1,2,2m],[3,1,3,1.5m],[4,3,2,1m],[5,2,4,3m],[6,2,4,0.25m],
+            ..Enumerable.Range(0,6).Select(static step=>new object?[]{10+step,7+step,8+step,1m}),..Enumerable.Range(0,7).Select(static step=>new object?[]{30+step,30+step,31+step,1m}),[50,20,20,1m]];
+        using var source=Publish(catalog,new(){["Parts"]=tree,
+            ["Products"]=[..Enumerable.Range(1,40).Select(static id=>new object?[]{id,"p"+id,id/4m})]});
+        Assert.All(source.Generated.Routines,static routine=>Assert.False(routine.IsStub));
+        Assert.Empty(Refusals(source));
+        await Both(source,target=>{
+            string[] Run(int start)=>target.Returned("BEGIN @dbo.\"Materials\"("+start.ToString(CultureInfo.InvariantCulture)+"); END;");
+            Assert.Equal(["1|2|p2|2|0.5|0","1|3|p3|1.5|0.75|0","2|4|p4|3.25|1|1","3|2|p2|1|0.5|1","2|4|p4|3.25|1|2"],Run(1));
+            Assert.Empty(Run(999));
+            Assert.Equal(6,Run(7).Length);
+            foreach(var start in new[]{30,20}){
+                var error=Assert.ThrowsAny<DbException>(()=>Run(start));
+                Assert.Contains("Number 530, State 1: The statement terminated. The maximum recursion 5 has been exhausted before statement completion.",error.Message,StringComparison.Ordinal);
+            }
         });
     }
     [OracleFact]public async Task ViewsAndRoutinesAreWrittenInAWorkingOrder(){

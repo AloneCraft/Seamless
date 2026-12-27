@@ -215,6 +215,7 @@ internal sealed class OracleServer:IAsyncDisposable{
         OracleWriter.Thrown when error.Message.Contains("Number 545, ",StringComparison.Ordinal)=>"numberMissing",
         OracleWriter.Thrown when error.Message.Contains("Number 1014, ",StringComparison.Ordinal)||error.Message.Contains("Number 127, ",StringComparison.Ordinal)=>"rowLimit",
         OracleWriter.Thrown when error.Message.Contains("Number 8672, ",StringComparison.Ordinal)=>"mergeTwice",
+        OracleWriter.Thrown when error.Message.Contains("Number 530, ",StringComparison.Ordinal)=>"recursionLimit",
         OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",

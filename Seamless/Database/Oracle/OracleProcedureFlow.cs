@@ -60,8 +60,8 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
         NativeProcedureCatch guarded=>All(guarded.Body).Concat(All(guarded.Handler)),
         _=>[]
     }).Prepend(statement));
-    /// <summary>何もしない印。元の行の番号と、次の文が読む表。</summary>
-    internal static bool IsMark(NativeScalarStatement statement)=>statement is NativeProcedurePosition or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}};
+    /// <summary>何もしない印。元の行の番号、次の文が使う WITH、次の文が読む表。</summary>
+    internal static bool IsMark(NativeScalarStatement statement)=>statement is NativeProcedurePosition or NativeProcedureWith or NativeScalarIf{Condition:NativeSqlOperator{Operator:NativeProcedureLocal.Reads}};
     // CATCH の最初で、取引の全体を取り消しているか。
     private static Rollback StartsWithRollback(ImmutableArray<NativeScalarStatement> handler)=>handler.FirstOrDefault(static statement=>statement is not NativeProcedurePosition) switch{
         NativeProcedureTransaction{Action:NativeTransactionAction.Rollback}=>Rollback.Always,
