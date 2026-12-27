@@ -50,7 +50,6 @@ internal sealed partial class OracleWriter{
         var returns=false;
         List<string> tables=[];
         if(IsSelectOnly(definition)){
-            if(definition.Query.RecursiveCte is not null){throw new NotSupportedException("再帰の問い合わせは、まだ Oracle の形で書けません。");}
             this.outputs=[];
             this.Return(select);
             this.shape=new(){Returns=true,Late=!new OracleProcedureFlow(source,this.types,this.states,this.Triggered,new Dictionary<string,SqlTypeDescriptor>()).IsSafe(definition.Query)};
@@ -375,17 +374,18 @@ internal sealed partial class OracleWriter{
     /// <summary>行を読む SELECT。types より後ろの値は、並べ替えだけに使う。</summary>
     /// <param name="names">列の名前。必要なら、囲んでから渡す。</param>
     private string Lines(NativeProcedureRows rows,IReadOnlyList<SqlTypeDescriptor> types,IReadOnlyList<string> names,ValueWriter convert){
+        var recursion=rows.Source.RecursiveCte is{} cte?this.Recursion(cte):"";
         this.types.Rows(rows.Source,rows.Items);
         this.states.Rows(rows.Source,rows.Items);
-        var (items,from)=this.Rows(rows with{Order=[],Top=null},[]);
+        var (items,from)=this.Rows(rows with{Source=rows.Source with{RecursiveCte=null},Order=[],Top=null},[]);
         if(from.Length==0){from=" FROM dual";}
         var values=types.Select((type,index)=>convert(rows.Items[index],items[index],type)).ToArray();
         var limit=rows.Top is{} top?" FETCH FIRST "+top.ToString(CultureInfo.InvariantCulture)+" ROWS ONLY":"";
-        if(rows.Order.IsEmpty){return "SELECT "+string.Join(",",values.Select((value,index)=>value+" AS "+names[index]))+from+limit;}
+        if(rows.Order.IsEmpty){return recursion+"SELECT "+string.Join(",",values.Select((value,index)=>value+" AS "+names[index]))+from+limit;}
         // 並べる値は、結果の列と同じ名前にならないように、内側で名前を付ける。比べ方は外側に書く。
         var row=this.RowAlias("o");
         var keys=rows.Order.Select(key=>this.SortKey(rows.Items[key.Column],items[key.Column])).ToArray();
-        return "SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)+" AS "+names[index]))
+        return recursion+"SELECT "+string.Join(",",values.Select((_,index)=>Name("v",index)+" AS "+names[index]))
             +" FROM (SELECT "+string.Join(",",values.Select(static (value,index)=>value+" AS "+Name("v",index)).Concat(keys.Select(static (key,index)=>key.Text+" AS "+Name("k",index))))+from+")"+this.As(row)
             +" ORDER BY "+string.Join(",",rows.Order.Select((key,index)=>Name("k",index)+keys[index].Collation+(key.Descending?" DESC":"")+this.NullOrder(key.Descending)))+limit;
 

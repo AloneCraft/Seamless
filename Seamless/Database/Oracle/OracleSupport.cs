@@ -404,6 +404,13 @@ internal static partial class OracleSupport{
                 RETURN value;
             END;
             """),
+        // 再帰の問い合わせの、次の段の番号。
+        ("next_level","(value NUMBER,maximum NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value>=maximum THEN RAISE_APPLICATION_ERROR(-20998,'Number 530, State 1: The statement terminated. The maximum recursion '||maximum||' has been exhausted before statement completion.'); END IF;
+                RETURN value+1;
+            END;
+            """),
         // MERGE が、同じ行を2回以上選んだ。
         ("merged_twice","(value NUMBER) RETURN NUMBER","""
             BEGIN
