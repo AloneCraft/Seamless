@@ -225,9 +225,9 @@ internal sealed partial class MySqlWriter{
         static NotSupportedException Unknown()=>new("再帰の問い合わせのうち、前の段の行をまとめたり、副問い合わせの中で読んだりする形は、MySQL の形で書けません。");
         static bool Reads(NativeQuery query)=>!query.RecursiveSourceColumns.IsDefault||query.Stages.OfType<NativeJoin>().Any(static join=>Reads(join.Right));
         // MySQL は、始まりの行の書き方だけで列の型と長さを決める。はっきり書かないと、次の段の小数が黙って丸められ、長い文字が入らない。
-        static string Fixed(string text,SqlTypeDescriptor type)=>SqlTypeRules.IsBinary(type)?throw new NotSupportedException("バイト列の列を持つ再帰の問い合わせは、MySQL の形で書けません。")
+        string Fixed(string text,SqlTypeDescriptor type)=>SqlTypeRules.IsBinary(type)?throw new NotSupportedException("バイト列の列を持つ再帰の問い合わせは、MySQL の形で書けません。")
             // 長さの決まっていない文字は、longtext を返す関数と並べて型をそろえる。CAST の長さは max_allowed_packet を超えられない。
-            :!SqlTypeRules.IsString(type)?Typed(type,text):(type.Length>0?FormattableString.Invariant($"CAST({text} AS CHAR({type.Length}) CHARACTER SET utf8mb4)"):"IF(TRUE,"+text+",JSON_UNQUOTE(JSON_ARRAY()))")+(type.Collation is{} collation?" COLLATE "+Rule(collation):"");
+            :!SqlTypeRules.IsString(type)?Typed(type,text):(type.Length>0?FormattableString.Invariant($"CAST({text} AS CHAR({type.Length}) CHARACTER SET utf8mb4)"):"IF(TRUE,"+text+",JSON_UNQUOTE(JSON_ARRAY()))")+(type.Collation is{} collation?" COLLATE "+this.Rule(collation):"");
         // 名前が出てくる所の、括弧の深さ。
         static List<int> Depths(string text,string name){
             var (depth,found)=(0,new List<int>());

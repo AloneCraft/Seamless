@@ -15,6 +15,7 @@ internal sealed class MySqlVendor:ExternalVendor{
     internal override DatabaseExporter Exporter{get;}=new MySqlDatabaseExporter(static async (text,token)=>await OpenAsync(text,null,token).ConfigureAwait(false));
 
     internal override ExternalEndpoint Resolve(ExternalConnectionRequest request,IExternalCredentialStore credentials){
+        if(request.SavePassword){throw new ManagementException("InvalidRequest","接続のパスワードは保存しません。保存の指定を外して、つなぐたびに入れてください。");}
         MySqlConnectionStringBuilder builder;
         try{builder=new(request.ConnectionString);}
         catch(Exception error)when(error is ArgumentException or FormatException or InvalidCastException or OverflowException){
@@ -32,7 +33,8 @@ internal sealed class MySqlVendor:ExternalVendor{
         var shown=new MySqlConnectionStringBuilder(builder.ConnectionString);
         shown.Remove("Database");
         var credential="Seamless.Manager/MySql/"+server+"/"+builder.UserID;
-        var password=request.Password??credentials.Read(credential)??throw new ManagementException("Credential","パスワードを入れてください(資格情報マネージャーに保存がありません)。");
+        // 前の版で保存した物があっても、読まない。
+        var password=request.Password??throw new ManagementException("Credential","パスワードを入れてください。パスワードは保存しません。");
         return new(new MySqlConnectionStringBuilder(builder.ConnectionString){Password=password}.ConnectionString,shown.ConnectionString,credential,server,builder.UserID);
     }
     private static MySqlConnection Connection(string text,string? database){

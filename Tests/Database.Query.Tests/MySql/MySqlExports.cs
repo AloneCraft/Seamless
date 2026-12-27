@@ -56,7 +56,8 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.DoesNotContain("RTRIM(`Id`)",customers);
         Assert.EndsWith(" AUTO_INCREMENT=42",script.Tables[1]);
         Assert.Contains("CHECK ((`Quantity` < 0)) NOT ENFORCED",script.Tables[1]);
-        Assert.Equal(["CHECK_LIKE","DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Order(StringComparer.Ordinal));
+        Assert.Equal(["CHECK_LIKE","DISABLED_FOREIGN_KEY","SELF_REFERENCE"],script.Differences.Select(static item=>item.Code).Where(static code=>code!="MYSQL_TEXT_KEY").Order(StringComparer.Ordinal));
+        Assert.Equal(["Code","Id","Mail","Name"],script.Differences.Where(static item=>item.Code=="MYSQL_TEXT_KEY").Select(static item=>item.Column).Order(StringComparer.Ordinal));
     }
 
     public static TheoryData<string,string> Refusals(){
@@ -65,7 +66,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         return result;
     }
     private static readonly Dictionary<string,(TableCatalog Table,string Reason)> refused=new(){
-        ["型"]=(new("T",[Column("a","datetimeoffset",10,34,7)],null),"同じ動きをする型"),
+        ["型"]=(new("T",[Column("a","time",5,16,7)],null),"同じ動きをする型"),
         ["増える幅"]=(new("T",[Number("a",1,2)],new("PK",Keys("a"))),"1ずつ増えない"),
         ["負の番号"]=(new("T",[Number("a",-5)],new("PK",Keys("a"))),"0 以下"),
         ["番号の CHECK"]=(new("T",[Number("a")],new("PK",Keys("a")),null,null,[Check("CK","([a]>(0))")]),"番号の列を使う式"),
@@ -399,7 +400,7 @@ public sealed class MySqlExports(ITestOutputHelper output){
         if(!kept){Assert.Contains("値を書き忘れた INSERT",Assert.Single(failures).Reason,StringComparison.Ordinal);}
     }
 
-    // MySQL から取り込める型の全部。timestamp は、書き戻せない。
+    // MySQL から取り込める型の全部。timestamp は、書き戻すと世界標準時の datetime になる。
     private static readonly string[] types=[
         """
         CREATE TABLE parent(id int AUTO_INCREMENT PRIMARY KEY,b bit(1),t1 tinyint,tu tinyint unsigned,su smallint unsigned,iu int unsigned,l bigint,lu bigint unsigned,y year,f float,d double,n decimal(28,10),
@@ -450,12 +451,12 @@ public sealed class MySqlExports(ITestOutputHelper output){
             foreach(var table in new[]{"child","parent","many","nothing"}){Assert.Equal(await Content(origin,table),await Content(server,table));}
         }
 
-        // 数の型は、広い方へ変わる物がある。キーでない文字の列の長さは、C# の DB が持たない。既定値は、いつも式で書く。ほかは変わらない。
+        // 数の型は、広い方へ変わる物がある。文字の列の長さは残る。既定値は、いつも式で書く。ほかは変わらない。
         static async Task<string[]> Shape(MySqlServer server,string name){
             await using var connection=server.Connect();
             await connection.OpenAsync();
             return [
-                ..await Texts(connection,"SELECT table_name AS t,column_name AS c,is_nullable AS n,REPLACE(extra,'DEFAULT_GENERATED','') AS e,datetime_precision AS p FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position LIMIT 999"),
+                ..await Texts(connection,"SELECT table_name AS t,column_name AS c,is_nullable AS n,REPLACE(extra,'DEFAULT_GENERATED','') AS e,datetime_precision AS p,IF(data_type LIKE '%char',character_maximum_length,NULL) AS l FROM information_schema.columns WHERE table_schema=DATABASE() ORDER BY table_name,ordinal_position LIMIT 999"),
                 ..await Texts(connection,"SELECT table_name AS t,index_name AS i,seq_in_index AS s,column_name AS c,collation AS d,non_unique AS u FROM information_schema.statistics WHERE table_schema=DATABASE() ORDER BY table_name,index_name,seq_in_index LIMIT 999"),
                 ..await Texts(connection,"SELECT constraint_name AS c,delete_rule AS d,update_rule AS u FROM information_schema.referential_constraints WHERE constraint_schema=DATABASE() ORDER BY constraint_name LIMIT 999")
             ];

@@ -490,7 +490,7 @@ internal sealed partial class MySqlWriter{
         head+=first;
         var (items,from)=this.Rows(rows with{Order=[],Top=null},[]);
         var values=types.Select((type,index)=>convert(rows.Items[index],items[index],type)).ToArray();
-        var limit=rows.Top is{} top?" LIMIT "+top.ToString(CultureInfo.InvariantCulture):"";
+        var limit=rows.Top is{} top?this.First(" LIMIT "+top.ToString(CultureInfo.InvariantCulture)).After:"";
         // 番号を付ける行は、並べる値ではなく番号の順に取り出す。
         var counted=" ORDER BY "+rowNumber+(descends?" DESC":"")+limit;
         if(rows.Order.IsEmpty&&number is not null){return head+string.Join(",",values.Prepend(number("ROW_NUMBER() OVER ()")+" AS "+rowNumber))+from+counted;}
@@ -508,6 +508,7 @@ internal sealed partial class MySqlWriter{
     private string SortKey(NativeExpression expression,string text){
         var type=this.types.Get(expression);
         if(type.Name=="uniqueidentifier"){throw new NotSupportedException("uniqueidentifier の並び順は、製品で違います。");}
+        this.NoteOrder(type);
         return this.IsUtf16Order(type)?Utf16Order(SqlCollation.Get(this.Collation(type)).IgnoresTrailingSpaces?"RTRIM("+text+")":text):this.RowKey(type,text,"並べる");
     }
     private Action Assign(NativeProcedureRows rows,ImmutableArray<string> names){

@@ -45,6 +45,14 @@ public sealed class ExternalMySql{
             Assert.DoesNotContain(password,error.Message,StringComparison.Ordinal);
         }
         Assert.Equal("Credential",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader"),new Credentials())).Code);
+        // パスワードは保存しない。前に保存した物があっても、使わない。
+        var kept=new Credentials();
+        kept.Write("Seamless.Manager/MySql/db1:3306/reader","reader",password);
+        Assert.Equal("Credential",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader"),kept)).Code);
+        var refused=Assert.Throws<ManagementException>(()=>vendor.Resolve(new("MySql","Server=db1;User ID=reader",password,SavePassword:true),new Credentials()));
+        Assert.Equal("InvalidRequest",refused.Code);
+        Assert.Contains("保存しません",refused.Message,StringComparison.Ordinal);
+        Assert.DoesNotContain(password,refused.Message,StringComparison.Ordinal);
     }
 
     [Fact]public async Task AnUnreachableServerIsExplained(){
@@ -231,8 +239,9 @@ public sealed class ExternalMySql{
         public async ValueTask DisposeAsync()=>await Execute(null,$"DROP DATABASE IF EXISTS {this.Name}");
     }
     private sealed class Credentials:IExternalCredentialStore{
-        public string? Read(string target)=>null;
-        public void Write(string target,string userName,string password){}
+        private readonly Dictionary<string,string> kept=[];
+        public string? Read(string target)=>this.kept.GetValueOrDefault(target);
+        public void Write(string target,string userName,string password)=>this.kept[target]=password;
     }
 }
 /// <summary>実物の MySQL のビュー・関数・手続きを取り込み、C# の答えが実物と同じことを確かめる。</summary>

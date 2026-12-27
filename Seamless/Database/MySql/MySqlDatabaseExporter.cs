@@ -68,10 +68,11 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         var withoutTriggers=target with{Schemas=[..target.Schemas.Select(static schema=>schema with{Tables=[..schema.Tables.Select(static table=>table with{Triggers=[]})]})]};
         var fired=MySqlExportTriggers.Fired(target);
         NativeTypeSource? source=null;
+        var answers=new List<CompatibilityIssue>();
         var objects=PublishedSqlObjects.ReadObjects(database,withoutTriggers,catalog.Views.Where(view=>!excludedViews.Contains(view.Schema+"."+view.Name)).Select(static view=>(view.Schema,view.Name)),
             catalog.Routines.Select(static routine=>(routine.Schema,routine.Name)),token,excludedViews,errors,SqlVendor.MySql,types=>{
                 source=types;
-                return new MySqlWriter(types){Excluded=excludedViews,Fired=fired};
+                return new MySqlWriter(types){Excluded=excludedViews,Fired=fired,Differences=answers};
             });
         foreach(var message in errors){
             var separator=message.IndexOf(" — ",StringComparison.Ordinal);
@@ -89,7 +90,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             writers.Add(table,new(writer.Relation(table.Schema,table.Name),[..table.Columns.Where(column=>known.Columns.Single(item=>item.Name==column.Name).ComputedDefinition is null)
                 .Select(column=>new MySqlRowColumn(column.Name,writer.Quote(column.Name),types.Column(table.Schema,table.Name,column.Name)!))]));
         }
-        return new(tables,issues,[..script.Differences,..CallDifferences(objects),..triggers.Differences],script,definitions,triggers.Statements,writers,MySqlSupport.Collation(types.DefaultCollation));
+        return new(tables,issues,[..script.Differences,..answers,..CallDifferences(objects),..triggers.Differences],script,definitions,triggers.Statements,writers,MySqlSupport.Collation(types.DefaultCollation));
 
         // 外した表を参照する外部キーは作れないので、それも外す。
         TableCatalog Filter(string schema,TableCatalog table){

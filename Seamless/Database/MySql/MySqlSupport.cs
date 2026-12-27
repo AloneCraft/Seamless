@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using Seamless.Database.SqlServer.Functions;
 
 namespace Seamless.Database.MySql;
 
@@ -155,8 +156,32 @@ internal static partial class MySqlSupport{
         // 同じく、大文字と小文字を区別する MySQL の列から取り込んだ物。
         if(upper=="LATIN1_GENERAL_100_CS_AS_KS_WS_NOPAD"){return "utf8mb4_0900_as_cs";}
         if(upper=="JAPANESE_CS_AS_WS_NOPAD"){return "utf8mb4_ja_0900_as_cs";}
+        if(IsJapanese(name)){return "utf8mb4_0900_as_ci";}
         var english=upper.StartsWith("LATIN1_GENERAL",StringComparison.Ordinal)||upper.StartsWith("SQL_LATIN1_GENERAL_CP1_",StringComparison.Ordinal);
         return english&&upper.Contains("_CI_AS",StringComparison.Ordinal)&&!upper.Contains("_KS",StringComparison.Ordinal)&&!upper.Contains("_WS",StringComparison.Ordinal)?"utf8mb4_0900_as_ci":null;
+    }
+    /// <summary>かなと幅を区別しない日本語の照合順序か。「ー」のある文字の比べ方だけが MySQL と違うので、知らせて書く。</summary>
+    internal static bool IsJapanese(string name)=>name.ToUpperInvariant() is var upper&&upper.StartsWith("JAPANESE",StringComparison.Ordinal)&&upper.Contains("_CI_AS",StringComparison.Ordinal)
+        &&!upper.Contains("_KS",StringComparison.Ordinal)&&!upper.Contains("_WS",StringComparison.Ordinal);
+    /// <summary>列に付ける照合順序。同じ比べ方の物が無ければ、大文字と小文字、アクセント記号の扱いが同じ物にする。</summary>
+    internal static string Nearest(string name)=>Collation(name)??(name.Contains("_CS",StringComparison.OrdinalIgnoreCase)?name.StartsWith("JAPANESE",StringComparison.OrdinalIgnoreCase)?"utf8mb4_ja_0900_as_cs":"utf8mb4_0900_as_cs":name.Contains("_AI",StringComparison.OrdinalIgnoreCase)?"utf8mb4_0900_ai_ci":"utf8mb4_0900_as_ci");
+    // 元の DB と MySQL で、同じ文字とみなすかが違うことのある組。
+    private static readonly (string Left,string Right)[] pairs=[("ああ","あー"),("あ","ア"),("A","Ａ")];
+    /// <summary>pairs の組を、MySQL の照合順序が同じとみなすか。試験で実物と比べる。</summary>
+    internal static bool SamePair(string rule,int pair)=>rule!="utf8mb4_0900_as_cs"&&pair!=0;
+    internal static IReadOnlyList<(string Left,string Right)> Pairs=>pairs;
+    /// <summary>文字のキーで、同じ値とみなす組の違い。番号の順に比べる照合順序では null。</summary>
+    internal static string? KeyDifference(string collation){
+        var source=SqlCollation.Get(collation);
+        if(source.IsBinary){return null;}
+        var rule=Nearest(collation);
+        for(var index=0;index<pairs.Length;index++){
+            var (left,right)=pairs[index];
+            var same=source.Compare(left,right)==0;
+            if(same==SamePair(rule,index)){continue;}
+            return $"たとえば「{left}」と「{right}」を、元の DB は{(same?"同じ値として、2つ目を断りますが、MySQL は別の値として、両方を受け取ります。":"別の値として、両方を受け取りますが、MySQL は同じ値として、2つ目を断ります。")}";
+        }
+        return "新しい文字や、ごくまれな文字だけ、同じ値とみなす組が違うことがあります。";
     }
     [GeneratedRegex(@"\bseamless__([a-z_0-9]+)\(",RegexOptions.CultureInvariant)]private static partial Regex References();
     [GeneratedRegex(@"\A(?:decimal_(\d+)_(\d+)|datetime2_([0-6])|add_(year|quarter|month|week|day|hour|minute|second|millisecond)|diff_(year|quarter|month|week|day|hour|minute|second|millisecond))\z",RegexOptions.CultureInvariant)]private static partial Regex Shaped();
