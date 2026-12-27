@@ -85,6 +85,42 @@ public sealed partial class SavedFormat{
             StoreType.CheckSaved(directory,static _=>throw new InvalidOperationException());
         });
     }
+    [Fact,Trait("Category","Integration")]public void CheckSamples(){
+        WithStore(directory=>{
+            //知っている版だけでも、全部の表の見本を確かめる
+            var before=FolderContents.Read(directory);
+            var checkedNames=new List<string>();
+            Assert.Empty(StoreType.CheckSamples(directory,name=>{
+                checkedNames.Add(name);
+                return Shape(name);
+            }));
+            Assert.Equal(["plain","rich"],checkedNames.Order());
+            //形の分からない表の名前を返す
+            Assert.Equal(["rich"],StoreType.CheckSamples(directory,static name=>{
+                if(name=="rich"){
+                    return null;
+                }else{
+                    return Shape(name);
+                }
+            }));
+            Assert.Equal(before,FolderContents.Read(directory));
+            //読み戻せなかった見本がある表の名前を返す
+            Edit(directory,static root=>root["Saved"]!["Rows"]!["plain"]!["Key"]!["Samples"]![0]!["Reads"]=false);
+            Assert.Equal(["plain"],StoreType.CheckSamples(directory,Shape));
+            //見本のバイトが違う
+            Edit(directory,static root=>{
+                var sample=root["Saved"]!["Rows"]!["rich"]!["Row"]!["Samples"]![2]!;
+                sample["Bytes"]="00"+(string)sample["Bytes"]!;
+            });
+            Assert.Contains("見本の値 2",RefuseUnchanged(directory,()=>StoreType.CheckSamples(directory,Shape)));
+            //大きい版の違いは、無視しない
+            Edit(directory,static root=>root["Saved"]!["Dotnet"]=Environment.Version.Major-1);
+            Assert.Contains($".NET {Environment.Version.Major-1} で保存",RefuseUnchanged(directory,()=>StoreType.CheckSamples(directory,Shape)));
+            //保存がない
+            File.Delete(Path.Combine(directory,"store.json"));
+            Assert.Contains("保存の目録がない",RefuseUnchanged(directory,()=>StoreType.CheckSamples(directory,Shape)));
+        });
+    }
     [Fact,Trait("Category","Integration")]public void CheckRows(){
         WithStore(directory=>{
             //見本のバイトが違う

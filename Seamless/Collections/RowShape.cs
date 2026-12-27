@@ -19,6 +19,8 @@ internal sealed record RowShape(RowPart Key,RowPart? Row){
     internal static RowShape With<TKey,TKeyStrategy,TRow,TRowStrategy>() where TKeyStrategy:IStrategy<TKey> where TRowStrategy:IStrategy<TRow> =>
         new(RowPart<TKey,TKeyStrategy>.Current,RowPart<TRow,TRowStrategy>.Current);
     internal static RowShape KeyWith<T,TStrategy>() where TStrategy:IStrategy<T> =>new(RowPart<T,TStrategy>.Current,null);
+    /// <summary>どの見本も書いて読み戻せるか。1つでもできなければ、<see cref="Difference"/> が null でも、形が同じとは言い切れない。</summary>
+    [JsonIgnore]internal bool SamplesAreComplete=>this.Key.SamplesAreComplete&&this.Row?.SamplesAreComplete!=false;
     /// <summary>違う所の説明。同じ形なら null。</summary>
     internal string? Difference(RowShape current){
         if(this.Row is null!=current.Row is null){
@@ -42,6 +44,7 @@ internal sealed record RowSample(string? Bytes,bool Reads);
 internal sealed record RowPart(string Encoding,RowColumn[] Columns,string[] Names,RowSample[] Samples){
     /// <summary>2つのバイトを今の版で読むと同じ値になるか。目録から読んだものでは null。</summary>
     [JsonIgnore]internal Func<byte[],byte[],bool>? ReadsSame{get;init;}
+    [JsonIgnore]internal bool SamplesAreComplete=>this.Samples.Length>0&&this.Samples.All(static sample=>sample.Bytes is not null&&sample.Reads);
     internal string? Difference(RowPart current){
         if(this.Encoding!=current.Encoding){
             return $"書き方が {this.Encoding} から {current.Encoding} に変わりました。";

@@ -280,6 +280,29 @@ public sealed class Store:IDisposable{
             }
         }
     }
+    /// <summary>
+    /// ストアを開かずに、版の記録にある版で動いていても、最新の保存の全部の表の見本を確かめる。大きい版と保存形式の番号の違いは <see cref="CheckSaved"/> と同じく止める。
+    /// 戻り値は、見本では確かめられない子資源の名前。通してよいかは、呼ぶ側が決める。ファイルには触らない。
+    /// </summary>
+    internal static List<string> CheckSamples(string directory,Func<string,RowShape?> shapeOf){
+        if(ReadManifest(directory) is not {Saved: {} saved,Checkpoints:[..,{} latest]}){
+            throw new InvalidDataException($"保存の目録がないか、保存が1つもありません。場所: {directory}");
+        }else{
+        }
+        var unknown=new List<string>();
+        foreach(var name in latest.Components.Keys){
+            if(saved.Rows.TryGetValue(name,out var rows)&&shapeOf(name) is {} shape){
+                saved.CheckRows(name,shape,directory);
+                if(!rows.SamplesAreComplete){
+                    unknown.Add(name);
+                }else{
+                }
+            }else{
+                unknown.Add(name);
+            }
+        }
+        return unknown;
+    }
     /// <summary>フォルダーの中にある全部のストアが、開いてよい版かを確かめる。ファイルには触らない。</summary>
     internal static void CheckSavedUnder(string root){
         if(!Directory.Exists(root)){

@@ -119,7 +119,7 @@ internal static class ManagementPlacement{
                 global::System.Globalization.CultureInfo.InvariantCulture,out version)&&version>0;
     }
 
-    private const string PlacementIdentity=".seamless-generation";
+    internal const string PlacementIdentity=".seamless-generation";
 
     internal static void CheckData(string generation){
         var paths=DataPaths(generation);

@@ -1226,7 +1226,8 @@ public abstract partial class DatabaseContainer{
         public void Dispose()=>this.walMemory.Dispose();
     }
     private sealed class SharedCheckpoint:IStoreComponent{
-        public string Name=>"~transaction-checkpoint-v2";
+        internal const string ComponentName="~transaction-checkpoint-v2";
+        public string Name=>ComponentName;
         public Guid WalId;
         public long Lsn;
         public int DatabaseId;

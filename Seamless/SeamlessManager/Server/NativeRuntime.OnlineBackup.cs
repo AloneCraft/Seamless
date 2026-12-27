@@ -96,8 +96,13 @@ internal sealed partial class NativeRuntime{
         var verification=Path.Combine(this.store.Root,".restore-"+Guid.NewGuid().ToString("N"));
         var cleanup=new List<string>{verification};
         var retainPrepared=false;
+        DatabaseBackupManifest? otherEnvironment=null;
         try{
             var manifest=DatabaseBackupArchive.Verify(source,trustedKey,verification,cancellation);
+            if(DatabaseBackupArchive.IsOtherEnvironment(manifest)){
+                otherEnvironment=manifest;
+            }else{
+            }
             filesVerified?.Invoke(manifest);
             var metadata=Path.Combine(verification,"registration.json");
             using var registrationFile=File.OpenRead(metadata);
@@ -110,18 +115,22 @@ internal sealed partial class NativeRuntime{
                 throw new InvalidDataException("公開登録情報がバックアップのマニフェストと一致しません。");
             }
             this.RequireFreeBackupRestoreTarget(registration);
+            var artifactPath=Path.Combine(verification,"database","manifest.json");
+            var artifact=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(artifactPath),ManagementJson.Options)
+                ??throw new InvalidDataException("公開世代のマニフェストがありません。");
+            if(artifact.MetadataConsumer=="audit-v1"&&artifact.AuditDestination is not null){
+                SourceWorkspace.Atomic(artifactPath,JsonSerializer.Serialize(artifact with{AuditDestination=this.store.InstanceId},ManagementJson.Options));
+            }
+            if(otherEnvironment is not null){
+                this.CheckBackupSamples(manifest,saved,Path.Combine(verification,"database"));
+            }else{
+            }
             var pending=Path.Combine("generations",saved.Database,".pending-"+Guid.NewGuid().ToString("N"));
             var restored=saved with{StoragePath=this.store.PublicationPath(saved.Database,saved.Definition.Id,saved.Version)};
             var generation=ManagementPlacement.GenerationPath(this.store.Root,pending);
             Directory.CreateDirectory(Path.GetDirectoryName(generation)!);
             cleanup.Add(generation);
             CopyGenerationDirectory(Path.Combine(verification,"database"),generation,cancellation);
-            var artifactPath=Path.Combine(generation,"manifest.json");
-            var artifact=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(artifactPath),ManagementJson.Options)
-                ??throw new InvalidDataException("公開世代のマニフェストがありません。");
-            if(artifact.MetadataConsumer=="audit-v1"&&artifact.AuditDestination is not null){
-                SourceWorkspace.Atomic(artifactPath,JsonSerializer.Serialize(artifact with{AuditDestination=this.store.InstanceId},ManagementJson.Options));
-            }
             var prepared=new PreparedDefinition(restored.Definition,0,restored.ArtifactHash,restored.StoragePath){PendingPath=pending,Database=restored.Database};
             AuditOrigin? audit;
             using(var instance=new DatabaseInstance(restored.Definition,Path.Combine(generation,"data"),this.ReadArtifact(restored,pending))){
@@ -198,6 +207,8 @@ internal sealed partial class NativeRuntime{
                 this.RestoreCompatibleBackupDrafts(manifest.Id,registration.Drafts);
             }
             return restored;
+        }catch(Exception error) when(otherEnvironment is not null&&!retainPrepared&&DescribeIncompatibleAssembly(error) is not null){
+            throw new NotSupportedException(DatabaseBackupArchive.DescribeOtherEnvironment(otherEnvironment,DescribeIncompatibleAssembly(error)!),error);
         }finally{
             foreach(var directory in cleanup){
                 if(retainPrepared&&directory!=verification){continue;}
@@ -210,6 +221,36 @@ internal sealed partial class NativeRuntime{
                     System.Diagnostics.Trace.TraceWarning("復元の一時領域を片付けられませんでした。"+directory);
                 }
             }
+        }
+    }
+
+    /// <summary>別の版、OS、CPU のバックアップを、開く前に見本で確かめる。確かめられないものがあれば止める。</summary>
+    private void CheckBackupSamples(DatabaseBackupManifest manifest,DefinitionVersion version,string generation){
+        using var compiled=this.ReadCopiedArtifact(version,generation);
+        var context=new ManagedLoadContext(imported:compiled.ImportedBuild);
+        List<string> unknown;
+        try{
+            using var assembly=new MemoryStream(compiled.AssemblyBytes,false);
+            var type=context.LoadFromStream(assembly).GetType(version.Definition.EntryType,true)!;
+            unknown=DatabaseContainer.CheckBackupSamples(type,Path.Combine(generation,"data"),ManagementPlacement.PlacementIdentity,DatabaseBackupArchive.IsOtherOperatingSystem(manifest));
+        }catch(InvalidDataException error){
+            throw new InvalidDataException(DatabaseBackupArchive.DescribeOtherEnvironment(manifest,error.Message),error);
+        }finally{
+            context.Unload();
+        }
+        if(unknown.Count>0){
+            throw new NotSupportedException(DatabaseBackupArchive.DescribeOtherEnvironment(manifest,"保存の形が今と同じかを見本で確かめられないものがあります: "+string.Join("、",unknown)+"。"));
+        }else{
+        }
+    }
+    /// <summary>バックアップの中の DLL が、今の Seamless では使えないことを表す例外なら、その説明。ほかの例外では null。</summary>
+    private static string? DescribeIncompatibleAssembly(Exception error){
+        if(error is global::System.Reflection.TargetInvocationException or TypeInitializationException&&error.InnerException is {} inner){
+            return DescribeIncompatibleAssembly(inner);
+        }else if(error is ManagementException{Code:"BuildMismatch"} or TypeLoadException or MissingMemberException or FileLoadException or BadImageFormatException){
+            return "バックアップの中の DLL を今の Seamless で使えません: "+error.Message;
+        }else{
+            return null;
         }
     }
 
