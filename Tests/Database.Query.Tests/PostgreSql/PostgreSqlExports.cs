@@ -362,7 +362,7 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Assert.Empty(Refusals(source));
         var plan=Prepare(source.Catalog,new("","any"),source.Database,[],default);
         // 長さの上限の無い Note は、索引の1件に入りきらないおそれがあるので、INCLUDE から外す。
-        Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_INDEX_INCLUDE","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
+        Assert.Equal(["POSTGRESQL_BINARY_LENGTH","POSTGRESQL_INDEX_INCLUDE","POSTGRESQL_TEXT_ORDER","POSTGRESQL_DEFAULT_TIME"],plan.Differences.Select(static item=>item.Code));
         await Both(source,async target=>{
             Assert.Equal("""
                 5	Abc	t	1.5000	2	1	2024-02-29 12:30:15.123	2024-02-29 12:30:15.123456	00000000-0000-0000-0000-000000000000	a   	\N	\\x010203	3.0000	Abc:
@@ -564,6 +564,18 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         Prepare(source.Catalog,new("","any"){ExcludedTables=["dbo.Items"]},source.Database,failures,default);
         output.WriteLine(string.Join("\n",failures));
         Assert.Contains(failures,static failure=>failure.Object=="dbo.ZLast");
+    }
+    /// <summary>文字の順で並べて先頭の1件を取る手続きは、断らずに書き出し、並び順の違いを知らせる。</summary>
+    [PostgreSqlFact]public async Task FirstRowsByTextAreExportedWithANotice(){
+        ColumnCatalog[] row=[new(0,"Id",integer,false),new(1,"Code",Text("nvarchar",10,false),false)];
+        var items=new TableCatalog("Items",[Id(),new(1,"Code",Text("nvarchar",10,false),false)],new("PK_Items",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("Exported",[new("dbo",[items],[],[new("dbo","First",RoutineKind.StoredProcedure,null,[],row,
+            "CREATE PROCEDURE dbo.First AS SELECT TOP (1) Id,Code FROM dbo.Items ORDER BY Code,Id",false,1,0){SourceObjectType="P"}])],order);
+        using var source=Publish(catalog,tables=>new Rows(tables,new Dictionary<string,object?[][]>{["Items"]=[[1,"b"],[2,"A"],[3,"c"]]}));
+        Assert.Empty(Refusals(source));
+        var notice=Assert.Single(Prepare(source.Catalog,new("","any"),source.Database,[],default).Differences,static item=>item.Code=="POSTGRESQL_TEXT_ORDER");
+        Assert.Contains("dbo.Items.Code",notice.Difference,StringComparison.Ordinal);
+        await Both(source,async target=>Assert.Equal("2\tA\n",await target.Run("COPY (SELECT * FROM dbo.\"First\"()) TO STDOUT;")));
     }
     /// <summary>計算列から呼ぶ関数、変数を使う関数、行数や引数を先に決める手続き、手続きから呼ぶ手続き。</summary>
     [PostgreSqlFact]public async Task RoutinesKeepTheirAnswers(){

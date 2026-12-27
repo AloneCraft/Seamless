@@ -189,6 +189,14 @@ public sealed class PostgreSqlViews{
 
     [PostgreSqlFact]public async Task ViewsReturnTheSameRows()=>await Same(Tables,translated);
     [PostgreSqlFact]public async Task WindowsReturnTheSameRows()=>await Same(Tables,windows);
+    // 文字の順で並べて行を選ぶビュー。断らずに訳し、並び順の違いを知らせる。
+    private static readonly (string Name,string Query)[] worded=[
+        ("t_first","SELECT id,name FROM app.customers ORDER BY name NULLS LAST,id LIMIT 1"),
+        ("t_union","SELECT name FROM app.customers UNION SELECT note FROM app.customers ORDER BY 1 NULLS LAST LIMIT 3"),
+        ("t_grouped","SELECT note,count(*) AS n FROM app.customers GROUP BY note ORDER BY note DESC NULLS LAST LIMIT 2"),
+        ("t_number","SELECT id,row_number() OVER(ORDER BY name NULLS FIRST,id) AS n FROM app.customers")
+    ];
+    [PostgreSqlFact]public async Task RowsChosenByTextOrderAreTranslatedWithANotice()=>await Same(Tables,worded,"PGT_TEXT_ORDER");
     [PostgreSqlFact]public async Task FunctionsReturnTheSameValues(){
         var (tables,views)=Calculated();
         await Same(tables,views);
@@ -216,14 +224,15 @@ public sealed class PostgreSqlViews{
             ("dates","SELECT id,extract(year FROM day) AS y,extract(week FROM day) AS w,extract(isoyear FROM day) AS iy,extract(isodow FROM day) AS iw,extract(dow FROM day) AS dw,extract(doy FROM day) AS dy,extract(quarter FROM day) AS q,extract(decade FROM day) AS de,extract(century FROM day) AS ce,day+n AS dn,day-at::date AS dd,date_trunc('week',at) AS tw,date_trunc('quarter',at) AS tq,date_trunc('second',at) AS ts,extract(second FROM at) AS s FROM app.v WHERE day>'0001-02-01'")
         ]);
     }
-    private static async Task Same(string tables,(string Name,string Query)[] views){
+    private static async Task Same(string tables,(string Name,string Query)[] views,string? notice=null){
         await using var origin=await Create(tables,views);
         var catalog=await PostgreSqlCatalogReader.ReadAsync((sql,_)=>origin.ReadText(sql));
         Assert.Empty(catalog.ImportIssues!.Where(static issue=>issue.Code!="POSTGRESQL_TEXT_ORDER"));
         foreach(var managed in new[]{true,false}){
             var options=new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true};
             var generated=managed?CSharpDatabaseGenerator.GenerateManagedImport(catalog,options):CSharpDatabaseGenerator.Generate(catalog,options);
-            AssertNone(string.Join("\n",generated.Compatibility.Where(static issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code is not("PGT_ORDER" or "PGT_FLOAT_SUM")).Select(static issue=>issue.Name+": "+issue.Difference)));
+            AssertNone(string.Join("\n",generated.Compatibility.Where(issue=>issue.Kind==CompatibilityObjectKind.View&&issue.Code is not("PGT_ORDER" or "PGT_FLOAT_SUM")&&issue.Code!=notice).Select(static issue=>issue.Name+": "+issue.Difference)));
+            if(notice is not null){Assert.Equal(views.Length,generated.Compatibility.Count(issue=>issue.Code==notice&&issue.Kind==CompatibilityObjectKind.View));}
             Assert.Equal(views.Select(static view=>view.Name).Order(StringComparer.Ordinal),generated.Views.Select(static view=>view.SourceName).Order(StringComparer.Ordinal));
             await PostgreSqlFunctionImports.CheckPolicy(generated);
             var context=new AssemblyLoadContext(nameof(PostgreSqlViews),isCollectible:true);
