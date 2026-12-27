@@ -42,6 +42,48 @@ public sealed class CSharpDatabaseGenerator{
         Assert.Contains("CREATE FUNCTION [dbo].[MultiProbe] (@minimum int) RETURNS @",exported.SchemaSql,StringComparison.Ordinal);
     }
 
+    /// <summary>表の形の引数を使う手続きを書くときは、その表の型も作る。型が無いと SQL Server は手続きを作れない(2715)。</summary>
+    [global::Database.Verification.Tests.SqlServerFact,Trait("Category","LiveSqlServer")]
+    public async Task VendorSqlCreatesTheTableTypesOfProcedureParameters(){
+        DatabaseType number=new(DatabaseTypeKind.Int32,false,SqlTypeName:"int");
+        var items=new TableCatalog("Items",[new(0,"Id",number,false)],new("PK_Items",[new("Id",false)]));
+        var total=new RoutineCatalog("dbo","Total",RoutineKind.StoredProcedure,null,
+            [new(1,"@rows",new(DatabaseTypeKind.Object,true),false,true){TableType=new("lists","Values")}],[new(0,"Total",number with{IsNullable=true},false)],
+            "CREATE PROCEDURE dbo.Total @rows lists.[Values] READONLY AS BEGIN SET NOCOUNT ON; SELECT SUM(Value) AS Total FROM @rows; END",false,1,0){SourceObjectType="P "};
+        var catalog=new DatabaseCatalog("TableParameter",[new("dbo",[items],routines:[total]),new("lists",[])],"Latin1_General_100_CI_AS"){
+            ImportedSqlAliases=new([],[]){TableTypes=[new("lists","Values",new(false,[new("Value","int",null,4,10,0,false,null)],[]))]}
+        };
+        var generated=global::Seamless.Database.Rdbms.CSharpDatabaseGenerator.Generate(catalog,
+            new ViewImportOptions(new global::Seamless.Database.SqlServer.SqlServerViewTranslator()));
+        var snapshot=NativeCompilationSnapshot.Create("table-parameter",generated.Files.Select(static file=>new NativeSourceFile(file.RelativePath,file.Content)));
+        var analysis=new global::Seamless.Database.Compilation.NativeDatabaseCompiler().Analyze(snapshot,generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+        var exported=new VendorSqlGenerator().Generate(analysis.Database,SqlVendor.SqlServer);
+        Assert.Empty(exported.Diagnostics);
+        await ApplyAsync(exported.Statements,"INSERT dbo.Items VALUES(1); DECLARE @rows lists.[Values]; INSERT @rows VALUES(2),(3); EXEC dbo.Total @rows;",5);
+    }
+
+    private static async Task ApplyAsync(IEnumerable<string> statements,string probe,int expected){
+        var settings=new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")!){InitialCatalog="master",Pooling=false};
+        var name="SeamlessSqlCheck_"+Guid.NewGuid().ToString("N");
+        await using var server=new Microsoft.Data.SqlClient.SqlConnection(settings.ConnectionString);
+        await server.OpenAsync();
+        await Run(server,$"CREATE DATABASE [{name}]");
+        try{
+            settings.InitialCatalog=name;
+            await using var target=new Microsoft.Data.SqlClient.SqlConnection(settings.ConnectionString);
+            await target.OpenAsync();
+            foreach(var statement in statements){await Run(target,statement);}
+            await using var command=new Microsoft.Data.SqlClient.SqlCommand(probe,target);
+            Assert.Equal(expected,Convert.ToInt32(await command.ExecuteScalarAsync()));
+        }finally{await Run(server,$"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE;DROP DATABASE [{name}]");}
+
+        static async Task Run(Microsoft.Data.SqlClient.SqlConnection connection,string sql){
+            await using var command=new Microsoft.Data.SqlClient.SqlCommand(sql,connection){CommandTimeout=120};
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
     // 文字の計算列の長さは、読む列の長さで決まる。読まない列には、長さを付けない。
     [Fact]
     public void TextReadByComputedColumnsKeepsItsLength(){

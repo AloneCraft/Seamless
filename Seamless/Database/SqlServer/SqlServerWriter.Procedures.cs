@@ -118,17 +118,22 @@ internal sealed partial class SqlServerWriter{
         }
     }
     private string WorkTableText(NativeProcedureWorkTable table,NativeProcedureNumberedWorkTable? numbered){
-        foreach(var column in table.Columns.Where(column=>column.Collation is not null&&table.Keys.Any(key=>key.Columns.Contains(column.Name)))){RequirePadded(column.Collation!);}
-        var parts=table.Columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(numbered?.Column==column.Name?string.Create(CultureInfo.InvariantCulture,$" IDENTITY({numbered.Start},{numbered.Step})"):"")}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?SqlServerSchemaScript.CollationName(column.Collation):throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
-            .Concat(table.Keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})")).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
+        var parts=this.TableParts(table.Columns,table.Keys,numbered).Concat(table.Broken.Select(broken=>$"CHECK (NOT ({this.Expression(broken)}))"));
         return (table.Name.StartsWith('@')?$"DECLARE {this.Relation("",table.Name)} TABLE":$"CREATE TABLE {this.Relation("",table.Name)}")+$" ({string.Join(",",parts)})";
+    }
+    private IEnumerable<string> TableParts(ImmutableArray<NativeProcedureWorkColumn> columns,ImmutableArray<NativeProcedureWorkKey> keys,NativeProcedureNumberedWorkTable? numbered){
+        foreach(var column in columns.Where(column=>column.Collation is not null&&keys.Any(key=>key.Columns.Contains(column.Name)))){RequirePadded(column.Collation!);}
+        return columns.Select(column=>$"{this.Quote(column.Name)} {column.SqlType}{(numbered?.Column==column.Name?string.Create(CultureInfo.InvariantCulture,$" IDENTITY({numbered.Start},{numbered.Step})"):"")}{(column.Collation is null?"":" COLLATE "+(Regex.IsMatch(column.Collation,@"\A[A-Za-z0-9_]+\z",RegexOptions.CultureInvariant)?SqlServerSchemaScript.CollationName(column.Collation):throw new NotSupportedException("照合順序の名前を書けません。 "+column.Collation)))}{(column.IsNullable?" NULL":" NOT NULL")}")
+            .Concat(keys.Select(key=>$"UNIQUE ({this.ColumnList(key.Columns)})"));
     }
     private string StatementText(NativeScalarStatement statement){
         switch(statement){
             case NativeProcedureLocal local:return this.StatementText(local.Statement);
             case NativeProcedureWorkTable table:return this.WorkTableText(table,null);
             case NativeProcedureNumberedWorkTable numbered:return this.WorkTableText(numbered.Table,numbered);
-            case NativeProcedureTypedWorkTable typed:return $"DECLARE {this.Relation("",typed.Name)} {typed.Type.SqlName}";
+            case NativeProcedureTypedWorkTable typed:
+                this.Use(typed.Type);
+                return $"DECLARE {this.Relation("",typed.Name)} {typed.Type.SqlName}";
             case NativeProcedureTruncate truncate:return "TRUNCATE TABLE "+this.Relation(truncate.Schema,truncate.Table);
             case NativeProcedureExplicitNumbers numbers:return $"SET IDENTITY_INSERT {this.Relation(numbers.Schema,numbers.Table)} {(numbers.Allow?"ON":"OFF")}";
             case NativeProcedureDeclare declaration:return $"DECLARE @{declaration.Name} {declaration.SqlType}";
