@@ -61,7 +61,8 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
         foreach(var issue in catalog.Issues.Where(issue=>!excluded.Contains(issue.Schema+"."+issue.Name)&&!excludedViews.Contains(issue.Schema+"."+issue.Name))){
             failures.Add(new(issue.Schema+"."+issue.Name,(issue.Column is null?"":"列 "+issue.Column+" — ")+issue.Difference));
         }
-        var target=PublishedSqlObjects.BindAuthoredTableRules(database,catalog.Catalog,token);
+        // 元の DB の権限と行ごとの守りは、ほかの製品への書き出しと同じく、持っていかない。
+        var target=PublishedSqlObjects.BindAuthoredTableRules(database,SqlServer.SqlServerDatabaseExporter.WithoutSourceAccessRestrictions(catalog.Catalog),token);
         target=target with{Schemas=[..target.Schemas.Select(schema=>new SchemaCatalog(schema.Name,[..schema.Tables.Where(table=>!excluded.Contains(schema.Name+"."+table.Name)).Select(table=>Filter(schema.Name,table))],schema.Views,schema.Routines))]};
         var errors=new List<string>();
         // トリガーが呼ぶ手続きと関数は、トリガーを書く所で確かめる。MySQL では、失敗を記録する手続きを呼ばない。
