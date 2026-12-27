@@ -6,14 +6,13 @@ namespace Database.Verification.Tests;
 
 // 自分自身を使う WITH。
 public sealed partial class OracleProcedures{
-    /// <summary>段の数の上限、同じ値の行、結合の向き、値の型が、SQL Server の決まりどおりになること。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task RecursionsFollowTheRulesOfSqlServer(){
+    /// <summary>自分自身を使う WITH の形と答え。</summary>
+    private static (string Name,string Table,NativeScalarStatement[] Statements,string Before,string Expected)[] RecursionItems(){
         const string chain="1,,1;2,1,2;3,2,3;4,3,4;5,2,5";
         var byParent=Compare("==",Column("Item1.ParentId"),Column("Item2.Id"));
         NativeRecursiveCte children(NativeExpression first)=>Repeated(Start("Nodes",first,("Id",Column("Id")),("Depth",Constant(0))),
             new NativeQuery(Known("Nodes"),[Joined(Previous("Id","Depth"),byParent),new NativeSelect([new("Id",Column("Item1.Id")),new("Depth",Add(Column("Item2.Depth"),Constant(1)))])]));
-        (string Name,string Table,NativeScalarStatement[] Statements,string Before,string Expected)[] items=[
+        return [
             // 段は100回まで。超えると、1行も入らない。
             ("Reached","Items",[Total(Count(101))],"","101,c,5151|"),
             ("Exceeded","Items",[Total(Count(102))],"","recursionLimit|"),
@@ -53,6 +52,11 @@ public sealed partial class OracleProcedures{
             // 引数で決まる数。1つの取引の中で、取り消してから続ける。
             ("Undone","Items",[declareN,Set("n",Constant(3)),begin,save,new NativeProcedureInsertRows("dbo","Log",["V"],[],new(Whole(Count(n)),[Column("Id")])),undoHalf,Set("n",Constant(2)),new NativeProcedureInsertRows("dbo","Log",["V"],[],new(Whole(Count(n)),[Column("Id")])),commit],"","|1,2")
         ];
+    }
+    /// <summary>段の数の上限、同じ値の行、結合の向き、値の型が、SQL Server の決まりどおりになること。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task RecursionsFollowTheRulesOfSqlServer(){
+        var items=RecursionItems();
         var written=items.Select(static item=>{try{return MergeWritten(Procedure(item.Name,[],item.Statements));}catch(NotSupportedException error){throw new InvalidOperationException(item.Name,error);}}).ToArray();
         foreach(var item in written){output.WriteLine(string.Join("\n",item.Statements));}
         await using var server=await OracleServer.CreateAsync(MergeTables(),[],written);
@@ -68,19 +72,19 @@ public sealed partial class OracleProcedures{
             }
         }
         Assert.True(different.Count==0,string.Join("\n",different));
-
-        // 行の数と合計を、表に1行で残す。
-        static NativeProcedureInsertRows Total(NativeRecursiveCte cte)=>new("dbo","Items",["Id","Code","V"],[],new(Whole(cte) with{Stages=[
-            new NativeSelect([new("Rows",new NativeGroupedAggregate("COUNT",null,false)),new("Sum",new NativeGroupedAggregate("SUM",Column("Id"),false))])]},[Column("Rows"),Constant("c"),Column("Sum")]));
     }
 
-    /// <summary>日付、真偽、小数、長い文字の列を、NULL も含めて、次の段へそのまま運ぶこと。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task RecursionsCarryEveryKindOfValue(){
+    private static readonly string[] carriedRows=[..new[]{"","1","2"}.SelectMany(static prefix=>new[]{"1||0||3|","2|2026-01-02 03:04:05.1234567|1|2.25|5000|.5","3||1|||"}.Select(row=>prefix+row))];
+    private static NativeQueryDefinition Carried(){
         string[] names=["Id","Day","Flag","Price","Body","Rate"];
         var step=new NativeQuery(null,[new NativeFilter(Compare("<",Column("Id"),Constant(20))),new NativeSelect([new("Id",Add(Column("Id"),Constant(10))),..names.Skip(1).Select(static name=>new NativeProjection(name,Column(name)))])]){RecursiveSourceColumns=[..names]};
         var anchor=Start("Kinds",Compare("<",Column("Id"),Constant(10)),[..names.Select(static name=>(name,(NativeExpression)Column(name)))]);
-        var written=MergeWritten(Procedure("Carried",[],new NativeProcedureInsertRows("dbo","Kinds",[..names],[],new(Whole(Repeated(anchor,step)) with{Stages=[new NativeFilter(Compare(">",Column("Id"),Constant(10)))]},[..names.Select(Column)]))));
+        return Procedure("Carried",[],new NativeProcedureInsertRows("dbo","Kinds",[..names],[],new(Whole(Repeated(anchor,step)) with{Stages=[new NativeFilter(Compare(">",Column("Id"),Constant(10)))]},[..names.Select(Column)])));
+    }
+    /// <summary>日付、真偽、小数、長い文字の列を、NULL も含めて、次の段へそのまま運ぶこと。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task RecursionsCarryEveryKindOfValue(){
+        var written=MergeWritten(Carried());
         output.WriteLine(string.Join("\n",written.Statements));
         await using var server=await OracleServer.CreateAsync(MergeTables(),[],[written]);
         Assert.Empty(server.Failures);
@@ -95,9 +99,7 @@ public sealed partial class OracleProcedures{
             END;
             """);
         await server.Execute("BEGIN \"dbo\".\"Carried\"; COMMIT; END;");
-        string[] rows=["1||0||3|","2|2026-01-02 03:04:05.1234567|1|2.25|5000|.5","3||1|||"];
-        string[] expected=[..new[]{"","1","2"}.SelectMany(prefix=>rows.Select(row=>prefix+row))];
-        Assert.Equal(expected,await server.ColumnAsync("""
+        Assert.Equal(carriedRows,await server.ColumnAsync("""
             SELECT "Id"||'|'||TO_CHAR("Day",'YYYY-MM-DD HH24:MI:SS.FF7')||'|'||CASE WHEN "Flag" THEN 1 ELSE 0 END||'|'||TO_CHAR("Price")||'|'||DBMS_LOB.GETLENGTH("Body")||'|'||TO_CHAR(TO_NUMBER("Rate")) FROM "dbo"."Kinds" ORDER BY "Id"
             """));
     }
@@ -125,6 +127,9 @@ public sealed partial class OracleProcedures{
     }
 
     // ---- 部品 ----
+    // 行の数と合計を、表に1行で残す。
+    private static NativeProcedureInsertRows Total(NativeRecursiveCte cte)=>new("dbo","Items",["Id","Code","V"],[],new(Whole(cte) with{Stages=[
+        new NativeSelect([new("Rows",new NativeGroupedAggregate("COUNT",null,false)),new("Sum",new NativeGroupedAggregate("SUM",Column("Id"),false))])]},[Column("Rows"),Constant("c"),Column("Sum")]));
     private static NativeTable Known(string name)=>mergeDatabase.Tables.Single(table=>table.Name==name);
     private static NativeSqlConversion Text(NativeExpression value)=>new("nvarchar(10)",value);
     private static NativeRecursiveCte Repeated(NativeQuery anchor,NativeQuery step,int maximum=100)=>new(anchor,step,[..((NativeSelect)step.Stages[^1]).Columns.Select(static column=>column.Name)],maximum);
