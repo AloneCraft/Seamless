@@ -304,11 +304,8 @@ internal static class MemberBodyInlining{
             bool flag=>SyntaxFactory.LiteralExpression(flag?SyntaxKind.TrueLiteralExpression:SyntaxKind.FalseLiteralExpression),
             string text=>SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(text)),
             char character=>SyntaxFactory.LiteralExpression(SyntaxKind.CharacterLiteralExpression,SyntaxFactory.Literal(character)),
-            int number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            long number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            decimal number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            double number when double.IsNaN(number)||double.IsInfinity(number)=>SyntaxFactory.ParseExpression(FLinqIncrementalGenerator.RenderConstantValue(number)),
-            double number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
+            // SyntaxFactory.Literal は -0.0 の符号を落とし、(E)-1 のように、読み直すと引き算になる形も作る。
+            int or long or decimal or double=>SyntaxFactory.ParseExpression(FLinqIncrementalGenerator.RenderConstantValue(value)),
             _=>null!,
         };
         if(literal is null){return false;}

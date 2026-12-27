@@ -640,6 +640,25 @@ public sealed partial class FLinqIncrementalGenerator {
     /// LINQ 呼び出しでなければ Root(sourceExpression) として扱う。
     /// </summary>
     internal bool 列挙式フラグメント生成(SemanticModel semanticModel,ExpressionSyntax expression,INamedTypeSymbol containingType,ref int uniqueNumber,out Enumerable fragment,out string staticMethods,List<string>? unsafeAccessorCollector = null) {
+        if(!this.BuildEnumerableCore(semanticModel,expression,containingType,ref uniqueNumber,out fragment,out staticMethods,unsafeAccessorCollector)){
+            return false;
+        }else if(KeyNormalization.PlanSequence(expression,semanticModel) is KeyStep.Whole key){
+            // ExceptBy と IntersectBy の第2引数は、結果に出ないキーの列。読むときに1つずつそろえる。
+            fragment=new Select_selector(uniqueNumber++,fragment,new LambdaFunc{
+                ReturnTypeName=fragment.ElementType,
+                ParameterTypeNames=[fragment.ElementType],
+                ParameterNames=["__key"],
+                CanInlineAssign=true,
+                InlineBody=key.Wrap("__key"),
+            });
+            fragment.ApplyRenderContext(FragmentRenderContext.ForOuterTypeParameters(this.state.ResolveOuterTypeParameters(containingType)).WithCounterInstrumentation(this.state.Target.CounterInstrumentation));
+            return true;
+        }else{
+            return true;
+        }
+    }
+
+    private bool BuildEnumerableCore(SemanticModel semanticModel,ExpressionSyntax expression,INamedTypeSymbol containingType,ref int uniqueNumber,out Enumerable fragment,out string staticMethods,List<string>? unsafeAccessorCollector) {
         expression=括弧除去(expression);
         var outerTypeParameters=this.state.ResolveOuterTypeParameters(containingType);
         if(expression is InvocationExpressionSyntax invocation
@@ -1346,7 +1365,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     // [関係代入] 表のプロパティは「=> this.Table<K,R>(…)」の形と、「{ get => this.Table<K,R>(…); set => … }」の形がある。
-    private static InvocationExpressionSyntax? TableGetterInvocation(SyntaxNode? syntax)=>syntax switch{
+    internal static InvocationExpressionSyntax? TableGetterInvocation(SyntaxNode? syntax)=>syntax switch{
         PropertyDeclarationSyntax{ExpressionBody.Expression:InvocationExpressionSyntax body}=>body,
         PropertyDeclarationSyntax{AccessorList:{ } accessors}=>accessors.Accessors.FirstOrDefault(static accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration))?.ExpressionBody?.Expression as InvocationExpressionSyntax,
         _=>null,
@@ -1455,6 +1474,7 @@ public sealed partial class FLinqIncrementalGenerator {
         if(!this.BuildFunctionCore(expression,delegateType,ref uniqueNumber,out fragment,semanticModel,containingType)){
             return false;
         }
+        if(semanticModel is not null){NormalizeKey(expression,fragment,semanticModel,containingType);}
         if(expression is LambdaExpressionSyntax directKey&&TryGetLambdaExpressionBody(directKey,out var directBody)
             &&括弧除去(directBody) is MemberAccessExpressionSyntax
             &&semanticModel?.GetOperation(expression) is IAnonymousFunctionOperation {Symbol.Parameters.Length:1} anonymous){
@@ -1490,6 +1510,79 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }
         return true;
+    }
+
+    /// <summary>
+    /// 結果に出ないキーを求める関数なら、必要な所にそろえる処理を付け、判断が済んだ印を付ける。
+    /// キーを変数へ入れるコードは、どの演算でもこの関数から作るので、付ける場所はここだけでよい。
+    /// </summary>
+    private static void NormalizeKey(ExpressionSyntax expression,FuncFragment fragment,SemanticModel model,INamedTypeSymbol? containingType){
+        if(!KeyNormalization.TryPlanSelector(expression,model,FunctionBody(expression,model,containingType),out var plan)){
+            return;
+        }else{
+        }
+        fragment.IsNormalizedKey=true;
+        if(plan.IsNone){
+            return;
+        }else{
+        }
+        // 索引は、元のキー関数と同じ値で引く所だけが使う。
+        fragment.IsDirectJoinKeyMethod=false;
+        switch(fragment){
+            case BlockFunc block:
+                var body=SyntaxFactory.ParseStatement("{"+block.BlockBody+"}",options:GeneratedExpressionParseOptions);
+                var results=body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Where(static assignment=>assignment.Left is IdentifierNameSyntax{Identifier.ValueText:"__Tsavorite_DEST__"}).Select(static assignment=>assignment.Right).ToArray();
+                var text=Rewrite(body,results,plan).ToFullString();
+                block.BlockBody=text.Substring(1,text.Length-2);
+                break;
+            case AnonymousDelegateFuncFragment anonymous:
+                var function=KeyStep.Parse(anonymous.DelegateConstructorArg!);
+                var kept=StripParentheses(function) as AnonymousFunctionExpressionSyntax??throw new InvalidOperationException("匿名型のキーを、中の値ごとにそろえられません: "+function);
+                anonymous.ReplaceDelegate(Rewrite(function,kept.ExpressionBody is{} value?[value]:KeyNormalization.ReturnedByBlock(kept.Block!).ToArray(),plan).ToFullString());
+                break;
+            case DelegateFuncFragment callback:
+                if(plan.Whole is KeyStep.Whole whole){callback.NormalizeResult(whole);}
+                break;
+            case InlinedScalarFunc scalar:
+                scalar.BodyExpression=Single(plan).Apply(scalar.BodyExpression.Length==0?scalar.ScalarExpression:scalar.BodyExpression);
+                break;
+            case LambdaFunc lambda:
+                lambda.InlineBody=Single(plan).Apply(lambda.InlineBody);
+                lambda.PipelineStageBody=lambda.PipelineStageBody is{} stage?Single(plan).Apply(stage):null;
+                lambda.BodyIsWrappedParameter=false;
+                break;
+            default:
+                throw new InvalidOperationException("キーを求める関数をそろえられません: "+fragment.GetType().Name);
+        }
+        static KeyStep Single(KeyNormalization.Plan plan)=>plan.Returns is null?plan.Whole:plan.Returns.Length==1?plan.Returns[0]:throw new InvalidOperationException("キーを求める関数の戻り値が1つに決まりません。");
+        static SyntaxNode Rewrite(SyntaxNode root,ExpressionSyntax[] values,KeyNormalization.Plan plan){
+            if(plan.Returns is not null&&plan.Returns.Length!=values.Length){
+                throw new InvalidOperationException("キーを求める関数の戻り値を、元の式と対応付けられません: "+root);
+            }else{
+            }
+            var replacements=values.Select((value,index)=>(value,index)).ToDictionary(static pair=>pair.value,pair=>KeyStep.Parse((plan.Returns is null?plan.Whole:plan.Returns[pair.index]).Apply(pair.value.ToFullString())));
+            return root.ReplaceNodes(replacements.Keys,(original,_)=>replacements[original]);
+        }
+    }
+
+    /// <summary>関数の中身が見えていれば、それを返す。ラムダ・delegate 構文・中身の決まったデリゲートの変数・式1つのメソッドが当たる。</summary>
+    private static (SyntaxNode Function,SemanticModel Model,IParameterSymbol? Parameter)? FunctionBody(ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol? containingType){
+        while(expression is ParenthesizedExpressionSyntax or CastExpressionSyntax){
+            expression=expression is ParenthesizedExpressionSyntax parenthesized?parenthesized.Expression:((CastExpressionSyntax)expression).Expression;
+        }
+        if(TryGetFixedDelegateInitializer(expression,model,containingType,out var initializer,out var initializerModel)){
+            expression=initializer;
+            model=initializerModel;
+        }else{
+        }
+        if(expression is AnonymousFunctionExpressionSyntax function){
+            return model.GetSymbolInfo(function).Symbol is IMethodSymbol{Parameters:{Length:1} row}?(function,model,row[0]):null;
+        }else if(model.GetSymbolInfo(expression).Symbol is IMethodSymbol{IsVirtual:false,IsAbstract:false,IsOverride:false,Parameters:{Length:1} parameters,DeclaringSyntaxReferences:{Length:1} references}
+            &&references[0].GetSyntax() is MethodDeclarationSyntax{ExpressionBody.Expression:{} body}){
+            return (body,body.SyntaxTree==model.SyntaxTree?model:model.Compilation.GetSemanticModel(body.SyntaxTree),parameters[0]);
+        }else{
+            return null;
+        }
     }
 
     // uint から int への unchecked 変換やユーザー定義演算は負の値を返し得る。

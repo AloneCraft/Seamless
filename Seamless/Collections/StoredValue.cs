@@ -22,6 +22,8 @@ internal static class StoredValue<T>{
     private static readonly int Length;
     /// <summary>そろえる物があるか。</summary>
     internal static readonly bool HasSteps;
+    /// <summary>そろえると壊れるので、保存を断る型か。</summary>
+    internal static bool IsRefused=>Refusal is not null;
     /// <summary>そろえる物も、<see cref="HasNullOrNaN"/> で見つける物もない型か。</summary>
     internal static bool IsPlain=>!HasSteps&&Refusing.Length==0&&typeof(T).IsValueType;
     static StoredValue(){

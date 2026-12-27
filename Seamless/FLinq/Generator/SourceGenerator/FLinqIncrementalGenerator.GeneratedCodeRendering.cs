@@ -396,7 +396,17 @@ public sealed partial class FLinqIncrementalGenerator {
     /// コンパイル時定数値を C# リテラルテキストに変換する。
     /// 浮動小数は <c>"R"</c> 書式でラウンドトリップ保証、文字列は逐語的文字列リテラル (<c>@"…"</c>) に変換する。
     /// </summary>
-    internal static string RenderConstantValue(object? value) => value switch {
+    internal static string RenderConstantValue(object? value){
+        var text=RenderBareConstant(value);
+        // x-C の C を -1 に置き換えると x--1 になる。負の値は括弧で囲む。
+        if(text[0]=='-'){
+            return "("+text+")";
+        }else{
+            return text;
+        }
+    }
+
+    private static string RenderBareConstant(object? value) => value switch {
         null => "null",
         string text => "@\""+text.Replace("\"","\"\"",StringComparison.Ordinal)+"\"",
         char ch => "'"+ch.ToString().Replace("\\","\\\\",StringComparison.Ordinal).Replace("'","\\'",StringComparison.Ordinal)+"'",
@@ -406,6 +416,10 @@ public sealed partial class FLinqIncrementalGenerator {
         float single when float.IsInfinity(single) => single>0 ? "float.PositiveInfinity" : "float.NegativeInfinity",
         double number when double.IsNaN(number) => "double.NaN",
         double number when double.IsInfinity(number) => number>0 ? "double.PositiveInfinity" : "double.NegativeInfinity",
+        // 0 の符号は、文字列にすると消える環境と型(decimal)がある。
+        float single when single==0&&1/single<0 => "-0f",
+        double number when number==0&&1/number<0 => "-0d",
+        decimal number when number==0&&decimal.GetBits(number)[3]<0 => "-"+decimal.Negate(number).ToString(System.Globalization.CultureInfo.InvariantCulture)+"m",
         float single => single.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+"f",
         double number => number.ToString("R",System.Globalization.CultureInfo.InvariantCulture)+"d",
         decimal number => number.ToString(System.Globalization.CultureInfo.InvariantCulture)+"m",
@@ -444,7 +458,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     /// <summary>そろえた形がバイトの違う値になる定数だけ、そろえた形を返す。形は <c>ScalarNormalization</c> と同じ。</summary>
-    private static string? NormalizedConstant(object? value)=>value switch{
+    internal static string? NormalizedConstant(object? value)=>value switch{
         // C# の double.NaN は符号の付いた NaN なので、そろえた形はビットで書く。
         float single when float.IsNaN(single)=>"global::System.BitConverter.Int32BitsToSingle(0x7fc00000)",
         double number when double.IsNaN(number)=>"global::System.BitConverter.Int64BitsToDouble(0x7ff8000000000000L)",

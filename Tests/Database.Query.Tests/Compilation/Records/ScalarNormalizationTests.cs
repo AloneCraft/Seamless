@@ -88,4 +88,48 @@ public sealed class ScalarNormalizationTests{
         Assert.Equal(0,BitConverter.DoubleToInt64Bits(ScalarNormalization.Normalize((double?)BitConverter.Int64BitsToDouble(long.MinValue))!.Value));
         Assert.Equal(DateTimeKind.Utc,ScalarNormalization.Normalize((DateTime?)default(DateTime))!.Value.Kind);
     }
+
+    private readonly record struct Price(decimal Amount,double Rate,DateTime At,int Number);
+    private readonly struct Exact(decimal amount):IEquatable<Exact>{
+        public decimal Amount{get;}=amount;
+        public bool Equals(Exact other)=>this.Amount==other.Amount&&this.Amount.Scale==other.Amount.Scale;
+        public override bool Equals(object? other)=>other is Exact exact&&this.Equals(exact);
+        public override int GetHashCode()=>this.Amount.GetHashCode();
+    }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)]
+    private struct Overlapped{
+        [System.Runtime.InteropServices.FieldOffset(0)]public decimal Amount;
+        [System.Runtime.InteropServices.FieldOffset(0)]public long Number;
+    }
+    [Fact,Trait("Category","Unit")]
+    public void NormalizeValue(){
+        {
+            // 構造体・組・Nullable を入れた組は、中の値を保存先と同じ形にそろえる
+            var at=new DateTime(2026,12,26,9,0,0,DateTimeKind.Local);
+            var price=ScalarNormalization.NormalizeValue(new Price(1.50m,-0.0,at,7));
+            Assert.Equal(new Price(1.5m,0.0,at,7),price);
+            Assert.Equal(decimal.GetBits(1.5m),decimal.GetBits(price.Amount));
+            Assert.Equal(0,BitConverter.DoubleToInt64Bits(price.Rate));
+            Assert.Equal(DateTimeKind.Utc,price.At.Kind);
+            Assert.Equal(at.Ticks,price.At.Ticks);
+            var pair=ScalarNormalization.NormalizeValue((1.00m,(decimal?)2.00m,(decimal?)null));
+            Assert.Equal(decimal.GetBits(1m),decimal.GetBits(pair.Item1));
+            Assert.Equal(decimal.GetBits(2m),decimal.GetBits(pair.Item2!.Value));
+            Assert.Null(pair.Item3);
+        }
+        {
+            // そろえる物の無い型は、そのまま
+            Assert.Equal(5,ScalarNormalization.NormalizeValue(5));
+            Assert.Equal(("a",3),ScalarNormalization.NormalizeValue(("a",3)));
+        }
+        {
+            // Equals を自分で書いた型は、桁を区別するかもしれないので、そのまま
+            Assert.Equal(decimal.GetBits(1.50m),decimal.GetBits(ScalarNormalization.NormalizeValue(new Exact(1.50m)).Amount));
+        }
+        {
+            // 列を重ねた構造体は、保存先は断るが、メモリの中で比べるだけなら、そのまま
+            var value=new Overlapped{Amount=1.50m};
+            Assert.Equal(decimal.GetBits(1.50m),decimal.GetBits(ScalarNormalization.NormalizeValue(value).Amount));
+        }
+    }
 }

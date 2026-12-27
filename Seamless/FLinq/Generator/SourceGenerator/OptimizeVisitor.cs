@@ -192,7 +192,8 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
                 arguments.Add(argument);
                 members[pair.Key]=memberName;
             }
-            return (SyntaxFactory.TupleExpression(SyntaxFactory.SeparatedList(arguments)),members);
+            // 利用者が書いた Select と見分ける印。範囲変数は、保存先の行と列をそのまま運ぶ。
+            return (SyntaxFactory.TupleExpression(SyntaxFactory.SeparatedList(arguments)).WithAdditionalAnnotations(new SyntaxAnnotation(KeyNormalization.RangeVariablesAnnotation)),members);
         }
         private static bool IsReservedTupleElementName(string name) =>
             name=="Rest"

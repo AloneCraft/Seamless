@@ -21,7 +21,7 @@ internal sealed class PipelineStage(
     GroupByAggregatePlan? aggregatePlan = null,
     GroupByAggregatePlan? aggregateCandidate = null) {
     public PipelineStageKind Kind { get; } = kind;
-    public FuncFragment? Func { get; } = func;
+    public FuncFragment? Func { get; } = kind is PipelineStageKind.DistinctBy or PipelineStageKind.UnionBy or PipelineStageKind.ExceptBy or PipelineStageKind.IntersectBy&&func is not null?KeySelector.Of(func).Function:func;
     public FuncFragment? SecondFunc { get; } = secondFunc;
     public FuncFragment? ThirdFunc { get; } = thirdFunc;
     public string? Value { get; } = value;

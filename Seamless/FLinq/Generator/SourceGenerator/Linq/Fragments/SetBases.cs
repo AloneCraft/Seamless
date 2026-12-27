@@ -463,7 +463,8 @@ SetByBase は UnionBy/ExceptBy/IntersectBy など、keySelector(item) で集合�
   - UnionBy は右側も「同じ key が未出なら右要素を返す」状態を持つ。
   - non-identity では closure/delegate/hoisted local を constructor と direct consume の両方へ伝播する。
 */
-internal abstract class SetByBase(int 番号,Enumerable source,Enumerable second,FuncFragment keySelector,string comparer,ISetByOperationStrategy operation):Enumerable(番号), ConsumeDirectExecutionFragment {
+internal abstract class SetByBase(int 番号,Enumerable source,Enumerable second,KeySelector key,string comparer,ISetByOperationStrategy operation):Enumerable(番号), ConsumeDirectExecutionFragment {
+    private readonly FuncFragment keySelector=key.Function;
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
         foreach(var child in base.GetChildFragments()) {

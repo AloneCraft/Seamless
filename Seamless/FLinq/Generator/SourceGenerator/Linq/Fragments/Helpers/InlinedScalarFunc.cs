@@ -9,7 +9,7 @@ internal sealed class InlinedScalarFunc(Fragment scalarFragment):LambdaFunc {
     // ラムダの本体の式の中で宣言し(パターンの変数・out var)、入れ子の LINQ が読む変数。
     // BodyName は本体の式の中での名前(ほかのラムダの同じ名前と重ならないように付け替えることがある)。
     public (string Name,string TypeName,string BodyName)[] BodyLocals { get; init; } =Array.Empty<(string Name,string TypeName,string BodyName)>();
-    public string BodyExpression { get; init; } = string.Empty;
+    public string BodyExpression { get; set; } = string.Empty;
     internal sealed record ProjectedAny(PlanSourceLocation Condition,PlanSourceLocation WhenTrue,PlanSourceLocation WhenFalse);
     internal ProjectedAny? AnyBranches { get; init; }
     internal string AnyMarker(string part)=>FormattableString.Invariant(

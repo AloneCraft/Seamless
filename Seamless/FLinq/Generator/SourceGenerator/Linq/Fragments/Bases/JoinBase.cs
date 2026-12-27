@@ -26,7 +26,7 @@ JoinBase は Join/GroupJoin/LeftJoin/RightJoin 系の lookup 構築を共有す�
   - LeftJoin/RightJoin は一致しない側の default/null 相当も状態機械で返す。
   - resultSelector が匿名型を返す場合は TResult factory か delegate 保持に寄せる。
 */
-internal abstract class JoinBase(int 番号,Enumerable outer,Enumerable inner,FuncFragment outerKeySelector,FuncFragment innerKeySelector,FuncFragment resultSelector,string comparer):Enumerable(番号) {
+internal abstract class JoinBase(int 番号,Enumerable outer,Enumerable inner,KeySelector outerKeySelector,KeySelector innerKeySelector,FuncFragment resultSelector,string comparer):Enumerable(番号) {
     internal Enumerable TransactionOuter=>this.outerSource;
     internal Enumerable TransactionInner=>this.innerSource;
     internal FuncFragment TransactionOuterKey=>this.outerKey;
@@ -63,10 +63,10 @@ internal abstract class JoinBase(int 番号,Enumerable outer,Enumerable inner,Fu
 
     protected readonly Enumerable outerSource = outer;
     protected readonly Enumerable innerSource = inner;
-    protected readonly FuncFragment outerKey = outerKeySelector;
-    protected readonly FuncFragment innerKey = innerKeySelector;
+    protected readonly FuncFragment outerKey = outerKeySelector.Function;
+    protected readonly FuncFragment innerKey = innerKeySelector.Function;
     protected readonly FuncFragment resultSelector = resultSelector;
-    protected readonly string comparerExpression = RenderJoinComparer(comparer,innerKeySelector);
+    protected readonly string comparerExpression = RenderJoinComparer(comparer,innerKeySelector.Function);
     private static string RenderJoinComparer(string comparer,FuncFragment key){
         if(comparer!="null"||key.TupleHashMembers.Length==0){
             return comparer;

@@ -212,7 +212,7 @@ public sealed class LinqExpansionResultTests{
         Assert.Contains("1.00m",generated,StringComparison.Ordinal);
     }
 
-    private static string AssertSameResult(string query,string members="",bool expanded=true){
+    internal static string AssertSameResult(string query,string members="",bool expanded=true){
         var source=Declarations+$$"""
             [global::Seamless.FLinq.LinqIntercept(true)]
             public sealed class Target{

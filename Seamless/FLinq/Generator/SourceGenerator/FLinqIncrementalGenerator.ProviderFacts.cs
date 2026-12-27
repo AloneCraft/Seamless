@@ -82,6 +82,20 @@ public sealed partial class FLinqIncrementalGenerator {
         sourceExpression="(("+resolved.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)+")("+sourceExpression+"))";
     }
 
+    /// <summary>
+    /// 表の型を返すプロパティが、表そのものを返すか。取引の入口のプロパティはすべて表。
+    /// コンテナのプロパティは、本体が DatabaseContainer の Table・Relation の呼び出しだけのもの。行を足す式を返すものは当たらない。
+    /// </summary>
+    internal static bool IsStoredTableProperty(IPropertySymbol property,Compilation compilation){
+        if(IsTransactionEntryType(property.ContainingType)){
+            return true;
+        }else if(!IsDatabaseOwnerType(property.ContainingType)||GenerationPipeline.TableGetterInvocation(property.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax()) is not{} declaration){
+            return false;
+        }else{
+            return compilation.GetSemanticModel(declaration.SyntaxTree).GetSymbolInfo(declaration).Symbol is IMethodSymbol{Name:"Table" or "Relation"} method&&method.ContainingType.ToDisplayString()=="Seamless.Database.DatabaseContainer";
+        }
+    }
+
     private static bool IsTransactionEntryType(INamedTypeSymbol? type)=>type is not null
         &&(type.Name=="TypedTransaction"&&IsDatabaseOwnerType(type.ContainingType)
             ||type.Name.StartsWith("SchemaView",StringComparison.Ordinal)&&IsTransactionEntryType(type.ContainingType));

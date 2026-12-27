@@ -58,4 +58,16 @@ public static class ScalarNormalization{
     public static decimal? Normalize(decimal? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
     public static DateTime? Normalize(DateTime? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
     public static DateTimeOffset? Normalize(DateTimeOffset? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
+
+    /// <summary>
+    /// 構造体を、保存先へ渡すときと同じ1つの形にそろえる。C# で等しい値は、バイトも同じになる。そろえる物の無い型では、何もしない。
+    /// <c>Equals</c> を自分で書いた構造体と、同じ場所に列を重ねていて保存できない構造体は、そのまま返す。
+    /// </summary>
+    public static T NormalizeValue<T>(T value) where T:struct{
+        if(StoredValue<T>.IsRefused){
+            return value;
+        }else{
+            return StoredValue<T>.Normalize(value);
+        }
+    }
 }

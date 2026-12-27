@@ -13,5 +13,6 @@ internal sealed class AnonymousDelegateFuncFragment(
     public override bool RequiresResultTypeParameter => true;
     public override string? DelegateTypeName { get; } = delegateTypeName;
     public override string? DelegateFieldName { get; } = delegateFieldName;
-    public override string? DelegateConstructorArg { get; } = delegateConstructorArg;
+    public override string? DelegateConstructorArg => delegateConstructorArg;
+    internal void ReplaceDelegate(string replacement)=>delegateConstructorArg=replacement;
 }
