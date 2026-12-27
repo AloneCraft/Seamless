@@ -52,4 +52,11 @@
     <Compile Include="../Database/**/*.cs" Exclude="../Database/SQLの経路/**" LinkBase="Database" />
     <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
   </ItemGroup>
+  <PropertyGroup>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 前の .NET で作った見本の DB。試験の DLL だけで読めるように、出力先へ写す。 -->
+    <None Update="SavedSamples/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>

@@ -148,6 +148,101 @@ public sealed partial class SavedFormat{
             }
         });
     }
+    [Fact,Trait("Category","Integration")]public void OpenForReading(){
+        WithStore(directory=>{
+            var temporary=Path.Combine(Path.GetDirectoryName(directory)!,"temporary");
+            StoreType OpenCopy()=>StoreType.OpenForReading(directory,temporaryDirectory:temporary);
+            foreach(var dotnet in new[]{Environment.Version.Major-1,Environment.Version.Major,Environment.Version.Major+1}){
+                //大きい版が違っても、元を変えずに読む。写しは破棄で消える
+                Edit(directory,root=>root["Saved"]!["Dotnet"]=dotnet);
+                var before=FolderContents.Read(directory);
+                using(var store=OpenCopy()){
+                    CheckData(store);
+                    Assert.Empty(store.Unverified);
+                    //保存にない名前は、空の表として作らずに断る
+                    Assert.Contains("'other' はありません",Assert.Throws<InvalidDataException>(()=>store.CreateTsavoriteSet<byte,Plain>("other")).Message);
+                }
+                using(var store=OpenCopy()){
+                    //写しの中だけが変わり、保存はできない
+                    using var plain=store.CreateTsavoriteSet<byte,Plain>("plain").Create();
+                    Assert.True(plain.Add(PlainRow with{Flag=2}));
+                    Assert.Throws<NotSupportedException>(()=>store.Save());
+                }
+                Assert.Empty(Directory.EnumerateFileSystemEntries(temporary));
+                Assert.Equal(before,FolderContents.Read(directory));
+            }
+            {
+                //読み戻せなかった見本がある表と、行の形の記録がない表の名前を知らせる
+                var original=File.ReadAllText(Path.Combine(directory,"store.json"));
+                Edit(directory,static root=>{
+                    root["Saved"]!["Rows"]!["plain"]!["Key"]!["Samples"]![0]!["Reads"]=false;
+                    root["Saved"]!["Rows"]!.AsObject().Remove("rich");
+                });
+                using(var store=OpenCopy()){
+                    Assert.Equal(["plain","rich"],store.Unverified.Order());
+                }
+                File.WriteAllText(Path.Combine(directory,"store.json"),original);
+            }
+            {
+                //錠のファイルがないバックアップの写しも、作らずに読む
+                File.Delete(Path.Combine(directory,"store.lock"));
+                var before=FolderContents.Read(directory);
+                using(var store=OpenCopy()){
+                    CheckData(store);
+                }
+                Assert.Equal(before,FolderContents.Read(directory));
+            }
+            {
+                //元の保存の中には写しを作らない
+                var before=FolderContents.Read(directory);
+                Assert.Throws<ArgumentException>(()=>StoreType.OpenForReading(directory,temporaryDirectory:directory));
+                Assert.Throws<ArgumentException>(()=>StoreType.OpenForReading(directory,temporaryDirectory:Path.Combine(directory,"data","plain","temporary")));
+                Assert.Equal(before,FolderContents.Read(directory));
+            }
+            {
+                //行の形と見本の違いは、読むときも断る
+                Assert.Contains("列 Value が System.Int64",RefuseUnchanged(directory,()=>{
+                    using var store=OpenCopy();
+                    store.CreateTsavorite<byte,Changed>("plain");
+                }));
+                //表のフォルダーがなければ、空の表として作らずに断る
+                Directory.Delete(Path.Combine(directory,"data","plain"),true);
+                Assert.Contains($"フォルダーがありません。場所: {directory}",RefuseUnchanged(directory,()=>{
+                    using var store=OpenCopy();
+                    store.CreateTsavoriteSet<byte,Plain>("plain");
+                }));
+                Edit(directory,static root=>root["Saved"]!["Number"]=3);
+                Assert.Contains("保存形式は 3",RefuseUnchanged(directory,()=>OpenCopy()));
+                Edit(directory,static root=>root.AsObject().Remove("Saved"));
+                Assert.Contains("作り直してください",RefuseUnchanged(directory,()=>OpenCopy()));
+                File.Delete(Path.Combine(directory,"store.json"));
+                Assert.Contains("保存の目録がない",RefuseUnchanged(directory,()=>OpenCopy()));
+                Assert.Empty(Directory.EnumerateFileSystemEntries(temporary));
+            }
+        });
+        WithStore(directory=>{
+            //ほかで開いている保存は、写さない
+            using(StoreType.Open(directory)){
+                Assert.Throws<IOException>(()=>StoreType.OpenForReading(directory));
+            }
+            //外に置いた表のフォルダーも読む。元の置き場には書かない
+            var outside=Path.Combine(Path.GetDirectoryName(directory)!,"outside");
+            Directory.Move(Path.Combine(directory,"data","plain"),outside);
+            Edit(directory,root=>{
+                root["Saved"]!["Dotnet"]=Environment.Version.Major+1;
+                foreach(var checkpoint in root["Checkpoints"]!.AsArray()){
+                    checkpoint!["ComponentDirectories"]=new JsonObject{["plain"]=outside};
+                }
+            });
+            var before=FolderContents.Read(directory)+FolderContents.Read(outside);
+            using(var store=StoreType.OpenForReading(directory)){
+                CheckData(store);
+            }
+            Assert.Equal(before,FolderContents.Read(directory)+FolderContents.Read(outside));
+            Directory.Delete(outside,true);
+            Assert.Throws<DirectoryNotFoundException>(()=>StoreType.OpenForReading(directory));
+        });
+    }
     [Fact,Trait("Category","Unit")]public void RowShape(){
         {
             //自動で作れる型では、どの見本も書いて読み戻せる

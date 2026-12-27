@@ -42,12 +42,13 @@ internal sealed record SavedFormat(int Number,int Dotnet,string[] Runtimes,strin
     /// <summary>今の .NET、CPU、ライブラリの正確な版が、どれも記録にあるか。なければ、形が変わっていないかを見本で確かめる。</summary>
     internal bool KnowsCurrentVersions=>this.Runtimes.Contains(Runtime)&&this.Cpus.Contains(Cpu)&&this.Libraries.GetValueOrDefault(MemoryPackName)?.Contains(MemoryPackVersion)==true;
     /// <summary>この版で開いてよい保存かを確かめる。ファイルには触らない。</summary>
-    internal static SavedFormat Check(SavedFormat? saved,string path){
+    /// <param name="ignoresDotnet">.NET の大きい版の違いを止めない。元のファイルを変えずに読むだけの入口（<see cref="Store.OpenForReading"/>）だけで使う。</param>
+    internal static SavedFormat Check(SavedFormat? saved,string path,bool ignoresDotnet=false){
         if(saved is null){
             throw new InvalidDataException($"この保存には、.NET の版と保存の形の記録がありません。記録を入れる前に作られた開発用の DB は開けないので、作り直してください。残したいデータは、保存したときのアプリで取り出してください。ファイルは変更していません。場所: {path}");
         }else if(saved.Runtimes is null||saved.Cpus is null||saved.Libraries is null||saved.Rows is null){
             throw new InvalidDataException($"'{path}' has an incomplete format record.");
-        }else if(saved.Dotnet!=Environment.Version.Major){
+        }else if(saved.Dotnet!=Environment.Version.Major&&!ignoresDotnet){
             throw new InvalidDataException(WrongDotnet("DB",saved.Dotnet)+$" 場所: {path}");
         }else if(saved.Number!=CurrentNumber||saved.SampleRule!=RowShape.SampleRule){
             throw new InvalidDataException($"この DB の保存形式は {saved.Number}（見本の作り方 {saved.SampleRule}）で、今の Seamless の保存形式は {CurrentNumber}（見本の作り方 {RowShape.SampleRule}）です。ファイルは変更していません。開くには、保存したときの Seamless を使ってください。{NoTool} 場所: {path}");

@@ -37,15 +37,18 @@ public sealed class Store:IDisposable{
     private readonly FileStream? lockStream;
     private FileStream? manifestReadLease;
     private readonly string? directoryPath;
+    // 読むだけの入口で開いたとき、元の保存のフォルダー。directoryPath は、破棄で消す写し。
+    private readonly string? readingFrom;
     private Checkpoint? current;
     private bool disposed;
     private ExecutionScope? parentOwner;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,ProfileResolution> profiles=new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,Growth.Event> growthDecisions=new(StringComparer.Ordinal);
     private readonly System.Collections.Concurrent.ConcurrentQueue<Growth.Event> growthEvents=new();
-    private Store(StoreKind kind,string? directoryPath,StoreLimits? limits,FileStream? lockStream,Manifest? manifest,StoreOptions? options=null,ResourceBudget? parentBudget=null){
+    private Store(StoreKind kind,string? directoryPath,StoreLimits? limits,FileStream? lockStream,Manifest? manifest,StoreOptions? options=null,ResourceBudget? parentBudget=null,string? readingFrom=null){
         this.Kind=kind;
         this.directoryPath=directoryPath;
+        this.readingFrom=readingFrom;
         this.Limits=limits??new();
         this.Options=options??new();
         this.Budget=parentBudget?.CreateChild(this.Limits.MemoryBytes,this.Limits.DiskBytes)??new(this.Limits.MemoryBytes,this.Limits.DiskBytes);
@@ -58,20 +61,31 @@ public sealed class Store:IDisposable{
     }
     /// <summary>一時ストアを作る。フォルダは <paramref name="temporaryDirectory"/>(省略時は %TEMP%/Seamless/Store)の下に作り、破棄で全削除する。</summary>
     public static Store CreateTemporary(StoreLimits? limits=null,string? temporaryDirectory=null,StoreOptions? options=null,ResourceBudget? parentBudget=null){
-        string root;
-        if(string.IsNullOrWhiteSpace(temporaryDirectory)){
-            root=Path.Combine(Path.GetTempPath(),"Seamless","Store");
-        }else{
-            root=temporaryDirectory;
+        var lease=CreateOwnedDirectory(TemporaryRoot(temporaryDirectory),out var directory);
+        try{
+            return new(StoreKind.Temporary,directory,limits,lease,null,options,parentBudget);
+        }catch{
+            OwnedDirectory.Delete(directory,lease);
+            throw;
         }
+    }
+    private static string TemporaryRoot(string? temporaryDirectory){
+        if(string.IsNullOrWhiteSpace(temporaryDirectory)){
+            return Path.Combine(Path.GetTempPath(),"Seamless","Store");
+        }else{
+            return Path.GetFullPath(temporaryDirectory);
+        }
+    }
+    /// <summary>破棄で消すフォルダーを作り、持ち主の錠を返す。異常終了で残ったものは <see cref="TemporaryResourceRecovery"/> が消す。</summary>
+    private static FileStream CreateOwnedDirectory(string root,out string directory){
         var id="store-"+Guid.NewGuid().ToString("N");
-        var directory=Path.Combine(Path.GetFullPath(root),id);
+        directory=Path.Combine(root,id);
         Directory.CreateDirectory(directory);
         FileStream? lease=null;
         try{
             lease=new(Path.Combine(directory,"owner.lock"),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Delete);
             File.WriteAllText(Path.Combine(directory,"owner.json"),JsonSerializer.Serialize(new{Format=FormatName,Id=id,ProcessId=Environment.ProcessId,CreatedAt=DateTimeOffset.UtcNow}));
-            return new(StoreKind.Temporary,directory,limits,lease,null,options,parentBudget);
+            return lease;
         }catch{
             lease?.Dispose();
             Directory.Delete(directory,true);
@@ -129,6 +143,105 @@ public sealed class Store:IDisposable{
             var manifest=JsonSerializer.Deserialize<Manifest>(manifestFile);
             return new(StoreKind.Persistent,fullPath,limits,lease,CheckManifest(manifest,Path.Combine(fullPath,ManifestFileName)),options,parentBudget){manifestReadLease=manifestFile};
         }catch{manifestFile?.Dispose();lease.Dispose();throw;}
+    }
+    /// <summary>
+    /// 違う大きい版の .NET で保存したものも含めて、最後に保存した時点の行を読むための入口。データの移行と救出だけで使う。
+    /// 最後の保存のファイルを一時フォルダーへ写し、写しを開く。元のフォルダーには何も書かず、写している間は、ほかのプログラムに開かせない。写しは破棄で消す。
+    /// 保存形式の番号と行の形の違いは、<see cref="Open"/> と同じく断る。見本で確かめられない子資源の名前は <see cref="Unverified"/> に入れる。
+    /// 保存はできない。DB の取引の記録（WAL）は当てないので、最後の保存より後の取引の行は入らない。
+    /// 行は列挙で読む。Persisted の作業用の集合をキーで引く処理は、.NET の <c>GetHashCode</c> に頼るので、違う版では見つからないことがある。
+    /// </summary>
+    /// <param name="temporaryDirectory">写しを置く場所。元の保存と同じ大きさの空きが要る。写しの大きさは <paramref name="limits"/> では調べない。省略時は %TEMP%/Seamless/Store。</param>
+    internal static Store OpenForReading(string directory,StoreLimits? limits=null,string? temporaryDirectory=null,StoreOptions? options=null,ResourceBudget? parentBudget=null){
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        var source=Path.GetFullPath(directory);
+        var lockPath=Path.Combine(source,LockFileName);
+        FileStream? sourceLock;
+        try{
+            sourceLock=new(lockPath,FileMode.Open,FileAccess.Read,FileShare.None);
+        }catch(FileNotFoundException){
+            // バックアップの写しには、錠のファイルがない。作ると元のフォルダーが変わるので、作らずに読む
+            sourceLock=null;
+        }
+        using(sourceLock){
+            if(ReadManifest(source,ignoresDotnet:true) is not {Checkpoints:[..,{} latest]} manifest){
+                throw new InvalidDataException($"保存の目録がないか、保存が1つもありません。場所: {source}");
+            }else{
+            }
+            var folders=FindComponentFolders(source,latest,options);
+            var root=TemporaryRoot(temporaryDirectory);
+            foreach(var folder in folders.Values.Prepend(source)){
+                if(!Path.GetRelativePath(folder,root).StartsWith("..",StringComparison.Ordinal)&&!Path.IsPathFullyQualified(Path.GetRelativePath(folder,root))){
+                    throw new ArgumentException($"写しを置く場所が、元の保存の中にあります。元の保存: {folder}、写しを置く場所: {root}",nameof(temporaryDirectory));
+                }else{
+                }
+            }
+            var lease=CreateOwnedDirectory(root,out var copy);
+            try{
+                var data=Path.Combine(copy,DataDirectoryName);
+                foreach(var (name,folder) in folders){
+                    CopyFolder(folder,Path.Combine(data,ComponentDirectory.Resolve(data,name)));
+                }
+                if(sourceLock is null&&File.Exists(lockPath)){
+                    throw new IOException($"写している間に、ほかのプログラムがこの保存を開きました。場所: {source}");
+                }else{
+                }
+                return new(StoreKind.Persistent,copy,limits,lease,manifest with{Checkpoints=[latest with{ComponentDirectories=null}]},(options??new()) with{ComponentDirectories=null},parentBudget,source);
+            }catch{
+                OwnedDirectory.Delete(copy,lease);
+                throw;
+            }
+        }
+    }
+    /// <summary>保存した子資源の名前と、ファイルのあるフォルダー。目録に入る状態だけで、ファイルを持たない子資源は入れない。</summary>
+    private static Dictionary<string,string> FindComponentFolders(string source,Checkpoint checkpoint,StoreOptions? options){
+        var data=Path.Combine(source,DataDirectoryName);
+        var folders=new Dictionary<string,string>(StringComparer.Ordinal);
+        foreach(var name in checkpoint.Components.Keys){
+            string? external=null;
+            if(checkpoint.ComponentDirectories?.TryGetValue(name,out external)==true||options?.ComponentDirectories?.TryGetValue(name,out external)==true){
+                if(external is null||!Path.IsPathFullyQualified(external)||!Directory.Exists(external)){
+                    throw new DirectoryNotFoundException($"'{name}' の保存したファイルのフォルダーがありません。場所: {external}");
+                }else{
+                    folders.Add(name,external);
+                }
+            }else if(Path.Combine(data,ComponentDirectory.Resolve(data,name)) is var folder&&Directory.Exists(folder)){
+                folders.Add(name,folder);
+            }else{
+                // ファイルを使う子資源なら、作るときに GetComponentDirectory が断る
+            }
+        }
+        return folders;
+    }
+    private static void CopyFolder(string from,string to){
+        Directory.CreateDirectory(to);
+        foreach(var file in Directory.EnumerateFiles(from)){
+            var copied=Path.Combine(to,Path.GetFileName(file));
+            File.Copy(file,copied);
+            // 読み取り専用のファイルも、写しは書ける形で開く
+            File.SetAttributes(copied,FileAttributes.Normal);
+        }
+        foreach(var child in Directory.EnumerateDirectories(from)){
+            CopyFolder(child,Path.Combine(to,Path.GetFileName(child)));
+        }
+    }
+    /// <summary>最後の保存にある子資源のうち、行の形の記録がないか、読み戻せない見本があり、違う版で正しく読めるかを確かめられないものの名前。</summary>
+    internal IReadOnlyList<string> Unverified{
+        get{
+            lock(this.gate){
+                return [..(this.current?.Components.Keys??Enumerable.Empty<string>()).Where(name=>this.saved?.Rows.GetValueOrDefault(name)?.SamplesAreComplete!=true)];
+            }
+        }
+    }
+    /// <summary>
+    /// 子資源が保存した型の名前が、今の型の名前と同じか。型の名前には .NET の DLL の版が入るので、読むだけの入口（<see cref="OpenForReading"/>）では、その版の違いを止めない。
+    /// </summary>
+    internal bool IsSameType(string? saved,string current){
+        if(this.readingFrom is null||saved is null){
+            return saved==current;
+        }else{
+            return PersistedTypeIdentity.IsSameExceptDotnet(saved,current);
+        }
     }
     /// <summary>ディスクを使わないストアを作る。保存はできない。</summary>
     public static Store CreateMemory(StoreLimits? limits=null,StoreOptions? options=null,ResourceBudget? parentBudget=null)=>new(StoreKind.Memory,null,limits,null,null,options,parentBudget);
@@ -201,6 +314,10 @@ public sealed class Store:IDisposable{
             if(this.directoryPath is null){
                 throw new InvalidOperationException("A memory store has no directory.");
             }
+            if(this.readingFrom is not null&&this.current?.Components.ContainsKey(name)!=true){
+                throw new InvalidDataException($"この保存に '{name}' はありません。場所: {this.readingFrom}");
+            }else{
+            }
             string? external=null;
             var relocated=this.current?.ComponentDirectories?.TryGetValue(name,out external)==true;
             if(relocated){
@@ -215,10 +332,10 @@ public sealed class Store:IDisposable{
             var parent=Path.Combine(this.directoryPath,DataDirectoryName);
             if(!this.folders.TryGetValue(name,out var folder)){this.folders.Add(name,folder=ComponentDirectory.Resolve(parent,name));}
             var path=Path.Combine(parent,folder);
-            if(!mustExist){
+            if(!mustExist&&this.readingFrom is null){
                 Directory.CreateDirectory(path);
             }else if(!Directory.Exists(path)){
-                throw new InvalidDataException($"'{name}' の保存したファイルのフォルダーがありません。場所: {path}");
+                throw new InvalidDataException($"'{name}' の保存したファイルのフォルダーがありません。場所: {this.readingFrom??path}");
             }else{
             }
             return path;
@@ -258,7 +375,7 @@ public sealed class Store:IDisposable{
         lock(this.gate){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.current?.Components.ContainsKey(name)==true&&this.saved is not null){
-                this.saved.CheckRows(name,shape,this.directoryPath!);
+                this.saved.CheckRows(name,shape,this.readingFrom??this.directoryPath!);
             }else{
             }
             this.rows[name]=shape;
@@ -386,7 +503,7 @@ public sealed class Store:IDisposable{
             SavedFormat format;
             lock(this.gate){
                 ObjectDisposedException.ThrowIf(this.disposed,this);
-                if(this.Kind!=StoreKind.Persistent||this.current is not{} current||this.manifestReadLease is not null||
+                if(this.Kind!=StoreKind.Persistent||this.readingFrom is not null||this.current is not{} current||this.manifestReadLease is not null||
                     this.Options.ComponentDirectories?.ContainsKey(name)!=true||!current.Components.ContainsKey(metadataName)){
                     throw new InvalidOperationException("Publishing a placement requires an existing dedicated component and durable metadata.");
                 }
@@ -471,6 +588,10 @@ public sealed class Store:IDisposable{
             ObjectDisposedException.ThrowIf(this.disposed,this);
             if(this.directoryPath is null){
                 throw new NotSupportedException("A memory store cannot be saved.");
+            }
+            if(this.readingFrom is not null){
+                throw new NotSupportedException($"読むだけの入口で開いた保存には、保存できません。場所: {this.readingFrom}");
+            }else{
             }
             var stepped=this.components.OfType<Seamless.Collections.Partitioned.ISteppedSave>().ToArray();
             var published=false;
@@ -628,6 +749,8 @@ public sealed class Store:IDisposable{
         }
         this.current=checkpoint;
     }
+    /// <summary>破棄するときに、フォルダーを全部消すか。</summary>
+    private bool OwnsDirectory=>this.Kind==StoreKind.Temporary||this.readingFrom is not null;
     /// <summary>登録済みの子資源を破棄する。保存はしない。一時ストアはフォルダを全削除する。</summary>
     public void Dispose(){
         try{
@@ -650,7 +773,7 @@ public sealed class Store:IDisposable{
             }catch(Exception error){
                 (errors??=[]).Add(error);
             }
-            if(this.Kind==StoreKind.Temporary&&this.directoryPath is not null&&this.lockStream is not null){
+            if(this.OwnsDirectory&&this.directoryPath is not null&&this.lockStream is not null){
                 // 一時ストアはロックを持ったまま中身を消す(回収側に途中で取られないように)。
                 try{
                     OwnedDirectory.Delete(this.directoryPath,this.lockStream);
@@ -663,7 +786,7 @@ public sealed class Store:IDisposable{
                 }catch(Exception error){
                     (errors??=[]).Add(error);
                 }
-                if(this.Kind==StoreKind.Temporary&&this.directoryPath is not null){
+                if(this.OwnsDirectory&&this.directoryPath is not null){
                     try{
                         OwnedDirectory.Delete(this.directoryPath);
                     }catch(Exception error){
@@ -681,24 +804,24 @@ public sealed class Store:IDisposable{
         }
     }
     /// <summary>目録を読み、開いてよい版かを確かめる。目録がなければ null。</summary>
-    private static Manifest? ReadManifest(string directory){
+    private static Manifest? ReadManifest(string directory,bool ignoresDotnet=false){
         var path=Path.Combine(directory,ManifestFileName);
         try{
             using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             using var reader=new StreamReader(stream);
             var manifest=JsonSerializer.Deserialize<Manifest>(reader.ReadToEnd());
-            return CheckManifest(manifest,path);
+            return CheckManifest(manifest,path,ignoresDotnet);
         }catch(FileNotFoundException){
             return null;
         }catch(DirectoryNotFoundException){
             return null;
         }
     }
-    private static Manifest CheckManifest(Manifest? manifest,string path){
+    private static Manifest CheckManifest(Manifest? manifest,string path,bool ignoresDotnet=false){
         if(manifest is null||manifest.Format!=FormatName||manifest.Checkpoints is null){
             throw new InvalidDataException($"'{path}' is not a Seamless store manifest.");
         }else{
-            _=SavedFormat.Check(manifest.Saved,path);
+            _=SavedFormat.Check(manifest.Saved,path,ignoresDotnet);
             return manifest;
         }
     }

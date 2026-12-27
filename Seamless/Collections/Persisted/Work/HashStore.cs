@@ -127,7 +127,7 @@ internal sealed class HashStore<T,TSerializer>:IStoreComponent where TSerializer
     }
     private Saved Validate(string state){
         var saved=JsonSerializer.Deserialize<Saved>(state);
-        if(saved is null||saved.Format!=Format||saved.Kind!=this.kind||saved.ComparerId!=this.comparerId){
+        if(saved is null||saved.Format!=Format||saved.Kind!=this.kind||!this.owner.IsSameType(saved.ComparerId,this.comparerId)){
             throw new InvalidDataException("The saved work collection format, kind, or comparer does not match.");
         }
         return saved;

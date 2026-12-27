@@ -44,6 +44,40 @@ jobs:
         shell: powershell
         run: .\tools\dev-env\Sync-DevEnvironment.ps1 -Check
 
+  saved-samples-dotnet-11:
+    name: .NET 10 で作った見本の保存を .NET 11 で読む
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      # global.json で選ばれる .NET 10 の SDK でビルドする。対象の .NET は 10 のまま
+      - name: .NET 10 でビルド
+        run: |
+          dotnet build Tests/Seamless.Core.Tests/Seamless.Core.Tests.csproj -c Debug -p:UseSharedCompilation=false
+          dotnet build Tests/Database.Query.Tests/Database.Query.Tests.csproj -c Debug -p:UseSharedCompilation=false
+      # global.json を避けるため、リポジトリの外で動かす。SEAMLESS_TEST_DOTNET は、.NET 10 のまま動いたときに試験を失敗させる
+      - name: .NET 11 で試験
+        working-directory: ${{ runner.temp }}
+        env:
+          DOTNET_ROLL_FORWARD: LatestMajor
+          SEAMLESS_TEST_DOTNET: 11
+          SEAMLESS_TEST_DATA_ROOT: ${{ runner.temp }}/saved-samples
+        run: |
+          dotnet --info
+          dotnet test "$GITHUB_WORKSPACE/Tests/Seamless.Core.Tests/bin/Debug/net10.0/Seamless.Core.Tests.dll" --filter Category=SavedSamples --logger "trx;LogFileName=core-dotnet-11.trx"
+          dotnet test "$GITHUB_WORKSPACE/Tests/Database.Query.Tests/bin/Debug/net10.0/Database.Query.Tests.dll" --filter Category=SavedSamples --logger "trx;LogFileName=database-dotnet-11.trx"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: saved-samples-dotnet-11-results
+          path: ${{ runner.temp }}/TestResults/*.trx
+          if-no-files-found: ignore
+
   benchmark-scalable:
     name: Scalable and shared history
     runs-on: windows-latest

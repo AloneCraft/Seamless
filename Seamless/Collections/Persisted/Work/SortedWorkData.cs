@@ -339,7 +339,7 @@ internal sealed class SortedWorkData<T,TKey>:IStoreComponent,IPersistedStorageQu
         SavedState? saved;
         try{saved=JsonSerializer.Deserialize<SavedState>(text);}
         catch(JsonException error){throw new InvalidDataException("Not a sorted work collection state.",error);}
-        if(saved is null||saved.Format!="sorted-work-v1"||saved.Kind!=this.kind||saved.ElementType!=global::Seamless.Execution.PersistedTypeIdentity.Name(typeof(T))||saved.ComparisonId!=this.comparisonId){
+        if(saved is null||saved.Format!="sorted-work-v1"||saved.Kind!=this.kind||!this.owner.IsSameType(saved.ElementType,global::Seamless.Execution.PersistedTypeIdentity.Name(typeof(T)))||!this.owner.IsSameType(saved.ComparisonId,this.comparisonId)){
             throw new InvalidDataException("The saved collection type or comparison rule differs from the requested collection.");
         }
         if(saved.Count<0){throw new InvalidDataException("The saved count is invalid.");}

@@ -7,15 +7,20 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Seamless.Execution;
 
 /// <summary>製品DLLを統合する前の型識別子を、保存形式とハッシュ計算へ引き継ぐ。</summary>
-internal static class PersistedTypeIdentity{
+internal static partial class PersistedTypeIdentity{
     private static readonly IReadOnlyDictionary<string,string> legacy=ReadLegacy();
     private static readonly IReadOnlyDictionary<string,string> assemblies=ReadNames();
 
     internal static string Name(Type type)=>FullName(type)+", "+AssemblyIdentity(type);
+    /// <summary>.NET に入っている DLL の版だけが違っても、同じ型の名前とみなすか。利用者の DLL の版は、そのまま比べる。</summary>
+    internal static bool IsSameExceptDotnet(string left,string right)=>DotnetAssembly().Replace(left,"$1")==DotnetAssembly().Replace(right,"$1");
+    /// <summary>.NET の DLL の署名を持つ名前の、版の部分。</summary>
+    [GeneratedRegex(@", Version=[0-9.]+(, Culture=neutral, PublicKeyToken=(?:7cec85d7bea7798e|b03f5f7f11d50a3a|b77a5c561934e089|cc7b13ffcd2ddd51))(?![0-9a-f])",RegexOptions.CultureInvariant)]private static partial Regex DotnetAssembly();
     internal static string AssemblySimpleName(Type type)=>new AssemblyName(AssemblyIdentity(type)).Name!;
     internal static string AssemblyNameFor(string name)=>assemblies.GetValueOrDefault(name,name);
     internal static Type Resolve(string name)=>Type.GetType(name,identity=>Assembly.Load(AssemblyNameFor(identity.Name!)),null,true)!;

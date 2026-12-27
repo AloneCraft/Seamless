@@ -81,4 +81,8 @@
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
   </PropertyGroup>
+  <ItemGroup>
+    <!-- 前の .NET で作った見本の保存。試験の DLL だけで読めるように、出力先へ写す。 -->
+    <None Update="SavedSamples/**" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
 </Project>
