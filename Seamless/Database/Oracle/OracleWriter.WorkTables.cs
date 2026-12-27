@@ -145,7 +145,7 @@ internal sealed partial class OracleWriter{
         this.readsIdentity=true;
         return identity;
     }
-    private static bool Inserts(ImmutableArray<NativeScalarStatement> statements)=>OracleProcedureFlow.All(statements).Any(static statement=>statement is NativeProcedureInsertRows);
+    private static bool Inserts(ImmutableArray<NativeScalarStatement> statements)=>OracleProcedureFlow.All(statements).Any(static statement=>statement is NativeProcedureInsertRows or NativeProcedureMerge);
     private static bool Leaves(ImmutableArray<NativeScalarStatement> statements)=>statements.LastOrDefault(static statement=>statement is not NativeProcedurePosition) is NativeProcedureExit or NativeProcedureThrow;
     // この手続きが行を足す表の、番号の列の型。作業表の名前は # か @ で始まるので、本物の表と混ざらない。
     private Dictionary<string,SqlTypeDescriptor> NumberTypes(ImmutableArray<NativeScalarStatement> statements){

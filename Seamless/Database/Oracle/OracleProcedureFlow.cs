@@ -17,6 +17,8 @@ namespace Seamless.Database.Oracle;
 internal sealed partial class OracleProcedureFlow(NativeTypeSource source,NativeExpressionTypes types,OracleTextStates states,IReadOnlySet<(string Schema,string Table)> triggered,IReadOnlyDictionary<string,SqlTypeDescriptor> numbers,
     Func<NativeProcedureCall,OracleProcedureShape>? callee=null,bool stops=false){
     private readonly Dictionary<string,NativeProcedureCursorOpen> cursors=new(StringComparer.Ordinal);
+    /// <summary>照合して書く文ごとの、相手の列を型の決まった変数に置き換えた文。</summary>
+    internal IReadOnlyDictionary<NativeProcedureMerge,NativeProcedureMerge> Merges{private get;init;}=new Dictionary<NativeProcedureMerge,NativeProcedureMerge>();
     // 中のエラーを受け取る TRY。TRY の外では null。
     private Guard? guard;
     // 繰り返しの1周が終わった所の状態。繰り返しの外では null。
@@ -218,13 +220,15 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
                 return this.WriteWork(statement,name,ref state);
             case NativeProcedureUpdate{Schema:"",Table:var name}:return this.WriteWork(statement,name,ref state);
             case NativeProcedureDelete{Schema:"",Table:var name}:return this.WriteWork(statement,name,ref state);
+            case NativeProcedureMerge{Schema:"",Table:var name}:return this.WriteWork(statement,name,ref state);
             case NativeProcedureTruncate{Schema:"",Table:var name}:return this.WriteWork(statement,name,ref state);
-            case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete:{
+            case NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete or NativeProcedureMerge:{
                 Usable(state);
                 var fires=triggered.Contains(statement switch{
                     NativeProcedureInsertRows insert=>(insert.Schema,insert.Table),
                     NativeProcedureUpdate update=>(update.Schema,update.Table),
                     NativeProcedureDelete delete=>(delete.Schema,delete.Table),
+                    NativeProcedureMerge merge=>(merge.Schema,merge.Table),
                     _=>throw new InvalidOperationException(statement.GetType().Name)
                 });
                 // SQL Server は、トリガーが失敗すると取引の全体を取り消す。CATCH が続けると、呼んだ側は、前の書き込みが残っていることに気付けない。
@@ -363,7 +367,7 @@ internal sealed partial class OracleProcedureFlow(NativeTypeSource source,Native
         this.caught=current.Breaks;
         if(current.Open is not null||current.Closed is not null){this.shape=this.shape with{Catches=true};}
         // 取引の中から呼ばれたとき、取り消さずに続けると、SQL Server では書き込みと確定ができない。
-        var continues=All(guarded.Handler).Any(static statement=>statement is NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete or NativeProcedureTruncate or NativeProcedureCall or NativeProcedureTransaction);
+        var continues=All(guarded.Handler).Any(static statement=>statement is NativeProcedureInsertRows or NativeProcedureUpdate or NativeProcedureDelete or NativeProcedureMerge or NativeProcedureTruncate or NativeProcedureCall or NativeProcedureTransaction);
         // 失敗しない TRY の CATCH は動かない。
         foreach(var failed in new[]{current.Open,current.Closed}){
             if(failed is not{} handled){continue;}

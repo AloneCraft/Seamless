@@ -66,6 +66,13 @@ internal sealed class OracleServer:IAsyncDisposable{
         return result;
     }
 
+    /// <summary>同じ DB への、別の接続を開く。利用者を消すのは、元の接続の側。</summary>
+    internal async Task<OracleServer> AgainAsync(){
+        var result=new OracleServer();
+        _=await result.Run("SET DEFINE OFF\nSET HEADING OFF\nSET FEEDBACK OFF\nSET PAGESIZE 0\nSET LINESIZE 32767\nSET TRIMOUT ON\nSET SERVEROUTPUT ON SIZE UNLIMITED FORMAT WRAPPED\n"+Administrator);
+        return result;
+    }
+
     /// <summary>1つのビューか関数を呼び、答えを読む。</summary>
     internal async Task<CrossAnswer> AskAsync(CrossCase item,OracleDefinition definition,Dictionary<string,string?>? arguments,CrossAnswer expected){
         var call="\""+owner+"\".\""+item.Name+"\"";
@@ -207,6 +214,7 @@ internal sealed class OracleServer:IAsyncDisposable{
         OracleWriter.Thrown when error.Message.Contains("Number 544, ",StringComparison.Ordinal)=>"numberGiven",
         OracleWriter.Thrown when error.Message.Contains("Number 545, ",StringComparison.Ordinal)=>"numberMissing",
         OracleWriter.Thrown when error.Message.Contains("Number 1014, ",StringComparison.Ordinal)||error.Message.Contains("Number 127, ",StringComparison.Ordinal)=>"rowLimit",
+        OracleWriter.Thrown when error.Message.Contains("Number 8672, ",StringComparison.Ordinal)=>"mergeTwice",
         OracleWriter.Thrown=>"user",
         -2290=>"check",
         -2291 or -2292=>"foreignKey",

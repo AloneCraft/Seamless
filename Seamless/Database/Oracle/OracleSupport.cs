@@ -404,6 +404,22 @@ internal static partial class OracleSupport{
                 RETURN value;
             END;
             """),
+        // MERGE が、同じ行を2回以上選んだ。
+        ("merged_twice","(value NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value IS NOT NULL THEN RAISE_APPLICATION_ERROR(-20998,'Number 8672, State 1: The MERGE statement attempted to UPDATE or DELETE the same row more than once.'); END IF;
+                RETURN NULL;
+            END;
+            """),
+        // SQL Server は、外部キーを文の終わりに1回だけ調べる。Oracle の MERGE は、書く途中でも調べる。
+        ("merge_order","(value NUMBER) RETURN NUMBER","""
+            BEGIN
+                IF value IS NOT NULL THEN
+            """+" "+refuse+"""
+            '外部キーで指されているキーを、同じ MERGE で消して足し直すか、同じ MERGE で足した行を指しています。Oracle では、書く順によって失敗します。'); END IF;
+                RETURN NULL;
+            END;
+            """),
         ("substring","(value NVARCHAR2,first NUMBER,size_ NUMBER) RETURN NVARCHAR2","""
                 start_ NUMBER:=GREATEST(first,1);
             BEGIN
