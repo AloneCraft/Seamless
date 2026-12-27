@@ -18,6 +18,7 @@ public sealed class PostgreSqlWriteBacks{
     private static readonly string[] untyped=["value_rows","value_top","unnest_list","grouping_top"];
 
     [PostgreSqlFact]public Task ViewsReturnTheSameRowsAfterWritingBack()=>Views(PostgreSqlViews.Tables+"ALTER TABLE app.orders DROP COLUMN moment;",[..PostgreSqlViews.translated.Where(static view=>!zoned.Contains(view.Name)&&!untyped.Contains(view.Name))]);
+    [PostgreSqlFact]public Task WindowsReturnTheSameRowsAfterWritingBack()=>Views(PostgreSqlViews.Tables+"ALTER TABLE app.orders DROP COLUMN moment;",PostgreSqlViews.windows);
     [PostgreSqlFact]public Task CalculatedViewsReturnTheSameRowsAfterWritingBack(){
         var (tables,views)=PostgreSqlViews.Calculated();
         return Views(tables,views);
