@@ -60,7 +60,7 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         var definitions=SqlObjectOrder.Sort([..objects.Select(static item=>item.Definition).Where(item=>!script.Functions.Contains((item.Schema,item.Name)))])
             .SelectMany(static item=>new[]{item.Definition}.Concat(item.Following).Select(sql=>new PostgreSqlStatement(item.Schema+"."+item.Name,sql))).ToArray();
         var differences=script.Differences.Concat(objects.Where(static item=>item.Kind==CompatibilityObjectKind.StoredProcedure&&item.Definition.Definition.StartsWith("CREATE FUNCTION",StringComparison.Ordinal))
-            .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"POSTGRESQL_PROCEDURE_CALL","行を返す手続きなので、PostgreSQL では関数になります。CALL ではなく SELECT * FROM で呼びます。",[])));
+            .Select(static item=>new CompatibilityIssue(item.Kind,item.Definition.Schema,item.Definition.Name,null,"POSTGRESQL_PROCEDURE_CALL",CallNotice(item.Definition.Definition),[])));
         PostgreSqlStatement[] main=[..script.BeforeRows,..script.AfterRows(!options.SchemaOnly),..definitions];
         IReadOnlyList<PostgreSqlStatement> support=[];
         try{support=[..PostgreSqlSupport.Statements(main.Select(static item=>item.Sql)).Select(static sql=>new PostgreSqlStatement(PostgreSqlSupport.Schema,sql))];}
@@ -84,6 +84,14 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
             return table with{ForeignKeys=[..table.ForeignKeys.Where(key=>!Lost(key))]};
         }
         bool Lost(ForeignKeyCatalog key)=>excluded.Contains(key.ReferencedSchema+"."+key.ReferencedTable);
+    }
+    // 手続きが関数になると、呼ぶ側の書き方が変わる。何を直すかを知らせる。
+    private static string CallNotice(string definition){
+        if(!definition.Contains(") RETURNS SETOF refcursor LANGUAGE plpgsql AS ",StringComparison.Ordinal)){return "行を返す手続きなので、PostgreSQL では関数になります。CALL ではなく SELECT * FROM で呼びます。";}
+        return "結果の表を2つ以上返すか、行と戻り値の両方を返す手続きなので、PostgreSQL では、結果の表を指すカーソルの名前を順に返す関数になります。"
+            +"呼ぶ側は、取引を始めて SELECT * FROM で呼び、返った名前の順に FETCH ALL FROM \"名前\" で全部の表を読んでから、取引を確定してください。"
+            +(definition.Contains("RETURN NEXT \"@@status\";",StringComparison.Ordinal)?"最後の表は、戻り値を持つ1行です。":"")
+            +"同じ取引の中でもう一度呼ぶ前には、前の呼び出しのカーソルを CLOSE してください。";
     }
     private static PostgreSqlExportPlan Checked(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,CancellationToken token){
         var failures=new List<ExportFailure>();

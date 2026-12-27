@@ -280,7 +280,10 @@ internal static class PostgreSqlCatalogReader{
             for(var index=0;index<source.Length;index++){
                 var column=source[index];
                 defaults[index]=column.Default;
-                if(this.Type(column,ref defaults[index],out var reason) is{} type){types[index]=type;}
+                // キーや索引に使わない列にも、長さの上限を C# の列に残す。元の DB が断る長さの値を、同じように断るため。
+                if(this.Type(column,ref defaults[index],out var reason) is{} type){
+                    types[index]=column.Generated.Length==0&&type is{Kind:DatabaseTypeKind.String,MaximumLength:>0}?type with{DeclaresLength=true}:type;
+                }
                 else{reasons.Add($"列 {column.Name} ({column.Display}): {reason}");}
                 if(column.Deterministic==false){reasons.Add($"列 {column.Name}: 照合順序が、違う文字を等しいと見なします。同じ比べ方にできません。");}
             }
