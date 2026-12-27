@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
@@ -171,6 +172,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         continue;
                     }
                     if(builtLocalMethodBody) {
+                        ローカル静的メソッド群=型パラメーター制約を付ける(ローカル静的メソッド群,target);
                         // [計測点] 目印付きの本体は計測版の組み立てにだけ渡す。通常版・実行計画・ハッシュは目印のない本体で作る。
                         var 目印付き本体 = ローカル本体;
                         ローカル本体=QueryProbeMarkers.Strip(ローカル本体);
@@ -287,6 +289,42 @@ public sealed partial class FLinqIncrementalGenerator {
 
         builder.AppendLine("}");
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// 元のメソッドの型引数を引き継いだ補助の型とメソッドに、元と同じ where を付ける。付けないと、T の演算や new T() を中へ書けない。
+    /// </summary>
+    private static string 型パラメーター制約を付ける(string code,Linq傍受対象型 target){
+        if(target.TypeParameterConstraintClause.Length==0||!全型パラメーター取得(target.Method,out var typeParameters,out _)){
+            return code;
+        }else{
+        }
+        const string prefix="class __補助{\n";
+        var root=SyntaxFactory.ParseCompilationUnit(prefix+code+"\n}",options:GeneratedExpressionParseOptions);
+        var insertions=new List<(int Position,string Text)>();
+        foreach(var member in root.DescendantNodes().OfType<MemberDeclarationSyntax>()){
+            var (declared,clauses,end)=member switch{
+                TypeDeclarationSyntax type=>(type.TypeParameterList,type.ConstraintClauses,type.OpenBraceToken),
+                MethodDeclarationSyntax method=>(method.TypeParameterList,method.ConstraintClauses,method.Body?.OpenBraceToken??method.ExpressionBody?.ArrowToken??method.SemicolonToken),
+                _=>(null,default,default),
+            };
+            // 引き継いだ型引数は、いつも先頭に元と同じ順で並ぶ。
+            if(declared is null||!declared.Parameters.Take(typeParameters.Length).Select(static parameter=>parameter.Identifier.ValueText)
+                .SequenceEqual(typeParameters.Select(static parameter=>parameter.Name))){
+                continue;
+            }else{
+            }
+            var missing=typeParameters.Where(parameter=>!clauses.Any(clause=>clause.Name.Identifier.ValueText==parameter.Name)).ToImmutableArray();
+            var added=型パラメーター制約節生成(missing);
+            if(added.Length>0){
+                insertions.Add((end.SpanStart-prefix.Length,added+" "));
+            }else{
+            }
+        }
+        foreach(var (position,text) in insertions.OrderByDescending(static insertion=>insertion.Position)){
+            code=code.Insert(position,text);
+        }
+        return code;
     }
 
     /// <summary>

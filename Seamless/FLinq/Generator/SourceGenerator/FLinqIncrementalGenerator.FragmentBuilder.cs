@@ -968,9 +968,36 @@ public sealed partial class FLinqIncrementalGenerator {
         return !IsWrittenInOuterScope(symbol,expression,semanticModel);
     }
 
-    private static bool IsWrittenInOuterScope(ISymbol symbol,ExpressionSyntax expression,SemanticModel semanticModel){
+    /// <summary><paramref name="lambda"/> を渡した問い合わせがその式の中で列挙し終わり、その間に <paramref name="symbol"/> へ書く所が無いか。</summary>
+    private static bool IsSettledDuringQuery(ISymbol symbol,LambdaExpressionSyntax lambda,SemanticModel semanticModel){
+        InvocationExpressionSyntax? query=null;
+        for(SyntaxNode? node=lambda;node is not null;node=node.Parent){
+            if(node is InvocationExpressionSyntax invocation){
+                if(semanticModel.GetSymbolInfo(invocation).Symbol is not IMethodSymbol{ContainingType:{Name:"Enumerable"} type}||type.ContainingNamespace.ToDisplayString()!="System.Linq"){
+                    break;
+                }else{
+                    query=invocation;
+                }
+            }else if(node!=lambda&&node is not (ArgumentSyntax or ArgumentListSyntax or MemberAccessExpressionSyntax or ParenthesizedExpressionSyntax)){
+                break;
+            }else{
+            }
+        }
+        if(query is null||semanticModel.GetTypeInfo(query).Type is not{} result||result.TypeKind==TypeKind.Interface&&result.Name is "IEnumerable" or "IOrderedEnumerable"){
+            return false;
+        }else{
+        }
+        // 別のラムダや局所関数の中の書き込みは、列挙の途中で動くことがある。
+        return !WritesInOuterScope(symbol,lambda,semanticModel).Any(write=>query.Span.Contains(write.Span)
+            ||write.Ancestors().Any(node=>node is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax&&!node.Span.Contains(lambda.Span)));
+    }
+
+    private static bool IsWrittenInOuterScope(ISymbol symbol,ExpressionSyntax expression,SemanticModel semanticModel)=>
+        WritesInOuterScope(symbol,expression,semanticModel).Any();
+
+    private static IEnumerable<SyntaxNode> WritesInOuterScope(ISymbol symbol,ExpressionSyntax expression,SemanticModel semanticModel){
         var scope=expression.Ancestors().LastOrDefault(node=>node is BaseMethodDeclarationSyntax or AccessorDeclarationSyntax or LocalFunctionStatementSyntax or AnonymousFunctionExpressionSyntax);
-        if(scope is null){return true;}
+        if(scope is null){yield return expression;yield break;}
         foreach(var identifier in scope.DescendantNodes().OfType<IdentifierNameSyntax>()){
             if(!SymbolEqualityComparer.Default.Equals(semanticModel.GetSymbolInfo(identifier).Symbol,symbol)){continue;}
             foreach(var ancestor in identifier.Ancestors().TakeWhile(node=>node!=scope)){
@@ -979,11 +1006,10 @@ public sealed partial class FLinqIncrementalGenerator {
                     ||ancestor is RefExpressionSyntax
                     ||ancestor is PrefixUnaryExpressionSyntax prefix&&prefix.Kind() is SyntaxKind.PreIncrementExpression or SyntaxKind.PreDecrementExpression or SyntaxKind.AddressOfExpression
                     ||ancestor is PostfixUnaryExpressionSyntax postfix&&postfix.Kind() is SyntaxKind.PostIncrementExpression or SyntaxKind.PostDecrementExpression){
-                    return true;
+                    yield return identifier;break;
                 }
             }
         }
-        return false;
     }
 
     // 巻き上げた値の名前。式が名前(識別子・メンバー・呼び出し)ならその最後の名前、それ以外は invariant。
@@ -1681,24 +1707,35 @@ public sealed partial class FLinqIncrementalGenerator {
             }
             // 可変の外側local/parameterをstructの値コピーに変えると、元のclosureセルへの書込みが失われる。
             // このcallbackだけdelegateで同じセルを参照し、外側の走査/演算融合は維持する。
-            if(semanticModel is not null&&!ContainsAnonymousType(delegateType)){
+            var sharesOuterVariable=false;
+            if(semanticModel is not null){
                 var flow=semanticModel.AnalyzeDataFlow(lambda.Body);
                 bool IsExternal(ISymbol symbol)=>symbol is ILocalSymbol or IParameterSymbol&&symbol.Name!="this"
                     &&!symbol.DeclaringSyntaxReferences.Any(reference=>reference.SyntaxTree==lambda.SyntaxTree&&lambda.Span.Contains(reference.Span));
-                if(flow?.Succeeded==true&&(flow.WrittenInside.Any(IsExternal)
-                    ||flow.DataFlowsIn.Any(symbol=>IsExternal(symbol)&&IsWrittenInOuterScope(symbol,lambda,semanticModel)))){
+                sharesOuterVariable=flow?.Succeeded==true&&(flow.WrittenInside.Any(IsExternal)
+                    ||flow.DataFlowsIn.Any(symbol=>IsExternal(symbol)&&IsWrittenInOuterScope(symbol,lambda,semanticModel)));
+                if(sharesOuterVariable&&ContainsAnonymousType(delegateType)){
+                    // 読むだけの変数は、列挙が終わるまで書き換わらないなら、値の写しでも結果が同じ。
+                    sharesOuterVariable=flow!.WrittenInside.Any(IsExternal)
+                        ||flow.DataFlowsIn.Any(symbol=>IsExternal(symbol)&&!IsSettledDuringQuery(symbol,lambda,semanticModel));
+                }else if(sharesOuterVariable){
                     if(TryCreateDelegateFuncFragment(expression,delegateType,ref uniqueNumber,out fragment,semanticModel,containingType)){
                         fragment.ExecutionNote="[capture] 外側の可変local/parameterは元のclosureセルをdelegate経由で共有。値コピーへの変形と自動並列化を行わない。";
                         if(fragment is DelegateFuncFragment callback&&containingType is not null
                             &&(this.state.Configuration.EmitOptimizationStages||this.state.Target.StandaloneView is not null)
                             &&TryRenderOptimizationStageExpression(lambda,semanticModel,containingType,out var stageLambda)){
                             callback.PipelineStageLambda=stageLambda;
-                            callback.PipelineStageCaptures=flow.DataFlowsIn.Concat(flow.WrittenInside).Where(IsExternal)
+                            callback.PipelineStageCaptures=flow!.DataFlowsIn.Concat(flow.WrittenInside).Where(IsExternal)
                                 .Select(symbol=>symbol.Name).Distinct(StringComparer.Ordinal).ToArray();
                         }
                         return true;
                     }
                 }
+            }
+            if(sharesOuterVariable&&containingType is not null&&this.TryBuildProjectedAnonymousDelegate(lambda,delegateType,ref uniqueNumber,out var sharedFragment,semanticModel!,containingType)){
+                fragment=sharedFragment;
+                return true;
+            }else{
             }
             // 複数文ブロック本体（=>{ ...; return x; ... }、try-catch 含む）は BlockFunc で文インライン化する。
             // source generator の生成コードを検証する。
@@ -1706,6 +1743,11 @@ public sealed partial class FLinqIncrementalGenerator {
                 &&!IsSingleReturnBlock(lambdaBlock)
                 &&TryBuildBlockFunc(lambdaBlock,GetLambdaParameters(lambda),delegateType,semanticModel,containingType,out var lambdaBlockFunc)) {
                 fragment=lambdaBlockFunc;
+                if(sharesOuterVariable){
+                    fragment=RenderMappedDelegate(fragment,"{"+System.Text.RegularExpressions.Regex.Replace(
+                        System.Text.RegularExpressions.Regex.Replace(lambdaBlockFunc.BlockBody,@"__Tsavorite_DEST__\s*=","return "),@"goto\s+__Tsavorite_LABEL__\s*;","")+"}",ref uniqueNumber);
+                }else{
+                }
                 return true;
             }
 
@@ -1714,6 +1756,10 @@ public sealed partial class FLinqIncrementalGenerator {
             // これによりメソッドチェーン中間の匿名型が後続ステージへ展開できるようになる。
             if(TryBuildRegistryMappedLambdaFunc(lambda,delegateType,semanticModel,containingType,out var registryFragment)) {
                 fragment=registryFragment;
+                if(sharesOuterVariable){
+                    fragment=RenderMappedDelegate(fragment,((LambdaFunc)registryFragment).InlineBody,ref uniqueNumber);
+                }else{
+                }
                 return true;
             }
 
@@ -1724,6 +1770,13 @@ public sealed partial class FLinqIncrementalGenerator {
                 return true;
             }
 
+            // 組として書き直せない本体(匿名型の変数を返すなど)は、元のデリゲートを呼んだ後に組へ写す。
+            if(semanticModel is not null&&containingType is not null
+                &&this.TryBuildProjectedAnonymousDelegate(lambda,delegateType,ref uniqueNumber,out var projectedFragment,semanticModel,containingType)){
+                fragment=projectedFragment;
+                return true;
+            }else{
+            }
             // ラムダが匿名型（または匿名型を含む型）を「返す」場合 → AnonymousDelegateFuncFragment を生成。
             // 引数型のみ匿名型の場合（ソースが匿名型）は対象外：TryCreateLambdaFuncFragment 失敗で return false。
             // TryCreateLambdaFuncFragment より先にチェック（匿名型は delegate 型解決に失敗するため）。
@@ -1806,35 +1859,7 @@ public sealed partial class FLinqIncrementalGenerator {
             &&delegateType is INamedTypeSymbol {TypeArguments.Length:>0} anonFuncType
             &&anonFuncType.TypeArguments.Any(ContainsAnonymousType)
             &&semanticModel is not null&&containingType is not null){
-            // 元のdelegateを呼んだ後に内部表現へ写像し、本体はインライン展開しない。
-            var returnType=anonFuncType.TypeArguments[anonFuncType.TypeArguments.Length-1];
-            var registry=this.state.AnonymousRegistry;
-            var projection=registry?.ProjectAnonymousValue(returnType,"result");
-            if(projection is null||anonFuncType.TypeArguments.Take(anonFuncType.TypeArguments.Length-1).Any(ContainsAnonymousType)){return false;}
-            var anonReturnTypeName=registry!.ResolveClosedName(returnType);
-            var anonParamTypeNames=anonFuncType.TypeArguments.Take(anonFuncType.TypeArguments.Length-1)
-                .Select(t=>t.ToDisplayString(完全修飾形式)).ToArray();
-            var anonParamNames=GetAnonymousMethodParameters(anonymousMethod).ToArray();
-            var anonDelegateTypeName=$"global::System.Func<{string.Join(", ",anonParamTypeNames.Append(anonReturnTypeName))}>";
-            var anonFieldName=$"_anonDel{uniqueNumber++}";
-            var anonCtorCollector=new List<string>();
-            var anonCtorArg=this.TryRenderKeptDelegateWithExpandedBody(anonymousMethod,semanticModel,containingType,ref uniqueNumber,anonCtorCollector)
-                ??RenderExpressionForGeneratedMethod(anonymousMethod,semanticModel,containingType,anonCtorCollector);
-            if(this.state.Target.CounterInstrumentation){
-                anonCtorArg=RenderCounterOnlyDelegateExpression(anonymousMethod,anonCtorArg,semanticModel,containingType,anonCtorCollector);
-            }
-            var adapted=$"global::Seamless.Linq.GeneratedCodeHelpers.MapDelegateResult({anonCtorArg},static result=>{projection})";
-            fragment=new DelegateFuncFragment(anonDelegateTypeName,anonFieldName,adapted){
-                ReturnTypeName=anonReturnTypeName,
-                ParameterTypeNames=anonParamTypeNames,
-                ParameterNames=anonParamNames,
-                CanGenerateMethod=false,
-                CanInlineAssign=false,
-                ExecutionNote="[delegate] delegate構文の本体を保持し、インライン展開しない。",
-                BodyUnsafeAccessorCodes=anonCtorCollector.Distinct(StringComparer.Ordinal).ToArray(),
-                ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(anonymousMethod,semanticModel),
-            };
-            return true;
+            return this.TryBuildProjectedAnonymousDelegate(anonymousMethod,delegateType,ref uniqueNumber,out fragment,semanticModel,containingType);
         }
         // メソッドグループは書き換えられないので、本体を呼び出し側へ取り込む。Join のキーとして索引に使う直接のキー関数は、関数のまま渡す必要があるので除く。
         if(!IsDirectJoinKeyMethod(expression,semanticModel)
@@ -1847,6 +1872,91 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         return false;
+    }
+
+    /// <summary>匿名型を返す関数を、元のデリゲートのまま呼び、戻り値を内部の表現(組)へ写す。本体はインライン展開しない。</summary>
+    private bool TryBuildProjectedAnonymousDelegate(
+        AnonymousFunctionExpressionSyntax function,
+        ITypeSymbol delegateType,
+        ref int uniqueNumber,
+        out FuncFragment fragment,
+        SemanticModel semanticModel,
+        INamedTypeSymbol containingType){
+        fragment=null!;
+        if(delegateType is not INamedTypeSymbol{TypeArguments.Length:>1} funcType||!IsInlineDelegateType(funcType)){return false;}
+        var returnType=funcType.TypeArguments[funcType.TypeArguments.Length-1];
+        var parameterTypes=funcType.TypeArguments.Take(funcType.TypeArguments.Length-1).ToArray();
+        if(this.state.AnonymousRegistry is not{} registry||!ContainsAnonymousType(returnType)||parameterTypes.Any(ContainsAnonymousType)
+            ||registry.ProjectAnonymousValue(returnType,"result") is not{} projection){
+            return false;
+        }else{
+        }
+        var returnTypeName=registry.ResolveClosedName(returnType);
+        var parameterTypeNames=parameterTypes.Select(static type=>type.ToDisplayString(完全修飾形式)).ToArray();
+        var parameterNames=function switch{
+            AnonymousMethodExpressionSyntax anonymousMethod=>GetAnonymousMethodParameters(anonymousMethod).ToArray(),
+            LambdaExpressionSyntax lambda=>GetLambdaParameters(lambda).ToArray(),
+            _=>[],
+        };
+        var fieldName=$"_anonDel{uniqueNumber++}";
+        var collector=new List<string>();
+        var kept=this.TryRenderKeptDelegateWithExpandedBody(function,semanticModel,containingType,ref uniqueNumber,collector)
+            ??RenderExpressionForGeneratedMethod(function,semanticModel,containingType,collector);
+        if(this.state.Target.CounterInstrumentation){
+            kept=RenderCounterOnlyDelegateExpression(function,kept,semanticModel,containingType,collector);
+        }else{
+        }
+        fragment=new DelegateFuncFragment($"global::System.Func<{string.Join(", ",parameterTypeNames.Append(returnTypeName))}>",fieldName,
+            $"global::Seamless.Linq.GeneratedCodeHelpers.MapDelegateResult({WithParameterTypes(kept,parameterTypeNames)},static result=>{projection})"){
+            ReturnTypeName=returnTypeName,
+            ParameterTypeNames=parameterTypeNames,
+            ParameterNames=parameterNames,
+            CanGenerateMethod=false,
+            CanInlineAssign=false,
+            ExecutionNote="[delegate] 匿名型を返す関数の本体を保持し、インライン展開しない。",
+            BodyUnsafeAccessorCodes=collector.Distinct(StringComparer.Ordinal).ToArray(),
+            ContainsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(function,semanticModel),
+        };
+        return true;
+    }
+
+    /// <summary>
+    /// 匿名型を組へ写した関数を、元の場所で作るデリゲートとして書く。外側の可変の変数は、値の写しではなく元の変数を共有する。
+    /// </summary>
+    private static DelegateFuncFragment RenderMappedDelegate(FuncFragment mapped,string body,ref int uniqueNumber){
+        var type=$"global::System.Func<{string.Join(", ",mapped.ParameterTypeNames.Append(mapped.ReturnTypeName))}>";
+        var parameters=string.Join(",",mapped.ParameterTypeNames.Zip(mapped.ParameterNames,static (type,name)=>type+" "+name));
+        return new DelegateFuncFragment(type,$"_anonDel{uniqueNumber++}",$"(({type})(({parameters})=>{body}))"){
+            ReturnTypeName=mapped.ReturnTypeName,
+            ParameterTypeNames=mapped.ParameterTypeNames,
+            ParameterNames=mapped.ParameterNames,
+            CanGenerateMethod=false,
+            CanInlineAssign=false,
+            TupleHashMembers=mapped.TupleHashMembers,
+            BodyUnsafeAccessorCodes=mapped.BodyUnsafeAccessorCodes,
+            ContainsNoHoist=mapped.ContainsNoHoist,
+            ExecutionNote="[capture] 外側の可変local/parameterは元のclosureセルをdelegate経由で共有。匿名型はValueTupleへ展開。",
+        };
+    }
+
+    /// <summary>型を省いたラムダの引数に型を書く。MapDelegateResult の型引数は、引数の型が無いと推論できない。</summary>
+    private static string WithParameterTypes(string function,string[] types){
+        var parsed=KeyStep.Parse(function);
+        if(StripParentheses(parsed) is not LambdaExpressionSyntax lambda){
+            return function;
+        }else{
+        }
+        ParameterSyntax[] parameters=lambda switch{
+            SimpleLambdaExpressionSyntax simple=>[simple.Parameter],
+            ParenthesizedLambdaExpressionSyntax parenthesized=>parenthesized.ParameterList.Parameters.ToArray(),
+            _=>[],
+        };
+        if(parameters.Length==0||parameters.Any(static parameter=>parameter.Type is not null)){
+            return function;
+        }else{
+        }
+        var list=string.Join(",",parameters.Select((parameter,index)=>types[index]+" "+parameter.Identifier.Text));
+        return lambda.AttributeLists.ToFullString()+lambda.Modifiers.ToFullString()+"("+list+")=>"+lambda.Body.ToFullString();
     }
 
     private bool TryBuildInlinedAnonymousMethod(
@@ -2248,6 +2358,45 @@ public sealed partial class FLinqIncrementalGenerator {
         return false;
     }
 
+    /// <summary>匿名型を含む値を、その場で作る形かラムダの引数から読む形だけで書いてあり、組(ValueTuple)として書き直せるか。</summary>
+    private static bool CanRenderTupleValue(ExpressionSyntax expression,SemanticModel semanticModel,IReadOnlyList<string> parameters){
+        expression=StripParentheses(expression);
+        if(semanticModel.GetTypeInfo(expression).Type is not{} type||!ContainsAnonymousType(type)){
+            return true;
+        }else{
+        }
+        return expression switch{
+            AnonymousObjectCreationExpressionSyntax anonymous=>anonymous.Initializers.All(item=>CanRenderTupleValue(item.Expression,semanticModel,parameters)),
+            ImplicitArrayCreationExpressionSyntax array=>array.Initializer.Expressions.All(item=>CanRenderTupleValue(item,semanticModel,parameters)),
+            TupleExpressionSyntax tuple=>tuple.Arguments.All(item=>CanRenderTupleValue(item.Expression,semanticModel,parameters)),
+            IdentifierNameSyntax identifier=>parameters.Contains(identifier.Identifier.ValueText),
+            MemberAccessExpressionSyntax member=>CanRenderTupleValue(member.Expression,semanticModel,parameters)&&RootedInParameter(member.Expression),
+            _=>false,
+        };
+        bool RootedInParameter(ExpressionSyntax receiver){
+            while(receiver is MemberAccessExpressionSyntax member){
+                receiver=member.Expression;
+            }
+            return receiver is IdentifierNameSyntax id&&parameters.Contains(id.Identifier.ValueText);
+        }
+    }
+    /// <summary><see cref="CanRenderTupleValue"/> が真の式を、組として書く。匿名型を含まない部分は <paramref name="renderLeaf"/> で書く。</summary>
+    private static string RenderTupleValue(ExpressionSyntax expression,SemanticModel semanticModel,AnonymousTupleRegistry registry,Func<ExpressionSyntax,string> renderLeaf){
+        expression=StripParentheses(expression);
+        string Next(ExpressionSyntax item)=>RenderTupleValue(item,semanticModel,registry,renderLeaf);
+        if(expression is AnonymousObjectCreationExpressionSyntax anonymous){
+            return registry.RenderAnonymousCreation(anonymous,semanticModel,Next);
+        }else if(expression is ImplicitArrayCreationExpressionSyntax array
+            &&semanticModel.GetTypeInfo(array).Type is{} arrayType&&ContainsAnonymousType(arrayType)){
+            return "new[]{"+string.Join(",",array.Initializer.Expressions.Select(Next))+"}";
+        }else if(expression is TupleExpressionSyntax tuple
+            &&semanticModel.GetTypeInfo(tuple).Type is{} tupleType&&ContainsAnonymousType(tupleType)){
+            return "("+string.Join(",",tuple.Arguments.Select(item=>item.NameColon?.ToString()+Next(item.Expression)))+")";
+        }else{
+            return renderLeaf(expression);
+        }
+    }
+
     /// <summary>
     /// delegate 型に匿名型が含まれるラムダを、匿名型→ジェネリック record struct 透過置換で
     /// 名指し可能な型へ写像し、通常の <see cref="LambdaFunc"/>（インライン展開）として構築する。
@@ -2284,7 +2433,7 @@ public sealed partial class FLinqIncrementalGenerator {
         var returnTypeSym = funcType.TypeArguments[funcType.TypeArguments.Length-1];
 
         var strippedBody = StripParentheses(body);
-        if(ContainsAnonymousType(returnTypeSym)&&!CanRenderTupleValue(strippedBody)){
+        if(ContainsAnonymousType(returnTypeSym)&&!CanRenderTupleValue(strippedBody,semanticModel,parameters)){
             return false;
         }
 
@@ -2292,51 +2441,8 @@ public sealed partial class FLinqIncrementalGenerator {
         var returnTypeName = registry.ResolveClosedName(returnTypeSym);
 
         var bodyCollector = new List<string>();
-        var bodyText=RenderTupleValue(strippedBody);
-
-        bool CanRenderTupleValue(ExpressionSyntax expression){
-            expression=StripParentheses(expression);
-            if(semanticModel.GetTypeInfo(expression).Type is not{} type||!ContainsAnonymousType(type)){
-                return true;
-            }
-            if(expression is AnonymousObjectCreationExpressionSyntax anonymous){
-                return anonymous.Initializers.All(item=>CanRenderTupleValue(item.Expression));
-            }
-            if(expression is ImplicitArrayCreationExpressionSyntax array){
-                return array.Initializer.Expressions.All(CanRenderTupleValue);
-            }
-            if(expression is TupleExpressionSyntax tuple){
-                return tuple.Arguments.All(item=>CanRenderTupleValue(item.Expression));
-            }
-            if(expression is IdentifierNameSyntax identifier){
-                return parameters.Contains(identifier.Identifier.ValueText);
-            }
-            if(expression is MemberAccessExpressionSyntax member){
-                return CanRenderTupleValue(member.Expression)&&RootedInParameter(member.Expression);
-            }
-            return false;
-        }
-        bool RootedInParameter(ExpressionSyntax expression){
-            while(expression is MemberAccessExpressionSyntax member){expression=member.Expression;}
-            return expression is IdentifierNameSyntax id&&parameters.Contains(id.Identifier.ValueText);
-        }
-        string RenderTupleValue(ExpressionSyntax expression){
-            expression=StripParentheses(expression);
-            if(expression is AnonymousObjectCreationExpressionSyntax anonymous){
-                return registry.RenderAnonymousCreation(anonymous,semanticModel,RenderTupleValue);
-            }
-            if(expression is ImplicitArrayCreationExpressionSyntax array
-                &&semanticModel.GetTypeInfo(array).Type is{} arrayType&&ContainsAnonymousType(arrayType)){
-                return "new[]{"+string.Join(",",array.Initializer.Expressions.Select(RenderTupleValue))+"}";
-            }
-            if(expression is TupleExpressionSyntax tuple
-                &&semanticModel.GetTypeInfo(tuple).Type is{} tupleType&&ContainsAnonymousType(tupleType)){
-                return "("+string.Join(",",tuple.Arguments.Select(item=>item.NameColon?.ToString()+RenderTupleValue(item.Expression)))+")";
-            }
-            var rendered=this.RenderExpressionWithNestedCounters(expression,semanticModel,containingType,bodyCollector);
-            return AnonymousTupleRegistry.RewriteMembers(expression,semanticModel,rendered);
-        }
-
+        var bodyText=RenderTupleValue(strippedBody,semanticModel,registry,expression=>
+            AnonymousTupleRegistry.RewriteMembers(expression,semanticModel,this.RenderExpressionWithNestedCounters(expression,semanticModel,containingType,bodyCollector)));
         var capturedLocals = Array.Empty<(string Name,string TypeName)>();
         var capturesThis = false;
         var dataFlow = semanticModel.AnalyzeDataFlow(body);
@@ -3184,8 +3290,18 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         string[] typeArguments;
+        AnonymousTupleRegistry? tupleRegistry=null;
+        string[] tupleHashMembers=[];
         if(funcType.TypeArguments.Any(ContainsAnonymousType)) {
-            if(this.state.AnonymousRegistry is not {} registry||ContainsAnonymousType(funcType.TypeArguments[funcType.TypeArguments.Length-1])){return false;}
+            if(this.state.AnonymousRegistry is not {} registry||semanticModel is null){return false;}
+            var returned=funcType.TypeArguments[funcType.TypeArguments.Length-1];
+            if(ContainsAnonymousType(returned)){
+                // 匿名型を返すブロックは、どの return も組として書き直せるときだけ文として展開する。
+                if(!KeyNormalization.ReturnedByBlock(block).All(value=>CanRenderTupleValue(value,semanticModel,parameters))){return false;}
+                tupleRegistry=registry;
+                tupleHashMembers=AnonymousTupleRegistry.HashMembers(returned);
+            }else{
+            }
             typeArguments=funcType.TypeArguments.Select(registry.ResolveClosedName).ToArray();
         }else{
             typeArguments=funcType.TypeArguments.Select(typeArgument=>typeArgument.ToDisplayString(完全修飾形式)).ToArray();
@@ -3205,7 +3321,13 @@ public sealed partial class FLinqIncrementalGenerator {
             &&block.Parent is AnonymousFunctionExpressionSyntax parent
             &&semanticModel?.GetOperation(parent) is IAnonymousFunctionOperation lambda
             ?lambda.Symbol.Parameters:default;
-        var rewritten = (BlockSyntax)new ReturnToResultRewriter(semanticModel,containingType,bodyAccessorCodes,nestedCounters?.Map,anonymousParameters).Visit(block)!;
+        if(!anonymousParameters.IsDefaultOrEmpty&&semanticModel!.AnalyzeDataFlow(block) is{Succeeded:true} parameterFlow
+            &&anonymousParameters.Any(parameter=>ContainsAnonymousType(parameter.Type)&&parameterFlow.WrittenInside.Contains(parameter,SymbolEqualityComparer.Default))){
+            // 組に置き換えた引数へ、元の匿名型の値は代入できない。
+            return false;
+        }else{
+        }
+        var rewritten = (BlockSyntax)new ReturnToResultRewriter(semanticModel,containingType,bodyAccessorCodes,nestedCounters?.Map,anonymousParameters,tupleRegistry).Visit(block)!;
         // rewriterが描画済みの文を再bindingしない。this正規化も既存@thisを再変換しない。
         var bodyText=string.Join("\n",rewritten.Statements.Select(statement=>NormalizeExpressionText(statement.ToString())));
         bodyText=NormalizeGeneratedExpressionText(bodyText);
@@ -3244,6 +3366,7 @@ public sealed partial class FLinqIncrementalGenerator {
             CanGenerateMethod=false,
             CanInlineAssign=true,
             RequiresStatementInlining=true,
+            TupleHashMembers=tupleHashMembers,
             BlockBody=bodyText,
             CapturedLocals=capturedLocals,
             BodyUnsafeAccessorCodes=bodyAccessorCodes
@@ -3260,7 +3383,8 @@ public sealed partial class FLinqIncrementalGenerator {
         INamedTypeSymbol? containingType,
         List<string>? unsafeAccessorCollector,
         IReadOnlyDictionary<string,string>? replacementMap=null,
-        ImmutableArray<IParameterSymbol> anonymousParameters=default):CSharpSyntaxRewriter {
+        ImmutableArray<IParameterSymbol> anonymousParameters=default,
+        AnonymousTupleRegistry? tupleRegistry=null):CSharpSyntaxRewriter {
         public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node) => node;
         public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node) => node;
         public override SyntaxNode? VisitAnonymousMethodExpression(AnonymousMethodExpressionSyntax node) => node;
@@ -3279,6 +3403,17 @@ public sealed partial class FLinqIncrementalGenerator {
             if(this.RewriteTypeName(node) is{} type){return type;}
             return this.TryRewriteGeneratedExpression(node,out var rewritten)?rewritten:base.VisitIdentifierName(node);
         }
+        public override SyntaxNode? VisitGenericName(GenericNameSyntax node){
+            if(node.Parent is QualifiedNameSyntax or AliasQualifiedNameSyntax or MemberBindingExpressionSyntax
+                ||node.Parent is MemberAccessExpressionSyntax access&&access.Name==node){return base.VisitGenericName(node);}
+            if(this.RewriteTypeName(node) is{} type){return type;}
+            if(this.TryRewriteGeneratedExpression(node,out var rewritten)){
+                return rewritten;
+            }else{
+                return base.VisitGenericName(node);
+            }
+        }
+        public override SyntaxNode? VisitInterpolation(InterpolationSyntax node)=>ParenthesizeHole((InterpolationSyntax)base.VisitInterpolation(node)!);
         public override SyntaxNode? VisitQualifiedName(QualifiedNameSyntax node)
             => this.RewriteTypeName(node)??base.VisitQualifiedName(node);
         public override SyntaxNode? VisitAliasQualifiedName(AliasQualifiedNameSyntax node)
@@ -3296,7 +3431,7 @@ public sealed partial class FLinqIncrementalGenerator {
         public override SyntaxNode? VisitReturnStatement(ReturnStatementSyntax node) {
             var returnExpression = node.Expression is { } expr
                 ? semanticModel is not null&&containingType is not null
-                    ? this.Render(expr,semanticModel,containingType)
+                    ? this.RenderReturned(expr,semanticModel,containingType)
                     : NormalizeGeneratedExpressionText(expr.ToString())
                 : null;
             var statementText = returnExpression is not null
@@ -3320,6 +3455,14 @@ public sealed partial class FLinqIncrementalGenerator {
 
             rewritten=SyntaxFactory.ParseExpression(rendered).WithTriviaFrom(expression);
             return true;
+        }
+
+        private string RenderReturned(ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol type){
+            if(tupleRegistry is null){
+                return this.Render(expression,model,type);
+            }else{
+                return RenderTupleValue(expression,model,tupleRegistry,leaf=>this.Render(leaf,model,type));
+            }
         }
 
         private string Render(ExpressionSyntax expression,SemanticModel model,INamedTypeSymbol type){

@@ -266,6 +266,14 @@ internal abstract class Fragment(
         }
         return $"{destination}={this.FuncInvoke(func,methodName,arguments)};";
     }
+    // 差し替えメソッドの本体へ直接書く文の中で使う。デリゲートはフィールドではなくローカル変数にあるので、this. を付けない。
+    private protected string FuncAssignInMethod(FuncFragment func,string methodName,string destination,params string[] arguments){
+        if(func.CanInvokeAsDelegate&&!func.RequiresStatementInlining){
+            return this.FuncAssignStatic(func,methodName,destination,arguments);
+        }else{
+            return this.FuncAssign(func,methodName,destination,arguments);
+        }
+    }
     // FuncAssign の呼び出し側は、代入先(destination)を先に宣言してから呼ぶ。ラムダの本体が別の LINQ 呼び出し(c=>c.Sum() など)のとき、
     // その展開が「型 代入先;」という宣言を自分で出すと、同じ名前を2回宣言することになる(CS0128)。
     // 展開の中の「宣言だけの行」を取り除く(代入先は呼び出し側が宣言済みなので、代入はそのまま通る)。

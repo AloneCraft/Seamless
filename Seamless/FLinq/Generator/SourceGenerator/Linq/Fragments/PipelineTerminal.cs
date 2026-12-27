@@ -4111,7 +4111,7 @@ if({{arrayExprFod}}.Length==0) {
         foreach(var prep in prefixPrepends) {
             builder.AppendLine($"    if({actualVariableName}) {{");
             builder.AppendLine($"        bool __allCond{this.result}=default!;");
-            AppendIndented(builder,this.FuncAssign(func1!,"All",$"__allCond{this.result}",prep.Value!),"        ");
+            AppendIndented(builder,this.FuncAssignInMethod(func1!,"All",$"__allCond{this.result}",prep.Value!),"        ");
             builder.AppendLine($"        if(!__allCond{this.result}) {actualVariableName}=false;");
             builder.AppendLine("    }");
         }
@@ -4120,7 +4120,7 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"            var {sourceItemName}={spanName}[{indexName}];");
         var currentItem = this.AppendDirectSpanPipelineScalarStages(builder,sourceItemName,"            ",sliceIndices);
         builder.AppendLine($"            bool __allCond{this.result}=default!;");
-        AppendIndented(builder,this.FuncAssign(func1!,"All",$"__allCond{this.result}",currentItem),"            ");
+        AppendIndented(builder,this.FuncAssignInMethod(func1!,"All",$"__allCond{this.result}",currentItem),"            ");
         builder.AppendLine($"            if(!__allCond{this.result}) {{");
         builder.AppendLine($"                {actualVariableName}=false;");
         builder.AppendLine($"                break;");
@@ -4130,7 +4130,7 @@ if({{arrayExprFod}}.Length==0) {
         foreach(var app in prefixAppends) {
             builder.AppendLine($"    if({actualVariableName}) {{");
             builder.AppendLine($"        bool __allCond{this.result}=default!;");
-            AppendIndented(builder,this.FuncAssign(func1!,"All",$"__allCond{this.result}",app.Value!),"        ");
+            AppendIndented(builder,this.FuncAssignInMethod(func1!,"All",$"__allCond{this.result}",app.Value!),"        ");
             builder.AppendLine($"        if(!__allCond{this.result}) {actualVariableName}=false;");
             builder.AppendLine("    }");
         }
@@ -5415,7 +5415,7 @@ if({{arrayExprFod}}.Length==0) {
         builder.AppendLine($"using(var {this.EnumeratorName()}={pipeline.GetEnumeratorExpression}){{");
         builder.AppendLine($"    while({this.EnumeratorName()}.TryGetNext(out var {item})){{");
         builder.AppendLine($"        bool {keep}=default!;");
-        builder.AppendLine(IndentLines(this.FuncAssign(contract.Predicate!,"Last",keep,item),"        "));
+        builder.AppendLine(IndentLines(this.FuncAssignInMethod(contract.Predicate!,"Last",keep,item),"        "));
         builder.AppendLine($"        if({keep}){{{destination}={item};{markFound}}}");
         builder.AppendLine("    }");
         builder.AppendLine("}");
@@ -5773,10 +5773,10 @@ if({{arrayExprFod}}.Length==0) {
             builder.AppendLine($"}}");
             builder.AppendLine($"while({eName}.TryGetNext(out var {itemName})) {{");
             builder.AppendLine($"    {keyType} {keyName}=default!;");
-            AppendIndented(builder,this.FuncAssign(func1Code!,"ToDictionary",keyName,itemName),"    ");
+            AppendIndented(builder,this.FuncAssignInMethod(func1Code!,"ToDictionary",keyName,itemName),"    ");
             if(func2Code is not null) {
                 builder.AppendLine($"    {valType} {valName}=default!;");
-                AppendIndented(builder,this.FuncAssign(func2Code,"ToDictionary",valName,itemName),"    ");
+                AppendIndented(builder,this.FuncAssignInMethod(func2Code,"ToDictionary",valName,itemName),"    ");
                 builder.AppendLine($"    {actualVariableName}.Add({keyName},{valName});");
             } else {
                 builder.AppendLine($"    {actualVariableName}.Add({keyName},({valType})(object?){itemName}!);");

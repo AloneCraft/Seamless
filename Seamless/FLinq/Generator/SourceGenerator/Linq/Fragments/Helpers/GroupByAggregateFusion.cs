@@ -229,7 +229,8 @@ internal static class GroupByAggregateFusion {
         ref int uniqueNumber,
         out GroupByAggregatePlan plan) {
         plan=null!;
-        if(funcFragment.ContainsNoHoist){return false;}
+        // デリゲートで持つ関数は、外側の変数を元の場所で共有している。本体を集計の中へ移さない。
+        if(funcFragment.ContainsNoHoist||funcFragment.CanInvokeAsDelegate){return false;}
 
         // Check all references to groupParamName
         var idNodes = bodyExpr.DescendantNodesAndSelf().OfType<IdentifierNameSyntax>()
@@ -316,7 +317,7 @@ internal static class GroupByAggregateFusion {
                 var paramType = method.Parameters[actualArgStartIndex].Type;
                 if(!services.BuildFunc(innerArgExpr,paramType,ref uniqueNumber,out var innerFunc)
                     ||!services.CanUseFunc(innerFunc)
-                    ||innerFunc.ContainsNoHoist) {
+                    ||innerFunc.ContainsNoHoist||innerFunc.CanInvokeAsDelegate) {
                     return false;
                 }
                 item.InnerFunc=innerFunc;

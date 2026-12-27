@@ -36,6 +36,98 @@ public sealed class LinqExpansionResultTests{
     [InlineData("names.SelectMany(v=>v).Where(c=>c!='b').ToArray()")]
     public void StringSourcesKeepTheirResult(string query)=>AssertSameResult(query);
 
+    // メソッドの名前だけを渡す所は、条件式の枝でも、型引数を書いても、非公開でも、同じデリゲートになる。名前が別の名前の先頭と同じでも混ざらない。
+    private const string Groups="""
+        private static int Sum(Row row)=>row.N%2;
+        private static readonly Func<Row,int> SumOf=row=>row.N;
+        private static T Generic<T>(T value)=>value;
+        public static T PublicGeneric<T>(T value)=>value;
+        private static int Taken;
+        public sealed class Counter(int step){public int Add(Row row)=>row.N+step;}
+        private static Counter Next(){Taken++;return new(Taken);}
+        """;
+    [Theory]
+    [InlineData("rows.DistinctBy(rows.Length>2?Sum:SumOf).Count()")]
+    [InlineData("rows.DistinctBy(rows.Length>9?Sum:SumOf).Count()")]
+    [InlineData("rows.DistinctBy(row=>row.N>0?Sum(row):SumOf(row)).Count()")]
+    [InlineData("rows.Select(row=>row.N>1?Sum:SumOf).Count()")]
+    [InlineData("rows.DistinctBy(Generic<Row>).Count()")]
+    [InlineData("rows.DistinctBy(PublicGeneric<Row>).Count()")]
+    [InlineData("rows.DistinctBy(Generic).Select(Generic<object>).Count()")]
+    [InlineData("rows.Join(rows,Generic<Row>,Target.Generic<Row>,(a,b)=>a.N+b.N).ToArray()")]
+    [InlineData("rows.DistinctBy((Func<Row,int>)Sum).Count()")]
+    [InlineData("rows.Select(Next().Add).ToArray().Concat([Taken]).ToArray()")]
+    [InlineData("rows.Select(row=>Generic(row.N)+Generic<int>(row.N)).ToArray()")]
+    public void MethodNamesBecomeTheSameDelegate(string query)=>AssertSameResult(query,Groups);
+
+    // 複数の文を持つラムダが匿名型を返しても、後の段から要素を読める。
+    [Theory]
+    [InlineData("rows.Select(row=>{var n=row.N+1;return new{row.Name,n};}).Where(v=>v.n>1).Select(v=>v.Name+v.n).ToArray()")]
+    [InlineData("rows.Select(row=>{var n=row.N+1;return new{n};}).Select(v=>{var m=v.n*2;return new{m,v};}).Select(v=>v.m+v.v.n).ToArray()")]
+    [InlineData("rows.Select(row=>{var made=new{row.Name,n=row.N};return made;}).Where(v=>v.n>0).Select(v=>v.Name).ToArray()")]
+    [InlineData("rows.Select(row=>{if(row.N>1){return new{row.Name,n=0};}return new{Name=\"x\",n=row.N};}).Select(v=>v.Name+v.n).ToArray()")]
+    [InlineData("rows.Select(row=>{try{if(row.N>1){throw new Exception(\"e\");}return new{n=row.N};}catch(Exception e){return new{n=-e.Message.Length};}}).Select(v=>v.n).ToArray()")]
+    [InlineData("rows.DistinctBy(row=>{var n=row.N%2;return new{n,Big=row.N>9};}).Select(row=>row.N).ToArray()")]
+    [InlineData("rows.Join(rows,row=>{var n=row.N;return new{n,row.Name};},row=>{var n=row.N;return new{n,row.Name};},(a,b)=>a.N+b.Name).ToArray()")]
+    [InlineData("rows.GroupBy(row=>row.N%2,(key,group)=>{var count=group.Count();return new{key,count};}).Select(v=>v.key+v.count).ToArray()")]
+    [InlineData("rows.Zip(names,(row,name)=>{var n=row.N;return new{n,name};}).Select(v=>v.name+v.n).ToArray()")]
+    public void AnonymousResultsOfStatementLambdasKeepTheirMembers(string query)=>AssertSameResult(query);
+
+    // 外側の変数を書き換えるラムダは、変数の写しではなく元の変数を使う。
+    [Theory]
+    [InlineData("var n=0;var made=rows.Select(row=>{n+=row.N;return new{row.Name,n};}).Select(v=>v.Name+v.n).ToArray();return string.Join(\",\",made)+n;")]
+    [InlineData("var n=1;var made=rows.Select(row=>{var m=row.N*n;return new{m};}).Select(v=>v.m);n=10;return string.Join(\",\",made.ToArray());")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N}).Select(v=>{n+=v.N;return n;}).ToArray();return string.Join(\",\",made)+n;")]
+    [InlineData("var n=1;var made=rows.Select(row=>new{row.N}).Select(v=>{var m=v.N*n;return m;});n=10;return string.Join(\",\",made.ToArray());")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N}).DistinctBy(v=>{n++;return v.N%2;}).Count();return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N}).Any(v=>{n++;return v.N>0;});return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.Select(row=>new{row.N}).ToDictionary(v=>{n++;return v.N;},v=>v.N+n);return string.Join(\",\",made)+n;")]
+    [InlineData("var n=0;var made=rows.Where(row=>row.N>0).ToDictionary(row=>{n++;return row.N;},row=>row.N+n);return string.Join(\",\",made)+n;")]
+    [InlineData("var n=0;var made=rows.Select(row=>row.N).All(v=>{n++;return v<1;});return made+\"/\"+n;")]
+    [InlineData("var n=0;var made=rows.GroupBy(row=>row.N%2).Select(group=>group.Sum(row=>{n++;return row.N;})).ToArray();return string.Join(\",\",made)+n;")]
+    [InlineData("int n;if(rows.Length>2){n=1;}else{n=2;}var made=rows.Select(row=>new{row.N}).GroupBy(v=>v.N%2+n).Select(group=>group.Key+group.Sum(v=>v.N+n)).ToArray();return string.Join(\",\",made);")]
+    public void LambdasShareOuterVariables(string body)=>AssertSameResult("F(rows)","private static string F(Row[] rows){"+body+"}");
+
+    // 型引数を持つ型の名前は、入れ子の型の中でも文の中でも、型引数ごと完全な名前になる。
+    [Theory]
+    [InlineData("Inner.F(rows)","public sealed class Inner{public static int F(Row[] rows)=>new List<Row>(rows.Where(row=>row.N>0)).Count;}")]
+    [InlineData("Inner.F(rows)","public sealed class Inner{public static int F(Row[] rows){var made=new Dictionary<int,List<Row>>();made[1]=new List<Row>(rows.Where(row=>row.N>0).ToArray());return made[1].Count;}}")]
+    [InlineData("rows.Select(row=>{List<Row> made=new List<Row>{row};return made.Count+made[0].N;}).ToArray()","")]
+    public void GenericTypeNamesAreQualified(string query,string members)=>AssertSameResult(query,members);
+
+    // 並べた引数を ReadOnlySpan や IEnumerable で受け取る params へ、展開した値を渡せる。
+    [Theory]
+    [InlineData("string.Join(\"|\",rows.Where(row=>row.N>0).Count())")]
+    [InlineData("string.Join(\"|\",rows.Count(row=>row.N>0),names.Length,1.5m)")]
+    [InlineData("string.Join('|',names.Where(v=>v!=\"\").Count(),\"x\")")]
+    [InlineData("rows.Select(row=>Span()+Span(row.N)+Span(1,row.N)+Many()+Many(1,row.N)+Listed(\"a\",1,2)).ToArray()")]
+    public void ParamsCollectionsReceiveTheSameValues(string query)=>AssertSameResult(query,"""
+        private static string Span(params ReadOnlySpan<int> values)=>"s"+values.Length;
+        public static string Many(params IEnumerable<int> values)=>"m"+string.Concat(values);
+        private static string Listed(string head,params List<int> values)=>head+values.Count;
+        """);
+
+    // 型引数を持つメソッドの中の LINQ は、型引数とその制約を補助の型へ引き継ぐ。
+    [Theory]
+    [InlineData("F(rows).Count+F(names).Count","static List<T> F<T>(T[] values)=>new List<T>(values.Where(v=>v is not null));")]
+    [InlineData("F(names)","static int F<T>(T[] values)=>values.Count(v=>EqualityComparer<T>.Default.Equals(v,values[0]));")]
+    [InlineData("F(names)","static string F<T>(T[] values)=>string.Join(\"|\",values.Select(v=>typeof(T).Name+typeof(List<T>).Name+default(T)).ToArray());")]
+    [InlineData("F(names)","static int F<T>(T[] values)=>values.Where(v=>Known(v)).Where(Known).Where(Known<T>).Count();private static bool Known<T>(T value)=>value is not null;")]
+    [InlineData("F<Row>(2)+F<int>(3)","static int F<T>(int count) where T:new() =>Enumerable.Range(0,count).Select(v=>new T()).ToArray().Length;")]
+    [InlineData("F(names)","static T F<T>(T[] values) where T:IComparable<T> =>values.Where(v=>v.CompareTo(values[0])>=0).OrderBy(v=>v).First();")]
+    [InlineData("F(new[]{2,5,2})","static int F<T>(T[] values) where T:struct,IEquatable<T> =>values.Select(v=>(T?)v).Where(v=>v.HasValue&&v.Value.Equals(values[0])).Count();")]
+    [InlineData("F(new[]{2,5,2})","static T F<T>(T[] values) where T:System.Numerics.INumber<T> =>values.Select(v=>v+T.One).Aggregate(T.Zero,(a,b)=>a+b);")]
+    public void GenericMethodsKeepTheirTypeParameters(string query,string members)=>AssertSameResult(query,members);
+
+    // 補間文字列の穴では、: から後ろが書式になる。完全な名前の global:: を書式と読ませない。
+    [Theory]
+    [InlineData("rows.Select(row=>$\"{Math.Max(row.N,1)}\").ToArray()")]
+    [InlineData("rows.Select(row=>$\"{Math.Max(row.N,1),4:D3}{{{DateTimeKind.Utc}}}\").ToArray()")]
+    [InlineData("rows.Select(row=>$\"{(row.N>0?$\"{Math.Max(row.N,5)}\":\"z\")}{Limit}{Target.Limit}\").ToArray()")]
+    [InlineData("rows.Select(row=>{var n=row.N;return $@\"\\{Math.Max(n,1)}\"\"\";}).ToArray()")]
+    [InlineData("$\"{Math.Max(rows.Count(row=>row.N>0),1)}:{Node.Root.V}\"")]
+    public void TypeNamesInsideInterpolationsAreNotFormats(string query)=>AssertSameResult(query,"private static int Limit=7;");
+
     // ラムダの引数と同じ名前が文字列・文字・メンバー名に出てきても、そこは置き換えない。
     [Theory]
     [InlineData("names.Where(a=>a!=\"a\").ToArray()")]

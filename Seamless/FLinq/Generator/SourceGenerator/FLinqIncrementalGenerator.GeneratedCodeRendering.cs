@@ -353,7 +353,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// </summary>
     private static string NormalizeGeneratedExpressionText(string value){
         var text=NormalizeExpressionText(value);
-        if(text.IndexOf("this",StringComparison.Ordinal)<0){return text;}
+        if(text.IndexOf("this",StringComparison.Ordinal)<0&&text.IndexOf("$",StringComparison.Ordinal)<0){return text;}
         var builder=new StringBuilder(text.Length);
         foreach(var token in SyntaxFactory.ParseTokens(text,options:GeneratedExpressionParseOptions)){
             if(token.IsKind(SyntaxKind.ThisKeyword)){
@@ -370,8 +370,20 @@ public sealed partial class FLinqIncrementalGenerator {
         return builder.ToString();
     }
 
+    /// <summary>
+    /// 補間文字列の穴の式を括弧で囲む。穴の中の名前を global:: で始まる名前へ書き換えると、括弧の外の : から後ろが書式として読まれるため。
+    /// </summary>
+    private static InterpolationSyntax ParenthesizeHole(InterpolationSyntax node){
+        if(node.Expression is ParenthesizedExpressionSyntax or LiteralExpressionSyntax){
+            return node;
+        }else{
+            return node.WithExpression(SyntaxFactory.ParenthesizedExpression(node.Expression.WithoutTrivia()).WithTriviaFrom(node.Expression));
+        }
+    }
+
     private sealed class GeneratedThisExpressionRewriter:CSharpSyntaxRewriter{
         public override SyntaxNode? VisitThisExpression(ThisExpressionSyntax node)=>SyntaxFactory.IdentifierName("@this").WithTriviaFrom(node);
+        public override SyntaxNode? VisitInterpolation(InterpolationSyntax node)=>ParenthesizeHole((InterpolationSyntax)base.VisitInterpolation(node)!);
     }
 
     private static string RenderArgumentForGeneratedMethod(
@@ -659,8 +671,47 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }
 
+        // メソッド名だけを渡す所(メソッドグループ)は、引数でも条件式の枝でも、同じ形でデリゲートを作る。
+        // 後の置き換えは名前や型引数の一部だけを書き換えるので、全体が元の形のうちに置き換える。
+        var groupTexts=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var node in allNodes.OrderByDescending(static node=>node.Span.Length)){
+            if(node is ExpressionSyntax group&&TryRenderMethodGroup(group,semanticModel,containingType,unsafeAccessorCollector,replacementMap,out var delegateText)
+                &&groupTexts.Add(NormalizeGeneratedExpressionText(group.ToString()))){
+                text=ReplaceExpressionFragment(text,NormalizeGeneratedExpressionText(group.ToString()),delegateText);
+                if(group is MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax receiver} access){
+                    // Next().Sum の Next() は、前の置き換えで既に書き換わっている。
+                    text=ReplaceExpressionFragment(text,RenderExpressionForGeneratedMethod(receiver,semanticModel,containingType,unsafeAccessorCollector,replacementMap)+"."+access.Name,delegateText);
+                }else{
+                }
+            }else{
+            }
+        }
+        // 生成コードから見えない型の静的メンバー(Target.K)。先に Target だけを書き換えると、置き換えた後に global:: が残る。
+        foreach(var memberAccess in allMemberAccesses.OrderByDescending(static memberAccess=>memberAccess.Span.Length)){
+            var member=semanticModel.GetSymbolInfo(memberAccess).Symbol;
+            if(member is not (IFieldSymbol{IsStatic:true} or IPropertySymbol{IsStatic:true,GetMethod:not null})
+                ||CanAccessFromGeneratedCode(member)||IsInsideNameof(memberAccess)){
+                continue;
+            }else{
+            }
+            var staticMember=member switch{
+                IFieldSymbol{HasConstantValue:true} constant=>RenderConstantValue(constant.ConstantValue),
+                IFieldSymbol staticField=>RenderFieldForwardExpression(staticField,memberAccess,semanticModel,unsafeAccessorCollector),
+                _=>RenderStaticPropertyForwardExpression((IPropertySymbol)member,unsafeAccessorCollector),
+            };
+            text=ReplaceExpressionFragment(text,NormalizeGeneratedExpressionText(memberAccess.ToString()),staticMember);
+        }
+        // List<Order> のような型は、型引数だけを先に書き換えると List が残って見つからなくなる。長いものから、型の全体を書き換える。
+        foreach(var generic in allNodes.OfType<GenericNameSyntax>().OrderByDescending(static generic=>generic.Span.Length)){
+            if(!IsQualifiedName(generic)&&!IsInsideNameof(generic)&&semanticModel.GetSymbolInfo(generic).Symbol is INamedTypeSymbol genericType&&!GenerationPipeline.ContainsAnonymousType(genericType)){
+                text=ReplaceTypeNameForGeneratedMethod(text,NormalizeExpressionText(generic.ToString()),genericType.ToDisplayString(完全修飾形式));
+            }else{
+            }
+        }
+
         foreach(var identifier in allIdentifiers) {
-            if(IsMemberAccessName(identifier)||IsInsideNameof(identifier)) {
+            // var は書き換えない。変数ごとに型が違い、匿名型は名前を書けない。
+            if(IsMemberAccessName(identifier)||IsInsideNameof(identifier)||identifier.IsVar) {
                 continue;
             }
 
@@ -690,30 +741,6 @@ public sealed partial class FLinqIncrementalGenerator {
                     ? $"@this.{EscapeIdentifier(instanceProperty.Name)}"
                     : RenderPropertyForwardExpression(instanceProperty,"@this",unsafeAccessorCollector);
                 text=ReplaceIdentifierReference(text,identifierText,propertyExpression);
-                continue;
-            }
-
-            if(identifier.Parent is ArgumentSyntax argument
-                &&argument.Expression==identifier
-                &&semanticModel.GetSymbolInfo(identifier).Symbol is IMethodSymbol methodGroup
-                &&methodGroup.MethodKind==MethodKind.Ordinary
-                &&SymbolEqualityComparer.Default.Equals(methodGroup.ContainingType,containingType)) {
-                var methodGroupText = NormalizeExpressionText(identifier.ToString());
-                string replacement;
-                if(semanticModel.GetTypeInfo(identifier).ConvertedType is INamedTypeSymbol delegateType
-                    &&GenerationPipeline.IsInlineDelegateType(delegateType)) {
-                    replacement=RenderDelegateCreateExpression(
-                        methodGroup,
-                        delegateType,
-                        methodGroup.IsStatic ? null : "@this",
-                        unsafeAccessorCollector);
-                } else {
-                    replacement=$"@this.{EscapeIdentifier(methodGroup.Name)}";
-                    if(methodGroup.IsStatic) {
-                        replacement=$"{methodGroup.ContainingType.ToDisplayString(完全修飾形式)}.{EscapeIdentifier(methodGroup.Name)}";
-                    }
-                }
-                text=ReplaceIdentifierReference(text,methodGroupText,replacement);
                 continue;
             }
 
@@ -751,25 +778,6 @@ public sealed partial class FLinqIncrementalGenerator {
             text=ReplaceIdentifierReference(text,identifierText,fieldExpression);
         }
 
-        foreach(var memberAccess in allMemberAccesses) {
-            if(semanticModel.GetSymbolInfo(memberAccess).Symbol is not IMethodSymbol method
-                ||method.MethodKind!=MethodKind.Ordinary
-                ||CanAccessFromGeneratedCode(method)
-                ||semanticModel.GetTypeInfo(memberAccess).ConvertedType is not INamedTypeSymbol delegateType
-                ||!GenerationPipeline.IsInlineDelegateType(delegateType)) {
-                continue;
-            }
-
-            var memberText = NormalizeGeneratedExpressionText(memberAccess.ToString());
-            var receiver = method.IsStatic
-                ? null
-                : NormalizeGeneratedExpressionText(memberAccess.Expression.ToString());
-            text=text.Replace(
-                memberText,
-                RenderDelegateCreateExpression(method,delegateType,receiver,unsafeAccessorCollector),
-                StringComparison.Ordinal);
-        }
-
         foreach(var objectCreation in allObjectCreations) {
             var typeSymbol = semanticModel.GetTypeInfo(objectCreation.Type).Type;
             if(typeSymbol is null) {
@@ -797,15 +805,13 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         foreach(var memberAccess in allMemberAccesses) {
-            if(semanticModel.GetSymbolInfo(memberAccess).Symbol is not IFieldSymbol field
+            if(semanticModel.GetSymbolInfo(memberAccess).Symbol is not IFieldSymbol{IsStatic:false} field
                 ||CanAccessFromGeneratedCode(field)) {
                 continue;
             }
 
             var memberText = NormalizeGeneratedExpressionText(memberAccess.ToString());
-            var replacement = field.HasConstantValue
-                ? RenderConstantValue(field.ConstantValue)
-                : RenderFieldForwardExpression(field,memberAccess,semanticModel,unsafeAccessorCollector);
+            var replacement = RenderFieldForwardExpression(field,memberAccess,semanticModel,unsafeAccessorCollector);
             text=text.Replace(
                 memberText,
                 replacement,
@@ -885,7 +891,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// <br/>public/internal メソッドは完全修飾名で直接呼び出し、
     /// 非 public メソッドは <c>UnsafeAccessor</c> 経由のアクセサ宣言を生成して呼び出す。
     /// static / インスタンスでアクセサの生成方法が異なる（<c>StaticMethod</c> / <c>Method</c>）。
-    /// ジェネリックかつ非 public のメソッドは <c>UnsafeAccessor</c> で型引数を渡せないため失敗を返す。
+    /// 型引数を持つ非 public のメソッドは、同じ型引数を持つアクセサを宣言する。
     /// </summary>
     private static bool TryRenderOrdinaryMethodInvocationExpression(
         IMethodSymbol method,
@@ -896,10 +902,6 @@ public sealed partial class FLinqIncrementalGenerator {
         IReadOnlyDictionary<string,string>? replacementMap,
         out string expressionText) {
         expressionText=string.Empty;
-        if(method.IsGenericMethod
-            &&method.DeclaredAccessibility is not (Accessibility.Public or Accessibility.Internal or Accessibility.ProtectedOrInternal)) {
-            return false;
-        }
         var explicitTypeArgs = InvocationHasExplicitTypeArguments(invocation) ? RenderTypeArgumentList(method) : string.Empty;
         var declaringType = method.ContainingType.ToDisplayString(完全修飾形式);
         if(method.IsStatic&&invocation.ArgumentList.Arguments.Any(static argument => argument.NameColon is not null)
@@ -922,7 +924,8 @@ public sealed partial class FLinqIncrementalGenerator {
                 return true;
             }
             var accessorName = $"__StaticMethod_{SanitizeIdentifier(method.ContainingType.Name)}_{SanitizeIdentifier(method.Name)}";
-            var returnTypeName = method.ReturnsVoid ? "void" : method.ReturnType.ToDisplayString(完全修飾形式);
+            var (staticSignature,staticAccessorTypeParameters,staticAccessorConstraints,staticAccessorTypeArguments)=アクセサ署名(method);
+            var returnTypeName = staticSignature.ReturnsVoid ? "void" : staticSignature.ReturnType.ToDisplayString(完全修飾形式);
             string targetType;
             string targetValue;
             if(method.ContainingType.IsValueType){
@@ -933,14 +936,13 @@ public sealed partial class FLinqIncrementalGenerator {
                 targetValue="null";
             }
             var paramParts = new List<string> { $"{targetType} _" };
-            foreach(var param in method.Parameters) {
+            foreach(var param in staticSignature.Parameters) {
                 paramParts.Add(ParameterDeclarationForAccessor(param));
             }
             // 含有型/戻り値/引数がジェネリック（例: Base<T> の非公開 static）ならアクセサをジェネリック extern にする。
-            var (staticAccessorTypeParameters,staticAccessorConstraints)=アクセサ型パラメータ(アクセサ署名型集合(method));
             var accessorCode = $"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.StaticMethod, Name = \"{method.Name}\")]\nprivate static extern {returnTypeName} {accessorName}{staticAccessorTypeParameters}({string.Join(", ",paramParts)}){staticAccessorConstraints};";
             unsafeAccessorCollector?.Add(accessorCode);
-            expressionText=$"{accessorName}{staticAccessorTypeParameters}({targetValue}{(actualArguments.Count>0 ? ", "+argumentList : string.Empty)})";
+            expressionText=$"{accessorName}{staticAccessorTypeArguments}({targetValue}{(actualArguments.Count>0 ? ", "+argumentList : string.Empty)})";
             return true;
         }
         if(invocation.Expression is MemberBindingExpressionSyntax) {
@@ -957,16 +959,16 @@ public sealed partial class FLinqIncrementalGenerator {
             return true;
         }
         var instanceAccessorName = $"__Method_{SanitizeIdentifier(method.ContainingType.Name)}_{SanitizeIdentifier(method.Name)}";
-        var instanceReturnTypeName = method.ReturnsVoid ? "void" : method.ReturnType.ToDisplayString(完全修飾形式);
+        var (instanceSignature,instanceAccessorTypeParameters,instanceAccessorConstraints,instanceAccessorTypeArguments)=アクセサ署名(method);
+        var instanceReturnTypeName = instanceSignature.ReturnsVoid ? "void" : instanceSignature.ReturnType.ToDisplayString(完全修飾形式);
         var instanceParamParts = new List<string> { $"{declaringType} @this" };
-        foreach(var param in method.Parameters) {
+        foreach(var param in instanceSignature.Parameters) {
             instanceParamParts.Add(ParameterDeclarationForAccessor(param));
         }
         // 含有型/戻り値/引数がジェネリック（例: Base<T> の protected インスタンス）ならアクセサをジェネリック extern にする。
-        var (instanceAccessorTypeParameters,instanceAccessorConstraints)=アクセサ型パラメータ(アクセサ署名型集合(method));
         var instanceAccessorCode = $"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"{method.Name}\")]\nprivate static extern {instanceReturnTypeName} {instanceAccessorName}{instanceAccessorTypeParameters}({string.Join(", ",instanceParamParts)}){instanceAccessorConstraints};";
         unsafeAccessorCollector?.Add(instanceAccessorCode);
-        expressionText=$"{instanceAccessorName}{instanceAccessorTypeParameters}({receiverText}{(actualArguments.Count>0 ? ", "+argumentList : string.Empty)})";
+        expressionText=$"{instanceAccessorName}{instanceAccessorTypeArguments}({receiverText}{(actualArguments.Count>0 ? ", "+argumentList : string.Empty)})";
         return true;
     }
     /// <summary>
@@ -1001,13 +1003,12 @@ public sealed partial class FLinqIncrementalGenerator {
                 if(positionalArgs.Count<paramsIndex||invocation.ArgumentList.Arguments.Any(a => a.NameColon is not null)) {
                     return false;
                 }
-                var elementTypeName = ((IArrayTypeSymbol)parameters[paramsIndex].Type).ElementType.ToDisplayString(完全修飾形式);
                 var elements = positionalArgs.Skip(paramsIndex)
                     .Select(a => RenderArgumentForGeneratedMethod(a,semanticModel,containingType,unsafeAccessorCollector,replacementMap));
                 for(var i = 0;i<paramsIndex;i++) {
                     slots[i]=RenderArgumentForGeneratedMethod(positionalArgs[i],semanticModel,containingType,unsafeAccessorCollector,replacementMap);
                 }
-                slots[paramsIndex]=$"new {elementTypeName}[] {{ {string.Join(", ",elements)} }}";
+                slots[paramsIndex]=RenderParamsCollection(parameters[paramsIndex].Type,elements.ToArray());
                 actualArguments=slots.Select(static slot => slot!).ToList();
                 return true;
             }
@@ -1041,8 +1042,8 @@ public sealed partial class FLinqIncrementalGenerator {
                 continue;
             }
             var parameter = method.Parameters[i];
-            if(parameter.IsParams&&parameter.Type is IArrayTypeSymbol paramsArray) {
-                slots[i]=$"global::System.Array.Empty<{paramsArray.ElementType.ToDisplayString(完全修飾形式)}>()";
+            if(parameter.IsParams) {
+                slots[i]=RenderParamsCollection(parameter.Type,[]);
             } else if(parameter.HasExplicitDefaultValue) {
                 slots[i]=RenderParameterDefault(parameter);
             } else {
@@ -1051,6 +1052,21 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         actualArguments=slots.Select(static slot => slot!).ToList();
         return true;
+    }
+    /// <summary>
+    /// params の引数へ渡す値を、並べて書いた引数から作る。配列でない params(ReadOnlySpan など)は、コンパイラーが作る値と同じになるコレクション式で書く。
+    /// </summary>
+    private static string RenderParamsCollection(ITypeSymbol type,IReadOnlyList<string> elements){
+        if(type is not IArrayTypeSymbol array){
+            return $"(({type.ToDisplayString(完全修飾形式)})[{string.Join(", ",elements)}])";
+        }else{
+        }
+        var elementTypeName=array.ElementType.ToDisplayString(完全修飾形式);
+        if(elements.Count==0){
+            return $"global::System.Array.Empty<{elementTypeName}>()";
+        }else{
+            return $"new {elementTypeName}[] {{ {string.Join(", ",elements)} }}";
+        }
     }
     /// <summary>
     /// 通常メソッド呼び出しのレシーバー式テキストを解決する。
@@ -1069,7 +1085,7 @@ public sealed partial class FLinqIncrementalGenerator {
             receiverText=RenderExpressionForGeneratedMethod(memberAccess.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
             return true;
         }
-        if(invocation.Expression is IdentifierNameSyntax) {
+        if(invocation.Expression is SimpleNameSyntax) {
             receiverText="@this";
             return true;
         }
@@ -1095,11 +1111,15 @@ public sealed partial class FLinqIncrementalGenerator {
         return ReplaceValueReferences(text,pattern,qualifiedName,preserveLiterals:true);
     }
 
-    private static string ReplaceExpressionFragment(string text,string oldText,string newText) =>
-        GeneratedTextReferences.Replace(
-            text,
-            $@"(?<!\w|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(oldText)}",
-            newText);
+    private static string ReplaceExpressionFragment(string text,string oldText,string newText){
+        var pattern=$@"(?<!\w|(?<!\.)\.){System.Text.RegularExpressions.Regex.Escape(oldText)}";
+        if(SyntaxFacts.IsIdentifierPartCharacter(oldText[oldText.Length-1])){
+            // Sum を置き換えるときに、SumOf の先頭を置き換えない。
+            pattern+=@"(?!\w)";
+        }else{
+        }
+        return GeneratedTextReferences.Replace(text,pattern,newText);
+    }
 
     private static bool CanAccessFromGeneratedCode(ISymbol symbol) {
         for(var current = symbol;current is not null&&current is not INamespaceSymbol;current=current.ContainingSymbol) {
@@ -1108,6 +1128,53 @@ public sealed partial class FLinqIncrementalGenerator {
             }
         }
         return true;
+    }
+
+    /// <summary><c>N.List&lt;T&gt;</c> の右側か。右側だけを完全な名前に書き換えると、名前が二重になる。</summary>
+    private static bool IsQualifiedName(SimpleNameSyntax name)=>
+        name.Parent is QualifiedNameSyntax qualified&&qualified.Right==name
+        ||name.Parent is AliasQualifiedNameSyntax alias&&alias.Name==name
+        ||name.Parent is MemberAccessExpressionSyntax access&&access.Name==name
+        ||name.Parent is MemberBindingExpressionSyntax;
+
+    /// <summary>
+    /// <paramref name="expression"/> がデリゲートへ変換するメソッドの名前(<c>Sum</c>・<c>Generic&lt;Order&gt;</c>・<c>Target.Sum</c>)なら、生成コードから作れるデリゲートの式を返す。
+    /// </summary>
+    private static bool TryRenderMethodGroup(ExpressionSyntax expression,SemanticModel semanticModel,INamedTypeSymbol containingType,List<string>? unsafeAccessorCollector,
+        IReadOnlyDictionary<string,string>? replacementMap,out string rendered){
+        rendered=string.Empty;
+        if(expression is not (SimpleNameSyntax or MemberAccessExpressionSyntax{RawKind:(int)SyntaxKind.SimpleMemberAccessExpression})
+            ||expression is SimpleNameSyntax name&&IsQualifiedName(name)
+            ||expression.Parent is InvocationExpressionSyntax||IsInsideNameof(expression)
+            ||semanticModel.GetSymbolInfo(expression).Symbol is not IMethodSymbol{MethodKind:MethodKind.Ordinary,ReducedFrom:null} method
+            ||(semanticModel.GetTypeInfo(expression).ConvertedType??CastType()) is not INamedTypeSymbol{TypeKind:TypeKind.Delegate} delegateType
+            ||GenerationPipeline.ContainsAnonymousType(delegateType)
+            ||method.Parameters.Any(static parameter=>parameter.RefKind!=RefKind.None)&&!CanAccessFromGeneratedCode(method)){
+            return false;
+        }else{
+        }
+        string? receiver;
+        if(method.IsStatic){
+            receiver=null;
+        }else if(expression is MemberAccessExpressionSyntax access){
+            receiver=RenderExpressionForGeneratedMethod(access.Expression,semanticModel,containingType,unsafeAccessorCollector,replacementMap);
+        }else{
+            receiver="@this";
+        }
+        rendered=RenderDelegateCreateExpression(method,delegateType,receiver,unsafeAccessorCollector);
+        return true;
+        // (Func<Order,int>)Sum の Sum は、キャストの型だけが変換先を示す。
+        ITypeSymbol? CastType(){
+            var parent=expression.Parent;
+            while(parent is ParenthesizedExpressionSyntax){
+                parent=parent.Parent;
+            }
+            if(parent is CastExpressionSyntax cast){
+                return semanticModel.GetTypeInfo(cast.Type).Type;
+            }else{
+                return null;
+            }
+        }
     }
 
     private static bool IsMemberAccessName(IdentifierNameSyntax identifier) =>
@@ -1296,8 +1363,8 @@ public sealed partial class FLinqIncrementalGenerator {
                 continue;
             }
             var parameter = definition.Parameters[i];
-            if(parameter.IsParams&&parameter.Type is IArrayTypeSymbol paramsArray) {
-                actualArgumentSlots[i]=$"global::System.Array.Empty<{paramsArray.ElementType.ToDisplayString(完全修飾形式)}>()";
+            if(parameter.IsParams) {
+                actualArgumentSlots[i]=RenderParamsCollection(parameter.Type,[]);
             } else if(parameter.HasExplicitDefaultValue) {
                 actualArgumentSlots[i]=RenderParameterDefault(parameter);
             } else {
