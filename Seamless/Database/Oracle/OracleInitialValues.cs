@@ -40,7 +40,7 @@ internal sealed class OracleInitialValues{
     private bool Run(NativeScalarStatement statement,bool assigned){
         switch(statement){
             case NativeProcedureLocal local:return this.Run(local.Statement,assigned);
-            case NativeProcedurePosition or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureTransaction or NativeProcedureLoopExit or NativeProcedureWorkTable or NativeProcedureNumberedWorkTable
+            case NativeProcedurePosition or NativeProcedureWith or NativeProcedureOption or NativeProcedureDeclare or NativeProcedureTransaction or NativeProcedureLoopExit or NativeProcedureWorkTable or NativeProcedureNumberedWorkTable
                 or NativeProcedureExplicitNumbers or NativeProcedureTruncate or NativeProcedureCursorClose:return assigned;
             case NativeScalarSet assignment:
                 this.Use(assigned,assignment.Value);
