@@ -23,6 +23,7 @@ let 状態 = null;
 let 選択中 = null;
 let 描いた回 = 0;
 let くわしい = false;
+let 前の稼働;
 // SeamlessDB をまだ作っていない場所では、作る画面だけを出す。
 let 未作成 = false;
 
@@ -67,7 +68,7 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         const 札 = 要素('div' + (共通 ? '' : '.' + 対象名[先]), {},
             要素('button', { type: 'button', role: 'tab', onclick: () => 選ぶ(鍵) }, !共通 && 要素('span.札', {}, 対象名[先]), 題),
             要素('button.閉じる', { type: 'button', 'aria-label': 題 + 'を閉じる', onclick: () => 閉じる(鍵) }, '×'));
-        項目 = { 場所, 札, 操作: null };
+        項目 = { 場所, 札, 操作: null, 描き直す: null, 読めなかった: false };
         開いた.set(鍵, 項目);
         見出し.append(札);
         本体.append(場所);
@@ -84,7 +85,24 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         }
         const 中 = 要素('div');
         場所.append(中);
-        Promise.resolve(定義.描く(中, 引数, 文脈(先))).then(操作 => { 項目.操作 = 操作; }, 誤り => 中.append(要素('p.誤り', { role: 'alert' }, 誤り.message)));
+        const 今の項目 = 項目;
+        const 描く = () => {
+            今の項目.読めなかった = false;
+            Promise.resolve(定義.描く(中, 引数, 文脈(先))).then(操作 => {
+                今の項目.操作 = 操作;
+                今の項目.読めなかった = 中.querySelector('.停止') !== null;
+            }, 誤り => {
+                今の項目.読めなかった = true;
+                中.append(要素('p.誤り', { role: 'alert' }, 誤り.message));
+            });
+        };
+        今の項目.描き直す = () => {
+            今の項目.操作?.片付ける?.();
+            今の項目.操作 = null;
+            中.replaceChildren();
+            描く();
+        };
+        描く();
     } else if (定義.一つだけ) {
         項目.操作?.受け取る?.(引数);
     }
@@ -127,6 +145,22 @@ function 状態の文(情報) {
     }
     return 情報.running ? '稼働中' : '停止中';
 }
+/** 起動や停止、公開の後に、開いている画面の古い表示を残さない。 */
+function 状態の変化を伝える() {
+    const 前 = 前の稼働;
+    前の稼働 = JSON.stringify([状態.development, 状態.production].map(情報 => [情報?.exists, 情報?.running, 情報?.generation]));
+    if (前 === undefined || 前 === 前の稼働) {
+        return;
+    }
+    for (const 項目 of 開いた.values()) {
+        if (項目.読めなかった) {
+            項目.描き直す();
+        } else {
+            項目.場所.querySelectorAll('.停止').forEach(知らせ => 知らせ.remove());
+            項目.操作?.状態が変わった?.()?.catch(() => { });
+        }
+    }
+}
 async function 案内を更新() {
     if (未作成) {
         return;
@@ -146,6 +180,7 @@ async function 案内を更新() {
     }
     // ホームは状態で中身が変わるので、開いていれば読み直す。
     開いた.get('ホーム||{}')?.操作?.受け取る?.();
+    状態の変化を伝える();
     if (VSCodeである) {
         return;
     }

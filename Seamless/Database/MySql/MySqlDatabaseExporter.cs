@@ -90,7 +90,7 @@ internal sealed class MySqlDatabaseExporter(Func<string,CancellationToken,Task<D
             writers.Add(table,new(writer.Relation(table.Schema,table.Name),[..table.Columns.Where(column=>known.Columns.Single(item=>item.Name==column.Name).ComputedDefinition is null)
                 .Select(column=>new MySqlRowColumn(column.Name,writer.Quote(column.Name),types.Column(table.Schema,table.Name,column.Name)!))]));
         }
-        return new(tables,issues,[..script.Differences,..answers,..CallDifferences(objects),..triggers.Differences],script,definitions,triggers.Statements,writers,MySqlSupport.Collation(types.DefaultCollation));
+        return new(tables,issues,[..script.Differences,..answers,..CallDifferences(objects),..triggers.Differences],script,definitions,triggers.Statements,writers,MySqlSupport.Collation(types.DefaultCollation)){Objects=ExportedObject.From(objects)};
 
         // 外した表を参照する外部キーは作れないので、それも外す。
         TableCatalog Filter(string schema,TableCatalog table){

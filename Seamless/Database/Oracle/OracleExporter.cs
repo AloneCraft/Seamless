@@ -99,7 +99,7 @@ internal sealed partial class OracleExporter(Func<string,CancellationToken,Task<
             ..Using("error_text","ORACLE_ERROR_MESSAGE","ERROR_MESSAGE() を使います。THROW などで付けた文は同じですが、DB が付ける文は、Oracle の文(ORA-番号: 文)になります。文を比べたり切り出したりする所を確かめてください。空の文は NULL と見分けられないため、そのまま読むとエラーで止めます。"),
             ..Matching(TextOrder().IsMatch,"ORACLE_TEXT_ORDER","大文字と小文字などを区別しない文字を並べ替えます。Oracle は並べる順の決まりが違うため、行の順が変わることがあります。先頭の何件かだけを取る所と、番号や順位を付ける所では、選ばれる行や付く番号も変わることがあります。")
         ];
-        return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions);
+        return new(tables,issues,[..script.Differences,..triggers.Differences,..notices],target,owners,script,definitions){Objects=ExportedObject.From(objects)};
 
         // 補助の関数を使う定義を、下見に出す。
         IEnumerable<CompatibilityIssue> Using(string function,string code,string notice)=>Containing("."+OracleSupport.Package+"."+function+"(",code,notice);

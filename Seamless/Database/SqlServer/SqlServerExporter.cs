@@ -43,7 +43,7 @@ internal sealed class SqlServerExporter:DatabaseExporter{
                         "メモリー最適化の表では、番号を進められません。次の番号は、書き出した行のいちばん先の番号の次になります。",[]))))).ToArray();
         var problem=plan.Target.ImportedSqlColumnEncryption is not null||plan.Target.ImportedSqlMemoryOptions is not null
             ?"暗号化列またはメモリ最適化ファイルグループを含むDBは単一ファイルに出力できません。":null;
-        return new SqlServerExportPlan(plan.Tables,plan.Issues,differences,problem,plan.Script.FullTextStatements.Count>0);
+        return new SqlServerExportPlan(plan.Tables,plan.Issues,differences,problem,plan.Script.FullTextStatements.Count>0){Objects=ExportedObject.From(plan.Objects)};
     }
     internal override async Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options,
         IProgress<GeneratedTableLoadProgress>? progress,Action? finalizing,CancellationToken token)=>
