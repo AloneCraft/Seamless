@@ -32,7 +32,13 @@ internal sealed record OracleCase(OracleExpression? Input,(OracleExpression When
 internal sealed record OracleCast(OracleExpression Operand,string Type,int? First,int? Second,bool CountsBytes):OracleExpression;
 /// <summary>INTERVAL '数' 単位。</summary>
 internal sealed record OracleInterval(string Text,string Unit):OracleExpression;
-internal sealed record OracleCall(string Name,OracleExpression[] Arguments,bool Distinct=false,bool Star=false):OracleExpression;
+internal sealed record OracleCall(string Name,OracleExpression[] Arguments,bool Distinct=false,bool Star=false):OracleExpression{
+    internal OracleWindow? Over{get;init;}
+}
+/// <summary>OVER の中身。</summary>
+internal sealed record OracleWindow(OracleExpression[] Partition,OracleOrder[] Order,OracleFrame? Frame);
+/// <summary>集計する行の範囲。負の数は前の行、正の数は後の行、null は端まで。</summary>
+internal sealed record OracleFrame(bool Rows,int? First,int? Last);
 
 // 読み取った問い合わせ。
 internal sealed record OracleCommonTable(string Name,string[] Columns,OracleQuery Query);
@@ -371,8 +377,9 @@ internal static partial class OracleSyntaxTree{
         }
         var arguments=new List<OracleExpression>();
         var (distinct,star)=(false,false);
+        OracleWindow? over=null;
         Add(function,true);
-        return new OracleCall(name,[..arguments],distinct,star);
+        return new OracleCall(name,[..arguments],distinct,star){Over=over};
 
         // 引数の並び。知らない部分があれば、関数の意味が変わるので断る。
         void Add(ParserRuleContext at,bool first){
@@ -402,10 +409,39 @@ internal static partial class OracleSyntaxTree{
                             arguments.Add(Expression(argument.expression()));
                         }
                         break;
-                    case PlSqlParser.Over_clauseContext or PlSqlParser.Keep_clauseContext:throw Refuse("OVER と KEEP(行の並びを見る集計)は、まだ変換できません。",context);
+                    case PlSqlParser.Within_or_over_clause_keywordContext when index==0&&first:break;
+                    // RANK() のように、引数の無い括弧。
+                    case PlSqlParser.Function_argumentContext list when list.argument().Length==0&&list.keep_clause() is null:break;
+                    case PlSqlParser.Within_or_over_partContext{ChildCount:1} part when over is null:over=Window(part.over_clause());break;
+                    case PlSqlParser.Over_clauseContext clause when over is null:over=Window(clause);break;
+                    case PlSqlParser.Respect_or_ignore_nullsContext nulls when nulls.RESPECT() is not null:break;
+                    case PlSqlParser.Respect_or_ignore_nullsContext:throw Refuse("IGNORE NULLS(NULL の行を飛ばす指定)は、まだ変換できません。",context);
+                    case PlSqlParser.Keep_clauseContext:throw Refuse("KEEP(並べた端の行だけの集計)は、まだ変換できません。",context);
                     default:throw Refuse($"関数 {name} のこの形は、まだ変換できません。",context);
                 }
             }
+        }
+    }
+    private static OracleWindow Window(PlSqlParser.Over_clauseContext context){
+        Only(context,"OVER のこの形",[PlSqlParser.OVER,PlSqlParser.LEFT_PAREN,PlSqlParser.RIGHT_PAREN],PlSqlParser.RULE_query_partition_clause,PlSqlParser.RULE_order_by_clause,PlSqlParser.RULE_windowing_clause);
+        var partition=context.query_partition_clause();
+        if(partition?.subquery() is not null){throw Refuse("PARTITION BY に問い合わせを書く形は、変換できません。",context);}
+        return new(partition?.expressions_()?.expression().Select(Expression).ToArray()??[],context.order_by_clause() is{} order?Order(order):[],context.windowing_clause() is{} frame?Frame(frame):null);
+    }
+    private static OracleFrame Frame(PlSqlParser.Windowing_clauseContext context){
+        var rows=context.windowing_type().ROWS() is not null;
+        var edges=context.windowing_elements();
+        var first=Edge(edges[0],true);
+        return new(rows,first,edges.Length>1?Edge(edges[1],false):0);
+
+        int? Edge(PlSqlParser.Windowing_elementsContext edge,bool start){
+            if(edge.CURRENT() is not null){return 0;}
+            var following=edge.GetChild(edge.ChildCount-1).GetText().Equals("FOLLOWING",StringComparison.OrdinalIgnoreCase);
+            // 文法は UNBOUNDED FOLLOWING を、UNBOUNDED という名前の値として読む。端の値には、列を書けない。
+            if(edge.UNBOUNDED() is not null||edge.concatenation().GetText().Equals("UNBOUNDED",StringComparison.OrdinalIgnoreCase)){return start!=following?null:throw Refuse("OVER の範囲の端が、逆の向きです。",context);}
+            if(!rows){throw Refuse("OVER の範囲を、値の差(RANGE 数 PRECEDING)で書く形は、まだ変換できません。",context);}
+            return Concatenation(edge.concatenation()) is OracleLiteral{Kind:OracleLiteralKind.Number,Text:var text}&&int.TryParse(text,NumberStyles.None,CultureInfo.InvariantCulture,out var count)?following?count:-count
+                :throw Refuse("OVER の範囲の行の数は、決まった整数だけを変換できます。",context);
         }
     }
     private static OracleCall Trim(PlSqlParser.String_functionContext context){

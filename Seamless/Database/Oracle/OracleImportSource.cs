@@ -117,6 +117,13 @@ internal sealed class OracleImportSource:Transfer.FileStagedImportSource{
                     Add($"EXTRACT(TIMEZONE_REGION FROM {name})<>'UNKNOWN'","時差ではなく、地域の名前を持つ日時です。");
                     Add($"ABS({Offset(name)})>840","時差が14時間を超えます。");
                     break;
+                // 桁を書かない数。
+                case "decimal" when column.Type.Precision==38:
+                    Add($"ABS({name})>=1E19 OR {name}<>ROUND({name},19) OR {name}<>ROUND({name},{OracleTypes.Digits}-LENGTH(TO_CHAR(TRUNC(ABS({name})))))","C# の decimal(28桁)に、入りきらない値です。桁を書かない NUMBER は、整数19桁、小数19桁までを取り込めます。");
+                    break;
+                case "decimal" when column.Type is{Precision:OracleTypes.Digits,Scale:{} scale}:
+                    Add(FormattableString.Invariant($"ABS({name})>=1E{OracleTypes.Digits-scale} OR {name}<>ROUND({name},{scale})"),"C# の decimal(28桁)に、入りきらない値です。");
+                    break;
                 case "real" or "float":
                     Add($"{name} IS NAN OR {name} IS INFINITE","無限大か、数でない値です。");
                     break;
