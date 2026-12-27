@@ -160,7 +160,7 @@ public sealed partial class OracleProcedures{
             END;
             """);
         await server.Execute("BEGIN \"dbo\".\"Kept\"; COMMIT; END;");
-        Assert.Equal(["1|2026-03-04 05:06:07.1234567|1|1.25|3|9.75","2||0|2.25|2400|.5","5||1|1.5|1200|"],await server.ColumnAsync("""
+        Assert.Equal((string?[])["1|2026-03-04 05:06:07.1234567|1|1.25|3|9.75","2||0|2.25|2400|.5","5||1|1.5|1200|"],await server.ColumnAsync("""
             SELECT "Id"||'|'||TO_CHAR("Day",'YYYY-MM-DD HH24:MI:SS.FF7')||'|'||CASE WHEN "Flag" THEN 1 ELSE 0 END||'|'||TO_CHAR("Price")||'|'||DBMS_LOB.GETLENGTH("Body")||'|'||TO_CHAR(TO_NUMBER("Rate")) FROM "dbo"."Kinds" WHERE "Id"<10 ORDER BY 1
             """));
     }
