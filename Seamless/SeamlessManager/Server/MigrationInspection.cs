@@ -39,8 +39,7 @@ internal static class MigrationInspection{
         }else{
         }
         // 検査の写しの分を引かないように、写す前に測る
-        var available=DriveInfo.GetDrives().Where(drive=>QueryPlacementSnapshot.ContainsPath(Path.TrimEndingDirectorySeparator(drive.Name),root))
-            .MaxBy(static drive=>drive.Name.Length)!.AvailableFreeSpace;
+        var available=AvailableBytes(root);
         try{
             Directory.CreateDirectory(work);
             using(Program.LockOffline(root)){
@@ -67,7 +66,7 @@ internal static class MigrationInspection{
         var systemReasons=DatabaseContainer.FindMigrationReasons(Path.Combine(copy,"system"));
         if(systemReasons.Length!=0){
             // 対象の DB の場所も定義も管理情報にあるので、ここから先は調べられない
-            return new(id,[..systemReasons.Select(static reason=>"管理情報 "+reason)],["管理情報をこの版で開けません。先に管理情報を移してください。"],
+            return new(id,[..systemReasons.Select(static reason=>"管理情報 "+reason)],["管理情報をこの版で開けないので、DB を1つだけ移すことはできません。migrate-database で管理領域をまるごと移してください。古い管理領域は変えないので、やってみて確かめられます。"],
                 ["管理情報を開けないので、DB の行と型は調べていません。"],null,[],[],checked(rootBytes*3),available);
         }else{
         }
@@ -176,7 +175,10 @@ internal static class MigrationInspection{
             return "計算式を、この版で計算できる形にできません。"+error.Message;
         }
     }
-    private static string Bytes(long value)=>value.ToString("N0",CultureInfo.InvariantCulture)+" バイト";
+    /// <summary>この場所があるドライブの、今の空き。</summary>
+    internal static long AvailableBytes(string path)=>DriveInfo.GetDrives().Where(drive=>QueryPlacementSnapshot.ContainsPath(Path.TrimEndingDirectorySeparator(drive.Name),path))
+        .MaxBy(static drive=>drive.Name.Length)!.AvailableFreeSpace;
+    internal static string Bytes(long value)=>value.ToString("N0",CultureInfo.InvariantCulture)+" バイト";
     /// <summary>移す前に片付けるべき、変更記録の残り。空なら、正しく閉じている。</summary>
     private static IEnumerable<string> FindUnsettled(string data){
         var changes=DatabaseContainer.ReadStoredChanges(data,AuditConsumer);

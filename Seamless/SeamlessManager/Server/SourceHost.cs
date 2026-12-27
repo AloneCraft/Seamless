@@ -52,14 +52,18 @@ internal sealed class SourceHost:IDisposable{
     }
     /// <summary>最後まで動かし、決めた1行を出して正しく終わることを確かめる。</summary>
     internal static void RequireOutput(string executable,string[] arguments,string expected,TimeSpan idleLimit,CancellationToken cancellation){
+        if(ReadOutput(executable,arguments,idleLimit,cancellation)!=expected){
+            throw new ManagementException("RecoveryRequired","旧ホストで公開版を検証できません。対象の版が一致しません。");
+        }else{
+        }
+    }
+    /// <summary>最後まで動かし、正しく終わったことを確かめて、標準出力の文字を返す。</summary>
+    internal static string ReadOutput(string executable,string[] arguments,TimeSpan idleLimit,CancellationToken cancellation){
         using var host=Start(executable,arguments,idleLimit,cancellation);
         using var reader=new StreamReader(new Output(host),new UTF8Encoding(false));
         var output=reader.ReadToEnd().Trim();
         host.WaitForExit();
-        if(output!=expected){
-            throw new ManagementException("RecoveryRequired","旧ホストで公開版を検証できません。対象の版が一致しません。");
-        }else{
-        }
+        return output;
     }
     /// <summary>行を書き出す命令を動かし、表の番号を送って行を受け取る接続にする。</summary>
     internal static RowPipeConnection Connect(string executable,string[] arguments,TimeSpan idleLimit,CancellationToken cancellation){

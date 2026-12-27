@@ -94,7 +94,7 @@ internal sealed class RowTransfer:IDisposable{
         var tables=this.Check(database);
         var parts=Array.ConvertAll(tables,table=>table.Open(database));
         var stored=tables.Count(static table=>table.IsSnapshot);
-        using(var snapshot=database.BeginUnpublishedSnapshot()){
+        using(var snapshot=database.BeginUnpublishedSnapshot(requiresCanonical:false)){
             for(var i=0;i<stored;i++){
                 var part=parts[i];
                 this.Read(i,reader=>part.Import(reader,snapshot,cancellation),()=>part.Clear(snapshot),cancellation);

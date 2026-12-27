@@ -10,10 +10,22 @@ namespace Seamless.Database;
 // 複数のスレッド(Manager・業務アプリ・複数のクライアント)から同時に使える。取引・WAL・版の管理は通らない(I6)。
 // 設計：Document/refactoring-designs/20261115-取引を通さない表の作り直し.md
 
+internal static class DirectSetWrites{
+    /// <summary>書き込みを断る DB なら、理由を付けて例外にする。</summary>
+    internal static void Check(string? refusal){
+        if(refusal is not null){
+            throw new InvalidOperationException(refusal);
+        }else{
+        }
+    }
+}
+
 /// <summary>キーで探索できる取引を通さない表。複数のスレッドから同時に使える。書き込みは取り消せず、障害後の復旧は保証しない。</summary>
 public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable where TRecord:global::Seamless.Collections.IRecord<TKey> {
     private readonly DirectSetCore<ParallelSet<TKey,TRecord>> core;
-    internal Set(SetStore<TKey,TRecord> store) {
+    private readonly string? writeRefusal;
+    internal Set(SetStore<TKey,TRecord> store,string? writeRefusal=null) {
+        this.writeRefusal=writeRefusal;
         this.core=new(store.BeginParallel,() => { using var single = store.Create(); return single.GetLongCount(); });
     }
     /// <summary>件数。区間を開いたときの件数に各スレッドの増減を足したその時点の値(他のスレッドが書いている途中なら前後する)。</summary>
@@ -24,6 +36,7 @@ public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable w
     internal int MaintenanceCount => this.core.MaintenanceCount;
     /// <summary>新規行を追加する。同じ行があれば false を返し、値の異なる同一キーの行があれば例外を送出する。</summary>
     public bool Add(TRecord item) {
+        DirectSetWrites.Check(this.writeRefusal);
         // 広げてもログが空かない(予算が足りず広げられなかった)ときに繰り返さないよう、やり直しは3回まで。
         for(var attempt = 0; ; attempt++) {
             var slot = this.core.Enter();
@@ -40,8 +53,8 @@ public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable w
     public bool ContainsKey(TKey key) { var slot = this.core.Enter(); try { return slot.Accessor.ContainsKey(key); } finally { this.core.Leave(slot); } }
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)] out TRecord value) { var slot = this.core.Enter(); try { return slot.Accessor.TryGetValue(key,out value); } finally { this.core.Leave(slot); } }
     /// <summary>キーと値が同じ行を消す。</summary>
-    public bool Remove(TRecord item) { var slot = this.core.Enter(); try { var removed = slot.Accessor.Remove(item); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
-    public bool RemoveKey(TKey key) { var slot = this.core.Enter(); try { var removed = slot.Accessor.RemoveKey(key); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
+    public bool Remove(TRecord item) { DirectSetWrites.Check(this.writeRefusal); var slot = this.core.Enter(); try { var removed = slot.Accessor.Remove(item); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
+    public bool RemoveKey(TKey key) { DirectSetWrites.Check(this.writeRefusal); var slot = this.core.Enter(); try { var removed = slot.Accessor.RemoveKey(key); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
     /// <summary>行を1つずつ渡す。FLinq の生成コードが呼ぶ。渡している間、このスレッドは表を使用中のままにする。</summary>
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord> {
         var slot = this.core.Enter();
@@ -57,7 +70,9 @@ public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable w
 /// <summary>キーの無い取引を通さない表。複数のスレッドから同時に使える。書き込みは取り消せず、障害後の復旧は保証しない。</summary>
 public sealed class Set<TRecord>:IReadOnlyCollection<TRecord>,IDisposable where TRecord:notnull {
     private readonly DirectSetCore<ParallelHashSet<TRecord>> core;
-    internal Set(HashSetStore<TRecord> store) {
+    private readonly string? writeRefusal;
+    internal Set(HashSetStore<TRecord> store,string? writeRefusal=null) {
+        this.writeRefusal=writeRefusal;
         this.core=new(store.BeginParallel,() => { using var single = store.Create(); return single.Count; });
     }
     public long LongCount => this.core.Count;
@@ -67,6 +82,7 @@ public sealed class Set<TRecord>:IReadOnlyCollection<TRecord>,IDisposable where 
     internal int MaintenanceCount => this.core.MaintenanceCount;
     /// <summary>追加する。すでにあれば false。</summary>
     public bool Add(TRecord item) {
+        DirectSetWrites.Check(this.writeRefusal);
         // 広げてもログが空かない(予算が足りず広げられなかった)ときに繰り返さないよう、やり直しは3回まで。
         for(var attempt = 0; ; attempt++) {
             var slot = this.core.Enter();
@@ -80,7 +96,7 @@ public sealed class Set<TRecord>:IReadOnlyCollection<TRecord>,IDisposable where 
         }
     }
     public bool Contains(TRecord item) { var slot = this.core.Enter(); try { return slot.Accessor.ContainsKey(item); } finally { this.core.Leave(slot); } }
-    public bool Remove(TRecord item) { var slot = this.core.Enter(); try { var removed = slot.Accessor.Remove(item); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
+    public bool Remove(TRecord item) { DirectSetWrites.Check(this.writeRefusal); var slot = this.core.Enter(); try { var removed = slot.Accessor.Remove(item); if(removed) { this.core.Removed(slot); } return removed; } finally { this.core.Leave(slot); } }
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord> {
         var slot = this.core.Enter();
         try { slot.Accessor.Iterate(ref strategy); } finally { this.core.Leave(slot); }

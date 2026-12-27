@@ -55,28 +55,42 @@ internal static class EmptyDatabaseRebuild{
             SourceHost.RequireOutput(verifier,HostRebuildRows.Arguments("verify-empty-database",verificationCopy,id,version,artifact),receipt,limit,cancellation);
         }
         using var opened=rows;
-        var nextVersion=checked(version+1);
-        var drafts=store.DraftHeaders().Where(draft=>draft.Definition.Id==id&&draft.BaseVersion==version)
-            .Select(draft=>store.ReadDraft(draft.Owner,id)!)
-            .Select(draft=>draft with{BaseVersion=nextVersion,Revision=checked(draft.Revision+1)}).ToArray();
+        return Republish(store,active,rows,backup,()=>_=Target(store,id,version,artifact,empty:!preserveRows),cancellation);
+    }
+    /// <summary>今の定義をこの版でビルドし直し、行を入れた新しい世代を、1つ進めた版として公開する。登録クエリと、その版から始めた下書きも進める。</summary>
+    /// <param name="rows">入れる行。null なら、行を持つ宣言のない DB に限る。</param>
+    /// <param name="backup">操作の記録に残す、退避の場所。</param>
+    /// <param name="recheck">切り替える直前に、対象が変わっていないことを確かめる。</param>
+    internal static OperationInfo Republish(ManagementStore store,DefinitionVersion active,RowTransfer? rows,string? backup,Action recheck,CancellationToken cancellation){
+        var id=active.Definition.Id;
+        var nextVersion=checked(active.Version+1);
         var operation=new OperationInfo(Guid.NewGuid(),"offline-maintenance",active.Database,id,OperationState.Running,null,null,DateTimeOffset.UtcNow,BackupPath:backup);
         var builder=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot);
         using var compiled=builder.Build(active.Definition,cancellation);
         using var runtime=new NativeRuntime(store,startAuditWorker:false){SdkBuilder=builder};
         runtime.Publish(active.Definition,cancellation,publication=>{
             cancellation.ThrowIfCancellationRequested();
-            _=Target(store,id,version,artifact,empty:!preserveRows);
+            recheck();
             foreach(var dependent in publication.Dependents){
                 if(store.Read<DefinitionVersion>("active",dependent.Definition.Id)?.Version!=dependent.ExpectedVersion){
                     throw new ManagementException("Conflict","依存する登録クエリの版が変わりました。"+dependent.Definition.Id);
                 }else{
                 }
             }
+            var drafts=new List<Draft>();
+            foreach(var moved in publication.Dependents.Append(publication.Primary)){
+                drafts.AddRange(store.DraftHeaders().Where(draft=>draft.Definition.Id==moved.Definition.Id&&draft.BaseVersion==moved.ExpectedVersion).ToArray()
+                    .Select(draft=>store.ReadDraft(draft.Owner,draft.Definition.Id)!)
+                    .Select(static draft=>draft with{BaseVersion=checked(draft.BaseVersion+1),Revision=checked(draft.Revision+1)}));
+            }
             var candidate=publication.Primary;
             var next=new DefinitionVersion(active.Definition,nextVersion,operation.Owner,DateTimeOffset.UtcNow,candidate.ArtifactHash,candidate.StoragePath){Database=active.Database};
             var complete=operation with{State=OperationState.Succeeded,PublishedVersion=nextVersion};
             store.WritePublication(candidate,()=>{
-                if(candidate.AuditOrigin is{} origin){store.Put("auditOrigin",origin.WalId.ToString("N"),origin);}
+                if(candidate.AuditOrigin is{} origin){
+                    store.Put("auditOrigin",origin.WalId.ToString("N"),origin);
+                }else{
+                }
                 foreach(var dependent in publication.Dependents){
                     // 登録クエリは DB の成果物を参照するので、新しい世代に合わせて作り直した版に切り替える
                     var query=new DefinitionVersion(dependent.Definition,checked(dependent.ExpectedVersion+1),operation.Owner,next.CreatedAt,dependent.ArtifactHash,dependent.StoragePath){Database=active.Database};
@@ -84,15 +98,26 @@ internal static class EmptyDatabaseRebuild{
                     store.Put("active",query.Definition.Id,query);
                     store.AddHistory(operation.Owner,active.Database,"Rebuilt",query.Definition.Id,query.Version);
                 }
-                store.Put("version",id+":"+nextVersion,next);store.Put("active",id,next);
+                store.Put("version",id+":"+nextVersion,next);
+                store.Put("active",id,next);
                 store.Put("operation",operation.Id.ToString("N"),complete);
-                store.AddHistory(operation.Owner,active.Database,preserveRows?"DatabaseHostRebuilt":"EmptyDatabaseRebuilt",id,nextVersion);
+                var action="DatabaseHostRebuilt";
+                if(rows is null){
+                    action="EmptyDatabaseRebuilt";
+                }else{
+                }
+                store.AddHistory(operation.Owner,active.Database,action,id,nextVersion);
             });
-            foreach(var draft in drafts){store.SaveDraftFile(draft);}
+            foreach(var draft in drafts){
+                store.SaveDraftFile(draft);
+            }
             operation=complete;
         },selected:compiled,fill:(instance,token)=>{
-            if(rows is null){RequireEmpty(instance);}
-            else{rows.Import(instance.Database,token);}
+            if(rows is null){
+                RequireEmpty(instance);
+            }else{
+                rows.Import(instance.Database,token);
+            }
         },verifyReopened:(instance,token)=>rows?.Verify(instance.Database,token));
         return operation;
     }

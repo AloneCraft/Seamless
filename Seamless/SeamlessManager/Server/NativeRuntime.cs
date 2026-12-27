@@ -58,6 +58,8 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal DatabaseContainer Database{get;private set;}=null!;
     internal Guid? AuditDestination{get;private set;}
     internal long? JoinPinVersion{get;set;}
+    /// <summary>書き込みを断る理由。移行の後の「読み取りだけの確認」の間だけ入る。</summary>
+    internal string? WriteRefusal{get;init;}
     internal void Open(DatabaseContainerOptions? debugOptions=null,bool scratch=false,string? verifiedOriginalArtifact=null,Type? developmentType=null){
         using var stream=new MemoryStream(this.Compiled.AssemblyBytes,false);
         if(developmentType is not null){this.Assembly=developmentType.Assembly;}
@@ -65,7 +67,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
         else{this.Assembly=this.Context.LoadFromStream(stream);}
         var type=this.Assembly.GetType(this.Definition.EntryType,true)!;
         if(!typeof(DatabaseContainer).IsAssignableFrom(type)){throw new ManagementException("Validation","DBの入口はDatabaseContainer派生型にしてください。");}
-        var options=DatabaseContainerOptions.OnStorage(this.Path) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=TableMemoryBytes,ManagedMemoryLimitBytes=MemoryLimit(type),TemporaryDirectory=System.IO.Path.Combine(this.Path,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
+        var options=DatabaseContainerOptions.OnStorage(this.Path) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=TableMemoryBytes,ManagedMemoryLimitBytes=MemoryLimit(type),TemporaryDirectory=System.IO.Path.Combine(this.Path,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount),WriteRefusal=this.WriteRefusal};
         Dictionary<string,string>? directories=null;
         if(debugOptions is null&&!scratch){using var manifestFile=File.OpenRead(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(this.Path)!,"manifest.json"));var manifest=JsonSerializer.Deserialize<ArtifactManifest>(manifestFile,ManagementJson.Options)??throw new InvalidDataException("DBのmanifestがありません。");if(manifest.ReadDefinition(System.IO.Path.GetDirectoryName(this.Path)!).Hash()!=this.Definition.Hash()||manifest.Sha256!=(verifiedOriginalArtifact??this.Compiled.Result.ArtifactHash)||manifest.MetadataConsumer is not null&&(manifest.MetadataConsumer!="audit-v1"||manifest.AuditDestination is null||manifest.AuditDestination==Guid.Empty)||manifest.MetadataConsumer is null&&manifest.AuditDestination is not null){throw new InvalidDataException("DBの監査プロファイルが一致しません。");}options=options with{TransactionMetadataConsumer=manifest.MetadataConsumer};this.AuditDestination=manifest.AuditDestination;
             directories=TableStorage.OpenDirectories(System.IO.Path.GetDirectoryName(this.Path)!,manifest.TableStorageId);
@@ -333,7 +335,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         return this.databases.GetOrAdd(version.Definition.Id,id=>{
             DatabaseInstance? instance=null;
             try{
-                instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement);
+                instance=new DatabaseInstance(version.Definition,path,this.ReadArtifact(version),this.store.QueryPlacement){WriteRefusal=this.store.WriteRefusal};
                 instance.Open(developmentType:developmentType);
                 instance.Database.DB校正設定の読取処理=()=>this.store.DB校正設定を読む(id);
                 instance.Database.管理側の校正モードを設定する(this.公開時の自動校正を使うか(id));

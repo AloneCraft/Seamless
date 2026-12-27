@@ -30,6 +30,10 @@ public static partial class Program{
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("既存DBへ更新監査を導入: enable-update-audit --root <停止中の管理領域> --database <DB名> --backup <空の退避先> [--operation-id <GUID>] / 結果照会: get-operation --root <停止中の管理領域> --operation-id <GUID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("空DBの公開版を復旧: rebuild-empty-database --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --backup <空の退避先> --verification-copy <空の検証先> --verifier <旧依存DLLで動かす検証用実行ファイル>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("DBの移行を検査だけ: inspect-database-migration --root <停止中の管理領域> --database-id <定義ID> --version <公開版> --artifact <成果物SHA-256> --work <写しを置く、まだないフォルダー> [--verifier <旧依存DLLで動かす検証用実行ファイル>]。移行の理由、行数、必要な空き、扱えない型、計算列の違いを出します。管理領域は変えません。移せない理由があれば終了コードは 2 です。");}
+            if(args.Length==0||args[0]=="--help"){
+                Console.WriteLine(MigrationHelp);
+            }else{
+            }
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("全部の行と登録クエリを保持してDBを現ホスト向けに復旧: rebuild-database-host。引数は rebuild-empty-database と同じです。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("削除したDBをバックアップから復元: restore-deleted-database --root <停止中の管理領域> --operation-id <削除の操作ID>。");}
             if(args.Length==0||args[0]=="--help"){Console.WriteLine("署名付きバックアップから同名 DB を復元: restore-database-backup --root <停止中の復元先の管理領域> --backup <バックアップのフォルダー> --trusted-key <作成元の確認ファイル>。");}
@@ -92,6 +96,10 @@ public static partial class Program{
                     var rebuilt=EmptyDatabaseRebuild.Run(recoveryRoot,id,version,artifact,Required("--backup"),Required("--verification-copy"),Required("--verifier"),cancellation.Token,preserveRows:args[0]=="rebuild-database-host");
                     Console.WriteLine(JsonSerializer.Serialize(rebuilt,ManagementJson.Options));return 0;
                 }finally{Console.CancelKeyPress-=commandCancel;}
+            }
+            if(RunMigration(args[0],Required,Optional,args.Contains("--discard-new-changes")) is {} migrated){
+                return migrated;
+            }else{
             }
             if(args[0]=="initialize-authorization"){
                 var policyRoot=Required("--root");var backup=Required("--backup");var policyPath=Required("--policy");var providerPath=Required("--oidc");
@@ -258,6 +266,11 @@ public static partial class Program{
         source=Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
         destination=Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
         ManagementStore.RequireStorage(source);
+        // 切り替えていない管理領域の写しは、印がないと普通の管理領域に見えてしまう
+        if(MigrationRecord.CheckOpen(source) is not null){
+            throw new ManagementException("ReadOnly","移行の後の確認中の管理領域は写せません。先に switch-database-migration で切り替えてください。");
+        }else{
+        }
         if(ManagementPlacement.Overlaps(source,destination)){throw new ArgumentException("コピー元と先は独立した領域にしてください。");}
         SourceWorkspace.CheckLinks(source);SourceWorkspace.CheckLinks(destination);
         if(!Directory.Exists(destination)){
@@ -294,7 +307,7 @@ public static partial class Program{
             foreach(var entry in Directory.EnumerateFileSystemEntries(directory.Path)){
                 cancellation.ThrowIfCancellationRequested();
                 var name=Path.GetFileName(entry.AsSpan());
-                if(folder.Length==0&&(name is "management.lock"||ManagementStore.IsBuildWorkEntry(name.ToString()))){continue;}
+                if(folder.Length==0&&(name is "management.lock" or MigrationRecord.FileName||ManagementStore.IsBuildWorkEntry(name.ToString()))){continue;}
                 if(ManagementPlacement.IsPreparedPlacement(directory.Area,name)){continue;}
                 var shortcut=OperatingSystem.IsWindows()&&name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)&&
                     (folder=="generations"||folder.Length==0&&name.Equals("backups.lnk",StringComparison.OrdinalIgnoreCase));

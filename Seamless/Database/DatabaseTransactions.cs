@@ -229,6 +229,10 @@ public abstract partial class DatabaseContainer{
     protected ValueTask<TransactionScope> BeginPlannedTransactionScopeAsync(string[] reads,string[] writes,CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(writes.Length==0,cancellationToken,reads,writes);
     private ValueTask<TransactionScope> BeginTransactionScopeCore(bool readOnly,CancellationToken cancellationToken,string[]? reads=null,string[]? writes=null){
         this.EnsureAvailable();
+        if(!readOnly&&this.Options.WriteRefusal is {} refusal){
+            throw new InvalidOperationException(refusal);
+        }else{
+        }
         if(this.Options.GatewayProfile is not null){throw new InvalidOperationException("Use the owning Gateway transaction rather than a standalone transaction scope.");}
         if(this.ambientReadSession.Value is not null||this.ambientTransaction.Value is not null){throw new InvalidOperationException("A legacy/read scope is already active.");}
         var foreground=this.前景処理を開始する();

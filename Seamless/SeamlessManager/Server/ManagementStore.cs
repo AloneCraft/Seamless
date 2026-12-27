@@ -90,7 +90,21 @@ public sealed partial class ManagementStore:IDisposable{
     public ManagementStore(string root):this(root,false){}
     internal ManagementStore(string root,FileStream exclusiveOwner):this(root,false,exclusiveOwner){}
     internal ManagementStore(string root,FileStream exclusiveOwner,bool leaveOwnerOpen):this(root,false,exclusiveOwner){this.leaveOwnerOpen=leaveOwnerOpen;}
-    private ManagementStore(string root,bool initializing,FileStream? exclusiveOwner=null){
+    /// <summary>移行の命令だけが、作っている途中の管理領域を開く。</summary>
+    internal static ManagementStore OpenForMigration(string root,FileStream exclusiveOwner)=>
+        new(root,false,exclusiveOwner,migrating:true){leaveOwnerOpen=true};
+    /// <summary>管理情報の DB の開き方。</summary>
+    internal static DatabaseContainerOptions DatabaseOptions(string root){
+        var auditSizes=new DatabaseTableStorageOptions{IndexSize=1024,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
+        return DatabaseContainerOptions.OnStorage(Path.Combine(root,"system")) with{
+            PreparedTransactionWal=true,TransactionMemoryLimit=256L<<20,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,
+            TemporaryDirectory=Path.Combine(root,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount),
+            TableStorage=ManagementAuditDatabase.TableNames.ToDictionary(static name=>name,_=>auditSizes,StringComparer.Ordinal)
+        };
+    }
+    /// <summary>書き込みを断る理由。移行の後の「読み取りだけの確認」の間だけ入る。</summary>
+    internal string? WriteRefusal{get;}
+    private ManagementStore(string root,bool initializing,FileStream? exclusiveOwner=null,bool migrating=false){
         this.Root=Path.GetFullPath(root);
         this.BuildWorkRoot=ResolveBuildWorkRoot(this.Root);
         if(!initializing&&!Directory.Exists(this.Root)){RequireStorage(this.Root);}
@@ -99,10 +113,13 @@ public sealed partial class ManagementStore:IDisposable{
         try{
             if(initializing){
                 if(!IsEmptyForInitialization(this.Root,ownsLock:true)){throw new ManagementException("Conflict","初期化先はビルド作業先以外が空の専用ディレクトリにしてください。");}
-            }else{RequireStorage(this.Root);}
-            var options=DatabaseContainerOptions.OnStorage(Path.Combine(this.Root,"system")) with{PreparedTransactionWal=true,TransactionMemoryLimit=256L<<20,IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(this.Root,"temporary"),MaximumQueryWorkers=Math.Min(8,Environment.ProcessorCount)};
-            var auditSizes=new DatabaseTableStorageOptions{IndexSize=1024,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};options=options with{TableStorage=ManagementAuditDatabase.TableNames.ToDictionary(static name=>name,_=>auditSizes,StringComparer.Ordinal)};
-            opened=new ManagementAuditDatabase(options);
+            }else if(!migrating){
+                this.WriteRefusal=MigrationRecord.CheckOpen(this.Root);
+                RequireStorage(this.Root);
+            }else{
+                RequireStorage(this.Root);
+            }
+            opened=new ManagementAuditDatabase(DatabaseOptions(this.Root));
             this.database=opened;_=this.database.Entries;
             var saved=this.Read<StoreHeader>("header","instance");
             if(saved is null&&!initializing){throw new ManagementException("RecoveryRequired","管理ヘッダーがありません。バックアップから復旧してください。");}
@@ -112,6 +129,10 @@ public sealed partial class ManagementStore:IDisposable{
             this.RecoverSourceBuilds();
             this.RestoreQueryPlacement();
             this.numaCountDecisions=new();
+            if(!initializing&&!migrating){
+                MigrationRecord.MarkUsed(this.Root);
+            }else{
+            }
         }catch(Exception error){try{opened?.Dispose();}catch(Exception cleanup){throw new AggregateException("管理DBの初期化と資源解放に失敗しました。",error,cleanup);}finally{this.owner.Dispose();}throw;}
     }
     internal string CurrentDatabase(Definition definition)=>this.Read<DefinitionVersion>("active",definition.Id)?.Database??definition.Database;
@@ -148,6 +169,10 @@ public sealed partial class ManagementStore:IDisposable{
         }
     }
     internal void Put<T>(string kind,string subject,T value){
+        if(this.WriteRefusal is {} refusal&&kind is not "header" and not "history" and not "catalog" and not "catalogHeader" and not "auditOrigin"){
+            throw new ManagementException("ReadOnly",refusal);
+        }else{
+        }
         if(kind=="authorization"&&subject=="active"){this.header=this.header with{CatalogRevision=checked(this.CatalogRevision+1)};this.authorizationPending=true;}
         if(kind is "active" or "user"){this.header=this.header with{CatalogRevision=checked(this.CatalogRevision+1)};}
         var key=new ManagementKey(Key(kind,subject));var exists=this.database.Entries.TryGetValue(key,out var previous);if(exists&&(previous.Kind!=kind||previous.Subject!=subject)){throw new InvalidDataException("管理キーが衝突しています。");}

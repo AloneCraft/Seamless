@@ -65,6 +65,12 @@ internal sealed partial class NativeRuntime{
             ManagementStore.TryNamedGeneration(origin.StoragePath,out var name,out var folder)&&
             removing.Contains(Path.Combine("generations",name,folder))).ToArray();
         OperationProgressBoard.SetTotal(origins.LongLength,"audit-origins");
+        this.DrainOrigins(origins,cancellation);
+        return origins;
+    }
+
+    /// <summary>転記が終わるまで続ける。ほかの処理がこの DB を使っていない時だけ呼ぶ。</summary>
+    private void DrainOrigins(AuditOrigin[] origins,CancellationToken cancellation){
         for(var index=0;index<origins.Length;index++){
             var key=origins[index].WalId.ToString("N");
             do{
@@ -72,14 +78,13 @@ internal sealed partial class NativeRuntime{
                 var previous=origins[index].AcknowledgedLsn;
                 this.DeliverOriginAsync(origins[index],cancellation,synchronous:true,gateHeld:true).GetAwaiter().GetResult();
                 origins[index]=this.store.Read<AuditOrigin>("auditOrigin",key)!;
-                if(origins[index].ErrorCode is{} error){throw new ManagementException("RecoveryRequired","削除前の監査ログを転記できません。"+error);}
+                if(origins[index].ErrorCode is{} error){throw new ManagementException("RecoveryRequired","監査ログを転記できません。"+error);}
                 if(!origins[index].Drained&&origins[index].AcknowledgedLsn<origins[index].DurableLsn&&origins[index].AcknowledgedLsn==previous){
-                    throw new ManagementException("RecoveryRequired","削除前の監査ログの転記が進みません。"+key);
+                    throw new ManagementException("RecoveryRequired","監査ログの転記が進みません。"+key);
                 }
             }while(!origins[index].Drained&&origins[index].AcknowledgedLsn<origins[index].DurableLsn);
             OperationProgressBoard.Add(1);
         }
-        return origins;
     }
 
     private async Task DeliverOriginAsync(AuditOrigin origin,CancellationToken cancellation,bool synchronous=false,bool gateHeld=false){
