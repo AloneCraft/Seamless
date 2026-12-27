@@ -50,7 +50,7 @@ public static partial class CSharpDatabaseGenerator {
         if(runtimeSql){databaseName=FileName(databaseName)+"_RuntimeSqlV1";}
         var typeNamespace=runtimeSql?"Seamless.Generated."+FileName(databaseName):databaseName;
         var xmlSchemas=CreateXmlSchemaSource(catalog,typeNamespace);
-        if(viewImport is not null){catalog=UseTypedSqlServerColumns(catalog,typeNamespace,managedImport,xmlSchemas.Names);}
+        if(viewImport is not null){catalog=MatchHistoryTextColumns(UseTypedSqlServerColumns(catalog,typeNamespace,managedImport,xmlSchemas.Names));}
         var schemas = CreateNames(catalog,databaseName);
         var fingerprint = CreateFingerprint(originalCatalog);
         if(preserveSqlRows||executableViews){fingerprint=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fingerprint+"|"+preserveSqlRows+"|"+executableViews)));}
@@ -1543,6 +1543,24 @@ public static partial class CSharpDatabaseGenerator {
             source.AppendLine("}");
         }
         return (names,new("XmlSchemas.cs",source.ToString()));
+    }
+
+    // 履歴の表の文字の列は、今の表と同じ型と長さでないと SQL Server が組にできない(13525)。キーが今の表にだけあるので、今の表の決め方を写す。
+    private static DatabaseCatalog MatchHistoryTextColumns(DatabaseCatalog catalog){
+        var owners=catalog.Schemas.SelectMany(static schema=>schema.Tables).Where(static table=>table.TemporalPeriod is not null)
+            .ToDictionary(static table=>(table.TemporalPeriod!.HistorySchema,table.TemporalPeriod.HistoryTable));
+        return catalog with{
+            Schemas=catalog.Schemas.Select(schema=>schema with{
+                Tables=schema.Tables.Select(table=>!owners.TryGetValue((schema.Name,table.Name),out var owner)?table:table with{
+                    Columns=table.Columns.Select(column=>column.Type.Kind==DatabaseTypeKind.String&&
+                        owner.Columns.FirstOrDefault(item=>item.Name==column.Name) is{} current
+                            // 今の表の計算列は、式から長さが決まる。履歴の表では普通の列なので、長さを書く。
+                            ?column with{Type=column.Type with{DeclaresLength=current.Type.DeclaresLength||
+                                current is{ComputedDefinition:not null,Type.MaximumLength:>0 and <=4000}}}
+                            :column).ToArray()
+                }).ToArray()
+            }).ToArray()
+        };
     }
 
     private static DatabaseCatalog UseTypedSqlServerColumns(DatabaseCatalog catalog,string typeNamespace,bool managedImport,
