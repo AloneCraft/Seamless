@@ -8,16 +8,15 @@ namespace Database.Verification.Tests;
 
 // 照合して書く文(MERGE)。
 public sealed partial class OracleProcedures{
-    /// <summary>どの行をどう書くか、どこで失敗するか、失敗した後に何が残るかが、SQL Server の決まりどおりになること。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task MergesFollowTheRulesOfSqlServer(){
+    /// <summary>MERGE の形と答え。refused は、書く順で結果が変わるため、Oracle では止める形。</summary>
+    private static (string Name,string Table,NativeScalarStatement[] Statements,string Feed,string Before,string Expected)[] MergeItems(){
         // 表の行は「番号,…」。Items は 番号,Code,V、Nodes は 番号,親,V、Parts は 番号,相手、Feed は N,Code,V。
         const string three="1,a,1;2,b,2;3,c,3";
         var byId=Compare("==",Column("Id"),From("N"));
         var gone=Rule(true,false,null,"Delete");
         var add=Rule(false,true,null,"Insert",("Id",From("N")),("Code",From("Code")),("V",From("V")));
         var raise=Rule(true,true,null,"Update",("V",From("V")));
-        (string Name,string Table,NativeScalarStatement[] Statements,string Feed,string Before,string Expected)[] items=[
+        return [
             // 同じ行を2回直せば、値が同じでもエラー。条件で1つに絞られれば通る。
             ("Twice","Items",[Into("Items",byId,raise)],"1,x,9;1,y,9",three,"mergeTwice|"+three),
             ("Narrowed","Items",[Into("Items",byId,raise with{Test=Compare("==",From("Code"),Constant("y"))})],"1,x,8;1,y,9",three,"1,a,9;2,b,2;3,c,3|1"),
@@ -61,17 +60,23 @@ public sealed partial class OracleProcedures{
             // 番号の列。足した行だけが、番号を順に使う。
             ("Numbered","Numbers",[Into("Numbers",Compare("==",Column("V"),From("V")),Rule(false,true,null,"Insert",("V",From("V"))))],"1,,7;1,,8;1,,9","9","0;1;2|2"),
             ("NumberLost","Items",[declareN,begin,Into("Items",byId,add),Set("n",new NativeSqlOperator("IsNullValue",[lastNumber,Constant(5)])),Logged(n),commit],"4,x,8",three,three+";4,x,8|5"),
-            // 受け止めた後も、失敗した MERGE の書き込みだけが消える。
-            ("Caught","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;1,y,9;3,z,30",three,"1,a,1;2,b,2;3,c,30|8672"),
-            ("CaughtKey","Items",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;7,b,9",three,three+"|2627"),
+            // 同じ行を2回直すエラーは、取引を確定できなくする。全体を取り消せば、書ける。
+            ("CaughtWhole","Items",[declareN,begin,Into("Items",byId,raise with{Test=Compare("==",From("N"),Constant(3))}),new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber),rollback,begin]),Logged(n),commit],"1,x,8;1,y,9;3,z,30",three,three+"|8672"),
+            // キーの重なりは、受け止めた後も続けられる。失敗した MERGE の書き込みだけが消える。
+            ("CaughtKey","Items",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,Rule(true,true,null,"Delete"),add)],[Set("n",errorNumber)]),Logged(n),commit],"1,x,8;7,b,9",three,three+"|2627"),
             ("HalfUndone","Items",[declareN,begin,Into("Items",byId,raise),save,Into("Items",byId,gone),Set("n",rowCount),undoHalf,Logged(n),commit],"1,x,8",three,"1,a,8;2,b,2;3,c,3|2"),
             // 手続きの中だけの表。
             ("Worked","Items",[whole,Work("#w",Constant(1),Constant(2)),new NativeProcedureLocal(Into("#w",Compare("==",Column("V"),From("N")),
                     Rule(true,true,null,"Update",("V",Add(Column("V"),Constant(10)))),Rule(false,true,null,"Insert",("V",From("N"))),gone) with{Schema=""}),
                 new NativeProcedureInsertRows("dbo","Log",["V"],[],new(new(new("","#w","#w",[new("V","System.Int32",true)],[]),[]),[Column("V")]))],"1,x,8;5,y,9","","|5,11")
         ];
+    }
+    /// <summary>どの行をどう書くか、どこで失敗するか、失敗した後に何が残るかが、SQL Server の決まりどおりになること。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task MergesFollowTheRulesOfSqlServer(){
+        var items=MergeItems();
         // 自分で記録しない手続きは、1つの取引の中で動かし、最後に行数を記録する。
-        var merges=items.Select(static item=>MergeWritten(Procedure(item.Name,[],item.Statements.Any(static statement=>statement is NativeProcedureInsertRows{Table:"Log"})?item.Statements:[declareN,begin,..item.Statements,Set("n",rowCount),Logged(n),commit]))).ToArray();
+        var merges=items.Select(static item=>MergeWritten(MergeProcedure(item.Name,item.Statements))).ToArray();
         foreach(var item in merges){output.WriteLine(string.Join("\n",item.Statements));}
         await using var server=await OracleServer.CreateAsync(MergeTables(),[],merges);
         Assert.True(server.Failures.Count==0,string.Join("\n",server.Failures));
@@ -132,9 +137,8 @@ public sealed partial class OracleProcedures{
         }
     }
 
-    /// <summary>日付、真偽、小数、長い文字を、決まりごとに違う列へ書いても、列の型のままで残ること。</summary>
-    [OracleFact,Trait("Category","LiveOracle")]
-    public async Task MergesKeepTheTypesOfTheColumns(){
+    private static readonly string[] keptRows=["1|2026-03-04 05:06:07.1234567|1|1.25|3|9.75","2||0|2.25|2400|.5","5||1|1.5|1200|"];
+    private static NativeQueryDefinition Kept(){
         // 番号が10大きい行を相手にする。1は値を写し、2は長い文字だけを直し、3は消し、5は足す。
         var source=new NativeQuery(mergeDatabase.Tables.Single(static table=>table.Name=="Kinds"),[new NativeFilter(Compare(">",Column("Id"),Constant(10)))]);
         var merge=Into("Kinds",source,Compare("==",Add(Column("Id"),Constant(10)),From("Id")),
@@ -142,7 +146,12 @@ public sealed partial class OracleProcedures{
             Rule(true,true,new NativeSqlOperator("IsNull",[Column("Body")]),"Delete"),
             Rule(true,true,null,"Update",("Body",Concat(Column("Body"),From("Body"))),("Day",Constant(null))),
             Rule(false,true,null,"Insert",("Id",new NativeSqlOperator("Subtract",[From("Id"),Constant(10)])),("Flag",Constant(true)),("Body",From("Body")),("Price",Constant(1.5m))));
-        var written=MergeWritten(Procedure("Kept",[],merge));
+        return Procedure("Kept",[],merge);
+    }
+    /// <summary>日付、真偽、小数、長い文字を、決まりごとに違う列へ書いても、列の型のままで残ること。</summary>
+    [OracleFact,Trait("Category","LiveOracle")]
+    public async Task MergesKeepTheTypesOfTheColumns(){
+        var written=MergeWritten(Kept());
         output.WriteLine(written.Statements[^1]);
         await using var server=await OracleServer.CreateAsync(MergeTables(),[],[written]);
         Assert.True(server.Failures.Count==0,string.Join("\n",server.Failures));
@@ -160,7 +169,7 @@ public sealed partial class OracleProcedures{
             END;
             """);
         await server.Execute("BEGIN \"dbo\".\"Kept\"; COMMIT; END;");
-        Assert.Equal((string?[])["1|2026-03-04 05:06:07.1234567|1|1.25|3|9.75","2||0|2.25|2400|.5","5||1|1.5|1200|"],await server.ColumnAsync("""
+        Assert.Equal(keptRows,await server.ColumnAsync("""
             SELECT "Id"||'|'||TO_CHAR("Day",'YYYY-MM-DD HH24:MI:SS.FF7')||'|'||CASE WHEN "Flag" THEN 1 ELSE 0 END||'|'||TO_CHAR("Price")||'|'||DBMS_LOB.GETLENGTH("Body")||'|'||TO_CHAR(TO_NUMBER("Rate")) FROM "dbo"."Kinds" WHERE "Id"<10 ORDER BY 1
             """));
     }
@@ -183,7 +192,9 @@ public sealed partial class OracleProcedures{
             ("NULL を許す列へは",[Into("Feed",Compare("==",Column("N"),From("N")),Rule(true,true,null,"Update",("Code",Constant(""))))]),
             // 失敗しうる文なので、前後の書き込みと1つの取引に入れる。
             ("前の書き込みが",[Into("Items",byId,raise),Into("Items",byId,gone)]),
-            ("開いたまま終わる",[begin,Into("Items",byId,raise)])
+            ("開いたまま終わる",[begin,Into("Items",byId,raise)]),
+            // SQL Server では、同じ行を2回直すエラーの後、取引に書けない。
+            ("取引の全体を取り消さずに続ける",[declareN,begin,new NativeProcedureCatch([Into("Items",byId,raise,add)],[Set("n",errorNumber)]),Logged(n),commit])
         ];
         var unexpected=new List<string>();
         foreach(var (reason,statements) in items){
@@ -199,6 +210,8 @@ public sealed partial class OracleProcedures{
     }
 
     // ---- 部品 ----
+    private static NativeQueryDefinition MergeProcedure(string name,NativeScalarStatement[] statements)=>
+        Procedure(name,[],statements.Any(static statement=>statement is NativeProcedureInsertRows{Table:"Log"})?statements:[declareN,begin,..statements,Set("n",rowCount),Logged(n),commit]);
     private const string tree="1,,1;2,1,2;3,2,3";
     private static NativeSqlOperator From(string column)=>new(NativeProcedureMerge.Item,[Constant(column)]);
     private static NativeMergeRule Rule(bool row,bool item,NativeExpression? test,string action,params (string Column,NativeExpression Value)[] values)=>
