@@ -30,7 +30,7 @@ public sealed class OracleAnswers(ITestOutputHelper output,OracleAnswers.Databas
         ["TextToDateFails"]="日付へ変換する書き方が、Oracle にありません",["VariableRowsRules"]="空の文字列になりうる値は",
         ["UndoAll"]="返す行の計算が失敗しうる",["CallFunctions"]="返す行の計算が失敗しうる",["FunctionSeesWrites"]="返す行の計算が失敗しうる",
         // 外へエラーが出ると、前の書き込みが SQL Server では残り、Oracle では消える手続き。
-        ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",
+        ["FailBetweenUpdates"]="前の書き込みが SQL Server では残り",["FailInMiddle"]="前の書き込みが SQL Server では残り",["ShiftKeys"]="前の書き込みが SQL Server では残り",["MergeRows"]="前の書き込みが SQL Server では残り",
         // まだ作っていない手続きの形。1行ずつの繰り返し、手続きの中だけの表、再帰。
         ["CursorCalls"]="前の書き込みが SQL Server では残り",["TempUndoneByError"]="TransactionState",
         // 繰り返しの中の書き込みが、1周ごとに確定する手続きと、表変数の後の書き込み。
