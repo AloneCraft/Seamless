@@ -227,6 +227,25 @@
         <Compile Include="StoredRows/**/*.cs" />
       </ItemGroup>
     </When>
+    <When Condition="'$(ExperimentMode)'=='FieldSetCounts'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>14</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
+        <AssemblyName>FieldSetCounts</AssemblyName>
+        <RootNamespace>FieldSetCounts</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <PackageReference Include="MemoryPack" />
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+      </ItemGroup>
+      <ItemGroup>
+        <Compile Include="FieldSetCounts/**/*.cs" />
+      </ItemGroup>
+    </When>
     <When Condition="'$(ExperimentMode)'=='SavedRows'">
       <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -310,6 +329,7 @@
     <None Include="LockModes/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='LockModes'" />
     <None Include="IndexPlacements/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='IndexPlacements'" />
     <None Include="StoredRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='StoredRows'" />
+    <None Include="FieldSetCounts/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='FieldSetCounts'" />
     <None Include="SavedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='SavedRows'" />
     <None Include="QueryLookups/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='QueryLookups'" />
     <None Include="UpdateMethods/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdateMethods'" />
@@ -318,7 +338,7 @@
   <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" Condition="'$(ExperimentMode)'=='TransactionModes'" />
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, QueryLookups or GroupByLazyBench." />
+    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups or GroupByLazyBench." />
   </Target>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
