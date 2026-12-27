@@ -24,6 +24,7 @@ internal sealed class PostgreSqlVendor:ExternalVendor{
             throw new ManagementException("InvalidRequest","接続文字列を読めません: "+error.Message);
         }
         if(!string.IsNullOrEmpty(builder.Password)||!string.IsNullOrEmpty(builder.SslPassword)){throw new ManagementException("InvalidRequest","パスワードは接続文字列に入れず、パスワードの欄に入れてください。");}
+        if(request.SavePassword){throw new ManagementException("InvalidRequest","PostgreSQL の接続のパスワードは保存しません。保存の指定を外してください。");}
         if(string.IsNullOrWhiteSpace(builder.Host)){throw new ManagementException("InvalidRequest","接続文字列にサーバー(Host)がありません。");}
         // 続けて開く接続が別のサーバーへ行くと、表の形と行が食い違う。
         if(builder.Host.Contains(',')){throw new ManagementException("InvalidRequest","サーバー(Host)は1つだけ指定してください。");}

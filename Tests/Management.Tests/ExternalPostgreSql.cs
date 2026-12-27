@@ -48,6 +48,8 @@ public sealed class ExternalPostgreSql{
             Assert.DoesNotContain(password,error.Message,StringComparison.Ordinal);
         }
         Assert.Equal("Credential",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("PostgreSql","Host=db1;Username=reader"),new Credentials())).Code);
+        // パスワードは保存しないので、保存の指定は断る。
+        Assert.Equal("InvalidRequest",Assert.Throws<ManagementException>(()=>vendor.Resolve(new("PostgreSql","Host=db1;Username=reader",password,true),new Credentials())).Code);
     }
 
     [Fact]public async Task AnUnreachableServerIsExplained(){
