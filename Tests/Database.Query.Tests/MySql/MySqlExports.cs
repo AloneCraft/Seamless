@@ -721,7 +721,8 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.Empty(failures);
         // 確かめないで書こうとしても、変わる値は書かない。
         var file=Path.Combine(Path.GetTempPath(),NewName()+".sql");
-        Assert.Contains("2 行目の列 At",(await Fails<InvalidDataException>(WriteScript(sample.Database,sample.Catalog,file,Options("x"),null,null,default))).Message);
+        // 行を読む順は決まっていないので、何行目かは問わない。
+        Assert.Matches("[1-3] 行目の列 At",(await Fails<InvalidDataException>(WriteScript(sample.Database,sample.Catalog,file,Options("x"),null,null,default))).Message);
         Assert.False(File.Exists(file));
         Assert.Empty(Directory.EnumerateFiles(Path.GetTempPath(),Path.GetFileName(file)+"*"));
     }

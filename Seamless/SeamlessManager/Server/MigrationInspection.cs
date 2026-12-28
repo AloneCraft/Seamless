@@ -12,7 +12,7 @@ namespace Seamless.Management.Server;
 /// <param name="Tables">表ごとの行数。読めなかったら null で、理由は <paramref name="Notes"/> に入る。</param>
 /// <param name="Computed">計算して保存した列を、この版で計算し直した結果。</param>
 /// <param name="Queries">移すときに作り直す登録クエリ。</param>
-/// <param name="RequiredBytes">管理領域のある場所に要る空き。退避、検証用コピー、新しい世代の3つ分の見積もり。</param>
+/// <param name="RequiredBytes">管理領域のある場所に要る空き。退避、検証用コピー、新しい世代の3つ分と、ビルドの作業場所の見積もり。</param>
 /// <param name="AvailableBytes">管理領域のある場所の、今の空き。</param>
 internal sealed record MigrationReport(string Database,string[] Reasons,string[] Blocks,string[] Notes,MigrationTable[]? Tables,
     ComputedColumnResult[] Computed,string[] Queries,long RequiredBytes,long AvailableBytes);
@@ -142,7 +142,7 @@ internal static class MigrationInspection{
                 }
             }
         }
-        var required=checked(rootBytes*2+generationBytes);
+        var required=checked(rootBytes*2+generationBytes+DraftSdkBuilder.WorkspaceBytes());
         if(available<required){
             blocks.Add($"空きが足りません。必要: {Bytes(required)}、今の空き: {Bytes(available)}。");
         }else{

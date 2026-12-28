@@ -117,6 +117,13 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             return files.ToArray();
     }
 
+    /// <summary>
+    /// ビルド1回の作業場所に要る空きの見積もり。作業場所の大きさは、ほぼ出力へ写す参照の部品で決まる。
+    /// 写すのはサーバーの置き場所にある部品の一部なので、全部の DLL と PDB の合計を上限として使う。
+    /// </summary>
+    internal static long WorkspaceBytes()=>new DirectoryInfo(AppContext.BaseDirectory).EnumerateFiles()
+        .Where(static file=>file.Extension is ".dll" or ".pdb").Sum(static file=>file.Length);
+
     // 参照する DB の成果物の名前(プロジェクトの参照名と出力の依存の名前)。
     internal static string DatabaseName(byte[] database){
         using var pe=new System.Reflection.PortableExecutable.PEReader(new MemoryStream(database,false));

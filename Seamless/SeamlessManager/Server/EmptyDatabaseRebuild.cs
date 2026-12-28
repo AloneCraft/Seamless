@@ -67,6 +67,11 @@ internal static class EmptyDatabaseRebuild{
         var operation=new OperationInfo(Guid.NewGuid(),"offline-maintenance",active.Database,id,OperationState.Running,null,null,DateTimeOffset.UtcNow,BackupPath:backup);
         var builder=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot);
         using var compiled=builder.Build(active.Definition,cancellation);
+        if(compiled.ImportedBuild is null){
+            throw new ManagementException("Validation",$"DB {active.Database} を今の版でビルドできません。"+string.Join(" ",compiled.Result.Diagnostics
+                .Where(static item=>item.Severity=="Error").Take(5).Select(static item=>$"{item.Code}: {item.Message}")));
+        }else{
+        }
         using var runtime=new NativeRuntime(store,startAuditWorker:false){SdkBuilder=builder};
         runtime.Publish(active.Definition,cancellation,publication=>{
             cancellation.ThrowIfCancellationRequested();

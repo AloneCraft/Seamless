@@ -66,6 +66,19 @@ internal sealed partial class DatabaseSchemaGeneration{
             case SpecialType.System_Int32:case SpecialType.System_UInt32:case SpecialType.System_Single:return(4,4,false);
             case SpecialType.System_Int64:case SpecialType.System_UInt64:case SpecialType.System_Double:case SpecialType.System_IntPtr:case SpecialType.System_UIntPtr:return(8,8,false);
             case SpecialType.System_Decimal:return(16,8,false);
+            case SpecialType.System_DateTime:return(8,8,false);
+        }
+        // .NET の値型は、参照用の DLL(dotnet build)と実行用の DLL(実行時コンパイル)で、見える内部のフィールドが違う。
+        // フィールドから大きさを求めると、同じソースでもビルドの方法で列の並びが変わるので、大きさを決めておく。
+        if(type.ContainingNamespace is{Name:"System",ContainingNamespace.IsGlobalNamespace:true}){
+            switch(type.Name){
+                case "DateTimeOffset":return(16,8,false);
+                case "TimeSpan":case "TimeOnly":return(8,8,false);
+                case "DateOnly":return(4,4,false);
+                case "Half":return(2,2,false);
+                case "Guid":return(16,4,false);
+                case "Int128":case "UInt128":return(16,8,false);
+            }
         }
         if(depth>=16){return(8,8,declaredProperties||!type.IsUnmanagedType);}
         if(type is INamedTypeSymbol{OriginalDefinition.SpecialType:SpecialType.System_Nullable_T} nullable){
