@@ -474,9 +474,10 @@ ExternalTransferService(Server)
 | TPC_C | 599,274 | 10 | 6 | 0 |
 | WideWorldImportersDW | 805,998 | 20 | 15 | 0 |
 | WideWorldImporters | 4,602,782 | 24 | 40 | 0 |
-| AdventureWorks2016 | 459,246 | 51 | 72 | 2（下のとおり、試験の側が原因と見ている） |
+| AdventureWorks2016 | 486,699 | 64 | 40 | 0（2026-12-28 に流し直し） |
+| AdventureWorks2016_EXT | 1,064,190 | 79 | 62 | 0（2026-12-28 に流した） |
 
-AdventureWorks2016 は流し直しが要る。違いの2件は、日付だけと時刻だけの列を文字へ直す所が試験の両側で違っていたためと見ている（直した）。索引1つが PostgreSQL の長さの上限を超え、作れずに止まった。AdventureWorks2016_EXT は、まだ流していない。関数と手続きは、書き出せた物も結果を比べていない。
+AdventureWorks2016 と AdventureWorks2016_EXT は 2026-12-28 に流し、合格した。ほかの5つは 2026-12-25 の結果で、流し直していない。関数と手続きは、書き出せた物も結果を比べていない。
 
 **共通の部分に残ること**
 
