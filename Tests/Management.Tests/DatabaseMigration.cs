@@ -1,0 +1,147 @@
+using System.Text.Json;
+using Seamless.Management;
+using Seamless.Management.Server;
+using HostService=Seamless.Management.Server.ManagementService;
+using Migration=Seamless.Management.Server.DatabaseMigration;
+
+namespace Management.Tests;
+
+/// <summary>
+/// 管理領域ごとの移行の一連の操作。旧ホストには、試験と同じ版の実行ファイルを別のプロセスで使うので、
+/// 版の違いを越える読み取りはここでは確かめない。
+/// </summary>
+public sealed class DatabaseMigration{
+    private static readonly DateTimeOffset At=new(2026,12,28,9,30,15,123,TimeSpan.FromMinutes(-570));
+    private const string Text="日本語と絵文字😀👨‍👩‍👧";
+    [Fact]
+    public async Task RunCheckSwitchDeleteSource(){
+        var root=NewRoot();
+        await CreateAsync(root);
+        var destination=root+"-new";
+        var config=root+"-launch.json";
+        File.WriteAllText(root+"-certificate.pfx","");
+        File.WriteAllText(config,JsonSerializer.Serialize(new ManagementLaunchConfiguration(root,root+"-certificate.pfx"),ManagementJson.Options));
+        var before=Migration.Fingerprint(root);
+        var migrated=Migration.Run(root,destination,Manager(),static _=>{},default);
+        Assert.Equal(MigrationState.Checking,migrated.State);
+        Assert.Equal(before,Migration.Fingerprint(root));
+        Assert.False(Directory.Exists(destination+".work"));
+        {
+            // 切り替える前は、読み取りだけができる
+            using var store=new ManagementStore(destination);
+            using var service=new HostService(store);
+            var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+            await AssertRowsAsync(service,user);
+            var error=await Assert.ThrowsAnyAsync<Exception>(()=>InsertAsync(service,user,service.GetDefinition(user,"db").Version,3));
+            Assert.Contains("読み取りだけ",error.ToString());
+            Assert.Contains("読み取りだけ",Assert.ThrowsAny<Exception>(()=>service.SaveDraft(user,new(NativeWorkflow.Query("late","return 1;"),0,0))).ToString());
+        }
+        Assert.Equal(MigrationState.Switched,Migration.Switch(destination,config).State);
+        Assert.Equal(destination,ManagementLaunchConfiguration.Read(config).Root);
+        {
+            using var store=new ManagementStore(destination);
+            using var service=new HostService(store);
+            var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+            await InsertAsync(service,user,service.GetDefinition(user,"db").Version,3);
+            await service.DrainAuditOnceAsync();
+        }
+        // 書き込んだ後の取り消しは、捨ててよいと言われるまで断る
+        Assert.Contains("--discard-new-changes",Assert.Throws<ManagementException>(()=>Migration.Revert(destination,discardsChanges:false)).Message);
+        Assert.Equal(MigrationState.SourceDeleted,Migration.DeleteSource(destination,default).State);
+        Assert.False(File.Exists(Path.Combine(root,"management.lock")));
+        Assert.False(Directory.Exists(Path.Combine(root,"system")));
+        Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>Migration.Revert(destination,discardsChanges:true)).Code);
+        using(var store=new ManagementStore(destination))
+        using(var service=new HostService(store)){
+            var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+            Assert.Equal(3,(await service.ReadRowsAsync(user,new("Native","Rows"))).Rows.Length);
+        }
+    }
+    [Fact]
+    public async Task RevertReturnsToSource(){
+        var root=NewRoot();
+        await CreateAsync(root);
+        var destination=root+"-new";
+        var config=root+"-launch.json";
+        File.WriteAllText(root+"-certificate.pfx","");
+        File.WriteAllText(config,JsonSerializer.Serialize(new ManagementLaunchConfiguration(root,root+"-certificate.pfx"),ManagementJson.Options));
+        Migration.Run(root,destination,Manager(),static _=>{},default);
+        Migration.Switch(destination,config);
+        Assert.Equal(MigrationState.Reverted,Migration.Revert(destination,discardsChanges:false).State);
+        Assert.Equal(root,ManagementLaunchConfiguration.Read(config).Root);
+        Assert.Equal("MigrationReverted",Assert.Throws<ManagementException>(()=>new ManagementStore(destination).Dispose()).Code);
+        using var store=new ManagementStore(root);
+        using var service=new HostService(store);
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        await AssertRowsAsync(service,user);
+    }
+    [Fact]
+    public async Task SwitchRefusesChangedSourceAndRunStartsOverAfterFailure(){
+        var root=NewRoot();
+        await CreateAsync(root);
+        var destination=root+"-new";
+        // 旧ホストでない物を指定すると失敗し、作りかけは残らない
+        Assert.ThrowsAny<Exception>(()=>Migration.Run(root,destination,typeof(DatabaseMigration).Assembly.Location+".missing",static _=>{},default));
+        Assert.False(Directory.Exists(destination));
+        {
+            // 途中で強制終了したのと同じ形。移行の印だけがある行き先は、消して最初からやり直す
+            Directory.CreateDirectory(destination);
+            Directory.CreateDirectory(destination+".work");
+            File.WriteAllText(Path.Combine(destination,"half-written"),"x");
+            new MigrationRecord(MigrationState.Building,root,destination+".work","",DateTimeOffset.UtcNow,[]).Write(destination);
+            Assert.Equal("MigrationUnfinished",Assert.Throws<ManagementException>(()=>new ManagementStore(destination).Dispose()).Code);
+        }
+        Migration.Run(root,destination,Manager(),static _=>{},default);
+        Assert.False(File.Exists(Path.Combine(destination,"half-written")));
+        {
+            // 移した後に古い側を使うと、切り替えない
+            using var store=new ManagementStore(root);
+            using var service=new HostService(store,null,startAuditWorker:false);
+            var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+            await InsertAsync(service,user,1,3);
+        }
+        Assert.Contains("古い管理領域が変わりました",Assert.Throws<ManagementException>(()=>Migration.Switch(destination,null)).Message);
+    }
+    private static string NewRoot()=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+    /// <summary>負の時差で書いた時刻と絵文字の行、登録クエリのある、止めた管理領域。</summary>
+    private static async Task CreateAsync(string root){
+        var definition=NativeWorkflow.Database();
+        var source=Assert.Single(definition.Source.Files);
+        const string value="public partial int Value{get;}";
+        definition=definition with{Source=definition.Source with{Files=[source with{Text=source.Text.Replace(value,value+"public partial string Name{get;}public partial System.DateTimeOffset At{get;}",StringComparison.Ordinal)}]}};
+        using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
+        using var service=new HostService(store,null,startAuditWorker:false);
+        var user=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
+        NativeWorkflow.Publish(service,user,definition);
+        NativeWorkflow.Publish(service,user,NativeWorkflow.Query("total","return context.GetDatabase<Db>().Rows.Sum(row=>row.Value);"));
+        await InsertAsync(service,user,1,1);
+        await InsertAsync(service,user,1,2);
+        // 移す前から、書いた値がそのまま読める
+        await AssertRowsAsync(service,user);
+        await service.DrainAuditOnceAsync();
+    }
+    private static Task InsertAsync(HostService service,UserAccount user,long version,int id)=>service.CommitRowsAsync(user,new("Native",version,Guid.NewGuid(),[
+        new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=id,Value=id*10,Name=Text,At}))]));
+    private static async Task AssertRowsAsync(HostService service,UserAccount user){
+        var rows=(await service.ReadRowsAsync(user,new("Native","Rows"))).Rows.OrderBy(static row=>row.Key.GetProperty("id").GetInt32()).ToArray();
+        Assert.Equal(2,rows.Length);
+        foreach(var row in rows){
+            Assert.Equal(Text,row.Values.GetProperty("name").GetString());
+            // 時刻と時差の値は、保存するときに世界標準時にそろえる(今の製品の動き)
+            var at=row.Values.GetProperty("at").GetDateTimeOffset();
+            Assert.Equal((At,TimeSpan.Zero),(at,at.Offset));
+        }
+        Assert.Equal(30,Assert.Single(service.Execute(user,new("total",null,JsonSerializer.SerializeToElement(new{})),default)).Value.GetInt32());
+    }
+    /// <summary>試験と同じ版の実行ファイル。旧ホストの代わりに、別のプロセスで動かす。</summary>
+    private static string Manager(){
+        var name="SeamlessManager";
+        if(OperatingSystem.IsWindows()){
+            name+=".exe";
+        }else{
+        }
+        var output=new DirectoryInfo(Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory));
+        var repository=output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        return Path.Combine(repository,"Seamless","SeamlessManager","bin",output.Parent.Name,output.Name,name);
+    }
+}
