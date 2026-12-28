@@ -380,8 +380,9 @@ internal static class DatabaseMigration{
     private static void CheckSpace(string root,string destination){
         var files=Entries(root).OfType<FileInfo>().ToArray();
         var backups=Path.Combine(root,"backups")+Path.DirectorySeparatorChar;
-        // 作業用の写しと、バックアップを除いた新しい管理領域の、2つ分
-        var required=checked(files.Sum(static file=>file.Length)+files.Where(file=>!file.FullName.StartsWith(backups,StringComparison.Ordinal)).Sum(static file=>file.Length));
+        // 作業用の写しと、バックアップを除いた新しい管理領域の2つ分と、DB を作り直すビルドの作業場所(1つずつ使って消す)
+        var required=checked(files.Sum(static file=>file.Length)+files.Where(file=>!file.FullName.StartsWith(backups,StringComparison.Ordinal)).Sum(static file=>file.Length)+
+            DraftSdkBuilder.WorkspaceBytes());
         var available=MigrationInspection.AvailableBytes(destination);
         if(available<required){
             throw new IOException($"空きが足りません。必要: {MigrationInspection.Bytes(required)}、今の空き: {MigrationInspection.Bytes(available)}。何も作っていません。");

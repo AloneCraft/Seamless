@@ -24,7 +24,7 @@ public sealed class DatabaseMigration{
         File.WriteAllText(root+"-certificate.pfx","");
         File.WriteAllText(config,JsonSerializer.Serialize(new ManagementLaunchConfiguration(root,root+"-certificate.pfx"),ManagementJson.Options));
         var before=Migration.Fingerprint(root);
-        var migrated=Migration.Run(root,destination,Manager(),static _=>{},default);
+        var migrated=Migration.Run(root,destination,Executable(),static _=>{},default);
         Assert.Equal(MigrationState.Checking,migrated.State);
         Assert.Equal(before,Migration.Fingerprint(root));
         Assert.False(Directory.Exists(destination+".work"));
@@ -67,7 +67,7 @@ public sealed class DatabaseMigration{
         var config=root+"-launch.json";
         File.WriteAllText(root+"-certificate.pfx","");
         File.WriteAllText(config,JsonSerializer.Serialize(new ManagementLaunchConfiguration(root,root+"-certificate.pfx"),ManagementJson.Options));
-        Migration.Run(root,destination,Manager(),static _=>{},default);
+        Migration.Run(root,destination,Executable(),static _=>{},default);
         Migration.Switch(destination,config);
         Assert.Equal(MigrationState.Reverted,Migration.Revert(destination,discardsChanges:false).State);
         Assert.Equal(root,ManagementLaunchConfiguration.Read(config).Root);
@@ -93,7 +93,7 @@ public sealed class DatabaseMigration{
             new MigrationRecord(MigrationState.Building,root,destination+".work","",DateTimeOffset.UtcNow,[]).Write(destination);
             Assert.Equal("MigrationUnfinished",Assert.Throws<ManagementException>(()=>new ManagementStore(destination).Dispose()).Code);
         }
-        Migration.Run(root,destination,Manager(),static _=>{},default);
+        Migration.Run(root,destination,Executable(),static _=>{},default);
         Assert.False(File.Exists(Path.Combine(destination,"half-written")));
         {
             // 移した後に古い側を使うと、切り替えない
@@ -122,7 +122,7 @@ public sealed class DatabaseMigration{
             // 移している途中で強制終了する。同じ命令で最初からやり直せる
             var killed=root+"-killed";
             var start=new ProcessStartInfo(Executable()){RedirectStandardError=true,RedirectStandardOutput=true,UseShellExecute=false};
-            foreach(var argument in new[]{"migrate-database","--root",root,"--destination",killed,"--verifier",Manager()}){
+            foreach(var argument in new[]{"migrate-database","--root",root,"--destination",killed,"--verifier",OldHost()}){
                 start.ArgumentList.Add(argument);
             }
             using(var process=Process.Start(start)!){
@@ -140,7 +140,7 @@ public sealed class DatabaseMigration{
             }
             Assert.Equal("MigrationUnfinished",Assert.Throws<ManagementException>(()=>new ManagementStore(killed).Dispose()).Code);
             Assert.Equal(before,Migration.Fingerprint(root));
-            Migration.Run(root,killed,Manager(),static _=>{},default);
+            Migration.Run(root,killed,OldHost(),static _=>{},default);
             using var store=new ManagementStore(killed);
             using var service=new HostService(store);
             await AssertRowsAsync(service,service.Authenticate(service.Login(new("admin","TestPassword-123")).Token),ManyRows);
@@ -149,7 +149,7 @@ public sealed class DatabaseMigration{
         var config=root+"-launch.json";
         File.WriteAllText(root+"-certificate.pfx","");
         File.WriteAllText(config,JsonSerializer.Serialize(new ManagementLaunchConfiguration(root,root+"-certificate.pfx"),ManagementJson.Options));
-        Migration.Run(root,destination,Manager(),static _=>{},default);
+        Migration.Run(root,destination,OldHost(),static _=>{},default);
         {
             using var store=new ManagementStore(destination);
             using var service=new HostService(store);
@@ -170,7 +170,7 @@ public sealed class DatabaseMigration{
         // 取り消した後は、古い版がそのまま読める
         RunOld("check",root);
         var second=root+"-second";
-        Migration.Run(root,second,Manager(),static _=>{},default);
+        Migration.Run(root,second,OldHost(),static _=>{},default);
         Migration.Switch(second,config);
         Assert.Equal(MigrationState.SourceDeleted,Migration.DeleteSource(second,default).State);
         using(var store=new ManagementStore(second))
@@ -194,9 +194,23 @@ public sealed class DatabaseMigration{
         var volume=Environment.GetEnvironmentVariable(SmallVolumeFactAttribute.Variable)!;
         var destination=Path.Combine(volume,Guid.NewGuid().ToString("N"));
         var filler=Path.Combine(volume,"filler");
+        {
+            // 写しは入るがビルドの作業場所が入らない空きでは、始める前に断る
+            using(var stream=new FileStream(filler,FileMode.CreateNew)){
+                stream.SetLength(0);
+                var block=new byte[1<<20];
+                for(var rest=new DriveInfo(volume).AvailableFreeSpace-(96L<<20);rest>0;rest-=block.Length){
+                    stream.Write(block,0,(int)Math.Min(rest,block.Length));
+                }
+            }
+            Assert.Contains("空きが足りません",Assert.Throws<IOException>(()=>Migration.Run(root,destination,OldHost(),static _=>{},default)).Message);
+            Assert.False(Directory.Exists(destination));
+            Assert.False(Directory.Exists(destination+".work"));
+            File.Delete(filler);
+        }
         foreach(var stage in new[]{"作業用の写しを作る","管理情報を移して照合する","を移して照合する","開き直して確かめる"}){
             var filled=false;
-            var error=Record.Exception(()=>Migration.Run(root,destination,Manager(),text=>{
+            var error=Record.Exception(()=>Migration.Run(root,destination,OldHost(),text=>{
                 if(!filled&&text.Contains(stage,StringComparison.Ordinal)){
                     filled=true;
                     Fill(filler);
@@ -208,7 +222,7 @@ public sealed class DatabaseMigration{
             Assert.True(error is not null,stage+" でディスクがいっぱいでも成功しました。");
             Assert.Equal(before,Migration.Fingerprint(root));
             // 作りかけが残っても、同じ命令でやり直せる
-            Migration.Run(root,destination,Manager(),static _=>{},default);
+            Migration.Run(root,destination,OldHost(),static _=>{},default);
             using(var store=new ManagementStore(destination))
             using(var service=new HostService(store)){
                 await AssertRowsAsync(service,service.Authenticate(service.Login(new("admin","TestPassword-123")).Token),count);
@@ -296,8 +310,8 @@ public sealed class DatabaseMigration{
         }
         Assert.Equal(5*count*(count+1),Assert.Single(service.Execute(user,new("total",null,JsonSerializer.SerializeToElement(new{})),default)).Value.GetInt32());
     }
-    /// <summary>試験と同じ版の実行ファイル。旧ホストの代わりに、別のプロセスで動かす。</summary>
-    private static string Manager(){
+    /// <summary>版をまたぐ指定があれば古い版の .NET で、なければ試験と同じ版で動く旧ホスト。</summary>
+    private static string OldHost(){
         var executable=Executable();
         if(Environment.GetEnvironmentVariable(OldDotnet) is not {Length:>0} old||OperatingSystem.IsWindows()){
             return executable;
@@ -312,6 +326,7 @@ public sealed class DatabaseMigration{
         }
         return script;
     }
+    /// <summary>試験と同じ版の実行ファイル。</summary>
     private static string Executable(){
         var name="SeamlessManager";
         if(OperatingSystem.IsWindows()){
