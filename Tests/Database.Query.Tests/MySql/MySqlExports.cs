@@ -60,6 +60,18 @@ public sealed class MySqlExports(ITestOutputHelper output){
         Assert.Equal(["Code","Id","Mail","Name"],script.Differences.Where(static item=>item.Code=="MYSQL_TEXT_KEY").Select(static item=>item.Column).Order(StringComparer.Ordinal));
     }
 
+    // 暗号化した列は、暗号のままの値しか読めないので、その表だけを断る。
+    [Fact,Trait("Category","Unit")]public void TablesWithEncryptedColumnsAreRefused(){
+        var (script,failures)=Script(Catalog(
+            new TableCatalog("People",[Column("Id","int",4,10),Column("Secret","nvarchar",22,nullable:true)],null),
+            new TableCatalog("Other",[Column("Id","int",4,10)],null)) with{
+            ImportedSqlColumnEncryption=new([],[],[new("dbo","People","Secret","ColumnKey",1,"AEAD_AES_256_CBC_HMAC_SHA_256","nvarchar",22,0,0,windows,true)])});
+        var failure=Assert.Single(failures);
+        Assert.Equal("dbo.People",failure.Object);
+        Assert.Contains("暗号化した列",failure.Reason);
+        Assert.StartsWith("CREATE TABLE `Other` ",Assert.Single(script.Tables));
+    }
+
     public static TheoryData<string,string> Refusals(){
         var result=new TheoryData<string,string>();
         foreach(var key in refused.Keys){result.Add(key,refused[key].Reason);}
