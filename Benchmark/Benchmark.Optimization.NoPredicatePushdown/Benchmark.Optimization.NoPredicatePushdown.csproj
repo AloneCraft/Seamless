@@ -12,7 +12,7 @@
     <DefineConstants>$(DefineConstants);DISABLE_PREDICATE_PUSHDOWN</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageReference Include="BenchmarkDotNet" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="BenchmarkDotNet.Attributes" />

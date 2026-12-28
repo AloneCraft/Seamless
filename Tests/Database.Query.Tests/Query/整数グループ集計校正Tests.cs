@@ -42,15 +42,15 @@ public sealed class 整数グループ集計校正{
             Environment.Version.ToString(),Environment.OSVersion.VersionString,プロセッサ識別子!,global::Seamless.Database.Query.整数存在判定校正.プロセッサ親和性を読む()!.Value,
             Store,5,3,3,Memory,1,16384,25,["a","b","c","d"],false);
         var 予算=new ResourceBudget(Memory,0);
-        Check(null,"Tree","Tree","MissingCalibration");
+        Check(null,"GroupStates","GroupStates","MissingCalibration");
         Check(校正値,"DirectHash","DirectHash","GroupByCalibrationMatched");
-        Check(校正値 with{MaximumMeasuredDelayPercent=25.01},"Tree","Tree","ExceedsDelayTolerance");
+        Check(校正値 with{MaximumMeasuredDelayPercent=25.01},"GroupStates","GroupStates","ExceedsDelayTolerance");
         Check(校正値 with{MaximumMeasuredDelayPercent=24.99},"DirectHash","DirectHash","GroupByCalibrationMatched");
-        Check(校正値 with{DatabaseModuleVersionId=Guid.Empty},"Tree","Tree","CalibrationExpired");
-        Check(校正値 with{Store=Store with{BufferBytes=4096}},"Tree","Tree","StoreShapeMismatch");
-        Check(校正値 with{SnapshotInputRows=4},"Tree","Tree","InputShapeMismatch");
+        Check(校正値 with{DatabaseModuleVersionId=Guid.Empty},"GroupStates","GroupStates","CalibrationExpired");
+        Check(校正値 with{Store=Store with{BufferBytes=4096}},"GroupStates","GroupStates","StoreShapeMismatch");
+        Check(校正値 with{SnapshotInputRows=4},"GroupStates","GroupStates","InputShapeMismatch");
         using(予算.ReserveMemory(Memory-8192)){
-            Check(校正値,"DirectHash","Tree","ReservationRejectedBeforeInput");
+            Check(校正値,"DirectHash","GroupStates","ReservationRejectedBeforeInput");
             Assert.Equal(Memory-8192,予算.MemoryBytes);
         }
         Assert.Equal(0,予算.MemoryBytes);

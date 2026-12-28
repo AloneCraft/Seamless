@@ -98,6 +98,7 @@ where TSerializer : global::Seamless.Collections.Serializers.IStrategy<T> {
     void IPersistedSetOperations<T>.Compact()=>this.Compact();
 
     public bool Contains(T item) {
+        item=StoredValue<T>.Normalize(item);
         var key = TSerializer.Serialize(ref item);
         return this.TryLookupKey(key,out _);
     }

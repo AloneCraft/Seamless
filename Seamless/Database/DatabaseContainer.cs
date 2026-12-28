@@ -43,6 +43,8 @@ public abstract partial class DatabaseContainer:IDisposable {
                 temporaryDirectory=Path.Combine(Path.GetTempPath(),"Seamless","Database");
             }
         }
+        // 一時領域の片付けや取引の記録の修復がファイルを変える前に、開いてよい版かを確かめる
+        this.CheckSavedStores();
         global::Seamless.Execution.TemporaryResourceRecovery.RecoverAbandoned(temporaryDirectory);
         var numa=this.Options.TransactionHistory is not null&&this.Options.MaximumQueryWorkers>1&&
             (this.Options.CompareNumaScans||this.Options.NumaCountObservationInterval>0)?
@@ -350,6 +352,8 @@ public abstract partial class DatabaseContainer:IDisposable {
             if(this.tables.TryGetValue(name,out var existing)) {
                 return (StoredTable<TKey,TRecord>)existing;
             }
+            this.ThrowIfUnstorable<TKey>();
+            this.ThrowIfUnstorable<TRecord>();
             var table=this.CreateTable(keySelector,name);
             try {
                 this.tables.Add(name,table);
@@ -371,6 +375,7 @@ public abstract partial class DatabaseContainer:IDisposable {
             if(this.tables.TryGetValue(name,out var existing)) {
                 return (StoredTable<TRecord>)existing;
             }
+            this.ThrowIfUnstorable<TRecord>();
             var table = this.CreateTable<TRecord>(name);
             try {
                 this.tables.Add(name,table);
@@ -393,6 +398,15 @@ public abstract partial class DatabaseContainer:IDisposable {
         ArgumentNullException.ThrowIfNull(definition);
         ObjectDisposedException.ThrowIf(this.disposed,this);
         return new(definition(),name);
+    }
+
+    /// <summary>黙って値が変わったり消えたりする型は、ファイルに触る前に断る。</summary>
+    private void ThrowIfUnstorable<T>(){
+        global::Seamless.Collections.StoredValue<T>.ThrowIfRefused();
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.Default){
+            global::Seamless.Collections.MemoryPackShape.ThrowIfTruncated<T>();
+        }else{
+        }
     }
 
     private StoredTable<TRecord> CreateTable<TRecord>(string name)

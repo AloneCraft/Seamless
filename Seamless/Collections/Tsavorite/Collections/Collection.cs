@@ -1232,7 +1232,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             if(logRecord.Info.Tombstone) {
                 return Skip(out cursorRecordResult);
             }
-            return this.Accept(this.valueSerializer.Deserialize(logRecord.ValueSpan),recordMetadata,out cursorRecordResult);
+            return this.Accept(this.valueSerializer.Deserialize(logRecord.Key,logRecord.ValueSpan),recordMetadata,out cursorRecordResult);
         }
     }
     private protected sealed class MemoryValueIterator:IterateLookupIteratorFunctions_List<TValue> {
@@ -1243,7 +1243,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
             if(typeof(TSourceLogRecord)==typeof(DiskLogRecord)||logRecord.Info.Tombstone) {
                 return Skip(out cursorRecordResult);
             }
-            return this.Accept(this.valueSerializer.Deserialize(logRecord.ValueSpan),recordMetadata,out cursorRecordResult);
+            return this.Accept(this.valueSerializer.Deserialize(logRecord.Key,logRecord.ValueSpan),recordMetadata,out cursorRecordResult);
         }
     }
     public sealed class KeyValueIterator:IterateLookupIteratorFunctions_List<KeyValuePair<TKey,TValue>> {
@@ -1256,7 +1256,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
                 return Skip(out cursorRecordResult);
             }
             var Key = this.keySerializer.Deserialize(logRecord.Key);
-            var Value = this.valueSerializer.Deserialize(logRecord.ValueSpan);
+            var Value = this.valueSerializer.Deserialize(logRecord.Key,logRecord.ValueSpan);
             return this.Accept(new(Key,Value),recordMetadata,out cursorRecordResult);
         }
     }
@@ -1270,7 +1270,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
                 return Skip(out cursorRecordResult);
             }
             var Key = this.keySerializer.Deserialize(logRecord.Key);
-            var Value = this.valueSerializer.Deserialize(logRecord.ValueSpan);
+            var Value = this.valueSerializer.Deserialize(logRecord.Key,logRecord.ValueSpan);
             return this.Accept(new(Key,Value),recordMetadata,out cursorRecordResult);
         }
     }
@@ -1485,7 +1485,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
                 cursorRecordResult=CursorRecordResult.Skip;
                 return true;
             }
-            var item = this.valueSerializer.Deserialize(logRecord.ValueSpan);
+            var item = this.valueSerializer.Deserialize(logRecord.Key,logRecord.ValueSpan);
             if(TStrategy.Invoke(ref this.Strategy,item)) {
                 cursorRecordResult=CursorRecordResult.Accept;
                 return true;
@@ -1549,7 +1549,7 @@ public abstract class Collection<TKey, TValue, TKeySerializer, TValueSerializer,
         this.VerifyThreadAffinity(nameof(this.PrivateTryAdd));
         using var serializedKey=this.keySerializer.Serialize(ref key);
         var KeyBytes=serializedKey.Bytes;
-        var serializedValueSize = this.valueSerializer.GetEncodedLength(ref value);
+        var serializedValueSize = this.valueSerializer.GetEncodedLength(KeyBytes,ref value);
         if(this.WouldOverflowMutable(KeyBytes.Length,serializedValueSize))
             return TryAddResult.LogFull;
         var ClientSession = this.Add_ClientSession;

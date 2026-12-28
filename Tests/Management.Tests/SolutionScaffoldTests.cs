@@ -62,8 +62,14 @@ public sealed class SolutionScaffoldTests:IDisposable{
         var work=Path.Combine(this.Folder("Held",("work/a.txt","")),"work");
         var reading=new FileStream(Path.Combine(work,"a.txt"),FileMode.Open,FileAccess.Read,FileShare.Read);
         var removing=WorkFolder.RemoveAsync(work);
-        await Task.Delay(300);
-        Assert.False(removing.IsCompleted);
+        // Windows では開いている間は消せないので、手を放すまで待つ。Linux では開いていても消せるので、そのまま終わる。
+        if(OperatingSystem.IsWindows()){
+            await Task.Delay(300);
+            Assert.False(removing.IsCompleted);
+        }else{
+            await removing;
+            Assert.False(Directory.Exists(work));
+        }
         reading.Dispose();
         await removing;
         Assert.False(Directory.Exists(work));

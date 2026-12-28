@@ -1,0 +1,98 @@
+/* 「図で分かる 表の保存先」だけで使う見た目。共通の部品は guide.css と guide-dock.css にある。
+   このページは docfx の公開物に入れないので、色と書体の値を AloneCraft/PageDesign v0.1.0 の tokens.css から写す。 */
+:root {
+  --ac-font-sans: system-ui, -apple-system, 'Segoe UI', 'Hiragino Sans', 'Noto Sans JP', 'Yu Gothic UI', sans-serif;
+  --ac-font-mono: ui-monospace, 'Cascadia Code', 'SFMono-Regular', Consolas, monospace;
+  --ac-docs-light-accent: #1b6c99; --ac-docs-dark-accent: #3aa3d6;
+  --ac-docs-light-white: #10151b; --ac-docs-dark-white: #ffffff;
+  --ac-docs-light-gray-1: #1d252e; --ac-docs-dark-gray-1: #e8edf3;
+  --ac-docs-light-gray-3: #55606d; --ac-docs-light-gray-5: #c5ccd4;
+  --ac-docs-light-gray-6: #eef1f4; --ac-docs-light-gray-7: #f7f8fa;
+  --ac-docs-light-black: #ffffff; --ac-docs-dark-black: #070a0e;
+  --ac-docs-dark-gray-5: #2a3340; --ac-docs-dark-gray-6: #141b24;
+  --ac-docs-radius-figure: 0.5rem;
+}
+html { overflow-x: clip; }
+.wrap { width: min(60rem, 100% - 2rem); }
+.scroll { overflow-x: auto; }
+.wide { min-width: 38rem; }
+.answers { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0.8rem; margin: 1.4rem 0 0; }
+.answers a { display: block; padding: 0.8rem 1rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--ink); text-decoration: none; }
+.answers a:hover { border-color: var(--accent); }
+.answers b { display: block; color: var(--strong); }
+.answers span { font-size: 0.93rem; }
+
+/* 区画の一覧。60 個並べても 1 画面に収まる大きさにする。 */
+.parts { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 3px; }
+.parts i { height: 1.4rem; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); font: normal 0.66rem/1.35rem var(--ac-font-mono); text-align: center; color: var(--muted); overflow: hidden; }
+.parts i.is-on { background: var(--accent); color: var(--on-accent); border-color: var(--accent); font-weight: 700; }
+.parts i.is-seen { background: var(--mark); color: var(--strong); }
+.parts i.is-full { background: var(--value); }
+
+/* 64 ビットの帯 */
+.bitbar { display: flex; gap: 2px; margin: 0.8rem 0; }
+.bitbar button { min-width: 0; padding: 0.55rem 0.1rem; border-radius: 4px; overflow: hidden; line-height: 1.35; font-size: 0.8rem; color: var(--strong); }
+.bitbar button b { display: block; font-size: 1.05rem; }
+.bitbar button span { white-space: nowrap; }
+
+/* 表の形をした図 */
+.grid { width: 100%; border-collapse: separate; border-spacing: 2px; font-size: 0.86rem; }
+.grid th { padding: 0.25rem 0.4rem; text-align: left; color: var(--muted); font-weight: 600; white-space: nowrap; }
+.grid td { padding: 0.25rem 0.4rem; background: var(--bg); border: 1px solid var(--line); border-radius: 3px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.grid .is-read { background: var(--value); border-color: var(--accent); color: var(--strong); }
+.grid .is-waste { background: var(--mark); border-color: var(--bad); color: var(--strong); }
+.grid tr.is-off td { opacity: 0.45; }
+.grid tr.is-hit td { background: var(--value); border-color: var(--accent); color: var(--strong); opacity: 1; }
+.grid tr.is-walk td { background: var(--mark); opacity: 1; color: var(--strong); }
+
+.chunks { display: grid; grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr)); gap: 0.8rem; }
+.chunk { border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem; background: var(--bg); }
+.chunk b { color: var(--strong); font-size: 0.9rem; }
+.chunk small { color: var(--muted); }
+.chunk div { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; margin-top: 0.4rem; }
+.chunk button { padding: 0.25rem 0; font: 0.76rem/1.4 var(--ac-font-mono); background: var(--value); border-color: var(--accent); color: var(--strong); }
+.chunk button.is-dead { background: var(--bg); border: 1px dashed var(--muted); color: var(--muted); text-decoration: line-through; }
+.chunk.is-new { outline: 2px solid var(--good); }
+
+.tape { display: flex; gap: 2px; margin: 0.4rem 0 0.9rem; min-height: 2.4rem; }
+.tape i { flex: 1 1 0; min-width: 0; max-width: 3.4rem; padding: 0.35rem 0; text-align: center; font: normal 0.76rem/1.5 var(--ac-font-mono); border: 1px solid var(--accent); border-radius: 3px; background: var(--value); color: var(--strong); overflow: hidden; }
+.tape i.is-gone { background: transparent; border: 1px dashed var(--line); color: var(--muted); }
+.tape i.is-copy { background: var(--mark); border-color: var(--bad); }
+
+.meter { margin: 0.7rem 0; }
+.meter p { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; margin: 0; font-size: 0.93rem; }
+.meter p b { color: var(--strong); }
+.meter .bar-track { height: 1rem; position: relative; }
+.meter .range { position: absolute; top: 0.35rem; height: 0.3rem; background: var(--ink); opacity: 0.55; border-radius: 2px; }
+
+.know { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.7rem; }
+.know li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0.2rem 1.2rem; padding: 0.7rem 0.9rem; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); font-size: 0.94rem; }
+.know li > div:first-child { font-weight: 600; color: var(--strong); }
+.know .tag { font-weight: 400; margin-top: 0.3rem; }
+.tag.s-idea { color: var(--accent); }
+
+.facts { width: 100%; border-collapse: collapse; font-size: 0.93rem; margin: 1rem 0; }
+.facts caption { text-align: left; font-weight: 700; color: var(--strong); padding-bottom: 0.4rem; }
+.facts th, .facts td { text-align: left; vertical-align: top; padding: 0.45rem 0.6rem; border-bottom: 1px solid var(--line); }
+.facts th { color: var(--strong); }
+.numfield { width: 8rem; font: inherit; padding: 0.25rem 0.5rem; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 6px; }
+.gantt text { font-size: 12px; }
+.g-prep { fill: var(--name); stroke: var(--muted); }
+.g-disk { fill: var(--value); stroke: var(--accent); }
+.g-wait { fill: none; stroke: var(--muted); stroke-dasharray: 3 3; }
+.g-put { fill: var(--good); stroke: var(--good); }
+.g-lost { fill: var(--mark); stroke: var(--bad); }
+.key { display: inline-block; width: 0.95rem; height: 0.95rem; border-radius: 3px; margin-right: 0.3rem; vertical-align: -0.12rem; border: 1px solid var(--line); }
+@media (max-width: 40rem) {
+  .know li { grid-template-columns: minmax(0, 1fr); }
+  .parts { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  .bitbar button span { white-space: normal; font-size: 0.68rem; }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark; --bg: var(--ac-docs-dark-black); --panel: var(--ac-docs-dark-gray-6); --soft: #1c2531; --line: var(--ac-docs-dark-gray-5); --ink: var(--ac-docs-dark-gray-1); --strong: var(--ac-docs-dark-white);
+  --muted: #a3afbd; --accent: var(--ac-docs-dark-accent); --on-accent: #04121b; --value: #174a66; --mark: #6b4215; --name: #3a4553; --good: #5fcf87; --bad: #ff9a6b;
+}
+:root[data-theme="light"] {
+  color-scheme: light; --bg: var(--ac-docs-light-black); --panel: var(--ac-docs-light-gray-7); --soft: var(--ac-docs-light-gray-6); --line: var(--ac-docs-light-gray-5); --ink: var(--ac-docs-light-gray-1); --strong: var(--ac-docs-light-white);
+  --muted: var(--ac-docs-light-gray-3); --accent: var(--ac-docs-light-accent); --on-accent: #ffffff; --value: #cfe8f7; --mark: #fbdcb8; --name: #dfe3e8; --good: #15803d; --bad: #b4380c;
+}

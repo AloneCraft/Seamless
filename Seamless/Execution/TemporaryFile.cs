@@ -51,6 +51,32 @@ public sealed class TemporaryFile:Stream{
         try{this.stream.SetLength(value);this.reservation.Resize(value);}
         catch{this.reservation.Resize(this.stream.Length);throw;}
     }
+    internal Microsoft.Win32.SafeHandles.SafeFileHandle Handle=>this.stream.SafeFileHandle;
+    /// <summary>
+    /// メモリマップして使うために、ディスクの場所を先に取って伸ばす。伸ばした所の中身は0。
+    /// 場所を取らずに使うと、ディスクが一杯のときに、例外にならずプログラムごと落ちる。
+    /// </summary>
+    /// <returns>ディスクの上限を超えるので伸ばせなければ false。</returns>
+    internal bool TryAllocate(long bytes){
+        this.Check();
+        var from=this.stream.Length;
+        if(!this.reservation.TryResize(bytes)){
+            return false;
+        }else{
+        }
+        try{
+            using var cpu=CpuScheduler.SuspendForIo();
+            var zeros=new byte[(int)Math.Min(bytes-from,1<<16)];
+            this.stream.Position=from;
+            for(var left=bytes-from;left>0;left-=zeros.Length){
+                this.stream.Write(zeros.AsSpan(0,(int)Math.Min(zeros.Length,left)));
+            }
+            return true;
+        }catch{
+            this.reservation.Resize(this.stream.Length);
+            throw;
+        }
+    }
     protected override void Dispose(bool disposing){
         if(!disposing||this.disposed){base.Dispose(disposing);return;}
         this.disposed=true;

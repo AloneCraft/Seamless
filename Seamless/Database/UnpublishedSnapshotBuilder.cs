@@ -8,13 +8,15 @@ public abstract partial class DatabaseContainer{
     private UnpublishedSnapshotBuilder? unpublishedSnapshot;
 
     /// <summary>まだ公開・利用していない新規 canonical 領域を、全件 staging せず構築する。</summary>
-    public UnpublishedSnapshotBuilder BeginUnpublishedSnapshot(){
+    public UnpublishedSnapshotBuilder BeginUnpublishedSnapshot()=>this.BeginUnpublishedSnapshot(requiresCanonical:true);
+    /// <param name="requiresCanonical">CanonicalV1 の DB だけに限るか。行の書き方を決めるのは表なので、移行では管理情報（既定の書き方）にも使う。</param>
+    internal UnpublishedSnapshotBuilder BeginUnpublishedSnapshot(bool requiresCanonical){
         lock(this.gate){
             this.EnsureAvailable();
             if(this.Options.GatewayVersionedBinding is not null){throw new InvalidOperationException("Finish the private candidate snapshot before attaching it to the Gateway domain.");}
-            if(this.Options.RecordSerialization!=DatabaseRecordSerialization.CanonicalV1){throw new InvalidOperationException("Unpublished snapshots require the canonical SharedV2 profile.");}
+            if(requiresCanonical&&this.Options.RecordSerialization!=DatabaseRecordSerialization.CanonicalV1){throw new InvalidOperationException("Unpublished snapshots require the canonical SharedV2 profile.");}
             this.EnsureTransactionSchema();this.EnsureSharedStorage();
-            if(this.sharedReady||this.sharedStore!.CurrentCheckpoint is not null||this.sharedJournal is not null&&this.sharedJournal.Device.RecoveredLsn!=0){throw new InvalidOperationException("Only a fresh unpublished database can be bulk loaded.");}
+            if(this.sharedReady||this.sharedStore!.CurrentCheckpoint is not null||this.sharedJournal is not null&&this.sharedJournal.Device.RecoveredLsn!=0||this.preparedSharedJournal is not null&&this.preparedSharedJournal.DurableLsn!=0){throw new InvalidOperationException("Only a fresh unpublished database can be bulk loaded.");}
             var builder=new UnpublishedSnapshotBuilder(this);this.unpublishedSnapshot=builder;return builder;
         }
     }
@@ -56,6 +58,28 @@ public abstract partial class DatabaseContainer{
             }
         }
 
+        /// <summary>途中まで入れた表を空にし、最初から入れ直せるようにする。</summary>
+        internal void Clear<TKey,TRecord>(StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct=>
+            this.Clear(table.DirectLongCount,table.DirectClear,table.SeedEqualityIndexes is not null);
+        internal void Clear<TRecord>(StoredTable<TRecord> table) where TRecord:notnull=>
+            this.Clear(table.DirectLongCount,table.DirectClear,table.SeedEqualityIndexes is not null);
+        private void Clear(long rows,Action clear,bool hasIndexes){
+            lock(this.owner.gate){
+                this.Check();
+                if(this.owner.Options.TransactionHistory is not null||hasIndexes||this.migrationWriters.Count!=0){
+                    throw new NotSupportedException("版の履歴か索引を持つ DB では、途中まで入れた表を空にできません。");
+                }else{
+                }
+                try{
+                    clear();
+                    Interlocked.Add(ref this.rowCount,-rows);
+                }catch{
+                    this.failed=true;
+                    throw;
+                }
+            }
+        }
+
         internal MigrationWriter<TRecord> OpenMigrationWriter<TRecord>(StoredTable<TRecord> table) where TRecord:notnull{
             lock(this.owner.gate){
                 this.Check();
@@ -76,6 +100,7 @@ public abstract partial class DatabaseContainer{
             where TRecord:notnull{
             this.Check();
             try{
+                record=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(record);
                 this.owner.CheckGatewayInlineKey(table.Name,record);
                 TextLengthChecks.For<TRecord>.Check(table.Name,record);
                 if(!(writer?.Add(record)??table.DirectAdd(record))){throw new InvalidDataException("Duplicate key in the unpublished snapshot: "+table.Name);}
@@ -106,6 +131,7 @@ public abstract partial class DatabaseContainer{
         private void Write<TKey,TRecord>(StoredTable<TKey,TRecord> table,VersionedTransactionalTable<TKey,TRecord>.UnpublishedSnapshot? writer,TRecord record) where TKey:struct where TRecord:struct{
             this.Check();
             try{
+                record=global::Seamless.Collections.StoredValue<TRecord>.Normalize(record);
                 // 移す行は表の書き込みを通らない。上限を短くした定義へ、長すぎる値を黙って入れない。
                 TextLengthChecks.For<TRecord>.Check(table.Name,record);
                 var added=writer is not null?writer.Add(record):table.DirectAdd(table.DirectKey(record),record);

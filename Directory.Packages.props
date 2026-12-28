@@ -1,0 +1,59 @@
+<Project>
+  <!--
+    NuGet の版はここだけに書く。csproj の PackageReference には Version を書かない。
+    1つのプロジェクトだけ版が違う場合は、そのプロジェクトに VersionOverride を書く。
+    Work/ (作業用の複製) と .claude/ (別の作業ツリー) の下は、版を各プロジェクトに書く。
+    Template/ と Document/benchmarks/ は、それぞれの Directory.Packages.props で中央指定を外している。
+    Seamless.nuspec は版を自分で持つ。ここを変えたら同じ版に直す。
+  -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <ManagePackageVersionsCentrally Condition="$(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory)Work')) Or $(MSBuildProjectDirectory.StartsWith('$(MSBuildThisFileDirectory).claude'))">false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageVersion Include="Antlr4.Runtime.Standard" Version="4.13.1" />
+    <PackageVersion Include="Appium.WebDriver" Version="5.1.0" />
+    <PackageVersion Include="Azure.Storage.Blobs" Version="[12.27.0]" />
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageVersion Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <PackageVersion Include="coverlet.collector" Version="6.0.4" />
+    <PackageVersion Include="Duende.IdentityModel.OidcClient" Version="7.1.1" />
+    <PackageVersion Include="Lucene.Net.Analysis.Kuromoji" Version="4.8.0-beta00018" />
+    <PackageVersion Include="MemoryPack" Version="1.22.0" />
+    <PackageVersion Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.Analyzers" Version="5.6.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <PackageVersion Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.6.0" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.0.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.9" />
+    <PackageVersion Include="Microsoft.Extensions.Logging" Version="[10.0.5]" />
+    <PackageVersion Include="Microsoft.Garnet" Version="[2.2.8]" />
+    <PackageVersion Include="Microsoft.IdentityModel.JsonWebTokens" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.IdentityModel.Protocols.OpenIdConnect" Version="8.23.0" />
+    <PackageVersion Include="Microsoft.Maui.Controls" Version="10.0.20" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageVersion Include="Microsoft.SqlServer.TransactSql.ScriptDom" Version="180.102.0" />
+    <PackageVersion Include="Microsoft.SqlServer.Types" Version="160.1000.6" />
+    <PackageVersion Include="MySqlConnector" Version="2.6.2" />
+    <PackageVersion Include="Npgsql" Version="10.0.4" />
+    <PackageVersion Include="Oracle.ManagedDataAccess.Core" Version="23.26.401" />
+    <PackageVersion Include="pgsqlparser" Version="[2.1.0]" />
+    <PackageVersion Include="SaxonCS-HE" Version="13.1.0" />
+    <PackageVersion Include="Selenium.Support" Version="4.35.0" />
+    <PackageVersion Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <PackageVersion Include="SqlParserCS" Version="0.6.5" />
+    <PackageVersion Include="Syncfusion.Licensing" Version="33.2.15" />
+    <PackageVersion Include="Syncfusion.Maui.Buttons" Version="33.2.15" />
+    <PackageVersion Include="Syncfusion.Maui.DataGrid" Version="33.2.15" />
+    <PackageVersion Include="Syncfusion.Maui.Toolkit" Version="1.0.10" />
+    <PackageVersion Include="System.IO.Hashing" Version="10.0.13" />
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
+    <PackageVersion Include="xunit" Version="2.9.3" />
+    <PackageVersion Include="xunit.assert" Version="2.9.3" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageVersion Include="ZLinq" Version="1.5.6" />
+    <!-- Seamless 自身のパッケージ。版は各利用側の SeamlessPackageVersion で決まる。MultiProjectTemplate はその版だけに固定する。 -->
+    <PackageVersion Include="Seamless" Version="$(SeamlessPackageVersion)" Condition="!$(MSBuildProjectName.StartsWith('MultiProjectTemplate.'))" />
+    <PackageVersion Include="Seamless" Version="[$(SeamlessPackageVersion)]" Condition="$(MSBuildProjectName.StartsWith('MultiProjectTemplate.'))" />
+  </ItemGroup>
+</Project>

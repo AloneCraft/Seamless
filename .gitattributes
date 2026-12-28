@@ -7,6 +7,8 @@ tools/testing/view-plan-comparison/*.sh text eol=lf
 # Preserve the exact bytes of the official apphost notices verified during publishing.
 tools/management/Licenses/DotNetAppHost-*.TXT -text whitespace=cr-at-eol
 .githooks/* text eol=lf
+# 前の .NET で作った見本の保存。1バイトも変えない。
+Tests/*/SavedSamples/** -text -diff
 
 ###############################################################################
 # Set default behavior for command prompt diff.

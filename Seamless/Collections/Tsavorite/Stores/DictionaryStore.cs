@@ -76,8 +76,11 @@ public class DictionaryStore<TKey, TValue>:CollectionStore<TKey,TValue> {
     /// 並列区間を開く。区間の <see cref="ParallelRegion{TAccessor}.Create"/> で、スレッドごとにマルチ用の操作用オブジェクトを作る。
     /// <paramref name="expectedCount"/> は区間を閉じたときの全体の見込み件数で、索引をその件数に合う大きさまで先に広げる。
     /// </summary>
-    public ParallelRegion<IParallelDictionary<TKey,TValue>> BeginParallel(long expectedCount = 0) =>
-        this.BeginParallelCore(expectedCount,this.CreateParallel);
+    public ParallelRegion<IParallelDictionary<TKey,TValue>> BeginParallel(long expectedCount = 0) {
+        MemoryPackShape.ThrowIfTruncated<TKey>();
+        MemoryPackShape.ThrowIfTruncated<TValue>();
+        return this.BeginParallelCore(expectedCount,this.CreateParallel);
+    }
 
     /// <summary>指定した serializer を全ワーカーへ引き継ぐ並列区間。</summary>
     public ParallelRegion<IParallelDictionary<TKey,TValue>> BeginParallel<TKeySerializer,TValueSerializer>(long expectedCount=0)

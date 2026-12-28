@@ -292,9 +292,9 @@ internal static partial class PipelineBuilder {
             comparer=services.RenderExpression(invocation.ArgumentList.Arguments[4].Expression);
         }
         if(groupJoin) {
-            nextSource=new GroupJoin(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            nextSource=new GroupJoin(uniqueNumber++,sourceFragment,innerSource,KeySelector.Of(outerKeySelector),KeySelector.Of(innerKeySelector),resultSelector,comparer);
         } else {
-            var join=new Join(uniqueNumber++,sourceFragment,innerSource,outerKeySelector,innerKeySelector,resultSelector,comparer);
+            var join=new Join(uniqueNumber++,sourceFragment,innerSource,KeySelector.Of(outerKeySelector),KeySelector.Of(innerKeySelector),resultSelector,comparer);
             join.取り込み表の主キー探索を使う(services.取り込み表の主キー探索を証明する(invocation));
             nextSource=join;
         }

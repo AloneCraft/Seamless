@@ -89,6 +89,17 @@ public sealed class ResourceBudget{
     public long TemporaryStorageLimitBytes=>this.storageLimit;
     public long MemoryBytes{get{lock(this.Gate){return this.memory;}}}
     public long AvailableMemoryBytes{get{lock(this.Gate){var available=long.MaxValue;for(var budget=this;budget is not null;budget=budget.Parent){available=Math.Min(available,budget.memoryLimit-budget.memory);}return available;}}}
+    internal long AvailableTemporaryStorageBytes{
+        get{
+            lock(this.Gate){
+                var available=long.MaxValue;
+                for(var budget=this;budget is not null;budget=budget.Parent){
+                    available=Math.Min(available,budget.storageLimit-budget.storage);
+                }
+                return available;
+            }
+        }
+    }
     public long TemporaryStorageBytes{get{lock(this.Gate){return this.storage;}}}
     public long PeakMemoryBytes{get{lock(this.Gate){return this.peakMemory;}}}
     public long PeakTemporaryStorageBytes{get{lock(this.Gate){return this.peakStorage;}}}
@@ -177,6 +188,26 @@ public sealed class ResourceReservation:IDisposable{
     internal bool TryResize(long bytes){
         try{this.Resize(bytes);return true;}
         catch(ResourceLimitException){return false;}
+    }
+    /// <summary>いまの量に足し引きする。複数のスレッドから呼んでよい。</summary>
+    internal void Add(long delta){
+        lock(this.budget.Gate){
+            ObjectDisposedException.ThrowIf(this.disposed,this);
+            this.AdjustUnderLock(delta);
+            this.bytes=checked(this.bytes+delta);
+        }
+    }
+    internal bool TryAdd(long delta){
+        try{this.Add(delta);return true;}
+        catch(ResourceLimitException){return false;}
+    }
+    /// <summary>返す。予約をもう破棄していれば、そのときに全部返しているので何もしない。</summary>
+    internal void Return(long delta){
+        lock(this.budget.Gate){
+            if(this.disposed){return;}
+            this.AdjustUnderLock(-delta);
+            this.bytes-=delta;
+        }
     }
     private void AdjustUnderLock(long delta){
         if(this.pool is{} pool&&delta>pool.Limit-pool.Used){throw new ResourceLimitException(this.kind,delta,pool.Limit);}

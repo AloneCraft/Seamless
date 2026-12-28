@@ -436,7 +436,7 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
             }catch(PrimaryKeyViolationException){throw new SqlQueryException("Duplicate primary key in trigger insert.",2627);}
         }
         protected override void WriteUpdate(ExecutionScope resources,IEnumerable<(TRow Key,TRow Row)> rows,Action<TRow,TRow>? capture){
-            using var replacements=new global::Seamless.Linq.ScopedLookup<TRow,TRow>(resources,resources.Codecs.GetEqualityComparer<TRow>());
+            using var replacements=global::Seamless.Linq.ScopedLookup<TRow,TRow>.Create(resources,resources.Codecs.GetEqualityComparer<TRow>());
             using var keys=new global::Seamless.Collections.Persisted.ScopedBufferedSequence<TRow>(resources);
             foreach(var (key,row) in rows){replacements.Add(key,row);keys.Append(key);}
             keys.Seal();

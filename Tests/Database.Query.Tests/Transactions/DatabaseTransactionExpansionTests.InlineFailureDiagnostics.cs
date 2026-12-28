@@ -133,7 +133,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
     // ビュー・関数以外の [LinqIntercept(true)] のメソッドでは FLINQ002(警告)。生成コードは例外の式のまま。
     [Theory]
     [InlineData("BlockExtension","rows.Select(static x=>x.Twice()).ToArray()")]
-    [InlineData("PrivateGeneric","rows.Select(static x=>Same(x)).ToArray()")]
+    [InlineData("GenericBlockExtension","rows.Select(static x=>x.Same()).ToArray()")]
     public void UninlinableCallInOrdinaryLambdaIsWarning(string shape,string body){
         var name="OrdinaryInlineFailureCase"+shape;
         var source="""
@@ -141,10 +141,10 @@ public sealed partial class DatabaseTransactionExpansionTests{
             namespace OrdinaryInlineFailureCase;
             public static class Helpers{
                 public static int Twice(this int value){var doubled=value*2;return doubled;}
+                public static T Same<T>(this T value){var same=value;return same;}
             }
             [LinqIntercept(true)]
             public sealed class Reader{
-                private static T Same<T>(T value)=>value;
                 public int[] Query(int[] rows)=>__BODY__;
             }
             public static class Entry{public static int[] Run(int[] rows)=>new Reader().Query(rows);}

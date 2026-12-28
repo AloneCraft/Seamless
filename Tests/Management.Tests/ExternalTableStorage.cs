@@ -1041,7 +1041,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
             }
             using(var reopened=global::Seamless.Execution.Store.Open(destination)){
                 var tuning=new TsavoriteTuning{IndexSize=4096,PageSize=4096,SegmentSize=1<<20,LogMemorySize=1<<20};
-                var data=reopened.CreateTsavorite<int,CopyRow>(tableName,tuning);
+                var data=reopened.CreateTsavorite<int,CopyRow>(tableName,tuning,0,null,static ()=>global::Seamless.Collections.RowShape.With<int,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<int>,CopyRow,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<CopyRow>>());
                 using var copied=data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<int>,global::Seamless.Execution.Codecs.CanonicalSerializer<CopyRow>>();
                 Assert.Equal(2,copied.Count);
                 Assert.Equal(new CopyRow(1,11),copied[1]);

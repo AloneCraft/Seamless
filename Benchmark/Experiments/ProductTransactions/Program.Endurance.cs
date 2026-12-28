@@ -21,7 +21,7 @@ internal sealed partial class Program{
             var model=Enumerable.Repeat(100L,256).ToArray();var present=Enumerable.Repeat(true,model.Length).ToArray();Database? database=new(options);var started=Stopwatch.StartNew();var committed=0;var reopens=0;
             var updates=0;var deletes=0;var inserts=0;long forgottenThrough=0;TransactionCommitResult latest=default;
             try{
-                await using(var seed=await database.BeginTransactionAsync()){for(var id=0;id<model.Length;id++){seed.Accounts.Add(new(id,model[id]));}await seed.CommitAsync();}
+                await using(var seed=await database.BeginTransactionAsync()){seed.Accounts.InsertRange(model.Select(static(balance,id)=>new Row(id,balance)));await seed.CommitAsync();}
                 await database.CheckpointTransactionsAsync();
                 for(var cycle=0;cycle<cycles;cycle++){
                     var cycleNumber=cycle;var db=database;var before=(long[])model.Clone();var beforePresent=(bool[])present.Clone();var phase=churn?cycle%3:0;var outcomes=new TransactionCommitResult[4];
@@ -30,16 +30,20 @@ internal sealed partial class Program{
                         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));var ready=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var release=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);var prepared=0;Task[] writers;
                         // 別取引として開始する。古い読取scopeのAsyncLocalをworkerへ継承しない。
                         using(ExecutionContext.SuppressFlow()){
-                            writers=Enumerable.Range(0,4).Select(worker=>Task.Run(async()=>{
-                                for(var operation=0;operation<8;operation++){
-                                    timeout.Token.ThrowIfCancellationRequested();await using var tx=await db.BeginTransactionAsync();var key=worker*64+((churn?cycleNumber/3:cycleNumber)*8+operation)%64;
-                                    if(phase==1){if(!tx.Accounts.Remove(key)){throw new InvalidDataException("Churn deletion did not find its row.");}}
-                                    else if(phase==2){tx.Accounts.Add(new(key,model[key]+1));}
-                                    else{var row=tx.Accounts[key];tx.Accounts[key]=row with{Balance=row.Balance+1};}
-                                    if(operation==0){if(Interlocked.Increment(ref prepared)==4){ready.TrySetResult();}await release.Task.WaitAsync(timeout.Token);}
-                                    outcomes[worker]=await tx.CommitAsync();
-                                }
-                            })).ToArray();
+                            writers=new Task[4];
+                            for(var index=0;index<writers.Length;index++){
+                                var worker=index;
+                                writers[index]=Task.Run(async()=>{
+                                    for(var operation=0;operation<8;operation++){
+                                        timeout.Token.ThrowIfCancellationRequested();await using var tx=await db.BeginTransactionAsync();var key=worker*64+((churn?cycleNumber/3:cycleNumber)*8+operation)%64;
+                                        if(phase==1){if(tx.Accounts.DeleteRange([key])!=1){throw new InvalidDataException("Churn deletion did not find its row.");}}
+                                        else if(phase==2){tx.Accounts.InsertRange([new Row(key,model[key]+1)]);}
+                                        else{var row=tx.Accounts[key];tx.Accounts[key]=row with{Balance=row.Balance+1};}
+                                        if(operation==0){if(Interlocked.Increment(ref prepared)==4){ready.TrySetResult();}await release.Task.WaitAsync(timeout.Token);}
+                                        outcomes[worker]=await tx.CommitAsync();
+                                    }
+                                });
+                            }
                         }
                         try{await ready.Task.WaitAsync(timeout.Token);}
                         finally{release.TrySetResult();await Task.WhenAll(writers);}

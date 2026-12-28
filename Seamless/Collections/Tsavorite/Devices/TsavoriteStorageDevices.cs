@@ -44,7 +44,7 @@ public static class TsavoriteStorageDevices {
         long capacity = -1,
         bool recoverDevice = false,
         bool readOnly = false,
-        int numCompletionThreads = 0) {
+        int numCompletionThreads = 1) {
         ArgumentException.ThrowIfNullOrWhiteSpace(logPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(objectLogPath);
 
@@ -82,7 +82,7 @@ public static class TsavoriteStorageDevices {
         long capacity = -1,
         bool recoverDevice = false,
         bool readOnly = false,
-        int numCompletionThreads = 0) {
+        int numCompletionThreads = 1) {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         var deviceType = tuning.AccessPattern==StorageAccessPattern.Random

@@ -9,10 +9,10 @@
     <RootNamespace>Database.Query.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" PrivateAssets="all" />
-    <PackageReference Include="MemoryPack" Version="1.*" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" PrivateAssets="all" />
+    <PackageReference Include="MemoryPack" />
     <Using Include="Xunit" />
     <ProjectReference Include="../../Seamless/Database/Database.csproj" />
   </ItemGroup>
@@ -37,7 +37,7 @@
     <ProjectReference Include="../../Seamless/Database/Client/Client.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.6.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <ProjectReference Include="../../Seamless/Runtime.csproj" />
   </ItemGroup>
   <ItemGroup>
@@ -51,5 +51,12 @@
     <!-- Tests/Database は、手書きの C# の DB をビルド時の生成器に通して型付きで確かめる試験。テーマ別のフォルダに置く。 -->
     <Compile Include="../Database/**/*.cs" Exclude="../Database/SQLの経路/**" LinkBase="Database" />
     <EmbeddedResource Include="../../TestSeamless/Preparation/Resolve-TestSqlDirectory.sql" LogicalName="Seamless.Tests.Resolve-TestSqlDirectory.sql" />
+  </ItemGroup>
+  <PropertyGroup>
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 前の .NET で作った見本の DB。試験の DLL だけで読めるように、出力先へ写す。 -->
+    <None Update="SavedSamples/**" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

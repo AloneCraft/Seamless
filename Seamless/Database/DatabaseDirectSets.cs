@@ -22,14 +22,14 @@ public abstract partial class DatabaseContainer {
     /// </summary>
     protected global::Seamless.Database.Set<TRecord> Set<TRecord>([global::System.Runtime.CompilerServices.CallerMemberName] string name="")
         where TRecord:notnull=>
-        this.GetDirectSet(name,static(store,name,tuning)=>new global::Seamless.Database.Set<TRecord>(store.CreateTsavoriteHashSet<TRecord>(name,tuning)));
+        this.GetDirectSet(name,static(store,name,tuning,refusal)=>new global::Seamless.Database.Set<TRecord>(store.CreateTsavoriteHashSet<TRecord>(name,tuning),refusal));
 
     /// <summary>宣言プロパティから呼ばれ、キーで探索できる直接使う表を宣言名単位で生成・共有する。複数のスレッドから同時に使える。</summary>
     protected global::Seamless.Database.Set<TKey,TRecord> Set<TKey,TRecord>([global::System.Runtime.CompilerServices.CallerMemberName] string name="")
         where TRecord:global::Seamless.Collections.IRecord<TKey> =>
-        this.GetDirectSet(name,static(store,name,tuning)=>new global::Seamless.Database.Set<TKey,TRecord>(store.CreateTsavoriteSet<TKey,TRecord>(name,tuning)));
+        this.GetDirectSet(name,static(store,name,tuning,refusal)=>new global::Seamless.Database.Set<TKey,TRecord>(store.CreateTsavoriteSet<TKey,TRecord>(name,tuning),refusal));
 
-    private TSet GetDirectSet<TSet>(string name,Func<ExecutionStore,string,TsavoriteTuning,TSet> create) where TSet:class,IDisposable {
+    private TSet GetDirectSet<TSet>(string name,Func<ExecutionStore,string,TsavoriteTuning,string?,TSet> create) where TSet:class,IDisposable {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ObjectDisposedException.ThrowIf(this.disposed,this);
         lock(this.gate) {
@@ -38,7 +38,7 @@ public abstract partial class DatabaseContainer {
             }
             var sizing=this.ResolveTableStorage(name);
             var tuning=new TsavoriteTuning{IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize};
-            var created=create(this.EnsureDirectStore(),name,tuning);
+            var created=create(this.EnsureDirectStore(),name,tuning,this.Options.WriteRefusal);
             this.directSets.Add(name,created);
             return created;
         }

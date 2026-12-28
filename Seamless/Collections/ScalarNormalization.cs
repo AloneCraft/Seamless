@@ -48,11 +48,8 @@ public static class ScalarNormalization{
         return new decimal(unchecked((int)low),unchecked((int)middle),unchecked((int)high),bits[3]<0,scale);
     }
 
-    public static DateTime Normalize(DateTime value)=>value.Kind switch{
-        DateTimeKind.Utc=>value,
-        DateTimeKind.Local=>value.ToUniversalTime(),
-        _=>DateTime.SpecifyKind(value,DateTimeKind.Utc)
-    };
+    /// <summary>時刻は変えずに、種類だけを UTC にする。ローカル時刻も換算しない。C# の等しさは種類を見ないので、等しい値が同じ1つの値になる。</summary>
+    public static DateTime Normalize(DateTime value)=>DateTime.SpecifyKind(value,DateTimeKind.Utc);
 
     public static DateTimeOffset Normalize(DateTimeOffset value)=>value.ToUniversalTime();
     public static float? Normalize(float? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
@@ -61,4 +58,16 @@ public static class ScalarNormalization{
     public static decimal? Normalize(decimal? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
     public static DateTime? Normalize(DateTime? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
     public static DateTimeOffset? Normalize(DateTimeOffset? value)=>value.HasValue?Normalize(value.GetValueOrDefault()):null;
+
+    /// <summary>
+    /// 構造体を、保存先へ渡すときと同じ1つの形にそろえる。C# で等しい値は、バイトも同じになる。そろえる物の無い型では、何もしない。
+    /// <c>Equals</c> を自分で書いた構造体と、同じ場所に列を重ねていて保存できない構造体は、そのまま返す。
+    /// </summary>
+    public static T NormalizeValue<T>(T value) where T:struct{
+        if(StoredValue<T>.IsRefused){
+            return value;
+        }else{
+            return StoredValue<T>.Normalize(value);
+        }
+    }
 }

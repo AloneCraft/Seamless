@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
-internal class RightJoin(int 番号,Enumerable outer,Enumerable inner,FuncFragment outerKeySelector,FuncFragment innerKeySelector,FuncFragment resultSelector,string comparer)
+internal class RightJoin(int 番号,Enumerable outer,Enumerable inner,KeySelector outerKeySelector,KeySelector innerKeySelector,FuncFragment resultSelector,string comparer)
     :JoinBase(番号,outer,inner,outerKeySelector,innerKeySelector,resultSelector,comparer) {
     public override string ElementType => this.UseResultTypeParam ? "TResult" : FuncReturnTypeName(this.resultSelector);
     protected override string StructTypeParameters => this.UseResultTypeParam

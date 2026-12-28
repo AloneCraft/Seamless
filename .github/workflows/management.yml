@@ -1,7 +1,7 @@
 name: Seamless management
 on:
   pull_request:
-    paths: ['Seamless.Management*/**', 'Seamless/FLinq/Generator/**', 'Seamless/Transport/Kestrel/**', 'Seamless/Database/Gateway/**', 'Seamless.Database.Client*/**', 'Tests/Management.Tests/**', 'Tests/Seamless.Database.Gateway.Tests/**', 'MultiProjectTemplate/**', '.github/workflows/management.yml']
+    paths: ['Directory.Packages.props', 'Seamless.Management*/**', 'Seamless/FLinq/Generator/**', 'Seamless/Transport/Kestrel/**', 'Seamless/Database/Gateway/**', 'Seamless.Database.Client*/**', 'Tests/Management.Tests/**', 'Tests/Seamless.Database.Gateway.Tests/**', 'MultiProjectTemplate/**', '.github/workflows/management.yml']
   workflow_dispatch:
 jobs:
   management:

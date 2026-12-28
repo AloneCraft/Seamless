@@ -15,4 +15,7 @@ internal sealed class DelegateFuncFragment(
     public override string? DelegateTypeName => delegateTypeName;
     public override string? DelegateFieldName => delegateFieldName;
     public override string? DelegateConstructorArg => delegateConstructorArg;
+    /// <summary>元のデリゲートを1回だけ評価し、戻り値だけを <paramref name="step"/> でそろえるデリゲートに替える。</summary>
+    internal void NormalizeResult(KeyStep.Whole step)=>
+        delegateConstructorArg=$"global::Seamless.Linq.GeneratedCodeHelpers.MapDelegateResult(({delegateTypeName})({delegateConstructorArg}),static __key=>{step.Wrap("__key")})";
 }

@@ -196,6 +196,11 @@ public abstract class RandomAccessList<T>:IReadOnlyList<T>, IDisposable, IPersis
     }
     public long GetLongCount() => this.Count;
     public abstract void Add(T item);
+    /// <summary>
+    /// 値をそろえずに足す。もうそろえてある値と、SQL の途中の行に使う。
+    /// 途中の行をそろえると、メモリに収まるかどうかで値の見え方が変わる。
+    /// </summary>
+    internal virtual void AddAsIs(T item) => throw new NotSupportedException();
 
     public abstract StorageTuning Tuning { get; }
     public FileAccess OptimizationMode => this.Tuning.OptimizationMode;

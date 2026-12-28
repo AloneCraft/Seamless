@@ -1,0 +1,786 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<title>独自の保存先の技術選び</title>
+<meta name="claude:search" content="Seamless の独自の保存先を作るための技術比較。行の更新の4つの方法（後ろに足す、上書きする、前の行を残す、変わった列だけ残す）、64ビットの版の番号、行ごと・列ごとの並べ方（AoS と SoA）、ハッシュと順序つきの木、錠を取らない読み取り、圧縮、ディスクの使い方を、動かない図と測った数字で比べ、採るものと見送るものを理由つきで示す。" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+:root{color-scheme:light;--bg:#fff;--ink:#1c2329;--mute:#5a6570;--line:#c9d0d6;--soft:#f3f5f6;--key:#f6c667;--key-l:#a86c00;--fix:#bcdcf2;--fix-l:#2f76a6;--var:#c5e5c3;--var-l:#3f8447;--head:#dfe3e7;--head-l:#808b95;--on:#1c2329;--link:#1b6593}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#11161a;--ink:#e6eaed;--mute:#a4afb8;--line:#3a454e;--soft:#1a2127;--key:#7a5410;--key-l:#e2ac45;--fix:#1d4a69;--fix-l:#6fb4e0;--var:#2a5230;--var-l:#7cc486;--head:#36414a;--head-l:#8b97a1;--on:#f4f6f7;--link:#7fc0ea}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#11161a;--ink:#e6eaed;--mute:#a4afb8;--line:#3a454e;--soft:#1a2127;--key:#7a5410;--key-l:#e2ac45;--fix:#1d4a69;--fix-l:#6fb4e0;--var:#2a5230;--var-l:#7cc486;--head:#36414a;--head-l:#8b97a1;--on:#f4f6f7;--link:#7fc0ea}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1.03rem/1.95 "Hiragino Sans","Noto Sans JP","Yu Gothic UI",system-ui,sans-serif;overflow-wrap:anywhere}
+.book{width:min(46rem,100% - 2rem);margin:0 auto;padding-bottom:5rem}
+h1,h2,h3{line-height:1.45;text-wrap:balance}
+h1{font-size:clamp(1.8rem,6vw,2.5rem);margin:3.5rem 0 .4rem}
+.sub{color:var(--mute);margin:0 0 2rem}
+h2{font-size:1.6rem;margin:5rem 0 1.2rem;padding-top:1.2rem;border-top:3px solid var(--ink)}
+h2 small{display:block;font-size:.95rem;font-weight:600;color:var(--mute)}
+h3{font-size:1.18rem;margin:2.8rem 0 .7rem}
+p{margin:.9rem 0}
+a{color:var(--link)}
+code{font:.92em/1.6 ui-monospace,"Cascadia Code",Consolas,monospace}
+pre{margin:1.2rem 0;padding:.9rem 1.1rem;background:var(--soft);overflow-x:auto;line-height:1.7}
+.toc{columns:2;column-gap:2.5rem;padding:0;margin:1rem 0 0;list-style:none}
+.toc li{break-inside:avoid;padding:.2rem 0;margin:0!important}td.cv{white-space:nowrap}
+figure{margin:2rem 0 2.2rem}
+.draw{overflow-x:auto}
+.draw svg{display:block;width:100%;min-width:40rem;height:auto}
+figcaption{margin-top:.8rem;font-size:.94rem;line-height:1.8;color:var(--mute)}
+figcaption b,caption b{color:var(--ink);margin-right:.5em}
+svg text{fill:var(--ink);font-size:14.5px}
+svg .sm{font-size:12.5px;fill:var(--mute)}svg .xs{font-size:11.5px;fill:var(--on)}svg .b{font-weight:700}
+svg rect{stroke-width:1.3}
+.k{fill:var(--key);stroke:var(--key-l)}.f{fill:var(--fix);stroke:var(--fix-l)}.v{fill:var(--var);stroke:var(--var-l)}.h{fill:var(--head);stroke:var(--head-l)}.n{fill:var(--bg);stroke:var(--head-l)}
+.hit{fill:var(--soft);stroke:var(--ink);stroke-width:2.4!important}
+.old{opacity:.5;stroke-dasharray:4 3}.dash{stroke-dasharray:5 4}.off{opacity:.6}.on{stroke:var(--ink);stroke-width:2.6!important}.dup{stroke-dasharray:4 3;stroke-width:2.2!important}
+.ln{fill:none;stroke:var(--head-l);stroke-width:1.2}.ar{fill:none;stroke:var(--ink);stroke-width:1.5}.hd{fill:var(--ink)}.gr{stroke:var(--line);stroke-width:1}.rd{stroke:var(--ink);stroke-width:2.2;stroke-dasharray:6 4}
+.def{margin:1.4rem 0;padding:.2rem 0 .2rem 1.1rem;border-left:4px solid var(--key-l)}
+.def dt{font-weight:700}.def dd{margin:0 0 .5rem}
+.t{overflow-x:auto;margin:1.8rem 0}
+table{border-collapse:collapse;width:100%;font-size:.95rem;line-height:1.7}
+caption{text-align:left;color:var(--mute);padding-bottom:.5rem}
+th,td{text-align:left;vertical-align:top;padding:.5rem .7rem;border-bottom:1px solid var(--line)}
+thead th{border-bottom:2px solid var(--ink)}
+.r{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.wide{min-width:36rem}
+.ck,.cf,.cv{font-variant-numeric:tabular-nums}.ck{background:color-mix(in srgb,var(--key) 45%,var(--bg))}.cf{background:color-mix(in srgb,var(--fix) 45%,var(--bg))}.cv{background:color-mix(in srgb,var(--var) 45%,var(--bg))}
+.sw{display:inline-block;width:1em;height:1em;vertical-align:-.12em;margin-right:.35em;border:1.3px solid}
+.sk{background:var(--key);border-color:var(--key-l)}.sf{background:var(--fix);border-color:var(--fix-l)}.sv{background:var(--var);border-color:var(--var-l)}.sh{background:var(--head);border-color:var(--head-l)}
+.legend{display:flex;flex-wrap:wrap;gap:.2rem 1.6rem;padding:0;list-style:none}
+.st{display:inline-block;padding:0 .55em;border:1px solid var(--head-l);font-size:.82rem;font-weight:600;white-space:nowrap}
+ol li,ul li{margin:.35rem 0}
+@media(max-width:34rem){.toc{columns:1}}
+@media print{h2{break-before:page}figure,table{break-inside:avoid}}
+.yes{background:color-mix(in srgb,var(--key) 45%,var(--bg))}.src li{margin:.7rem 0}.full{font-size:.84rem;line-height:1.5}.full td:nth-child(n+4),.full th:nth-child(n+4){text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}details{margin:1.4rem 0}summary{cursor:pointer;font-weight:700;padding:.5rem 0}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs><marker id="head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" class="hd"/></marker></defs></svg>
+<main class="book">
+<h1>独自の保存先の技術選び</h1>
+<p class="sub">いまのデータベースの方法と新しい方法を比べ、Seamless に合うものを決める</p>
+<p>Seamless の表は、いま Tsavorite という部品に保存しています。これと同じ使い方で差し替えられる、独自の保存先を並べて作ります。この資料は、その作り方を決めるための検討です。速さは同じ計算機で測り、測れなかったことは最後にまとめました。</p>
+<h3>決めたこと</h3>
+<ul>
+<li>いまの保存先は残し、別の名前空間に、同じ使い方の独自の保存先を並べて作ります。</li>
+<li>探し方はハッシュ、並べ方は行ごとにします。自動で列ごとに詰め直す処理は、最初の版に入れません。</li>
+<li>キーは行の前半に1回だけ置きます。<code>HashSet</code>、<code>Set</code>、辞書は1つの仕組みにまとめます。</li>
+<li>版の番号は64ビットにします。保存したファイルは書き換えず、新しいファイルと一覧の差し替えで確定します。ファイルには形の名前を付け、合わなければ止めます。</li>
+</ul>
+<h3>勧めること</h3>
+<p>メモリの上での更新は、<b>その場で上書きし、前の行を丸ごと別に残す方法</b>を勧めます。この資料では「方法C」と呼びます。新しい行を後ろに足す方法より、くり返し更新したときの更新が速く、片付けもわずかで済みました。固定長の行では、ふだんのメモリも少なく済みました。前の版の資料では、後ろに足す方法を勧めていました。条件をそろえて測り直した結果、結論を変えました。</p>
+<p>採用はまだ決まっていません。弱点と、答えによって結論が変わる前提も、第2章と第8章に書きました。</p>
+<h3>図の色</h3>
+<p>棒の図では、黄色が採る方法、灰色が比べた方法です。並びの図では次の色を使います。</p>
+<ul class="legend"><li><i class="sw sk"></i>キー</li><li><i class="sw sf"></i>値</li><li><i class="sw sv"></i>文字列、または別の列</li><li><i class="sw sh"></i>管理のための情報</li></ul>
+<h3>目次</h3>
+<ol class="toc"><li><a href="#c1">第1章 作り直せることの利点</a></li><li><a href="#c2">第2章 行の版と更新の方法</a></li><li><a href="#c3">第3章 行と列の並べ方</a></li><li><a href="#c4">第4章 探し方</a></li><li><a href="#c5">第5章 同時に読み書きする</a></li><li><a href="#c6">第6章 ディスク</a></li><li><a href="#c7">第7章 採るもの、見送るもの</a></li><li><a href="#c8">第8章 組み立てと進め方</a></li><li><a href="#c9">第9章 測り方と限界</a></li><li><a href="#all">付録 測った値のすべて</a></li><li><a href="#s">付録 資料</a></li></ol>
+
+<h2 id="c1"><small>第1章</small>作り直せることの利点</h2>
+<p>PostgreSQL や MySQL は、1つのプログラムがあらゆる表を扱います。ファイルの形や拡張機能の約束を変えると、世界中の利用者が困ります。よい方法が見つかっても、簡単には入れられません。</p>
+<p>Seamless は違います。行の型から専用の部品を作り、アプリと一緒にビルドします。毎回データベースを生成しているのに近いので、守るべき古い約束がほとんどありません。</p>
+<figure id="fig1-1"><div class="draw"><svg viewBox="0 0 720 158" role="img" aria-label="行の型から、メモリの並べ方、探し方、ファイルの形が作られる。ファイルだけは前のものが残る。">
+<rect x="0" y="40" width="120" height="52" class="k"/>
+<text x="60.0" y="64.0" text-anchor="middle">行の型</text>
+<text x="60.0" y="81.0" class="sm" text-anchor="middle">C# の宣言</text><line x1="122" y1="66" x2="166" y2="66" class="ar" marker-end="url(#head)"/>
+<rect x="170" y="40" width="150" height="52" class="h"/>
+<text x="245.0" y="64.0" text-anchor="middle">専用の部品</text>
+<text x="245.0" y="81.0" class="sm" text-anchor="middle">ビルドで作る</text><line x1="322" y1="66" x2="366" y2="66" class="ar" marker-end="url(#head)"/>
+<rect x="370" y="4" width="150" height="44" class="f"/>
+<text x="445.0" y="31.0" text-anchor="middle">メモリの並べ方</text>
+<rect x="370" y="56" width="150" height="44" class="f"/>
+<text x="445.0" y="83.0" text-anchor="middle">探し方・比べ方</text>
+<rect x="370" y="108" width="150" height="44" class="v"/>
+<text x="445.0" y="135.0" text-anchor="middle">ファイルの形</text><path d="M322 60 L366 28" class="ar" marker-end="url(#head)"/><path d="M322 72 L366 126" class="ar" marker-end="url(#head)"/>
+<text x="534" y="24" class="b">毎回作り直せる</text>
+<text x="534" y="41" class="sm">古い形を残さなくてよい</text>
+<text x="534" y="76" class="b">毎回作り直せる</text>
+<text x="534" y="93" class="sm">古い形を残さなくてよい</text>
+<text x="534" y="128" class="b">前のファイルが残る</text>
+<text x="534" y="145" class="sm">形の名前を付けて確かめる</text></svg></div><figcaption><b>図1.1</b> ビルドのたびに作り直せるものと、残るもの。古い形に縛られるのは、ファイルだけ。</figcaption></figure>
+<p>注意がいるのはファイルです。プログラムを作り直しても、前のプログラムが書いたファイルは残ります。そこで、ファイルに形の名前を付けます。名前が合わなければ、読まずに止めます。黙って読むと、違う値として読んでしまうからです。</p>
+<div class="t"><table class="wide"><caption><b>表1.1</b>いまの製品では入れにくく、Seamless なら入れられるもの</caption><thead><tr><th>方法</th><th>いまの製品で難しい理由</th><th>Seamless で入れられる理由</th></tr></thead><tbody><tr><td>64ビットの版の番号</td><td>PostgreSQL は行の中に32ビットの番号を持つ。<a href="https://commitfest.postgresql.org/patch/4703">変える提案</a>は出ているが、<a href="https://www.postgresql.org/docs/19/release-19.html">19版の変更一覧</a>を読んだ範囲では入っていない</td><td>番号の幅を最初から選べる</td></tr><tr><td>行の見出しを短くすること</td><td>どの型の行でも読めるように、見出しに長さや列の情報を持つ</td><td>文字列のない型では、長さを記録しなくてよい</td></tr><tr><td>表ごとに違う並べ方と圧縮</td><td>どの表でも読める共通の形が要る</td><td>列の型と幅がビルドのときに分かる</td></tr><tr><td>古い版の置き場所を変えること</td><td><a href="https://github.com/orioledb/orioledb">OrioleDB</a> は、手を加えた PostgreSQL を使って実現している。いまは公開の試用版</td><td>保存先を丸ごと差し替えられる</td></tr></tbody></table></div>
+
+<h2 id="c2"><small>第2章</small>行の版と更新の方法</h2>
+<p>誰かが行を読んでいる途中で、別の人がその行を書き換えることがあります。読む人に途中の値を見せないために、変更前の行もしばらく残します。残したそれぞれの行を「版」と呼びます。</p>
+<h3>2.1 4つの方法</h3>
+<figure id="fig2-1"><div class="draw"><svg viewBox="0 0 720 314" role="img" aria-label="B の数量を3から7へ変えたときの、AからDの4つの方法。">
+<text x="0" y="18" class="b">A</text>
+<text x="24" y="18" class="b">新しい行を後ろに足す</text>
+<text x="24" y="36" class="sm">B の古い行は、不要の印を付けて残す</text>
+<rect x="330" y="2" width="34" height="30" class="k"/>
+<text x="347.0" y="22.0" text-anchor="middle">A</text>
+<rect x="364" y="2" width="52" height="30" class="f"/>
+<text x="390.0" y="22.0" text-anchor="middle">5</text>
+<rect x="426" y="2" width="34" height="30" class="k old"/>
+<text x="443.0" y="22.0" text-anchor="middle">B</text>
+<rect x="460" y="2" width="52" height="30" class="f old"/>
+<text x="486.0" y="22.0" text-anchor="middle">3</text>
+<rect x="522" y="2" width="34" height="30" class="k"/>
+<text x="539.0" y="22.0" text-anchor="middle">C</text>
+<rect x="556" y="2" width="52" height="30" class="f"/>
+<text x="582.0" y="22.0" text-anchor="middle">2</text>
+<rect x="618" y="2" width="34" height="30" class="k on"/>
+<text x="635.0" y="22.0" text-anchor="middle">B</text>
+<rect x="652" y="2" width="52" height="30" class="f on"/>
+<text x="678.0" y="22.0" text-anchor="middle">7</text>
+<text x="0" y="78" class="b">B</text>
+<text x="24" y="78" class="b">その場で上書きする</text>
+<text x="24" y="96" class="sm">古い行は残らない</text>
+<rect x="330" y="62" width="34" height="30" class="k"/>
+<text x="347.0" y="82.0" text-anchor="middle">A</text>
+<rect x="364" y="62" width="52" height="30" class="f"/>
+<text x="390.0" y="82.0" text-anchor="middle">5</text>
+<rect x="426" y="62" width="34" height="30" class="k on"/>
+<text x="443.0" y="82.0" text-anchor="middle">B</text>
+<rect x="460" y="62" width="52" height="30" class="f on"/>
+<text x="486.0" y="82.0" text-anchor="middle">7</text>
+<rect x="522" y="62" width="34" height="30" class="k"/>
+<text x="539.0" y="82.0" text-anchor="middle">C</text>
+<rect x="556" y="62" width="52" height="30" class="f"/>
+<text x="582.0" y="82.0" text-anchor="middle">2</text>
+<text x="0" y="138" class="b">C</text>
+<text x="24" y="138" class="b">その場で上書きし、前の行を丸ごと残す</text>
+<text x="24" y="156" class="sm">別の場所に、古い順に並べる</text>
+<rect x="330" y="122" width="34" height="30" class="k"/>
+<text x="347.0" y="142.0" text-anchor="middle">A</text>
+<rect x="364" y="122" width="52" height="30" class="f"/>
+<text x="390.0" y="142.0" text-anchor="middle">5</text>
+<rect x="426" y="122" width="34" height="30" class="k on"/>
+<text x="443.0" y="142.0" text-anchor="middle">B</text>
+<rect x="460" y="122" width="52" height="30" class="f on"/>
+<text x="486.0" y="142.0" text-anchor="middle">7</text>
+<rect x="522" y="122" width="34" height="30" class="k"/>
+<text x="539.0" y="142.0" text-anchor="middle">C</text>
+<rect x="556" y="122" width="52" height="30" class="f"/>
+<text x="582.0" y="142.0" text-anchor="middle">2</text>
+<rect x="426" y="168" width="34" height="30" class="k old"/>
+<text x="443.0" y="188.0" text-anchor="middle">B</text>
+<rect x="460" y="168" width="52" height="30" class="f old"/>
+<text x="486.0" y="188.0" text-anchor="middle">3</text><line x1="495" y1="154" x2="495" y2="166" class="ar" marker-end="url(#head)"/>
+<text x="522" y="187" class="sm">戻し用の記録</text>
+<text x="0" y="234" class="b">D</text>
+<text x="24" y="234" class="b">その場で上書きし、変わった列だけ残す</text>
+<text x="24" y="252" class="sm">別の場所に、列の番号と前の値を並べる</text>
+<rect x="330" y="218" width="34" height="30" class="k"/>
+<text x="347.0" y="238.0" text-anchor="middle">A</text>
+<rect x="364" y="218" width="52" height="30" class="f"/>
+<text x="390.0" y="238.0" text-anchor="middle">5</text>
+<rect x="426" y="218" width="34" height="30" class="k on"/>
+<text x="443.0" y="238.0" text-anchor="middle">B</text>
+<rect x="460" y="218" width="52" height="30" class="f on"/>
+<text x="486.0" y="238.0" text-anchor="middle">7</text>
+<rect x="522" y="218" width="34" height="30" class="k"/>
+<text x="539.0" y="238.0" text-anchor="middle">C</text>
+<rect x="556" y="218" width="52" height="30" class="f"/>
+<text x="582.0" y="238.0" text-anchor="middle">2</text>
+<rect x="460" y="264" width="52" height="30" class="f old"/>
+<text x="486.0" y="284.0" text-anchor="middle">3</text><line x1="495" y1="250" x2="495" y2="262" class="ar" marker-end="url(#head)"/>
+<text x="522" y="283" class="sm">戻し用の記録</text></svg></div><figcaption><b>図2.1</b> B の数量を3から7へ変えたところ。太い枠が新しい値、薄い枠が古い値。</figcaption></figure>
+<p>AはPostgreSQLに近い方法です。新しい行を別の場所に書き、不要になった行を後で回収します。Dは MySQL の InnoDB に近い方法です。InnoDB は、<a href="https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-multi-versioning.html">行に変更した取引の番号と、戻し用の記録の場所</a>を持ち、古い値を記録から作ります。CはDを単純にしたもので、列を比べずに前の行をそのまま写します。</p>
+<p>A、C、Dは、読み始めた時点の内容を最後まで見せられます。Bにはそれができません。そこで、Bは同じ比較に入れず、「古い版をあきらめたらどこまで速いか」の参考として分けて示します。</p>
+<p>4つとも、索引、区画の数、錠は同じです。A、C、Dは、更新のたびに版の番号を1つ取ります。Bは取りません。行は50万件で、更新のたびに行を丸ごと渡します。Dの時間には、変わった列を探す時間も入っています。</p>
+<h3>2.2 更新と読み取り</h3>
+<figure id="fig2-2"><div class="draw"><svg viewBox="0 0 720 346" role="img" aria-label="更新1回の時間を、AとCとDで比べた図。">
+<text x="158" y="46" text-anchor="end">固定長・均等</text>
+<rect x="192" y="4" width="291.4" height="20" class="h"/>
+<text x="174" y="19" class="sm">A</text>
+<text x="491.4285714285714" y="19">238 ns</text>
+<rect x="192" y="28" width="180.0" height="20" class="k"/>
+<text x="174" y="43" class="b">C</text>
+<text x="380.0" y="43" class="b">147</text>
+<rect x="192" y="52" width="180.0" height="20" class="h"/>
+<text x="174" y="67" class="sm">D</text>
+<text x="380.0" y="67">147</text>
+<text x="158" y="134" text-anchor="end">固定長・集中</text>
+<rect x="192" y="92" width="224.1" height="20" class="h"/>
+<text x="174" y="107" class="sm">A</text>
+<text x="424.0816326530612" y="107">183</text>
+<rect x="192" y="116" width="118.8" height="20" class="k"/>
+<text x="174" y="131" class="b">C</text>
+<text x="318.7755102040816" y="131" class="b">97</text>
+<rect x="192" y="140" width="144.5" height="20" class="h"/>
+<text x="174" y="155" class="sm">D</text>
+<text x="344.48979591836735" y="155">118</text>
+<text x="158" y="222" text-anchor="end">文字列・均等</text>
+<rect x="192" y="180" width="418.8" height="20" class="h"/>
+<text x="174" y="195" class="sm">A</text>
+<text x="618.7755102040817" y="195">342</text>
+<rect x="192" y="204" width="349.0" height="20" class="k"/>
+<text x="174" y="219" class="b">C</text>
+<text x="548.9795918367347" y="219" class="b">285</text>
+<rect x="192" y="228" width="480.0" height="20" class="h"/>
+<text x="174" y="243" class="sm">D</text>
+<text x="680.0" y="243">392</text>
+<text x="158" y="310" text-anchor="end">文字列・集中</text>
+<rect x="192" y="268" width="311.0" height="20" class="h"/>
+<text x="174" y="283" class="sm">A</text>
+<text x="511.0204081632653" y="283">254</text>
+<rect x="192" y="292" width="151.8" height="20" class="k"/>
+<text x="174" y="307" class="b">C</text>
+<text x="351.8367346938776" y="307" class="b">124</text>
+<rect x="192" y="316" width="180.0" height="20" class="h"/>
+<text x="174" y="331" class="sm">D</text>
+<text x="380.0" y="331">147</text></svg></div><figcaption><b>図2.2</b> 行数の10倍の回数を更新したときの、1回あたりの時間。短いほど速い。「集中」は、更新の9割が1%の行に集まる場合。Aには詰め直しの時間も含む。</figcaption></figure>
+<p>Cの時間はAより、固定長の行で約4〜5割、文字列つきの行で約2〜5割短くなりました。ただし、文字列つきの行を均等に、行数と同じ回数だけ更新したときは、差がありませんでした。まだAの詰め直しが始まっていないためです。Dは変わった列だけを書くので速そうに見えますが、列を比べて選ぶ手間があり、Cより速くなりませんでした。</p>
+<div class="t"><table class=""><caption><b>表2.1</b>固定長の行を、均等に10倍更新した後の値。小さいほどよい</caption><thead><tr><th>測ったもの</th><th>A</th><th>C</th><th>D</th><th>B（参考）</th></tr></thead><tbody><tr><td>1件読み</td><td>71.0 ns</td><td>75.4 ns</td><td>75.4 ns</td><td>62.4 ns</td></tr><tr><td>1列の合計・行の置き場所の順</td><td>15.1 ns</td><td>7.4 ns</td><td>7.9 ns</td><td>5.0 ns</td></tr><tr><td>1列の合計・索引の順</td><td>21.8 ns</td><td>18.6 ns</td><td>20.5 ns</td><td>17.3 ns</td></tr><tr><td>使ったメモリ（1行あたり）</td><td>179 バイト</td><td>101 バイト</td><td>101 バイト</td><td>75.5 バイト</td></tr><tr><td>詰め直しと片付けの合計</td><td>336 ミリ秒</td><td>1.7 ミリ秒</td><td>1.0 ミリ秒</td><td>0.0 ミリ秒</td></tr></tbody></table></div>
+<p>1件読みと、索引の順の走査は、ほとんど同じです。行の置き場所の順に読むと、Aは約2倍かかりました。不要になった行も、見て飛ばす必要があるからです。メモリも、詰め直すまで不要な行を持つので、Aが約1.8倍でした。文字列が伸びる行では、Cも行を別の場所へ移すので、メモリの差はほとんどありません。</p>
+<p>走査の順番も結果を変えます。固定長の行では、置き場所の順が1.4〜3.5倍速くなりました。隣どうしの行を続けて読めるからです。文字列が伸びた後は、移す前の古い場所も通るので、1列だけの合計では差がなくなりました。Aでは逆に遅くなりました。それでも全部の列を読むなら置き場所の順が速いので、全件走査はこちらにします。</p>
+<h3>2.3 長い読み取りが開いたままのとき</h3>
+<p>誰かが古い時点を見続けている間は、A、C、Dのどれも、古い版を捨てられません。</p>
+<figure id="fig2-3"><div class="draw"><svg viewBox="0 0 720 112" role="img" aria-label="長い読み取りの間にたまるメモリ。">
+<text x="238" y="22" text-anchor="end">A 後ろに足す</text>
+<rect x="250" y="4" width="380.0" height="26" class="h"/>
+<text x="638.0" y="22">901 バイト</text>
+<text x="238" y="58" class="b" text-anchor="end">C 前の行を丸ごと残す</text>
+<rect x="250" y="40" width="344.2" height="26" class="k"/>
+<text x="602.1509433962265" y="58" class="b">816</text>
+<text x="238" y="94" text-anchor="end">D 変わった列だけ残す</text>
+<rect x="250" y="76" width="175.4" height="26" class="h"/>
+<text x="433.44950055493894" y="94">416</text><line x1="250" y1="0" x2="250" y2="108" class="ln"/></svg></div><figcaption><b>図2.3</b> 読み取りを開いたまま、行数の10倍を更新した後の、1行あたりのメモリ。固定長で均等の場合。</figcaption></figure>
+<figure id="fig2-4"><div class="draw"><svg viewBox="0 0 720 112" role="img" aria-label="古い時点の全行で1列を合計する時間。">
+<text x="238" y="22" text-anchor="end">A 後ろに足す</text>
+<rect x="250" y="4" width="62.5" height="26" class="h"/>
+<text x="320.50127964511177" y="22">96.4 ns/行</text>
+<text x="238" y="58" class="b" text-anchor="end">C 前の行を丸ごと残す</text>
+<rect x="250" y="40" width="380.0" height="26" class="k"/>
+<text x="638.0" y="58" class="b">586.1</text>
+<text x="238" y="94" text-anchor="end">D 変わった列だけ残す</text>
+<rect x="250" y="76" width="248.3" height="26" class="h"/>
+<text x="506.25456406756524" y="94">382.9</text><line x1="250" y1="0" x2="250" y2="108" class="ln"/></svg></div><figcaption><b>図2.4</b> そのとき、古い時点の全行で1列を合計する時間。</figcaption></figure>
+<p>ここではCが不利です。たまる量はAより1割ほど少ないだけで、古い時点の走査はAの約6倍かかりました。ほかの組み合わせでは、約2倍から約10倍でした。Aでは古い行が元の場所にあり、順に読めます。Cでは、1行ずつ前の版へさかのぼります。</p>
+<p>同じ行を何度も更新すると、どの方法でもさかのぼる距離が伸びます。1%の行に集中させて10倍更新すると、その行の古い版を1件読むのに、3つとも約0.13〜0.15ミリ秒かかりました。長い読み取りには上限を設け、超えたら読み取りの方を止める必要があります。</p>
+<h3>2.4 複数の人が使うとき</h3>
+<figure id="fig2-5"><div class="draw"><svg viewBox="0 0 720 112" role="img" aria-label="4人が同時に更新したときの回数。">
+<text x="238" y="22" text-anchor="end">A 後ろに足す</text>
+<rect x="250" y="4" width="235.5" height="26" class="h"/>
+<text x="493.4525862068965" y="22">5.75 百万回/秒</text>
+<text x="238" y="58" class="b" text-anchor="end">C 前の行を丸ごと残す</text>
+<rect x="250" y="40" width="342.7" height="26" class="k"/>
+<text x="600.7370689655172" y="58" class="b">8.37</text>
+<text x="238" y="94" text-anchor="end">D 変わった列だけ残す</text>
+<rect x="250" y="76" width="380.0" height="26" class="h"/>
+<text x="638.0" y="94">9.28</text><line x1="250" y1="0" x2="250" y2="108" class="ln"/></svg></div><figcaption><b>図2.5</b> 4人が別々に更新し続けたとき、全員で1秒に更新できた回数。固定長で均等の場合。長いほど速い。</figcaption></figure>
+<p>更新だけなら、CはAの約1.4〜1.8倍でした。読むだけなら、どれも同じくらいです。1人が更新し、3人が読むときの読み取りは、4つの組み合わせのうち3つで、CがAより約1〜2割遅くなりました。残る1つ（固定長で均等）では約半分でしたが、別に測り直すと約1割の差でした。Aは書いた行が変わらないので、読み直しが要りません。この測定は揺れが大きく、細かい差は言えません。</p>
+<p>A、C、Dは、更新のたびに全員で1つの番号を取り合います。これが伸びを止めていました。番号を64回に1回だけ取るように変えて測ると、4人の更新は、Cで毎秒840万回から1,710万回に増えました。Aは580万回から830万回です。番号を取らないBは、ほとんど変わりませんでした。</p>
+<p>そこで、番号は行ごとではなく、取引の確定ごとに1つ取ります。この変更は原因を確かめるためのもので、確定の仕組みそのものはまだ測っていません。取引を使わないコレクションでは、更新1回が確定1回になるので、この混み方が残ります。</p>
+<h3>2.5 Cを勧める理由と弱点</h3>
+<ol>
+<li><b>くり返しの更新と、固定長の行の全件走査が、Aより速い。</b>行数の10倍を更新したときは、4つの組み合わせのどれでもAより速い結果でした。</li>
+<li><b>片付けが簡単。</b>戻し用の記録は古い順に並ぶので、前から捨てるだけです。固定長の行を均等に10倍更新したときの片付けは、Aの336ミリ秒に対して約2ミリ秒でした。文字列が伸びる行では詰め直しも要りますが、Aの508ミリ秒に対して62ミリ秒でした。</li>
+<li><b>Dより単純。</b>列を比べる処理と、値を組み立て直す処理が要りません。速さは同じか、Cの方が上でした。</li>
+<li><b>後で変えやすい。</b>戻し用の記録の形だけを変えれば、Dに移れます。</li>
+</ol>
+<figure id="fig2-6"><div class="draw"><svg viewBox="0 0 720 116" role="img" aria-label="戻し用の記録は古い順に並ぶので、読み手がいなくなった前の部分から捨てる。">
+<text x="0" y="16" class="b">C の戻し用の記録</text>
+<text x="150" y="16" class="sm">古い順に並ぶ</text>
+<rect x="0" y="30" width="94" height="40" class="v old"/>
+<text x="47.0" y="55.0" text-anchor="middle">版5まで</text>
+<rect x="100" y="30" width="94" height="40" class="v old"/>
+<text x="147.0" y="55.0" text-anchor="middle">版6まで</text>
+<rect x="200" y="30" width="94" height="40" class="v old"/>
+<text x="247.0" y="55.0" text-anchor="middle">版7まで</text>
+<rect x="300" y="30" width="94" height="40" class="v"/>
+<text x="347.0" y="55.0" text-anchor="middle">版9まで</text>
+<rect x="400" y="30" width="94" height="40" class="v"/>
+<text x="447.0" y="55.0" text-anchor="middle">版12まで</text>
+<rect x="500" y="30" width="94" height="40" class="v"/>
+<text x="547.0" y="55.0" text-anchor="middle">版13まで</text><line x1="297" y1="22" x2="297" y2="92" class="rd"/>
+<text x="300" y="110" class="sm" text-anchor="middle">いちばん古い読み手は、版8から読んでいる</text>
+<text x="0" y="110" class="sm">前の塊から捨てる</text>
+<text x="612" y="46" class="sm">ここへ</text>
+<text x="612" y="63" class="sm">足す</text></svg></div><figcaption><b>図2.6</b> Cの片付け。行を写し直す必要がない。</figcaption></figure>
+<p>弱点は4つあります。</p>
+<ul>
+<li>長い読み取りがあると、更新1回につき前の行が1つ、丸ごとたまる。Dなら、固定長の行で約半分、文字列つきの行で約7割の量で済む。1行が長い表ほど、この差は大きくなると推測している。</li>
+<li>長い読み取りの間に更新が多いと、古い時点の走査がAの2〜10倍遅い。</li>
+<li>読む途中で行が変わることがあるので、読んだ後に確かめ、変わっていたら読み直す。Aより間違えやすい部分になる。</li>
+<li>文字列が伸びて元の場所に入らなくなると、別の場所へ移す。そのため、文字列のある型では詰め直しも要る。</li>
+</ul>
+<p>読み始めた時点の内容を見せる必要がないコレクションでは、前の行を残す処理を省けます。その場合はBになり、更新は約1.6倍速くなりました。「誰も読んでいない間だけ省く」こともできそうですが、測っていません。</p>
+<h3>2.6 番号の一周をなくす</h3>
+<p>PostgreSQL は、版の前後を32ビットの番号で比べます。約43億で元に戻るので、<a href="https://www.postgresql.org/docs/18/routine-vacuuming.html">20億回の取引が進むまでに、全部の表を手入れする</a>必要があります。間に合わないと、データを守るために新しい変更を受け付けなくなります。</p>
+<figure id="fig2-7"><div class="draw"><svg viewBox="0 0 720 246" role="img" aria-label="32ビットの番号は輪になり、64ビットの番号は一方向に進む。"><circle cx="130" cy="125" r="88" class="ln"/>
+<text x="130" y="121" text-anchor="middle">約43億で</text>
+<text x="130" y="141" text-anchor="middle">元に戻る</text><path d="M184.7 56.1A88 88 0 0 1 216.2 142.5" class="ar" marker-end="url(#head)"/>
+<text x="0" y="14" class="b">32ビット</text>
+<text x="40" y="238" class="sm">約20億より離れると、前と後が分からない</text>
+<text x="380" y="14" class="b">64ビット</text><line x1="330" y1="125" x2="706" y2="125" class="ar" marker-end="url(#head)"/>
+<text x="330" y="152" class="sm">0</text>
+<text x="518" y="108" text-anchor="middle">一方向に増えるだけ</text>
+<text x="518" y="152" class="sm" text-anchor="middle">毎秒10億ずつ使っても、使い切るまで約584年</text></svg></div><figcaption><b>図2.7</b> 32ビットの番号は輪になる。64ビットの番号は、実際に使う期間では一方向に進むだけになる。</figcaption></figure>
+<p>64ビットにすると、番号のための手入れは要りません。増えるのは、番号1つにつき4バイトです。</p>
+<p>64ビットで消えるのは、番号の一周だけです。古い版の片付けは、どの方法でも必要です。</p>
+
+<h2 id="c3"><small>第3章</small>行と列の並べ方</h2>
+<p>行ごとの並べ方は AoS、列ごとの並べ方は SoA とも呼ばれます。その間に、何千行かで区切って、その中だけを列ごとにする方法があります。</p>
+<figure id="fig3-1"><div class="draw"><svg viewBox="0 0 720 256" role="img" aria-label="同じ6行3列を、行ごと、列ごと、まとまりの中で列ごと、混合の4通りで並べた図。">
+<text x="0" y="20" class="b">行ごと</text>
+<rect x="165" y="0" width="28" height="30" class="k"/>
+<text x="179.0" y="20" class="xs" text-anchor="middle">番1</text>
+<rect x="193" y="0" width="28" height="30" class="f"/>
+<text x="207.0" y="20" class="xs" text-anchor="middle">商1</text>
+<rect x="221" y="0" width="28" height="30" class="v"/>
+<text x="235.0" y="20" class="xs" text-anchor="middle">数1</text>
+<rect x="249" y="0" width="28" height="30" class="k"/>
+<text x="263.0" y="20" class="xs" text-anchor="middle">番2</text>
+<rect x="277" y="0" width="28" height="30" class="f"/>
+<text x="291.0" y="20" class="xs" text-anchor="middle">商2</text>
+<rect x="305" y="0" width="28" height="30" class="v"/>
+<text x="319.0" y="20" class="xs" text-anchor="middle">数2</text>
+<rect x="333" y="0" width="28" height="30" class="k"/>
+<text x="347.0" y="20" class="xs" text-anchor="middle">番3</text>
+<rect x="361" y="0" width="28" height="30" class="f"/>
+<text x="375.0" y="20" class="xs" text-anchor="middle">商3</text>
+<rect x="389" y="0" width="28" height="30" class="v"/>
+<text x="403.0" y="20" class="xs" text-anchor="middle">数3</text>
+<rect x="417" y="0" width="28" height="30" class="k"/>
+<text x="431.0" y="20" class="xs" text-anchor="middle">番4</text>
+<rect x="445" y="0" width="28" height="30" class="f"/>
+<text x="459.0" y="20" class="xs" text-anchor="middle">商4</text>
+<rect x="473" y="0" width="28" height="30" class="v"/>
+<text x="487.0" y="20" class="xs" text-anchor="middle">数4</text>
+<rect x="501" y="0" width="28" height="30" class="k"/>
+<text x="515.0" y="20" class="xs" text-anchor="middle">番5</text>
+<rect x="529" y="0" width="28" height="30" class="f"/>
+<text x="543.0" y="20" class="xs" text-anchor="middle">商5</text>
+<rect x="557" y="0" width="28" height="30" class="v"/>
+<text x="571.0" y="20" class="xs" text-anchor="middle">数5</text>
+<rect x="585" y="0" width="28" height="30" class="k"/>
+<text x="599.0" y="20" class="xs" text-anchor="middle">番6</text>
+<rect x="613" y="0" width="28" height="30" class="f"/>
+<text x="627.0" y="20" class="xs" text-anchor="middle">商6</text>
+<rect x="641" y="0" width="28" height="30" class="v"/>
+<text x="655.0" y="20" class="xs" text-anchor="middle">数6</text>
+<text x="0" y="37" class="sm">1行がひと続き</text>
+<text x="0" y="82" class="b">列ごと</text>
+<rect x="165" y="62" width="28" height="30" class="k"/>
+<text x="179.0" y="82" class="xs" text-anchor="middle">番1</text>
+<rect x="193" y="62" width="28" height="30" class="k"/>
+<text x="207.0" y="82" class="xs" text-anchor="middle">番2</text>
+<rect x="221" y="62" width="28" height="30" class="k"/>
+<text x="235.0" y="82" class="xs" text-anchor="middle">番3</text>
+<rect x="249" y="62" width="28" height="30" class="k"/>
+<text x="263.0" y="82" class="xs" text-anchor="middle">番4</text>
+<rect x="277" y="62" width="28" height="30" class="k"/>
+<text x="291.0" y="82" class="xs" text-anchor="middle">番5</text>
+<rect x="305" y="62" width="28" height="30" class="k"/>
+<text x="319.0" y="82" class="xs" text-anchor="middle">番6</text>
+<rect x="333" y="62" width="28" height="30" class="f"/>
+<text x="347.0" y="82" class="xs" text-anchor="middle">商1</text>
+<rect x="361" y="62" width="28" height="30" class="f"/>
+<text x="375.0" y="82" class="xs" text-anchor="middle">商2</text>
+<rect x="389" y="62" width="28" height="30" class="f"/>
+<text x="403.0" y="82" class="xs" text-anchor="middle">商3</text>
+<rect x="417" y="62" width="28" height="30" class="f"/>
+<text x="431.0" y="82" class="xs" text-anchor="middle">商4</text>
+<rect x="445" y="62" width="28" height="30" class="f"/>
+<text x="459.0" y="82" class="xs" text-anchor="middle">商5</text>
+<rect x="473" y="62" width="28" height="30" class="f"/>
+<text x="487.0" y="82" class="xs" text-anchor="middle">商6</text>
+<rect x="501" y="62" width="28" height="30" class="v"/>
+<text x="515.0" y="82" class="xs" text-anchor="middle">数1</text>
+<rect x="529" y="62" width="28" height="30" class="v"/>
+<text x="543.0" y="82" class="xs" text-anchor="middle">数2</text>
+<rect x="557" y="62" width="28" height="30" class="v"/>
+<text x="571.0" y="82" class="xs" text-anchor="middle">数3</text>
+<rect x="585" y="62" width="28" height="30" class="v"/>
+<text x="599.0" y="82" class="xs" text-anchor="middle">数4</text>
+<rect x="613" y="62" width="28" height="30" class="v"/>
+<text x="627.0" y="82" class="xs" text-anchor="middle">数5</text>
+<rect x="641" y="62" width="28" height="30" class="v"/>
+<text x="655.0" y="82" class="xs" text-anchor="middle">数6</text>
+<text x="0" y="99" class="sm">表全体で列をまとめる</text>
+<text x="0" y="144" class="b">まとまりの中で列ごと</text>
+<rect x="165" y="124" width="28" height="30" class="k"/>
+<text x="179.0" y="144" class="xs" text-anchor="middle">番1</text>
+<rect x="193" y="124" width="28" height="30" class="k"/>
+<text x="207.0" y="144" class="xs" text-anchor="middle">番2</text>
+<rect x="221" y="124" width="28" height="30" class="k"/>
+<text x="235.0" y="144" class="xs" text-anchor="middle">番3</text>
+<rect x="249" y="124" width="28" height="30" class="f"/>
+<text x="263.0" y="144" class="xs" text-anchor="middle">商1</text>
+<rect x="277" y="124" width="28" height="30" class="f"/>
+<text x="291.0" y="144" class="xs" text-anchor="middle">商2</text>
+<rect x="305" y="124" width="28" height="30" class="f"/>
+<text x="319.0" y="144" class="xs" text-anchor="middle">商3</text>
+<rect x="333" y="124" width="28" height="30" class="v"/>
+<text x="347.0" y="144" class="xs" text-anchor="middle">数1</text>
+<rect x="361" y="124" width="28" height="30" class="v"/>
+<text x="375.0" y="144" class="xs" text-anchor="middle">数2</text>
+<rect x="389" y="124" width="28" height="30" class="v"/>
+<text x="403.0" y="144" class="xs" text-anchor="middle">数3</text>
+<rect x="427" y="124" width="28" height="30" class="k"/>
+<text x="441.0" y="144" class="xs" text-anchor="middle">番4</text>
+<rect x="455" y="124" width="28" height="30" class="k"/>
+<text x="469.0" y="144" class="xs" text-anchor="middle">番5</text>
+<rect x="483" y="124" width="28" height="30" class="k"/>
+<text x="497.0" y="144" class="xs" text-anchor="middle">番6</text>
+<rect x="511" y="124" width="28" height="30" class="f"/>
+<text x="525.0" y="144" class="xs" text-anchor="middle">商4</text>
+<rect x="539" y="124" width="28" height="30" class="f"/>
+<text x="553.0" y="144" class="xs" text-anchor="middle">商5</text>
+<rect x="567" y="124" width="28" height="30" class="f"/>
+<text x="581.0" y="144" class="xs" text-anchor="middle">商6</text>
+<rect x="595" y="124" width="28" height="30" class="v"/>
+<text x="609.0" y="144" class="xs" text-anchor="middle">数4</text>
+<rect x="623" y="124" width="28" height="30" class="v"/>
+<text x="637.0" y="144" class="xs" text-anchor="middle">数5</text>
+<rect x="651" y="124" width="28" height="30" class="v"/>
+<text x="665.0" y="144" class="xs" text-anchor="middle">数6</text>
+<text x="0" y="161" class="sm">何千行かごとに区切る</text>
+<text x="0" y="206" class="b">混合</text>
+<rect x="165" y="186" width="28" height="30" class="k"/>
+<text x="179.0" y="206" class="xs" text-anchor="middle">番1</text>
+<rect x="193" y="186" width="28" height="30" class="k"/>
+<text x="207.0" y="206" class="xs" text-anchor="middle">番2</text>
+<rect x="221" y="186" width="28" height="30" class="k"/>
+<text x="235.0" y="206" class="xs" text-anchor="middle">番3</text>
+<rect x="249" y="186" width="28" height="30" class="f"/>
+<text x="263.0" y="206" class="xs" text-anchor="middle">商1</text>
+<rect x="277" y="186" width="28" height="30" class="f"/>
+<text x="291.0" y="206" class="xs" text-anchor="middle">商2</text>
+<rect x="305" y="186" width="28" height="30" class="f"/>
+<text x="319.0" y="206" class="xs" text-anchor="middle">商3</text>
+<rect x="333" y="186" width="28" height="30" class="v"/>
+<text x="347.0" y="206" class="xs" text-anchor="middle">数1</text>
+<rect x="361" y="186" width="28" height="30" class="v"/>
+<text x="375.0" y="206" class="xs" text-anchor="middle">数2</text>
+<rect x="389" y="186" width="28" height="30" class="v"/>
+<text x="403.0" y="206" class="xs" text-anchor="middle">数3</text>
+<rect x="427" y="186" width="28" height="30" class="k"/>
+<text x="441.0" y="206" class="xs" text-anchor="middle">番4</text>
+<rect x="455" y="186" width="28" height="30" class="f"/>
+<text x="469.0" y="206" class="xs" text-anchor="middle">商4</text>
+<rect x="483" y="186" width="28" height="30" class="v"/>
+<text x="497.0" y="206" class="xs" text-anchor="middle">数4</text>
+<rect x="511" y="186" width="28" height="30" class="k"/>
+<text x="525.0" y="206" class="xs" text-anchor="middle">番5</text>
+<rect x="539" y="186" width="28" height="30" class="f"/>
+<text x="553.0" y="206" class="xs" text-anchor="middle">商5</text>
+<rect x="567" y="186" width="28" height="30" class="v"/>
+<text x="581.0" y="206" class="xs" text-anchor="middle">数5</text>
+<rect x="595" y="186" width="28" height="30" class="k"/>
+<text x="609.0" y="206" class="xs" text-anchor="middle">番6</text>
+<rect x="623" y="186" width="28" height="30" class="f"/>
+<text x="637.0" y="206" class="xs" text-anchor="middle">商6</text>
+<rect x="651" y="186" width="28" height="30" class="v"/>
+<text x="665.0" y="206" class="xs" text-anchor="middle">数6</text>
+<text x="0" y="223" class="sm">古い行は列、新しい行は行</text><path d="M167 224v6H415v-6" class="ln"/>
+<text x="291.0" y="246" text-anchor="middle">落ち着いた行</text><path d="M429 224v6H679v-6" class="ln"/>
+<text x="554.0" y="246" text-anchor="middle">書いたばかりの行</text></svg></div><figcaption><b>図3.1</b> 番号、商品、数量の3列を持つ6行の、4つの並べ方。数字は何行目かを表す。</figcaption></figure>
+<h3>3.1 1行を読む</h3>
+<figure id="fig3-2"><div class="draw"><svg viewBox="0 0 720 112" role="img" aria-label="1行の全部の列を読む時間。">
+<text x="238" y="22" class="b" text-anchor="end">行ごと</text>
+<rect x="250" y="4" width="83.6" height="26" class="k"/>
+<text x="341.57789269553973" y="22" class="b">27.22 ns/行</text>
+<text x="238" y="58" text-anchor="end">まとまりの中で列ごと</text>
+<rect x="250" y="40" width="345.9" height="26" class="h"/>
+<text x="603.9486102133161" y="58">112.67</text>
+<text x="238" y="94" text-anchor="end">列ごと</text>
+<rect x="250" y="76" width="380.0" height="26" class="h"/>
+<text x="638.0" y="94">123.76</text><line x1="250" y1="0" x2="250" y2="108" class="ln"/></svg></div><figcaption><b>図3.2</b> 8列、419万行の表から、1行の全部の列を読む時間。</figcaption></figure>
+<p>行ごとが約4倍速くなりました。1行がひと続きなので、メモリを1か所だけ読めば済みます。列ごとだと、8か所を読みます。</p>
+<h3>3.2 1列を合計する</h3>
+<figure id="fig3-3"><div class="draw"><svg viewBox="0 0 720 184" role="img" aria-label="1列だけを合計する時間。">
+<text x="238" y="22" class="b" text-anchor="end">行ごと</text>
+<rect x="250" y="4" width="380.0" height="26" class="k"/>
+<text x="638.0" y="22" class="b">5.23 ns/行</text>
+<text x="238" y="58" text-anchor="end">混合（9割が列ごと）</text>
+<rect x="250" y="40" width="45.0" height="26" class="h"/>
+<text x="303.0478011472275" y="58">0.62</text>
+<text x="238" y="94" text-anchor="end">まとまりの中で列ごと</text>
+<rect x="250" y="76" width="24.7" height="26" class="h"/>
+<text x="282.7036328871893" y="94">0.34</text>
+<text x="238" y="130" text-anchor="end">列ごと</text>
+<rect x="250" y="112" width="23.3" height="26" class="h"/>
+<text x="281.2504780114723" y="130">0.32</text>
+<text x="238" y="166" text-anchor="end">列ごと＋2バイトに圧縮</text>
+<rect x="250" y="148" width="8.7" height="26" class="h"/>
+<text x="266.7189292543021" y="166">0.12</text><line x1="250" y1="0" x2="250" y2="180" class="ln"/></svg></div><figcaption><b>図3.3</b> 同じ表で、1列だけを合計する時間。</figcaption></figure>
+<p>今度は、列ごとが約15倍速くなりました。要らない列を読まず、1つの命令で複数の値を足せるからです。値を2バイトに縮めると、行ごとの約44倍になりました。</p>
+<h3>3.3 最初の版は行ごと</h3>
+<p>1行ずつの読み書きには行ごと、集計には列ごとが向きます。最初の版は行ごとだけにします。書き換えの仕組みと列ごとの詰め直しを同時に作ると、確かめることが増えるからです。</p>
+<p>集計が遅さの原因だと分かったら、落ち着いた行だけを列ごとに詰め直す混合を試します。測った値では、9割を列ごとにした合計は0.62ナノ秒で、行ごとの約8倍の速さでした。詰め直しは1行約14ナノ秒です。<a href="https://cedardb.com/blog/colibri/">CedarDB</a> も、似た考え方を使っています。</p>
+<h3>3.4 列ごとにするときの縮め方</h3>
+<figure id="fig3-4"><div class="draw"><svg viewBox="0 0 720 166" role="img" aria-label="最小値との差だけを短く書く圧縮。">
+<text x="0" y="16" class="b">元の値: 1つ8バイト</text>
+<rect x="0" y="28" width="100" height="32" class="f"/>
+<text x="50.0" y="49.0" text-anchor="middle">100230</text>
+<rect x="104" y="28" width="100" height="32" class="f"/>
+<text x="154.0" y="49.0" text-anchor="middle">100231</text>
+<rect x="208" y="28" width="100" height="32" class="f"/>
+<text x="258.0" y="49.0" text-anchor="middle">100235</text>
+<rect x="312" y="28" width="100" height="32" class="f"/>
+<text x="362.0" y="49.0" text-anchor="middle">100230</text>
+<rect x="416" y="28" width="100" height="32" class="f"/>
+<text x="466.0" y="49.0" text-anchor="middle">100240</text><line x1="258" y1="64" x2="258" y2="92" class="ar" marker-end="url(#head)"/>
+<text x="272" y="83" class="sm">いちばん小さい値 100230 を1回だけ書き、残りは差だけを書く</text>
+<text x="0" y="116" class="b">差: 1つ2バイト</text>
+<rect x="0" y="128" width="130" height="32" class="h"/>
+<text x="65.0" y="149.0" text-anchor="middle">100230</text>
+<rect x="142" y="128" width="28" height="32" class="f"/>
+<text x="156.0" y="149.0" text-anchor="middle">0</text>
+<rect x="172" y="128" width="28" height="32" class="f"/>
+<text x="186.0" y="149.0" text-anchor="middle">1</text>
+<rect x="202" y="128" width="28" height="32" class="f"/>
+<text x="216.0" y="149.0" text-anchor="middle">5</text>
+<rect x="232" y="128" width="28" height="32" class="f"/>
+<text x="246.0" y="149.0" text-anchor="middle">0</text>
+<rect x="262" y="128" width="28" height="32" class="f"/>
+<text x="276.0" y="149.0" text-anchor="middle">10</text>
+<text x="306" y="149" class="sm">最小値と最大値から、このまとまりを飛ばせるかも分かる</text></svg></div><figcaption><b>図3.4</b> 最小値を1回だけ書き、残りは差だけを書く。この例では40バイトが18バイトになる。</figcaption></figure>
+<p>これも最初の版には入れません。列ごとに並べるときは、縮めたまま足し算ができる軽い方法を使います。種類の少ない文字列には一覧の番号を、同じ値が続く列には値と個数を書きます。<a href="https://duckdb.org/2022/10/28/lightweight-compression">DuckDB</a> も、軽い方法を組み合わせています。強く縮めて読むたびに戻す方法は、長く保管するファイルに限ります。</p>
+
+<h2 id="c4"><small>第4章</small>探し方</h2>
+<figure id="fig4-1"><div class="draw"><svg viewBox="0 0 720 200" role="img" aria-label="ハッシュと順序つきの木の探し方。">
+<text x="0" y="16" class="b">ハッシュ</text>
+<rect x="0" y="56" width="70" height="34" class="k"/>
+<text x="35.0" y="78.0" text-anchor="middle">キー 42</text><line x1="72" y1="73" x2="106" y2="73" class="ar" marker-end="url(#head)"/>
+<text x="110" y="64" class="sm">混ぜた数で</text>
+<text x="110" y="81" class="sm">枠を決める</text>
+<rect x="190" y="26" width="64" height="18" class="n"/>
+<rect x="190" y="46" width="64" height="18" class="n"/>
+<rect x="190" y="66" width="64" height="18" class="n on"/>
+<rect x="190" y="86" width="64" height="18" class="n"/>
+<rect x="190" y="106" width="64" height="18" class="n"/>
+<rect x="190" y="126" width="64" height="18" class="n"/><path d="M176 73H187" class="ar" marker-end="url(#head)"/><line x1="256" y1="75" x2="290" y2="75" class="ar" marker-end="url(#head)"/>
+<rect x="294" y="58" width="40" height="34" class="f"/>
+<text x="314.0" y="80.0" text-anchor="middle">行</text>
+<text x="0" y="176" class="sm">1件はすぐ見つかる。</text>
+<text x="0" y="193" class="sm">順番は無いので、範囲は全部を調べる</text>
+<text x="380" y="16" class="b">順序つきの木</text>
+<rect x="480" y="26" width="90" height="26" class="n"/>
+<text x="525.0" y="44.0" text-anchor="middle">40 ・ 80</text>
+<rect x="384" y="82" width="92" height="26" class="n"/>
+<text x="430.0" y="100.0" text-anchor="middle">10・20・30</text>
+<rect x="482" y="82" width="92" height="26" class="n"/>
+<text x="528.0" y="100.0" text-anchor="middle">40・50・60</text>
+<rect x="580" y="82" width="92" height="26" class="n"/>
+<text x="626.0" y="100.0" text-anchor="middle">80・90</text><line x1="496" y1="54" x2="430" y2="80" class="ar" marker-end="url(#head)"/><line x1="525" y1="54" x2="525" y2="80" class="ar" marker-end="url(#head)"/><line x1="554" y1="54" x2="618" y2="80" class="ar" marker-end="url(#head)"/>
+<rect x="488" y="124" width="22" height="22" class="f"/>
+<rect x="513" y="124" width="22" height="22" class="f"/>
+<rect x="538" y="124" width="22" height="22" class="f"/>
+<rect x="390" y="124" width="22" height="22" class="f"/>
+<rect x="415" y="124" width="22" height="22" class="f"/>
+<rect x="440" y="124" width="22" height="22" class="f"/>
+<rect x="598" y="124" width="22" height="22" class="f"/>
+<rect x="623" y="124" width="22" height="22" class="f"/><line x1="401" y1="108" x2="401" y2="124" class="ln"/><line x1="426" y1="108" x2="426" y2="124" class="ln"/><line x1="451" y1="108" x2="451" y2="124" class="ln"/><line x1="499" y1="108" x2="499" y2="124" class="ln"/><line x1="524" y1="108" x2="524" y2="124" class="ln"/><line x1="549" y1="108" x2="549" y2="124" class="ln"/><line x1="609" y1="108" x2="609" y2="124" class="ln"/><line x1="634" y1="108" x2="634" y2="124" class="ln"/>
+<text x="380" y="176" class="sm">上から下へたどるので、1件は遅い。</text>
+<text x="380" y="193" class="sm">順に並ぶので、範囲はとなりを読むだけ</text></svg></div><figcaption><b>図4.1</b> ハッシュは枠の場所を計算して1回で当てる。木は、上から下へ大小を比べてたどる。</figcaption></figure>
+<figure id="fig4-2"><div class="draw"><svg viewBox="0 0 720 148" role="img" aria-label="839万行から1行を探して読む時間。">
+<text x="238" y="22" class="b" text-anchor="end">8バイトの枠を続けて並べる</text>
+<rect x="250" y="4" width="52.1" height="26" class="k"/>
+<text x="310.0591181140833" y="22" class="b">56.08 ns/回</text>
+<text x="238" y="58" text-anchor="end">8枠の区切りと行の連なり</text>
+<rect x="250" y="40" width="93.7" height="26" class="h"/>
+<text x="351.74911444973736" y="58">100.99</text>
+<text x="238" y="94" text-anchor="end">.NET の Dictionary</text>
+<rect x="250" y="76" width="94.6" height="26" class="h"/>
+<text x="352.6031513374862" y="94">101.91</text>
+<text x="238" y="130" text-anchor="end">順序つきの木</text>
+<rect x="250" y="112" width="380.0" height="26" class="h"/>
+<text x="638.0" y="130">409.35</text><line x1="250" y1="0" x2="250" y2="144" class="ln"/></svg></div><figcaption><b>図4.2</b> 839万行の中から、でたらめな順に1行を探して読む時間。2番目の棒は、Tsavorite と似た形を作って測ったもので、Tsavorite そのものではない。</figcaption></figure>
+<p>1件を探すなら、ハッシュは木の約7倍速いという結果です。ハッシュが速いという見込みは正しかったことになります。ただし、同じハッシュでも枠の並べ方で約1.8倍の差が出ました。8バイトの枠を続けて並べる形を採ります。</p>
+<p>範囲で探すときは逆です。839万行から続いた100行を読むと、木は約3マイクロ秒でした。ハッシュには順番がないので全行を調べることになり、約69ミリ秒かかりました。<a href="https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/indexes-for-memory-optimized-tables">SQL Server のメモリ表</a>も、この2種類を使い分けます。Seamless でも、範囲で探す列を指定したときだけ木を足します。</p>
+
+<h2 id="c5"><small>第5章</small>同時に読み書きする</h2>
+<p>錠とは、使っている間、他の人を待たせるしるしです。</p>
+<figure id="fig5-1"><div class="draw"><svg viewBox="0 0 720 148" role="img" aria-label="読む人が4人のとき、1秒に読める回数。">
+<text x="238" y="22" text-anchor="end">全体で1つの錠</text>
+<rect x="250" y="4" width="10.5" height="26" class="h"/>
+<text x="268.50793760115704" y="22">8.03 百万回/秒</text>
+<text x="238" y="58" text-anchor="end">64区画の錠</text>
+<rect x="250" y="40" width="71.9" height="26" class="h"/>
+<text x="329.85440269981746" y="58">54.91</text>
+<text x="238" y="94" class="b" text-anchor="end">錠なし・番号の前後を確かめる</text>
+<rect x="250" y="76" width="299.1" height="26" class="k"/>
+<text x="557.1425324563518" y="94" class="b">228.6</text>
+<text x="238" y="130" text-anchor="end">錠なし・書いた行を変えない</text>
+<rect x="250" y="112" width="380.0" height="26" class="h"/>
+<text x="638.0" y="130">290.39</text><line x1="250" y1="0" x2="250" y2="144" class="ln"/></svg></div><figcaption><b>図5.1</b> 4人が同時に読んだとき、全員で1秒に読めた回数。長いほど速い。</figcaption></figure>
+<p>全体で1つの錠を使うと、人が増えるほど遅くなりました。1人のとき毎秒3,001万回だったのが、4人で803万回に減っています。錠を取らない2つの読み方は、4人で約5倍に増えました。</p>
+<p>方法Cでは「番号の前後を確かめる」読み方を使います。区画ごとに、書くたびに増える番号を持ちます。読む前と後で番号が同じなら、読んだ値は正しいと分かります。違えば、もう一度読みます。</p>
+<figure id="fig5-2"><div class="draw"><svg viewBox="0 0 720 184" role="img" aria-label="書く人は区画ごとに錠を取り、読む人は錠を取らない。">
+<rect x="150" y="56" width="100" height="60" class="n"/>
+<text x="200" y="76" text-anchor="middle">区画1</text>
+<rect x="262" y="56" width="100" height="60" class="n"/>
+<text x="312" y="76" text-anchor="middle">区画2</text>
+<rect x="374" y="56" width="100" height="60" class="n"/>
+<text x="424" y="76" text-anchor="middle">区画3</text>
+<rect x="486" y="56" width="100" height="60" class="n"/>
+<text x="536" y="76" text-anchor="middle">区画4</text>
+<rect x="150" y="8" width="100" height="28" class="k"/>
+<text x="200.0" y="27.0" text-anchor="middle">書く人A</text>
+<rect x="374" y="8" width="100" height="28" class="k"/>
+<text x="424.0" y="27.0" text-anchor="middle">書く人B</text><line x1="200" y1="36" x2="200" y2="54" class="ar" marker-end="url(#head)"/><line x1="424" y1="36" x2="424" y2="54" class="ar" marker-end="url(#head)"/>
+<text x="0" y="26" class="sm">区画ごとの</text>
+<text x="0" y="43" class="sm">錠を取る</text>
+<text x="200" y="102" class="b" text-anchor="middle">錠</text>
+<text x="424" y="102" class="b" text-anchor="middle">錠</text>
+<rect x="262" y="148" width="100" height="28" class="f"/>
+<text x="312.0" y="167.0" text-anchor="middle">読む人C</text>
+<rect x="486" y="148" width="100" height="28" class="f"/>
+<text x="536.0" y="167.0" text-anchor="middle">読む人D</text><line x1="312" y1="148" x2="312" y2="118" class="ar" marker-end="url(#head)"/><path d="M370 162H400V120" class="ar" marker-end="url(#head)"/><line x1="536" y1="148" x2="536" y2="118" class="ar" marker-end="url(#head)"/>
+<text x="0" y="160" class="sm">錠を取らずに</text>
+<text x="0" y="177" class="sm">読む</text></svg></div><figcaption><b>図5.2</b> 書く人は、自分の区画の錠だけを取る。読む人は錠を取らず、読んだ後に行が変わっていないことを確かめる。</figcaption></figure>
+<h3>版の番号の配り方</h3>
+<p>確定した順に番号を配る場所は、全体で1か所になります。混みそうに見えますが、4人が同時に取り合っても、毎秒約3,100万個を配れました。試作の確定は、16人で毎秒約2万6千回です。確定ごとに1つ取るなら、余裕は大きいので1か所で配ります。ただし、行を1つ更新するたびに取ると混みます（2.4）。<a href="https://people.csail.mit.edu/stephentu/papers/silo.pdf">時間の区切りでまとめて確定する方法</a>はさらに速いのですが、確定の順番が分かりにくくなるので見送ります。</p>
+
+<h2 id="c6"><small>第6章</small>ディスク</h2>
+<div class="t"><table class="wide"><caption><b>表6.1</b>ディスクの使い方の比較。速さは測っていない</caption><thead><tr><th>方法</th><th>よい点</th><th>困る点</th><th>判断</th></tr></thead><tbody><tr><td>自分で読み書きする</td><td>いつ書くか、失敗したらどうするかを決められる</td><td>読んだものをメモリに置く仕組みも作る</td><td><span class="st yes">採る</span></td></tr><tr><td>ファイルをメモリに見せる</td><td>作るのが楽</td><td>書き戻す順番を決められず、読み取りの失敗を扱いにくい。<a href="https://db.cs.cmu.edu/mmap-cidr2022/">性能の問題も報告されている</a></td><td><span class="st">見送る</span></td></tr><tr><td>書いたものを段階的に並べ替える（LSM）</td><td>たくさん書くときに強い</td><td>読むときに何か所も見る。<a href="https://www.eecg.utoronto.ca/~stumm/Papers/Dong-CIDR-16.pdf">読む量、書く量、置き場所を同時には減らせない</a></td><td><span class="st">見送る</span></td></tr><tr><td>まとめて頼む新しい読み書き（io_uring）</td><td>1回の頼みで多くの読み書きができる</td><td>Linux だけで使える。<a href="https://arxiv.org/html/2512.04859v2">置き換えるだけでは約6%の改善</a>という報告があり、作りから変える必要がある</td><td><span class="st">後で試す</span></td></tr><tr><td>OS の控えを通さない読み書き</td><td>メモリを二重に使わない</td><td>大きさと位置をそろえる処理が要る</td><td><span class="st">後で試す</span></td></tr></tbody></table></div>
+<p>保存は、いまの試作と同じ順番にします。新しいファイルを書き終え、ディスクに届いたことを確かめてから、最後に「使うファイルの一覧」を差し替えます。途中で電源が落ちても、前の一覧がそのまま使えます。壊れたファイルを見つけるため、すべてに検査用の数を付けます。</p>
+
+<h2 id="c7"><small>第7章</small>採るもの、見送るもの</h2>
+<p>「後で試す」は、最初の版ができてから、効果を測って決めるものです。</p>
+<div class="t"><table class="wide"><caption><b>表7.1</b>検討したもの</caption><thead><tr><th>方法</th><th>判断</th><th>理由</th></tr></thead><tbody><tr><td>C: その場で上書きし、前の行を丸ごと残す</td><td><span class="st yes">勧める</span></td><td>ふだんの更新と走査が速く、片付けが簡単。確認待ち</td></tr><tr><td>A: 新しい行を後ろに足す</td><td><span class="st">見送る</span></td><td>くり返しの更新と片付けで不利。古い時点の走査が多い用途なら有利</td></tr><tr><td>D: 変わった列だけ残す</td><td><span class="st">後で試す</span></td><td>長い読み取りの間のメモリは約半分。必要になったら移る</td></tr><tr><td>B: 古い版を残さない</td><td><span class="st">後で試す</span></td><td>読み始めた時点を見せなくてよいコレクションに限る</td></tr><tr><td>64ビットの版の番号</td><td><span class="st yes">採る</span></td><td>番号の一周がなくなる</td></tr><tr><td>行ごとの並べ方</td><td><span class="st yes">採る</span></td><td>1行の読み書きが速く、仕組みが1つで済む</td></tr><tr><td>落ち着いた行を列ごとに詰め直す</td><td><span class="st">後で試す</span></td><td>集計が遅さの原因だと分かってから</td></tr><tr><td>最小値との差、一覧の番号、値と個数</td><td><span class="st">後で試す</span></td><td>列ごとに並べるときに使う</td></tr><tr><td>まとまりごとの最小値と最大値</td><td><span class="st">後で試す</span></td><td>同じ。関係のないまとまりを読まずに済む</td></tr><tr><td>小数や文字列の専用の圧縮</td><td><span class="st">後で試す</span></td><td>効果はデータ次第</td></tr><tr><td>強い圧縮</td><td><span class="st">後で試す</span></td><td>長く保管するファイルだけに使う</td></tr><tr><td>続けて並べた8バイトの枠のハッシュ</td><td><span class="st yes">採る</span></td><td>測った中で最も速い</td></tr><tr><td>順序つきの木</td><td><span class="st">前提の答え待ち</span></td><td>範囲で探す必要があるときだけ、その列に付ける。<a href="https://db.in.tum.de/~leis/papers/ART.pdf">メモリ向けの形</a>と<a href="https://www.cs.cit.tum.de/fileadmin/w00cfj/dis/papers/btrees-are-back.pdf">B木の改良型</a>のどちらにするかは後で測る</td></tr><tr><td>「無い」ことを早く知るための小さな表</td><td><span class="st">後で試す</span></td><td>索引がメモリに載る間は要らない</td></tr><tr><td>値の分布から場所を予想する索引</td><td><span class="st">見送る</span></td><td>書き換えに弱く、仕組みが複雑になる</td></tr><tr><td>区画ごとの書き込みの錠</td><td><span class="st yes">採る</span></td><td>区画が違えば待たない</td></tr><tr><td>錠を取らず、読んだ後に確かめる</td><td><span class="st yes">採る</span></td><td>人が増えるほど差が開く</td></tr><tr><td>時間の区切りでまとめて確定</td><td><span class="st">見送る</span></td><td>確定ごとに番号を取る形なら、配る所はまだ混まない</td></tr><tr><td>型に合わせた読み書きの部品</td><td><span class="st yes">採る</span></td><td>Seamless の作り方そのもの。列の場所を実行中に調べない</td></tr><tr><td>索引の保存</td><td><span class="st">後で試す</span></td><td>最初は行から作り直す。開く時間が問題になったら足す</td></tr><tr><td>自分で読み書きするファイル</td><td><span class="st yes">採る</span></td><td>失敗と順番を扱える</td></tr><tr><td>ファイルをメモリに見せる方式</td><td><span class="st">見送る</span></td><td>失敗と順番を扱いにくい</td></tr><tr><td>段階的に並べ替える保存（LSM）</td><td><span class="st">見送る</span></td><td>読むときに見る場所が増える</td></tr><tr><td>io_uring、OS の控えを通さない読み書き</td><td><span class="st">後で試す</span></td><td>ディスクが遅さの原因だと分かってから</td></tr><tr><td>CPU の近くのメモリを選んで使う、大きなページ</td><td><span class="st">後で試す</span></td><td>設定が要るわりに、効果が環境で変わる</td></tr><tr><td>GPU で計算する</td><td><span class="st">見送る</span></td><td>1行ずつの読み書きに合わない</td></tr><tr><td>保存と計算を別の計算機に分ける</td><td><span class="st">見送る</span></td><td>アプリの中で動く Seamless の目的と違う</td></tr></tbody></table></div>
+
+<h2 id="c8"><small>第8章　案</small>組み立てと進め方</h2>
+<figure id="fig8-1"><div class="draw"><svg viewBox="0 0 720 196" role="img" aria-label="区画の中に索引、行の置き場、戻し用の記録があり、ファイルには確定の記録、データファイル、一覧がある。">
+<text x="0" y="20" class="b">メモリ</text>
+<rect x="90" y="4" width="130" height="48" class="n"/>
+<text x="155.0" y="26.0" text-anchor="middle">索引</text>
+<text x="155.0" y="43.0" class="sm" text-anchor="middle">ハッシュ</text>
+<rect x="262" y="4" width="170" height="48" class="f"/>
+<text x="347.0" y="26.0" text-anchor="middle">行の置き場</text>
+<text x="347.0" y="43.0" class="sm" text-anchor="middle">行ごと</text>
+<rect x="474" y="4" width="186" height="48" class="v"/>
+<text x="567.0" y="26.0" text-anchor="middle">戻し用の記録</text>
+<text x="567.0" y="43.0" class="sm" text-anchor="middle">前の行を古い順に</text><line x1="222" y1="28" x2="259" y2="28" class="ar" marker-end="url(#head)"/><line x1="434" y1="28" x2="471" y2="28" class="ar" marker-end="url(#head)"/><path d="M92 62v6H658v-6" class="ln"/>
+<text x="375.0" y="84" text-anchor="middle">1つの区画。これが64個ある</text><line x1="0" y1="108" x2="720" y2="108" class="gr"/>
+<text x="0" y="146" class="b">ファイル</text>
+<rect x="90" y="126" width="190" height="44" class="h"/>
+<text x="185.0" y="146.0" text-anchor="middle">確定の記録</text>
+<text x="185.0" y="163.0" class="sm" text-anchor="middle">取引ごとに足す</text>
+<rect x="310" y="126" width="190" height="44" class="f"/>
+<text x="405.0" y="146.0" text-anchor="middle">データファイル</text>
+<text x="405.0" y="163.0" class="sm" text-anchor="middle">書き終えたら変えない</text>
+<rect x="530" y="126" width="130" height="44" class="h"/>
+<text x="595.0" y="146.0" text-anchor="middle">一覧</text>
+<text x="595.0" y="163.0" class="sm" text-anchor="middle">使うファイル</text><line x1="502" y1="148" x2="527" y2="148" class="ar" marker-end="url(#head)"/><path d="M405 92V123" class="ar" marker-end="url(#head)"/>
+<text x="595" y="188" class="sm" text-anchor="middle">最後に差し替えて確定する</text></svg></div><figcaption><b>図8.1</b> 1つの区画と、ファイルの関係。方法Cを採った場合。</figcaption></figure>
+<h3>8.1 1つの仕組みで3つの集合</h3>
+<p><code>HashSet</code>、<code>Set</code>、辞書の違いは、行のどこまでをキーと見るかだけです。全体なら <code>HashSet</code>、前の部分なら <code>Set</code>、キーと値を別に渡すなら辞書です。中身は1つにまとめます。</p>
+<figure id="fig8-2"><div class="draw"><svg viewBox="0 0 720 212" role="img" aria-label="保存先の1行の形。文字列のない型と、文字列のある型。">
+<text x="0" y="16" class="b">文字列のない型: どの行も同じ長さ</text>
+<rect x="0" y="28" width="90" height="48" class="h"/>
+<text x="45.0" y="50.0" text-anchor="middle">版の番号</text>
+<text x="45.0" y="67.0" class="sm" text-anchor="middle">8バイト</text>
+<rect x="90" y="28" width="110" height="48" class="h"/>
+<text x="145.0" y="50.0" text-anchor="middle">前の行の場所</text>
+<text x="145.0" y="67.0" class="sm" text-anchor="middle">8バイト</text>
+<rect x="200" y="28" width="80" height="48" class="k"/>
+<text x="240.0" y="50.0" text-anchor="middle">1002</text>
+<text x="240.0" y="67.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="280" y="28" width="70" height="48" class="k"/>
+<text x="315.0" y="50.0" text-anchor="middle">1</text>
+<text x="315.0" y="67.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="350" y="28" width="80" height="48" class="f"/>
+<text x="390.0" y="50.0" text-anchor="middle">11</text>
+<text x="390.0" y="67.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="430" y="28" width="70" height="48" class="f"/>
+<text x="465.0" y="50.0" text-anchor="middle">5</text>
+<text x="465.0" y="67.0" class="sm" text-anchor="middle">数量</text><path d="M202 84v6H348v-6" class="ln"/>
+<text x="275.0" y="106" text-anchor="middle">キーは1回だけ</text>
+<text x="0" y="146" class="b">文字列のある型: 長さは、前の決まった位置に置く</text>
+<rect x="0" y="158" width="90" height="48" class="h"/>
+<text x="45.0" y="180.0" text-anchor="middle">版の番号</text>
+<text x="45.0" y="197.0" class="sm" text-anchor="middle">8バイト</text>
+<rect x="90" y="158" width="110" height="48" class="h"/>
+<text x="145.0" y="180.0" text-anchor="middle">前の行の場所</text>
+<text x="145.0" y="197.0" class="sm" text-anchor="middle">8バイト</text>
+<rect x="200" y="158" width="80" height="48" class="h"/>
+<text x="240.0" y="180.0" text-anchor="middle">終わりの版</text>
+<text x="240.0" y="197.0" class="sm" text-anchor="middle">8バイト</text>
+<rect x="280" y="158" width="80" height="48" class="k"/>
+<text x="320.0" y="180.0" text-anchor="middle">1002</text>
+<text x="320.0" y="197.0" class="sm" text-anchor="middle">注文番号</text>
+<rect x="360" y="158" width="60" height="48" class="k"/>
+<text x="390.0" y="180.0" text-anchor="middle">1</text>
+<text x="390.0" y="197.0" class="sm" text-anchor="middle">行番号</text>
+<rect x="420" y="158" width="70" height="48" class="f"/>
+<text x="455.0" y="180.0" text-anchor="middle">11</text>
+<text x="455.0" y="197.0" class="sm" text-anchor="middle">商品番号</text>
+<rect x="490" y="158" width="56" height="48" class="f"/>
+<text x="518.0" y="180.0" text-anchor="middle">5</text>
+<text x="518.0" y="197.0" class="sm" text-anchor="middle">数量</text>
+<rect x="546" y="158" width="64" height="48" class="f"/>
+<text x="578.0" y="180.0" text-anchor="middle">4</text>
+<text x="578.0" y="197.0" class="sm" text-anchor="middle">メモの長さ</text>
+<rect x="610" y="158" width="90" height="48" class="v"/>
+<text x="655.0" y="180.0" text-anchor="middle">箱入り</text>
+<text x="655.0" y="197.0" class="sm" text-anchor="middle">メモ</text></svg></div><figcaption><b>図8.2</b> 1行の形。灰色は管理のための情報。キーの場所と、文字列のない型の行の長さは型から分かるので、1件ごとには記録しない。</figcaption></figure>
+<p>文字列の長さは、決まった位置に置きます。どの列がどこから始まるかを、文字列を読まずに計算できます。文字列のある型には、別の場所へ移したことを示す「終わりの版」も持たせます。文字列のない型で、削除した行の印をどこに置くかは、削除を測ってから決めます。</p>
+<h3>8.2 いまの保存先と並べる</h3>
+<figure id="fig8-3"><div class="draw"><svg viewBox="0 0 720 170" role="img" aria-label="使う側は同じ書き方のまま、名前空間でいまの保存先と独自の保存先を選ぶ。">
+<rect x="0" y="60" width="150" height="52" class="h"/>
+<text x="75.0" y="84.0" text-anchor="middle">使う側</text>
+<text x="75.0" y="101.0" class="sm" text-anchor="middle">同じ書き方</text><path d="M152 80 L246 36" class="ar" marker-end="url(#head)"/><path d="M152 92 L246 136" class="ar" marker-end="url(#head)"/>
+<rect x="250" y="8" width="250" height="52" class="f"/>
+<text x="375.0" y="32.0" text-anchor="middle">Seamless.Collections.Tsavorite</text>
+<text x="375.0" y="49.0" class="sm" text-anchor="middle">いまの保存先</text>
+<rect x="250" y="112" width="250" height="52" class="k"/>
+<text x="375.0" y="136.0" text-anchor="middle">Seamless.Collections.Partitioned</text>
+<text x="375.0" y="153.0" class="sm" text-anchor="middle">独自の保存先</text>
+<text x="516" y="30" class="sm">比べる相手として残す</text>
+<text x="516" y="134" class="sm">同じ試験を通ったものから</text>
+<text x="516" y="151" class="sm">使えるようにする</text>
+<text x="196" y="90" class="sm">名前空間で選ぶ</text></svg></div><figcaption><b>図8.3</b> 使う側は書き方を変えず、名前空間だけを変える。Partitioned は「区画に分けた」という意味の仮の名前。</figcaption></figure>
+<h3>8.3 どれだけ単純になるか</h3>
+<p>いまは、もとになる Tsavorite が62,805行、その上に作った部分が10,462行あります。試作の保存先は、中心の部分が755行でした。ただし、試作には文字列のキー、大きなデータの追い出し、集合どうしの計算などがありません。同じことができるようにすれば増えるので、行数の比をそのまま効果とは見ません。</p>
+<h3>8.4 作る順番</h3>
+<p>作り始めるのは、更新の方法が決まってからです。</p>
+<ol>
+<li>メモリの中だけで動く <code>HashSet</code>、<code>Set</code>、辞書を作り、いまの保存先と同じ試験を通す。</li>
+<li>複数の人が同時に読み書きできるようにする。</li>
+<li>保存、開き直し、片付けを作る。途中で強制終了しても、確定した行が残ることを確かめる。</li>
+<li>索引や行がメモリに載らない場合を作る。必要かどうかは、下の前提で決まる。</li>
+<li>同じ計算機で、いまの保存先と交互に測る。勝てない処理は、理由と一緒に記録する。</li>
+</ol>
+<h3>8.5 答えによって変わる前提</h3>
+<div class="t"><table class=""><caption><b>表8.1</b>まだ決まっていない前提</caption><thead><tr><th>前提</th><th>答えで変わること</th></tr></thead><tbody><tr><td>範囲で探す必要があるか</td><td>必要なら、順序つきの木を足す。一部の表だけなら、指定した列にだけ付ける</td></tr><tr><td>データの量とメモリの量。索引はメモリに載るか</td><td>載らないことがあるなら、索引もファイルから読む仕組みが要る。この資料の測定は、全部がメモリに載る場合だけ</td></tr><tr><td>取引を使わないコレクションで、読み始めた時点の内容を最後まで見せる必要があるか</td><td>なければ、そのコレクションでは前の行を残さなくてよい。更新が速くなり、メモリも減る。あれば、更新のたびに番号を取る所が混むので、番号の配り方も測って決める</td></tr></tbody></table></div>
+
+<h2 id="c9"><small>第9章</small>測り方と限界</h2>
+<p>4つの CPU を持つ Linux の仮想マシン1台で、.NET 10 を使って測りました。1つずつ順に測り、真ん中の値を載せています。他の人と共用の計算機なので、1〜2割の差は比べられません。</p>
+<h3>9.1 AからDの測定（第2章）</h3>
+<ul>
+<li>行は50万件。固定長の行は8列で56バイト。文字列つきの行は、更新のたびに文字列が8バイトから40バイトまで伸び、その後は中身だけが変わる。</li>
+<li>1人の測定と複数人の測定は5回、長い読み取りの測定は3回くり返した。毎回、測る順番を入れ替えた（長い読み取りを除く）。</li>
+<li>更新の時間には、渡す行を作る時間も入っている。どの方法でも同じ長さなので、倍率は実際より小さく見える。</li>
+<li>Aは、不要な行が生きた行と同じ量になったら、区画ごとに詰め直す。早く詰め直せばメモリは減り、更新は遅くなる。</li>
+<li>どの方法も、手本と40万回照合した。複数の人が同時に使う照合も通った。わざと壊したプログラムを照合が見つけることも、2種類の壊し方で確かめた。</li>
+<li>途中で、.NET の長さの変わるコピーが、この計算機で1回に約300ナノ秒余計にかかる場合を見つけた。4つの方法の差ではないので、別の書き方に替えて測り直した。</li>
+<li>測定に使ったプログラムは、リポジトリの <code>Benchmark/Experiments/UpdateMethods</code> にある。別の計算機でも測れる。</li>
+</ul>
+<h3>9.2 並べ方、探し方、錠の測定（第3章から第5章）</h3>
+<ul>
+<li>方法の違いだけを取り出した小さなプログラムで測った。1行は8列、64バイト。</li>
+<li>図5.1の「書いた行を変えない」では、版を確かめる時間を入れていない。実際はこれより遅くなる。</li>
+<li>圧縮の測定は、値が2バイトに収まる列だけ。</li>
+</ul>
+<h3>9.3 測っていないこと</h3>
+<ul>
+<li>ディスクへの保存と、その間の更新。メモリに載らない量のデータ。</li>
+<li>行の削除と追加が混ざる使い方。文字列が縮む使い方。</li>
+<li>確定ごとに番号を1つ取る仕組みと、1つの取引で多くの行を変える使い方。64回に1回だけ番号を取る測定は、取り合いの影響を見るためのもの。</li>
+<li>Windows、CPU が複数ある計算機、電源断。</li>
+<li>いまの Tsavorite 版との速さの比較。この資料の値は、方法どうしの比較で、製品の速さではない。</li>
+</ul>
+
+<h2 id="all"><small>付録</small>測った値のすべて</h2>
+<p>第2章の測定の、真ん中の値です。Bは古い時点を見せられないので、参考として右端に分けました。更新の回数は、行数の何倍かで表します。</p>
+<details open><summary>1人で使う場合</summary><div class="t"><table class="wide full"><caption>更新だけの後で測った値</caption><thead><tr><th>行の型と更新の散り方</th><th>更新の回数</th><th>測ったもの</th><th>A</th><th>C</th><th>D</th><th>B（参考）</th></tr></thead><tbody><tr><td>固定長・均等</td><td>0倍</td><td>1件読み(ns/回)</td><td>62.7</td><td>75.7</td><td>74.6</td><td>58.3</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>1列の合計・場所の順(ns/行)</td><td>7.1</td><td>7.1</td><td>6.7</td><td>4.4</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>1列の合計・索引の順(ns/行)</td><td>18.6</td><td>18.7</td><td>18.1</td><td>16.7</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>全列・場所の順(ns/行)</td><td>7.0</td><td>6.9</td><td>6.7</td><td>4.9</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>全列・索引の順(ns/行)</td><td>18.7</td><td>19.4</td><td>19.5</td><td>19.3</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>使ったメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>最後に全部を片付ける(ms)</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>0倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>更新(ns/回)</td><td>211</td><td>154</td><td>152</td><td>102</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>1件読み(ns/回)</td><td>70.6</td><td>127</td><td>81.2</td><td>65.5</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>1列の合計・場所の順(ns/行)</td><td>15.1</td><td>8.7</td><td>8.1</td><td>5.1</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>1列の合計・索引の順(ns/行)</td><td>21.9</td><td>30.2</td><td>21.4</td><td>17.8</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>全列・場所の順(ns/行)</td><td>15.7</td><td>11.0</td><td>8.4</td><td>5.6</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>全列・索引の順(ns/行)</td><td>24.6</td><td>32.8</td><td>21.8</td><td>18.1</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>詰め直しと片付け(ms)</td><td>14.9</td><td>0.1</td><td>0.1</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>29.7</td><td>0.3</td><td>0.1</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>使ったメモリ(バイト/行)</td><td>179</td><td>101</td><td>101</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>最後に全部を片付ける(ms)</td><td>19.2</td><td>0.5</td><td>0.4</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>更新(ns/回)</td><td>238</td><td>146</td><td>147</td><td>90.9</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>1件読み(ns/回)</td><td>71.0</td><td>75.4</td><td>75.4</td><td>62.4</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>1列の合計・場所の順(ns/行)</td><td>15.1</td><td>7.4</td><td>7.9</td><td>5.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>1列の合計・索引の順(ns/行)</td><td>21.8</td><td>18.6</td><td>20.5</td><td>17.3</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>全列・場所の順(ns/行)</td><td>15.6</td><td>6.8</td><td>7.8</td><td>5.2</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>全列・索引の順(ns/行)</td><td>23.6</td><td>19.3</td><td>20.3</td><td>18.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>詰め直しと片付け(ms)</td><td>336</td><td>1.7</td><td>1.0</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>67.2</td><td>0.3</td><td>0.2</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>使ったメモリ(バイト/行)</td><td>179</td><td>101</td><td>101</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>最後に全部を片付ける(ms)</td><td>19.2</td><td>0.4</td><td>0.4</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>1件読み(ns/回)</td><td>40.8</td><td>47.1</td><td>47.6</td><td>44.2</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>1列の合計・場所の順(ns/行)</td><td>9.9</td><td>10.6</td><td>10.2</td><td>8.4</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>1列の合計・索引の順(ns/行)</td><td>29.2</td><td>33.5</td><td>29.6</td><td>26.7</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>全列・場所の順(ns/行)</td><td>12.0</td><td>13.0</td><td>12.3</td><td>10.0</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>全列・索引の順(ns/行)</td><td>28.4</td><td>33.9</td><td>28.9</td><td>24.4</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>使ったメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>最後に全部を片付ける(ms)</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>0倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>更新(ns/回)</td><td>161</td><td>88.7</td><td>115</td><td>60.4</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>1件読み(ns/回)</td><td>43.2</td><td>50.5</td><td>49.4</td><td>46.6</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>1列の合計・場所の順(ns/行)</td><td>14.0</td><td>10.2</td><td>10.4</td><td>8.2</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>1列の合計・索引の順(ns/行)</td><td>29.2</td><td>30.1</td><td>29.5</td><td>26.6</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>全列・場所の順(ns/行)</td><td>14.9</td><td>12.4</td><td>12.3</td><td>9.4</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>全列・索引の順(ns/行)</td><td>28.7</td><td>28.0</td><td>28.0</td><td>22.9</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>詰め直しと片付け(ms)</td><td>16.2</td><td>0.1</td><td>0.1</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>32.4</td><td>0.3</td><td>0.2</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>使ったメモリ(バイト/行)</td><td>167</td><td>101</td><td>101</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>最後に全部を片付ける(ms)</td><td>20.8</td><td>0.3</td><td>0.3</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>更新(ns/回)</td><td>183</td><td>97.3</td><td>118</td><td>66.3</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>1件読み(ns/回)</td><td>44.6</td><td>52.7</td><td>50.0</td><td>50.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>1列の合計・場所の順(ns/行)</td><td>14.7</td><td>10.5</td><td>11.3</td><td>10.6</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>1列の合計・索引の順(ns/行)</td><td>31.6</td><td>31.9</td><td>34.4</td><td>32.3</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>全列・場所の順(ns/行)</td><td>16.1</td><td>12.5</td><td>15.2</td><td>11.0</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>全列・索引の順(ns/行)</td><td>39.8</td><td>31.3</td><td>40.7</td><td>28.6</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>詰め直しと片付け(ms)</td><td>311</td><td>1.8</td><td>1.4</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>62.3</td><td>0.4</td><td>0.3</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>使ったメモリ(バイト/行)</td><td>167</td><td>101</td><td>101</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>最後に全部を片付ける(ms)</td><td>21.8</td><td>0.2</td><td>0.2</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>1件読み(ns/回)</td><td>61.3</td><td>76.1</td><td>74.3</td><td>69.3</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>1列の合計・場所の順(ns/行)</td><td>15.6</td><td>11.7</td><td>12.1</td><td>7.2</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>1列の合計・索引の順(ns/行)</td><td>18.1</td><td>21.2</td><td>20.5</td><td>18.5</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>全列・場所の順(ns/行)</td><td>10.7</td><td>10.2</td><td>10.9</td><td>7.9</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>全列・索引の順(ns/行)</td><td>19.2</td><td>21.2</td><td>22.6</td><td>18.3</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>使ったメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.3</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>最後に全部を片付ける(ms)</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr><tr><td>文字列・均等</td><td>0倍</td><td>片付けた後のメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.3</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>更新(ns/回)</td><td>203</td><td>216</td><td>234</td><td>188</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>1件読み(ns/回)</td><td>98.8</td><td>112</td><td>125</td><td>108</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>1列の合計・場所の順(ns/行)</td><td>38.5</td><td>30.2</td><td>35.6</td><td>25.1</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>1列の合計・索引の順(ns/行)</td><td>27.4</td><td>29.9</td><td>32.8</td><td>26.2</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>全列・場所の順(ns/行)</td><td>40.5</td><td>33.1</td><td>38.5</td><td>26.5</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>全列・索引の順(ns/行)</td><td>56.6</td><td>54.2</td><td>58.8</td><td>48.4</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>詰め直しと片付け(ms)</td><td>0.0</td><td>0.1</td><td>0.0</td><td>0.0</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>0.0</td><td>0.1</td><td>0.1</td><td>0.0</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>使ったメモリ(バイト/行)</td><td>209</td><td>193</td><td>193</td><td>158</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>最後に全部を片付ける(ms)</td><td>31.7</td><td>27.9</td><td>29.5</td><td>22.4</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>117</td><td>119</td><td>119</td><td>103</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>更新(ns/回)</td><td>342</td><td>285</td><td>392</td><td>186</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>1件読み(ns/回)</td><td>139</td><td>112</td><td>143</td><td>98.1</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>1列の合計・場所の順(ns/行)</td><td>49.5</td><td>42.2</td><td>44.3</td><td>34.3</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>1列の合計・索引の順(ns/行)</td><td>31.9</td><td>44.5</td><td>50.0</td><td>31.4</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>全列・場所の順(ns/行)</td><td>45.5</td><td>43.9</td><td>46.7</td><td>37.1</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>全列・索引の順(ns/行)</td><td>61.2</td><td>65.0</td><td>65.9</td><td>51.4</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>詰め直しと片付け(ms)</td><td>508</td><td>62.3</td><td>67.7</td><td>52.1</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>102</td><td>12.5</td><td>13.5</td><td>10.4</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>使ったメモリ(バイト/行)</td><td>253</td><td>243</td><td>243</td><td>203</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>最後に全部を片付ける(ms)</td><td>33.9</td><td>39.0</td><td>38.9</td><td>27.5</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>143</td><td>143</td><td>143</td><td>126</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>1件読み(ns/回)</td><td>69.9</td><td>53.9</td><td>82.9</td><td>50.0</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>1列の合計・場所の順(ns/行)</td><td>20.2</td><td>16.2</td><td>15.2</td><td>10.4</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>1列の合計・索引の順(ns/行)</td><td>34.3</td><td>38.3</td><td>46.9</td><td>29.6</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>全列・場所の順(ns/行)</td><td>19.1</td><td>19.8</td><td>19.2</td><td>13.8</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>全列・索引の順(ns/行)</td><td>41.2</td><td>39.9</td><td>53.7</td><td>28.0</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>使ったメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.3</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>最後に全部を片付ける(ms)</td><td>0.0</td><td>0.0</td><td>0.0</td><td>0.0</td></tr><tr><td>文字列・集中</td><td>0倍</td><td>片付けた後のメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.3</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>更新(ns/回)</td><td>248</td><td>128</td><td>147</td><td>84.2</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>1件読み(ns/回)</td><td>60.5</td><td>62.1</td><td>66.9</td><td>77.3</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>1列の合計・場所の順(ns/行)</td><td>23.8</td><td>19.2</td><td>19.2</td><td>13.4</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>1列の合計・索引の順(ns/行)</td><td>30.0</td><td>33.2</td><td>39.4</td><td>32.5</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>全列・場所の順(ns/行)</td><td>22.7</td><td>19.3</td><td>23.0</td><td>17.5</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>全列・索引の順(ns/行)</td><td>35.5</td><td>37.1</td><td>38.7</td><td>34.3</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>詰め直しと片付け(ms)</td><td>43.7</td><td>0.2</td><td>0.2</td><td>0.0</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>87.4</td><td>0.4</td><td>0.3</td><td>0.0</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>使ったメモリ(バイト/行)</td><td>184</td><td>128</td><td>128</td><td>101</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>最後に全部を片付ける(ms)</td><td>23.1</td><td>21.8</td><td>23.5</td><td>18.6</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.4</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>更新(ns/回)</td><td>254</td><td>124</td><td>147</td><td>88.8</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>1件読み(ns/回)</td><td>61.7</td><td>60.5</td><td>62.1</td><td>59.5</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>1列の合計・場所の順(ns/行)</td><td>32.1</td><td>36.2</td><td>36.2</td><td>30.3</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>1列の合計・索引の順(ns/行)</td><td>33.2</td><td>35.8</td><td>35.8</td><td>33.9</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>全列・場所の順(ns/行)</td><td>31.2</td><td>41.6</td><td>38.0</td><td>39.7</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>全列・索引の順(ns/行)</td><td>56.6</td><td>64.4</td><td>63.3</td><td>58.4</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>詰め直しと片付け(ms)</td><td>539</td><td>2.1</td><td>1.8</td><td>0.0</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>更新のうち詰め直しと片付け(ns/回)</td><td>108</td><td>0.4</td><td>0.4</td><td>0.0</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>使ったメモリ(バイト/行)</td><td>184</td><td>194</td><td>194</td><td>159</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>最後に全部を片付ける(ms)</td><td>27.6</td><td>30.4</td><td>30.8</td><td>26.1</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>117</td><td>119</td><td>119</td><td>104</td></tr></tbody></table></div></details>
+<details open><summary>長い読み取りが開いたままの場合</summary><div class="t"><table class="wide full"><caption>読み取りを開いてから更新した後の値</caption><thead><tr><th>行の型と更新の散り方</th><th>更新の回数</th><th>測ったもの</th><th>A</th><th>C</th><th>D</th><th>B（参考）</th></tr></thead><tbody><tr><td>固定長・均等</td><td>1倍</td><td>更新(ns/回)</td><td>319</td><td>333</td><td>187</td><td>156</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>最新の1列の合計(ns/行)</td><td>25.7</td><td>10.1</td><td>9.2</td><td>10.6</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>たまったメモリ(バイト/行)</td><td>181</td><td>168</td><td>126</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>読み終えた後の片付け(ms)</td><td>32.7</td><td>2.0</td><td>0.7</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>19.5</td><td>67.8</td><td>29.3</td><td>—</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>70.8</td><td>100</td><td>61.2</td><td>—</td></tr><tr><td>固定長・均等</td><td>1倍</td><td>古い時点の1件読み(ns/回)</td><td>258</td><td>313</td><td>185</td><td>—</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>更新(ns/回)</td><td>236</td><td>200</td><td>172</td><td>90.7</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>最新の1列の合計(ns/行)</td><td>102</td><td>10.4</td><td>10.0</td><td>7.1</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>たまったメモリ(バイト/行)</td><td>901</td><td>816</td><td>416</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>読み終えた後の片付け(ms)</td><td>77.4</td><td>10.5</td><td>5.4</td><td>0.0</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>96.4</td><td>586</td><td>383</td><td>—</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>480</td><td>621</td><td>468</td><td>—</td></tr><tr><td>固定長・均等</td><td>10倍</td><td>古い時点の1件読み(ns/回)</td><td>1,150</td><td>1,862</td><td>2,055</td><td>—</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>更新(ns/回)</td><td>150</td><td>123</td><td>152</td><td>56.6</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>最新の1列の合計(ns/行)</td><td>18.6</td><td>10.3</td><td>10.2</td><td>8.6</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>たまったメモリ(バイト/行)</td><td>181</td><td>168</td><td>129</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>読み終えた後の片付け(ms)</td><td>25.8</td><td>1.3</td><td>1.1</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>16.5</td><td>76.6</td><td>33.1</td><td>—</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>127</td><td>106</td><td>62.3</td><td>—</td></tr><tr><td>固定長・集中</td><td>1倍</td><td>古い時点の1件読み(ns/回)</td><td>8,660</td><td>9,727</td><td>5,445</td><td>—</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>更新(ns/回)</td><td>248</td><td>139</td><td>202</td><td>71.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>最新の1列の合計(ns/行)</td><td>128</td><td>10.4</td><td>11.6</td><td>8.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>たまったメモリ(バイト/行)</td><td>901</td><td>816</td><td>417</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>読み終えた後の片付け(ms)</td><td>101</td><td>13.7</td><td>8.2</td><td>0.0</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>101</td><td>92.3</td><td>92.3</td><td>75.5</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>119</td><td>1,143</td><td>622</td><td>—</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>1,499</td><td>904</td><td>687</td><td>—</td></tr><tr><td>固定長・集中</td><td>10倍</td><td>古い時点の1件読み(ns/回)</td><td>150,302</td><td>137,133</td><td>133,743</td><td>—</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>更新(ns/回)</td><td>226</td><td>231</td><td>238</td><td>195</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>最新の1列の合計(ns/行)</td><td>43.8</td><td>43.0</td><td>37.0</td><td>29.4</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>たまったメモリ(バイト/行)</td><td>209</td><td>217</td><td>203</td><td>158</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>読み終えた後の片付け(ms)</td><td>32.0</td><td>28.9</td><td>26.2</td><td>25.8</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>117</td><td>119</td><td>119</td><td>103</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>42.2</td><td>35.4</td><td>32.1</td><td>—</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>70.4</td><td>83.7</td><td>76.7</td><td>—</td></tr><tr><td>文字列・均等</td><td>1倍</td><td>古い時点の1件読み(ns/回)</td><td>189</td><td>205</td><td>233</td><td>—</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>更新(ns/回)</td><td>284</td><td>279</td><td>366</td><td>186</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>最新の1列の合計(ns/行)</td><td>256</td><td>60.1</td><td>63.9</td><td>35.4</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>たまったメモリ(バイト/行)</td><td>1,262</td><td>1,202</td><td>898</td><td>379</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>読み終えた後の片付け(ms)</td><td>138</td><td>47.5</td><td>47.6</td><td>31.0</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>143</td><td>143</td><td>143</td><td>126</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>256</td><td>600</td><td>546</td><td>—</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>504</td><td>647</td><td>654</td><td>—</td></tr><tr><td>文字列・均等</td><td>10倍</td><td>古い時点の1件読み(ns/回)</td><td>1,118</td><td>1,438</td><td>2,388</td><td>—</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>更新(ns/回)</td><td>230</td><td>213</td><td>179</td><td>138</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>最新の1列の合計(ns/行)</td><td>42.8</td><td>17.7</td><td>19.0</td><td>15.1</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>たまったメモリ(バイト/行)</td><td>226</td><td>223</td><td>187</td><td>101</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>読み終えた後の片付け(ms)</td><td>44.5</td><td>25.1</td><td>24.0</td><td>26.3</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>片付けた後のメモリ(バイト/行)</td><td>109</td><td>109</td><td>109</td><td>92.4</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>43.8</td><td>128</td><td>76.3</td><td>—</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>169</td><td>146</td><td>102</td><td>—</td></tr><tr><td>文字列・集中</td><td>1倍</td><td>古い時点の1件読み(ns/回)</td><td>13,139</td><td>10,931</td><td>6,312</td><td>—</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>更新(ns/回)</td><td>212</td><td>166</td><td>169</td><td>117</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>最新の1列の合計(ns/行)</td><td>280</td><td>35.7</td><td>39.3</td><td>36.4</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>たまったメモリ(バイト/行)</td><td>1,290</td><td>1,222</td><td>853</td><td>159</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>読み終えた後の片付け(ms)</td><td>154</td><td>32.3</td><td>29.5</td><td>41.2</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>片付けた後のメモリ(バイト/行)</td><td>117</td><td>119</td><td>119</td><td>104</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>古い時点の1列の合計・場所の順(ns/行)</td><td>262</td><td>1,168</td><td>793</td><td>—</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>古い時点の1列の合計・索引の順(ns/行)</td><td>1,344</td><td>1,112</td><td>889</td><td>—</td></tr><tr><td>文字列・集中</td><td>10倍</td><td>古い時点の1件読み(ns/回)</td><td>141,218</td><td>144,322</td><td>142,773</td><td>—</td></tr></tbody></table></div></details>
+<details open><summary>複数の人が使う場合</summary><div class="t"><table class="wide full"><caption>0.3秒間に進んだ量から求めた値。大きいほど速い</caption><thead><tr><th>行の型と更新の散り方</th><th>人数</th><th>測ったもの</th><th>A</th><th>C</th><th>D</th><th>B（参考）</th></tr></thead><tbody><tr><td>固定長・均等</td><td>更新だけ1人</td><td>更新(百万回/秒)</td><td>2.9</td><td>4.7</td><td>6.5</td><td>10.6</td></tr><tr><td>固定長・均等</td><td>更新だけ2人</td><td>更新(百万回/秒)</td><td>4.4</td><td>7.3</td><td>7.5</td><td>13.8</td></tr><tr><td>固定長・均等</td><td>更新だけ4人</td><td>更新(百万回/秒)</td><td>5.8</td><td>8.4</td><td>9.3</td><td>23.6</td></tr><tr><td>固定長・均等</td><td>読み取りだけ4人</td><td>読み取り(百万回/秒)</td><td>44.3</td><td>49.9</td><td>37.7</td><td>46.0</td></tr><tr><td>固定長・均等</td><td>更新1人と読み取り3人</td><td>更新(百万回/秒)</td><td>2.0</td><td>4.1</td><td>3.8</td><td>6.0</td></tr><tr><td>固定長・均等</td><td>更新1人と読み取り3人</td><td>読み取り(百万回/秒)</td><td>34.3</td><td>17.4</td><td>22.9</td><td>25.8</td></tr><tr><td>固定長・均等</td><td>更新3人と全件走査1人</td><td>更新(百万回/秒)</td><td>5.1</td><td>7.9</td><td>7.5</td><td>20.3</td></tr><tr><td>固定長・均等</td><td>更新3人と全件走査1人</td><td>走査(百万行/秒)</td><td>83.7</td><td>144</td><td>163</td><td>134</td></tr><tr><td>固定長・集中</td><td>更新だけ1人</td><td>更新(百万回/秒)</td><td>4.5</td><td>12.2</td><td>9.1</td><td>16.9</td></tr><tr><td>固定長・集中</td><td>更新だけ2人</td><td>更新(百万回/秒)</td><td>4.6</td><td>7.1</td><td>7.3</td><td>15.9</td></tr><tr><td>固定長・集中</td><td>更新だけ4人</td><td>更新(百万回/秒)</td><td>5.6</td><td>8.8</td><td>9.3</td><td>24.3</td></tr><tr><td>固定長・集中</td><td>読み取りだけ4人</td><td>読み取り(百万回/秒)</td><td>57.1</td><td>53.9</td><td>53.5</td><td>62.8</td></tr><tr><td>固定長・集中</td><td>更新1人と読み取り3人</td><td>更新(百万回/秒)</td><td>2.8</td><td>3.6</td><td>4.0</td><td>5.3</td></tr><tr><td>固定長・集中</td><td>更新1人と読み取り3人</td><td>読み取り(百万回/秒)</td><td>32.8</td><td>27.4</td><td>28.1</td><td>27.5</td></tr><tr><td>固定長・集中</td><td>更新3人と全件走査1人</td><td>更新(百万回/秒)</td><td>5.5</td><td>8.0</td><td>7.3</td><td>22.0</td></tr><tr><td>固定長・集中</td><td>更新3人と全件走査1人</td><td>走査(百万行/秒)</td><td>117</td><td>151</td><td>149</td><td>180</td></tr><tr><td>文字列・均等</td><td>更新だけ1人</td><td>更新(百万回/秒)</td><td>2.1</td><td>3.9</td><td>3.0</td><td>5.1</td></tr><tr><td>文字列・均等</td><td>更新だけ2人</td><td>更新(百万回/秒)</td><td>3.6</td><td>4.6</td><td>4.0</td><td>7.6</td></tr><tr><td>文字列・均等</td><td>更新だけ4人</td><td>更新(百万回/秒)</td><td>5.2</td><td>7.3</td><td>6.3</td><td>16.5</td></tr><tr><td>文字列・均等</td><td>読み取りだけ4人</td><td>読み取り(百万回/秒)</td><td>54.3</td><td>53.7</td><td>53.7</td><td>58.5</td></tr><tr><td>文字列・均等</td><td>更新1人と読み取り3人</td><td>更新(百万回/秒)</td><td>2.4</td><td>3.4</td><td>2.6</td><td>3.1</td></tr><tr><td>文字列・均等</td><td>更新1人と読み取り3人</td><td>読み取り(百万回/秒)</td><td>20.9</td><td>19.4</td><td>19.0</td><td>19.6</td></tr><tr><td>文字列・均等</td><td>更新3人と全件走査1人</td><td>更新(百万回/秒)</td><td>4.5</td><td>6.8</td><td>5.8</td><td>13.5</td></tr><tr><td>文字列・均等</td><td>更新3人と全件走査1人</td><td>走査(百万行/秒)</td><td>29.5</td><td>27.5</td><td>27.4</td><td>33.7</td></tr><tr><td>文字列・集中</td><td>更新だけ1人</td><td>更新(百万回/秒)</td><td>4.1</td><td>8.9</td><td>7.7</td><td>11.7</td></tr><tr><td>文字列・集中</td><td>更新だけ2人</td><td>更新(百万回/秒)</td><td>4.1</td><td>6.2</td><td>5.3</td><td>13.1</td></tr><tr><td>文字列・集中</td><td>更新だけ4人</td><td>更新(百万回/秒)</td><td>4.8</td><td>8.4</td><td>7.2</td><td>16.7</td></tr><tr><td>文字列・集中</td><td>読み取りだけ4人</td><td>読み取り(百万回/秒)</td><td>66.5</td><td>66.4</td><td>59.0</td><td>68.8</td></tr><tr><td>文字列・集中</td><td>更新1人と読み取り3人</td><td>更新(百万回/秒)</td><td>2.0</td><td>3.1</td><td>2.4</td><td>4.2</td></tr><tr><td>文字列・集中</td><td>更新1人と読み取り3人</td><td>読み取り(百万回/秒)</td><td>30.9</td><td>26.0</td><td>26.6</td><td>28.1</td></tr><tr><td>文字列・集中</td><td>更新3人と全件走査1人</td><td>更新(百万回/秒)</td><td>4.0</td><td>7.0</td><td>6.1</td><td>15.3</td></tr><tr><td>文字列・集中</td><td>更新3人と全件走査1人</td><td>走査(百万行/秒)</td><td>35.0</td><td>42.1</td><td>39.6</td><td>64.9</td></tr></tbody></table></div></details>
+
+<h2 id="s"><small>付録</small>資料</h2>
+<p>次の資料は、原文の関係する部分を読んで確かめました。</p>
+<ul class="src"><li><a href="https://www.postgresql.org/docs/18/routine-vacuuming.html">PostgreSQL 18: 日常の手入れ</a></li><li><a href="https://www.postgresql.org/docs/19/release-19.html">PostgreSQL 19 の変更一覧</a></li><li><a href="https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-multi-versioning.html">MySQL 8.4: InnoDB の行の版</a></li><li><a href="https://docs.oracle.com/cd/E17952_01/mysql-8.4-en/innodb-purge-configuration.html">MySQL 8.4: 古い版の片付け</a></li><li><a href="https://github.com/orioledb/orioledb">OrioleDB</a></li></ul>
+<p>次の資料は、この環境から本文を開けませんでした。検索結果の要約だけを使っています。判断の決め手にはしていません。</p>
+<ul class="src"><li><a href="https://commitfest.postgresql.org/patch/4703">PostgreSQL に64ビットの番号を入れる提案</a></li><li><a href="https://learn.microsoft.com/en-us/sql/relational-databases/in-memory-oltp/indexes-for-memory-optimized-tables">SQL Server のメモリ表の索引</a></li><li><a href="https://cedardb.com/blog/colibri/">Colibri: 行ごとと列ごとの混合</a></li><li><a href="https://duckdb.org/2022/10/28/lightweight-compression">DuckDB の軽い圧縮</a></li><li><a href="https://arxiv.org/html/2512.04859v2">io_uring をデータベースで使う</a></li><li><a href="https://www.vldb.org/pvldb/vol10/p781-Wu.pdf">行の版の方式の比較（2017）</a></li><li><a href="https://db.cit.tum.de/~boettcher/p128-boettcher.pdf">長い取引があるときの片付け（2020）</a></li><li><a href="https://people.csail.mit.edu/stephentu/papers/silo.pdf">Silo: 時間の区切りでまとめて確定する</a></li><li><a href="https://db.in.tum.de/~leis/papers/ART.pdf">ART: メモリ向けの順序つき索引</a></li><li><a href="https://www.cs.cit.tum.de/fileadmin/w00cfj/dis/papers/btrees-are-back.pdf">B木の改良</a></li><li><a href="https://www.eecg.utoronto.ca/~stumm/Papers/Dong-CIDR-16.pdf">RocksDB の容量の増え方</a></li><li><a href="https://db.cs.cmu.edu/mmap-cidr2022/">ファイルをメモリに見せる方式の問題（2022）</a></li></ul>
+<p>関係する資料: <a href="table-store-textbook.html">表のデータ構造</a>（同じ保存先の仕組みを順に説明する教科書）</p>
+</main>
+</body>
+</html>

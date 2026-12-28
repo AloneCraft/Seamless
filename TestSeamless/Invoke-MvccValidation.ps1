@@ -83,7 +83,7 @@ foreach($file in Get-ChildItem -LiteralPath (Join-Path $sourceRoot 'Shared') -Re
     Copy-Source $file.FullName
 }
 foreach($file in Get-ChildItem -LiteralPath $sourceRoot -File){
-    if($file.Name -like 'Directory.Build.*' -or $file.Name -in @('global.json','NuGet.Config','.editorconfig')){Copy-Source $file.FullName}
+    if($file.Name -like 'Directory.Build.*' -or $file.Name -in @('Directory.Packages.props','global.json','NuGet.Config','.editorconfig')){Copy-Source $file.FullName}
 }
 $manifestPath=Join-Path $logPath 'source-manifest.json'
 if(Test-Path -LiteralPath $manifestPath){
@@ -110,9 +110,10 @@ if($SnapshotOnly){
 # NuGet fallbackはCを読めても、Native DTO fixtureはFの明示analyzerパスを使う。
 # 新規LogRootでも再現できるよう、既存packageをFへ複製する。Cへrestore/出力しない。
 if($seen.Contains([IO.Path]::GetFullPath((Join-Path $sourceRoot 'Tests/Management.Tests/Management.Tests.csproj')))){
-    # MemoryPack は 1.* で常に最新を使うので、生成器も利用者の置き場にある一番新しい版を複製する。
-    $analyzerSource=Get-ChildItem -LiteralPath 'C:\Users\kazuh\.nuget\packages\memorypack.generator' -Directory|Where-Object{$_.Name -match '^\d+\.\d+\.\d+$'}|Sort-Object{[version]$_.Name} -Descending|Select-Object -First 1 -ExpandProperty FullName
-    if(-not $analyzerSource){throw 'The offline MemoryPack generator fixture dependency is missing.'}
+    # 生成器は、Directory.Packages.props で固定した MemoryPack と同じ版を利用者の置き場から複製する。
+    $memoryPackVersion=([xml](Get-Content -LiteralPath (Join-Path $sourceRoot 'Directory.Packages.props') -Raw)).SelectSingleNode("//PackageVersion[@Include='MemoryPack']").Version
+    $analyzerSource=Join-Path 'C:\Users\kazuh\.nuget\packages\memorypack.generator' $memoryPackVersion
+    if(-not(Test-Path -LiteralPath $analyzerSource -PathType Container)){throw 'The offline MemoryPack generator fixture dependency is missing.'}
     $analyzerPackage=Join-Path $env:NUGET_PACKAGES ('memorypack.generator/'+(Split-Path $analyzerSource -Leaf))
     $analyzerFile=Join-Path $analyzerPackage 'analyzers/dotnet/cs/MemoryPack.Generator.dll'
     if(-not(Test-Path -LiteralPath $analyzerFile)){

@@ -39,6 +39,7 @@ internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
     }
     // 元ノードの上で先に書換を試し、成立しなければ子へ降りる(OptimizeVisitor と同じ形)。
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
+        if(SystemEvaluationAnalysis.IsKept(node,this.model)){return node;}
         var merged = this.TryMergeInvocation(node);
         if(merged is not null) {
             if(node.Expression is MemberAccessExpressionSyntax{Expression:InvocationExpressionSyntax producer}){

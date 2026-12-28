@@ -42,7 +42,7 @@ dotnet run --project Benchmark/Benchmark.Dynamic.Worker -- parameter-sweep <従�
 
 CLIの説明・履歴・小規模パラメーター探索は統合前後で比較した。ライブラリの実体を示す指紋は再ビルドに伴い変わるため、双方の実値を記録して照合する。
 
-実験4用途は `Benchmark/Experiments/Experiments.csproj` の `ExperimentMode` で独立ビルドする。値は `TransactionModes`、`ProductTransactions`、`HistoryStoreModes`、`GroupByLazyBench`。既定値は `TransactionModes`。各用途のアセンブリ名、ソース、コンパイラー設定、自己起動契約を保持し、bin／objを用途別に分ける。CIも4用途をDebug／Releaseでビルドする。
+実験5用途は `Benchmark/Experiments/Experiments.csproj` の `ExperimentMode` で独立ビルドする。値は `TransactionModes`、`ProductTransactions`、`HistoryStoreModes`、`PartitionedTable`、`GroupByLazyBench`。既定値は `TransactionModes`。各用途のアセンブリ名、ソース、コンパイラー設定、自己起動契約を保持し、bin／objを用途別に分ける。CIも5用途をDebug／Releaseでビルドする。
 
 ```powershell
 dotnet run --project Benchmark/Experiments/Experiments.csproj -p:ExperimentMode=HistoryStoreModes -- <従来の引数>

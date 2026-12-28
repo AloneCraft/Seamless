@@ -48,6 +48,31 @@ public sealed partial class FLinqIncrementalGenerator {
             +"skip interception and fall back to the original method.");
     }
 
+    /// <summary>
+    /// 非公開メソッドのアクセサを宣言・呼び出すための署名。型引数を持つメソッドは、アクセサも同じ型引数と制約を持つメソッドとして宣言する。
+    /// 型引数を埋めた署名で宣言すると、実行時に元のメソッドが見つからない(MissingMethodException)。
+    /// </summary>
+    private static (IMethodSymbol Signature,string TypeParameters,string Constraints,string TypeArguments) アクセサ署名(IMethodSymbol method){
+        if(!method.IsGenericMethod){
+            var (typeParameters,constraints)=アクセサ型パラメータ(アクセサ署名型集合(method));
+            return (method,typeParameters,constraints,typeParameters);
+        }else{
+        }
+        // 含有型が開いた型なら、ここで拒否する。メソッド自身の型引数は拒否しない。
+        アクセサ型パラメータ(method.ContainingType);
+        var signature=method.ConstructedFrom;
+        return (signature,"<"+string.Join(", ",signature.TypeParameters.Select(static parameter=>EscapeIdentifier(parameter.Name)))+">",
+            型パラメーター制約節生成(signature.TypeParameters),書ける型引数(method));
+    }
+    /// <summary>メソッドの型引数を書く。名前の無い型(匿名型)を含むときは書けないので、元の呼び出しと同じく推論に任せる。</summary>
+    private static string 書ける型引数(IMethodSymbol method){
+        if(method.TypeArguments.Any(GenerationPipeline.ContainsAnonymousType)){
+            return string.Empty;
+        }else{
+            return RenderTypeArgumentList(method);
+        }
+    }
+
     // アクセサ署名に現れる型（含有型・戻り値・各引数）をまとめて返す。型パラメータ収集の入力に使う。
     private static ITypeSymbol?[] アクセサ署名型集合(IMethodSymbol method) {
         var types = new List<ITypeSymbol?> { method.ContainingType,method.ReturnsVoid ? null : method.ReturnType };
@@ -105,34 +130,40 @@ public sealed partial class FLinqIncrementalGenerator {
         var declaringType = method.ContainingType.ToDisplayString(完全修飾形式);
         // public インスタンスメソッド: @this.Method として直接バインド（リフレクション不要）
         if(!method.IsStatic&&CanAccessFromGeneratedCode(method)) {
-            return $"(({delegateTypeName}){receiver}.{EscapeIdentifier(method.Name)})";
+            return $"(({delegateTypeName}){receiver}.{EscapeIdentifier(method.Name)}{書ける型引数(method)})";
         }
         // 非 public インスタンスメソッド: UnsafeAccessor 経由のラムダでデリゲート生成（リフレクション不要）
         if(!method.IsStatic) {
             var accessorName = GetDelegateAccessorMethodName(method);
-            var returnTypeName = method.ReturnsVoid ? "void" : method.ReturnType.ToDisplayString(完全修飾形式);
+            var (signature,accessorTypeParameters,accessorConstraints,accessorTypeArguments)=アクセサ署名(method);
+            var returnTypeName = signature.ReturnsVoid ? "void" : signature.ReturnType.ToDisplayString(完全修飾形式);
             var paramParts = new List<string> { $"{declaringType} @this" };
-            foreach(var param in method.Parameters) {
+            foreach(var param in signature.Parameters) {
                 paramParts.Add(ParameterDeclarationForAccessor(param));
             }
-            var (accessorTypeParameters,accessorConstraints)=アクセサ型パラメータ(アクセサ署名型集合(method));
             var accessorCode = $"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.Method, Name = \"{method.Name}\")]\nprivate static extern {returnTypeName} {accessorName}{accessorTypeParameters}({string.Join(", ",paramParts)}){accessorConstraints};";
             unsafeAccessorCollector?.Add(accessorCode);
             var paramNames = method.Parameters.Select(static (_,i) => $"__a{i}").ToArray();
             var paramList = string.Join(", ",paramNames);
-            var argList = string.Join(", ",new[] { receiver }.Concat(paramNames));
-            return $"(({delegateTypeName})(({paramList})=>{accessorName}{accessorTypeParameters}({argList})))";
+            if(receiver=="@this"){
+                return $"(({delegateTypeName})(({paramList})=>{accessorName}{accessorTypeArguments}({string.Join(", ",new[] { receiver }.Concat(paramNames))})))";
+            }else{
+            }
+            // 受け手の式は、元のデリゲートと同じく、デリゲートを作るときに1回だけ評価する。
+            var bound=$"(({delegateTypeName})(({paramList})=>{accessorName}{accessorTypeArguments}({string.Join(", ",new[] { "__receiver" }.Concat(paramNames))})))";
+            return $"((global::System.Func<{declaringType}, {delegateTypeName}>)(__receiver=>{bound}))({receiver})";
         }
         // public static メソッド: 完全修飾名で直接参照（リフレクション不要）
         if(CanAccessFromGeneratedCode(method)) {
-            return $"(({delegateTypeName}){declaringType}.{EscapeIdentifier(method.Name)})";
+            return $"(({delegateTypeName}){declaringType}.{EscapeIdentifier(method.Name)}{書ける型引数(method)})";
         }
         // 非 public static メソッド: UnsafeAccessor + lambda（リフレクション不要）
         {
             var typeName = SanitizeIdentifier(method.ContainingType.Name);
             var methodName = SanitizeIdentifier(method.Name);
             var accessorName = $"__StaticMethod_{typeName}_{methodName}";
-            var returnTypeName = method.ReturnType.ToDisplayString(完全修飾形式);
+            var (signature,accessorTypeParameters,accessorConstraints,accessorTypeArguments)=アクセサ署名(method);
+            var returnTypeName = signature.ReturnsVoid ? "void" : signature.ReturnType.ToDisplayString(完全修飾形式);
             string targetType;
             string targetValue;
             if(method.ContainingType.IsValueType){
@@ -143,16 +174,15 @@ public sealed partial class FLinqIncrementalGenerator {
                 targetValue="null";
             }
             var paramParts = new List<string> { $"{targetType} _" };
-            foreach(var param in method.Parameters) {
+            foreach(var param in signature.Parameters) {
                 paramParts.Add($"{param.Type.ToDisplayString(完全修飾形式)} {param.Name}");
             }
-            var (accessorTypeParameters,accessorConstraints)=アクセサ型パラメータ(アクセサ署名型集合(method));
             var accessorCode = $"[global::System.Runtime.CompilerServices.UnsafeAccessor(global::System.Runtime.CompilerServices.UnsafeAccessorKind.StaticMethod, Name = \"{method.Name}\")]\nprivate static extern {returnTypeName} {accessorName}{accessorTypeParameters}({string.Join(", ",paramParts)}){accessorConstraints};";
             unsafeAccessorCollector?.Add(accessorCode);
             var paramNames = method.Parameters.Select(static (_,i) => $"__a{i}").ToArray();
             var lambdaParams = string.Join(", ",paramNames);
             var lambdaArgs = targetValue+(paramNames.Length>0 ? ", "+string.Join(", ",paramNames) : string.Empty);
-            return $"(({delegateTypeName})(({lambdaParams})=>{accessorName}{accessorTypeParameters}({lambdaArgs})))";
+            return $"(({delegateTypeName})(({lambdaParams})=>{accessorName}{accessorTypeArguments}({lambdaArgs})))";
         }
     }
 }

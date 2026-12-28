@@ -13,6 +13,8 @@ using System.Security.Cryptography;
 using System.Text;
 namespace Seamless.Execution;
 public sealed class CodecRegistry{
+    /// <summary>形の番号。バイトの形を変えたら増やす。</summary>
+    internal const string CanonicalFormat="seamless-binary-v2";
     /// <summary>登録契約を引き継ぎ、query固有型の解決cacheは子だけが所有する。</summary>
     public CodecRegistry Fork()=>this.Fork(null,null);
     public CodecRegistry Fork(ResourceBudget? budget,CancellationToken? cancellationToken){
@@ -25,6 +27,7 @@ public sealed class CodecRegistry{
     private readonly object gate=new();
     private readonly Dictionary<Type,RegisteredCodec> registered=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,object> codecs=new();
+    private readonly Dictionary<Type,object> originals=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,MemberInfo[]> members=new();
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,CanonicalFieldReader> fieldReaders=new();
     private bool frozen;
@@ -49,10 +52,10 @@ public sealed class CodecRegistry{
     private bool ParallelValue(Type type,HashSet<Type> visiting){
         var nullable=Nullable.GetUnderlyingType(type);if(nullable is not null){return this.ParallelValue(nullable,visiting);}
         if(type.IsEnum||IsScalar(type)){return true;}
-        if(!type.IsValueType||!visiting.Add(type)){return false;}
+        if(!type.IsValueType||!IsOpened(type)||IsInlineArray(type)||!visiting.Add(type)){return false;}
         try{
             foreach(var member in this.GetMembers(type)){
-                if(member is not FieldInfo field||!this.ParallelValue(field.FieldType,visiting)){return false;}
+                if(member is not FieldInfo field||IsFixedBuffer(field)||!this.ParallelValue(field.FieldType,visiting)){return false;}
             }
             return true;
         }finally{visiting.Remove(type);}
@@ -72,8 +75,68 @@ public sealed class CodecRegistry{
                 this.frozen=true;this.codecs[typeof(T)]=graph;return graph;
             }
             var schema=this.Schema(typeof(T),new HashSet<Type>());this.frozen=true;
-            var codec=new CanonicalCodec<T>(this,SHA256.HashData(Encoding.UTF8.GetBytes("seamless-binary-v1|"+schema)));
+            var codec=new CanonicalCodec<T>(this,SHA256.HashData(Encoding.UTF8.GetBytes(CanonicalFormat+"|"+schema)));
             this.codecs[typeof(T)]=codec;return codec;
+        }
+    }
+    /// <summary>
+    /// <see cref="Get"/> が書く値から、先頭の型の指紋を除いた形。版をまたぐ受け渡し（Database の RowTransfer）が、書き出しの形式 1 から使う。
+    /// 値の形を変えるときは、書き出しの形式の番号も増やす。
+    /// </summary>
+    internal global::Seamless.Execution.Codecs.IAdapter<T> GetValue<T>(){
+        if(this.UsesRecordGraphSerialization){
+            throw new InvalidOperationException("The record graph profile has no canonical value form.");
+        }else{
+            _=this.Get<T>();
+            return new CanonicalCodec<T>(this,[]);
+        }
+    }
+    /// <summary>この型を、登録した変換で書くか。</summary>
+    internal bool HasCodec(Type type){
+        lock(this.gate){
+            return this.registered.ContainsKey(type);
+        }
+    }
+    /// <summary>列1つの型の説明。<see cref="GetValue"/> が書くバイトの意味が分かるように、保存の型の指紋にはない、中の列の名前と型引数も入れる。</summary>
+    internal string DescribeValue(Type type){
+        lock(this.gate){
+            return this.Schema(type,new HashSet<Type>(),true);
+        }
+    }
+    /// <summary>列1つを、<see cref="GetValue"/> の行の中と同じ形で書く。</summary>
+    internal byte[] EncodeValue(Type type,object? value){
+        var counter=new Encoder(default,true);
+        this.Write(type,value,ref counter);
+        var bytes=new byte[counter.Position];
+        var writer=new Encoder(bytes,false);
+        this.Write(type,value,ref writer);
+        return bytes;
+    }
+    internal object? DecodeValue(Type type,ReadOnlySpan<byte> bytes){
+        var reader=new Decoder(bytes);
+        var value=this.Read(type,ref reader);
+        if(reader.Remaining!=0){
+            throw new InvalidDataException("Trailing codec data.");
+        }else{
+            return value;
+        }
+    }
+    /// <summary>クエリの途中結果を一時ファイルへ退避するときの変換。読み戻すと、そろえていない元の値になる。書ける型は <see cref="Get"/> と同じ。</summary>
+    internal global::Seamless.Execution.Codecs.IAdapter<T> GetOriginal<T>(){
+        // 参照形式のほかの変換は、もともと値をそろえない
+        var codec=this.Get<T>();
+        if(codec is not Codecs.RecordGraphCodec<T>){
+            return codec;
+        }else{
+        }
+        lock(this.gate){
+            if(this.originals.TryGetValue(typeof(T),out var cached)){
+                return (global::Seamless.Execution.Codecs.IAdapter<T>)cached;
+            }else{
+                var original=new Codecs.OriginalRecordGraphCodec<T>(this.graphBudget!,this.graphCancellation);
+                this.originals.Add(typeof(T),original);
+                return original;
+            }
         }
     }
     public bool CanEncode<T>(){
@@ -86,33 +149,59 @@ public sealed class CodecRegistry{
         lock(this.gate){if(this.graphBudget is null){return EqualityComparer<T>.Default;}}
         return(Codecs.RecordGraphCodec<T>)this.Get<T>();
     }
-    private string Schema(Type type,HashSet<Type> visiting){
+    private string Schema(Type type,HashSet<Type> visiting,bool describes=false){
         if(this.registered.TryGetValue(type,out var custom)){return PersistedTypeIdentity.FullName(type)+"|custom:"+custom.FormatId;}
         if(type.IsPointer||type.IsByRefLike||!visiting.Add(type)){throw new CodecUnavailableException(type);}
+        // 列を1つずつ書くこの形では、先頭の要素しか見えず、残りが黙って消える
+        if(IsInlineArray(type)){throw new CodecUnavailableException(type,$"{type} は [InlineArray] の構造体で、要素を全部書く形が決まっていないので保存できません。この型の変換を登録してください。");}
         try{
             var nullable=Nullable.GetUnderlyingType(type);
-            if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting);}
-            if(type.IsEnum){return PersistedTypeIdentity.FullName(type)+"|enum:"+this.Schema(Enum.GetUnderlyingType(type),visiting);}
+            if(nullable is not null){return "nullable:"+this.Schema(nullable,visiting,describes);}
+            if(type.IsEnum){return PersistedTypeIdentity.FullName(type)+"|enum:"+this.Schema(Enum.GetUnderlyingType(type),visiting,describes);}
             if(IsScalar(type)){return PersistedTypeIdentity.FullName(type);}
-            if(type.IsArray&&type.GetArrayRank()==1){return "array:"+this.Schema(type.GetElementType()!,visiting);}
+            if(type.IsArray&&type.GetArrayRank()==1){return "array:"+this.Schema(type.GetElementType()!,visiting,describes);}
             var anonymous=IsAnonymous(type);
-            if(!type.IsValueType&&!anonymous){throw new CodecUnavailableException(type);}
+            if(!anonymous&&!IsOpened(type)){throw new CodecUnavailableException(type);}
             var fields=this.GetMembers(type);
+            if(fields.OfType<FieldInfo>().FirstOrDefault(IsFixedBuffer) is {} buffer){
+                throw new CodecUnavailableException(type,$"{type} の {buffer.Name} は固定長バッファー（fixed）で、要素を全部書く形が決まっていないので保存できません。{type} の変換を登録してください。");
+            }else{
+            }
             string prefix="anonymous";
             if(!anonymous){
                 var identity=type;
                 if(type.IsGenericType){identity=type.GetGenericTypeDefinition();}
                 prefix=PersistedTypeIdentity.AssemblySimpleName(identity)+":"+PersistedTypeIdentity.FullName(identity);
+                if(describes&&type.IsGenericType){
+                    prefix+="<"+string.Join(",",type.GetGenericArguments().Select(Collections.RowSamples.NameOf))+">";
+                }else{
+                }
             }
-            return prefix+"{"+string.Join(";",fields.Select(m=>m.Name+":"+this.Schema(MemberType(m),visiting)))+"}";
+            return prefix+"{"+string.Join(";",fields.Select((member,index)=>(index+1)+":"+ColumnPrefix(member,describes)+this.Schema(MemberType(member),visiting,describes)))+"}";
         }finally{visiting.Remove(type);}
     }
-    private static bool IsScalar(Type type)=>type==typeof(string)||type==typeof(Guid)||type==typeof(decimal)||Type.GetTypeCode(type) is TypeCode.Boolean or TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Char or TypeCode.Single or TypeCode.Double or TypeCode.DateTime;
-    private static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
+    private static string ColumnPrefix(MemberInfo member,bool describes){
+        if(!describes){
+            return "";
+        }else if(member is FieldInfo field){
+            return Collections.RowSamples.ColumnName(field)+"=";
+        }else{
+            return member.Name+"=";
+        }
+    }
+    private static bool IsScalar(Type type)=>type==typeof(string)||type==typeof(Guid)||type==typeof(decimal)||IsDecided(type)||Type.GetTypeCode(type) is TypeCode.Boolean or TypeCode.Byte or TypeCode.SByte or TypeCode.Int16 or TypeCode.UInt16 or TypeCode.Int32 or TypeCode.UInt32 or TypeCode.Int64 or TypeCode.UInt64 or TypeCode.Char or TypeCode.Single or TypeCode.Double or TypeCode.DateTime;
+    /// <summary>.NET の中の持ち方でなく、Seamless が書く形を決めている値型。</summary>
+    private static bool IsDecided(Type type)=>type==typeof(DateTimeOffset)||type==typeof(DateOnly)||type==typeof(TimeOnly)||type==typeof(TimeSpan)||type==typeof(Half)||type==typeof(Int128)||type==typeof(UInt128);
+    /// <summary>中の列に開いて書く値型。.NET の値型は、中の持ち方が版で変わるかもしれないので、公開の列だけでできている組とキー付きの値のほかは開かない。</summary>
+    private static bool IsOpened(Type type)=>type.IsValueType&&(!Collections.FieldTypes.IsSystem(type)||Collections.RowSamples.IsTuple(type));
+    private static bool IsInlineArray(Type type)=>type.IsDefined(typeof(InlineArrayAttribute),false);
+    private static bool IsFixedBuffer(FieldInfo field)=>field.IsDefined(typeof(FixedBufferAttribute),false);
+    internal static bool IsAnonymous(Type type)=>type.IsDefined(typeof(CompilerGeneratedAttribute),false)&&type.Name.Contains("AnonymousType",StringComparison.Ordinal);
+    /// <summary>宣言した順の列。列の番号は、この順に1から数える。名前は保存に使わないので、改名しても読める。</summary>
     private MemberInfo[] GetMembers(Type type){
         if(this.members.TryGetValue(type,out var result)){return result;}
         if(IsAnonymous(type)){result=type.GetProperties(BindingFlags.Public|BindingFlags.Instance).OrderBy(static p=>p.MetadataToken).Cast<MemberInfo>().ToArray();}
-        else{result=type.GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).OrderBy(static p=>p.Name,StringComparer.Ordinal).Cast<MemberInfo>().ToArray();}
+        else{result=Collections.RowSamples.Fields(type).Cast<MemberInfo>().ToArray();}
         this.members[type]=result;
         return result;
     }
@@ -152,6 +241,15 @@ public sealed class CodecRegistry{
                 foreach(var part in parts){writer.Int32(part);}return;
             case TypeCode.DateTime:var date=(DateTime)value;writer.Int64(date.Ticks);writer.Byte((byte)date.Kind);return;
             case TypeCode.String:writer.String((string)value);return;
+        }
+        switch(value){
+            case DateTimeOffset time:writer.Int64(time.UtcTicks);writer.Int16((short)time.TotalOffsetMinutes);return;
+            case DateOnly day:writer.Int32(day.DayNumber);return;
+            case TimeOnly time:writer.Int64(time.Ticks);return;
+            case TimeSpan span:writer.Int64(span.Ticks);return;
+            case Half number:writer.Int16(BitConverter.HalfToInt16Bits(number));return;
+            case Int128 number:writer.Int128(unchecked((UInt128)number));return;
+            case UInt128 number:writer.Int128(number);return;
         }
         if(type.IsArray){
             var array=(Array)value;
@@ -196,6 +294,13 @@ public sealed class CodecRegistry{
             case TypeCode.DateTime:return new DateTime(reader.Int64(),(DateTimeKind)reader.Byte());
             case TypeCode.String:return reader.String();
         }
+        if(type==typeof(DateTimeOffset)){return reader.DateTimeOffset();}
+        if(type==typeof(DateOnly)){return reader.DateOnly();}
+        if(type==typeof(TimeOnly)){return reader.TimeOnly();}
+        if(type==typeof(TimeSpan)){return new TimeSpan(reader.Int64());}
+        if(type==typeof(Half)){return BitConverter.Int16BitsToHalf(reader.Int16());}
+        if(type==typeof(Int128)){return unchecked((Int128)reader.UInt128());}
+        if(type==typeof(UInt128)){return reader.UInt128();}
         if(type.IsArray){
             var count=reader.Int32();
             if(count<0||count>reader.Remaining){throw new InvalidDataException("Invalid array length.");}
@@ -348,7 +453,7 @@ public sealed class CodecRegistry{
 
     private static bool IsDirectScalar(Type type)=>
         type==typeof(byte)||type==typeof(short)||type==typeof(int)||type==typeof(long)||
-        type==typeof(float)||type==typeof(double)||type==typeof(decimal)||type==typeof(DateTime);
+        type==typeof(float)||type==typeof(double)||type==typeof(decimal)||type==typeof(DateTime)||IsDecided(type);
 
     private static T? ReadNullableScalarField<T>(ref Decoder reader) where T:struct{
         var marker=reader.Byte();
@@ -395,6 +500,30 @@ public sealed class CodecRegistry{
             var value=new DateTime(reader.Int64(),(DateTimeKind)reader.Byte());
             return Unsafe.As<DateTime,T>(ref value);
         }
+        if(typeof(T)==typeof(DateTimeOffset)){
+            var value=reader.DateTimeOffset();
+            return Unsafe.As<DateTimeOffset,T>(ref value);
+        }
+        if(typeof(T)==typeof(DateOnly)){
+            var value=reader.DateOnly();
+            return Unsafe.As<DateOnly,T>(ref value);
+        }
+        if(typeof(T)==typeof(TimeOnly)){
+            var value=reader.TimeOnly();
+            return Unsafe.As<TimeOnly,T>(ref value);
+        }
+        if(typeof(T)==typeof(TimeSpan)){
+            var value=new TimeSpan(reader.Int64());
+            return Unsafe.As<TimeSpan,T>(ref value);
+        }
+        if(typeof(T)==typeof(Half)){
+            var value=BitConverter.Int16BitsToHalf(reader.Int16());
+            return Unsafe.As<Half,T>(ref value);
+        }
+        if(typeof(T)==typeof(Int128)||typeof(T)==typeof(UInt128)){
+            var value=reader.UInt128();
+            return Unsafe.As<UInt128,T>(ref value);
+        }
         throw new global::System.Diagnostics.UnreachableException();
     }
 
@@ -423,7 +552,7 @@ public sealed class CodecRegistry{
         private readonly CodecRegistry registry=registry;
         private readonly byte[] header=header;
         private readonly CanonicalValueReader<T>? unboxedRoot=registry.PrepareValueReader<T>();
-        public string FormatId=>"seamless-binary-v1:"+Convert.ToHexString(this.header);
+        public string FormatId=>CanonicalFormat+":"+Convert.ToHexString(this.header);
         public int GetEncodedLength(T value){
             var writer=new Encoder(default,true);
             writer.Bytes(this.header);
@@ -466,6 +595,8 @@ public sealed class CodecRegistry{
         public void Int16(short value){var target=this.Reserve(2);if(!this.Counting){BinaryPrimitives.WriteInt16LittleEndian(target,value);}}
         public void Int32(int value){var target=this.Reserve(4);if(!this.Counting){BinaryPrimitives.WriteInt32LittleEndian(target,value);}}
         public void Int64(long value){var target=this.Reserve(8);if(!this.Counting){BinaryPrimitives.WriteInt64LittleEndian(target,value);}}
+        /// <summary>下の8バイト、上の8バイトの順。</summary>
+        public void Int128(UInt128 value){this.Int64(unchecked((long)(ulong)value));this.Int64(unchecked((long)(ulong)(value>>64)));}
         public void Bytes(scoped ReadOnlySpan<byte> value){var target=this.Reserve(value.Length);if(!this.Counting){value.CopyTo(target);}}
         public void String(string value){
             this.Int32(value.Length);
@@ -483,6 +614,28 @@ public sealed class CodecRegistry{
         public short Int16()=>BinaryPrimitives.ReadInt16LittleEndian(this.Bytes(2));
         public int Int32()=>BinaryPrimitives.ReadInt32LittleEndian(this.Bytes(4));
         public long Int64()=>BinaryPrimitives.ReadInt64LittleEndian(this.Bytes(8));
+        /// <summary>世界標準時の時刻と、時差の分。</summary>
+        public DateTimeOffset DateTimeOffset(){
+            var ticks=this.Int64();
+            var minutes=this.Int16();
+            var local=ticks+minutes*TimeSpan.TicksPerMinute;
+            if(ticks<0||ticks>DateTime.MaxValue.Ticks||minutes<-14*60||minutes>14*60||local<0||local>DateTime.MaxValue.Ticks){throw new InvalidDataException("Invalid date and offset.");}
+            return new(local,TimeSpan.FromMinutes(minutes));
+        }
+        public DateOnly DateOnly(){
+            var day=this.Int32();
+            if(day<0||day>global::System.DateOnly.MaxValue.DayNumber){throw new InvalidDataException("Invalid date.");}
+            return global::System.DateOnly.FromDayNumber(day);
+        }
+        public TimeOnly TimeOnly(){
+            var ticks=this.Int64();
+            if(ticks<0||ticks>global::System.TimeOnly.MaxValue.Ticks){throw new InvalidDataException("Invalid time.");}
+            return new(ticks);
+        }
+        public UInt128 UInt128(){
+            var low=unchecked((ulong)this.Int64());
+            return new(unchecked((ulong)this.Int64()),low);
+        }
         public string String(){
             var count=this.Int32();
             if(count<0||count>this.Remaining/2){throw new InvalidDataException("Invalid string length.");}

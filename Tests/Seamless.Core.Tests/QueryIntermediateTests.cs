@@ -10,7 +10,7 @@ public sealed class QueryIntermediateTests(Xunit.Abstractions.ITestOutputHelper 
         var first=Enumerable.Concat(Enumerable.Repeat(11,300),Enumerable.Range(0,180)).ToArray();
         var second=Enumerable.Range(90,160).ToArray();
         var comparer=new CollisionComparer();
-        using var scope=new ExecutionScope(new(){MemoryLimitBytes=32768,TemporaryStorageLimitBytes=16<<20});
+        using var scope=new ExecutionScope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=16<<20});
         Assert.Equal(Enumerable.Except(first,second,comparer),scope.Query(first).Except(second,comparer));
         Assert.Equal(Enumerable.Intersect(first,second,comparer),scope.Query(first).Intersect(second,comparer));
         Assert.Equal(Enumerable.DistinctBy(first,value=>value,comparer),scope.Query(first).DistinctBy(value=>value,comparer));

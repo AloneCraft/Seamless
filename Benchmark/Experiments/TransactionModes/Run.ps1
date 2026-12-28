@@ -60,6 +60,7 @@ try{
             }
         }
         foreach($rootFile in Get-ChildItem -LiteralPath $sourceRoot -Filter 'Directory.Build.*' -File){Copy-Item -LiteralPath $rootFile.FullName -Destination (Join-Path $snapshot $rootFile.Name)}
+        Copy-Item -LiteralPath (Join-Path $sourceRoot 'Directory.Packages.props') -Destination (Join-Path $snapshot 'Directory.Packages.props')
         Copy-Item -LiteralPath (Join-Path $sourceRoot 'global.json') -Destination (Join-Path $snapshot 'global.json')
         $manifest|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $LogRoot 'source-manifest.json') -Encoding utf8
     }

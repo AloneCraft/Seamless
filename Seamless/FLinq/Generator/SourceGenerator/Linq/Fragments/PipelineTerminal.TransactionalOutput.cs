@@ -4,7 +4,9 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
 internal sealed partial class PipelineTerminal{
+    // Last(述語) は、この終端が述語を評価しないので使わない(First・Any・Count の述語は、手前の Where へ移してある)。
     private bool SupportsTransactionalOutput=>terminalValue is null
+        &&(terminalKind is not(PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault)||func1 is null)
         &&terminalKind is PipelineTerminalKind.ToArray or PipelineTerminalKind.ToList or PipelineTerminalKind.ToDictionary
             or PipelineTerminalKind.Count or PipelineTerminalKind.LongCount or PipelineTerminalKind.Any
             or PipelineTerminalKind.First or PipelineTerminalKind.FirstOrDefault or PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault or PipelineTerminalKind.Sum

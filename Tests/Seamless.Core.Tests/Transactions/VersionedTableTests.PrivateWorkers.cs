@@ -27,8 +27,10 @@ public sealed partial class VersionedTableTests{
             Assert.True(fixture.TemporaryBytes>storage,"The worker lookups must really spill before the barrier.");
             if(historyCancellation){
                 reclaim=OutsideCurrent(async()=>await fixture.Owner.ReclaimHistoryAsync());
+                // 回収中の印は、読み手を打ち切る前に付く。印だけを見てworkerを放すと、打ち切りの前にクエリが終わることがある。
                 var timer=System.Diagnostics.Stopwatch.StartNew();
-                while(!fixture.Owner.GetDomainDiagnostics().Reclaiming&&timer.Elapsed<TimeSpan.FromSeconds(2)){await Task.Delay(1);}
+                while(!IsCancelled()&&timer.Elapsed<TimeSpan.FromSeconds(2)){await Task.Delay(1);}
+                Assert.True(IsCancelled());
                 Assert.True(fixture.Owner.GetDomainDiagnostics().Reclaiming);Assert.False(reclaim.IsCompleted);
             }else{probe.FailFirst=true;}
             probe.Release(0);
@@ -55,12 +57,13 @@ public sealed partial class VersionedTableTests{
         if(historyCancellation){Assert.Equal(0,fixture.Owner.GetDomainDiagnostics().ActiveOperations);}
         else{Assert.Equal(baseline,fixture.MemoryBytes);Assert.Equal(64,rows.LongCount());}
         await OutsideCurrent(async()=>{await using var tx=await fixture.Owner.BeginAsync();fixture.Left.For(tx)[1]=(1,150);await tx.CommitAsync();});
+        bool IsCancelled()=>Record.Exception(()=>read.ValidateOwner(fixture.Owner)) is global::Seamless.Transactions.TransactionAbortedException{Reason:global::Seamless.Transactions.TransactionAbortReason.HistoryPressure};
     }
     private struct PrivateLookupProducer(global::Seamless.Linq.PartitionedLookupBuilder<int,int> lookup):IStrategy<PrivateLookupProducer,(int Id,long Balance)>{
         private readonly global::Seamless.Linq.PartitionedLookupBuilder<int,int> lookup=lookup;
         private int next;
         public static bool Invoke(ref PrivateLookupProducer self,(int Id,long Balance) row){
-            for(var index=0;index<16;index++){self.lookup.Add(self.next++,checked((int)row.Balance));}
+            for(var index=0;index<64;index++){self.lookup.Add(self.next++,checked((int)row.Balance));}
             return true;
         }
     }
@@ -82,7 +85,7 @@ public sealed partial class VersionedTableTests{
         }
         public bool Equals(int x,int y)=>x==y;
         public int GetHashCode(int key){
-            if(Environment.CurrentManagedThreadId!=Volatile.Read(ref this.ProducerThread)&&key>=384){
+            if(Environment.CurrentManagedThreadId!=Volatile.Read(ref this.ProducerThread)&&key>=3072){
                 var worker=(int)((uint)key%(uint)this.Workers);
                 if(Interlocked.CompareExchange(ref this.entered[worker],1,0)==0){
                     if(Interlocked.Increment(ref this.arrivals)==this.Workers){this.Ready.Set();}

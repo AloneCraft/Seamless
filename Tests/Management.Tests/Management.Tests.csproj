@@ -11,14 +11,16 @@
     <RootNamespace>Management.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../Seamless/Database/Client/Client.csproj" />
     <ProjectReference Include="../../Seamless/Database/Server/Server.csproj" />
+    <!-- 旧ホストとして別のプロセスで動かす実行ファイル。参照はしないで、先にビルドだけする。 -->
+    <ProjectReference Include="../../Seamless/SeamlessManager/SeamlessManager.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
   <ItemGroup>
     </ItemGroup>
@@ -27,9 +29,9 @@
   <ItemGroup>
     </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.SqlClient" Version="7.0.0" />
-    <PackageReference Include="MySqlConnector" Version="2.6.2" />
-    <PackageReference Include="Npgsql" Version="10.0.4" />
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Npgsql" />
   </ItemGroup>
   <PropertyGroup>
     <LangVersion>14</LangVersion>
@@ -68,6 +70,7 @@
     <Compile Include="../Database.Query.Tests/CrossProduct/CrossProductServer.cs" Link="Gateway/CrossProductServer.cs" />
     <!-- Tests/Database のうち、SQL の経路(Gateway の部品を使う)の試験はここでビルドする。 -->
     <Compile Include="../Database/SQLの経路/**/*.cs" LinkBase="Database/SQLの経路" />
+    <Compile Include="../Seamless.TestKit/FolderContents.cs" Link="FolderContents.cs" />
     <Compile Include="../Database.Query.Tests/DatabaseAssertions.cs" Link="DatabaseAssertions.cs" />
     <Compile Include="../Database.Query.Tests/CompiledFixtureCall.cs" Link="CompiledFixtureCall.cs" />
     <Compile Include="../Database.Query.Tests/PostgreSql/PostgreSqlProcedureSample.cs" Link="PostgreSqlProcedureSample.cs" />

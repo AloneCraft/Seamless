@@ -218,6 +218,75 @@ public sealed class RuntimeSqlCatalog{
         edit.Commit();
     }
 
+    /// <summary>版をまたいで渡す定義。番号の状態と、消していない表の定義。作り直す行型 DLL の情報は入れない。1つも作っていなければ空。</summary>
+    internal IEnumerable<RuntimeCatalogRecord> ReadPortableCatalog(){
+        if(!this.catalog.Any()){
+            _=this.ReadState();
+            yield break;
+        }else{
+        }
+        yield return EncodeState(this.ReadState());
+        foreach(var definition in this.ReadPortableDefinitions()){
+            yield return EncodeDefinition(definition with{Assembly=null});
+        }
+    }
+    private IEnumerable<Definition> ReadPortableDefinitions(){
+        foreach(var definition in this.ReadDefinitions()){
+            if(definition.Dropped){
+                continue;
+            }else if(definition.RequiresMigration){
+                throw new NotSupportedException($"実行時に作った表 {definition.Schema}.{definition.Name} の行の型が古い形です。先に行の型を移してください。");
+            }else{
+            }
+            yield return definition;
+        }
+    }
+    /// <summary>消していない表の行。</summary>
+    internal IEnumerable<RuntimeRowRecord> ReadPortableRows(){
+        var included=this.ReadPortableDefinitions().Select(static definition=>definition.ObjectId).ToHashSet();
+        return this.rows.Where(row=>included.Contains(row.Key.ObjectId));
+    }
+    internal bool TryReadPortableRow(RuntimeRowKey key,out RuntimeRowRecord row)=>this.rows.TryGetValue(key,out row);
+    /// <summary><see cref="ReadPortableCatalog"/> の定義を、空の DB に入れる。行型 DLL は、この版で作り直す。</summary>
+    internal void ImportPortableCatalog(IEnumerable<RuntimeCatalogRecord> records,CancellationToken cancellation){
+        using var edit=this.BeginTransaction(cancellation);
+        if(this.catalog.Any()||this.rows.Any()){
+            throw new InvalidOperationException("The destination runtime SQL catalog must be empty.");
+        }else{
+        }
+        foreach(var record in records){
+            cancellation.ThrowIfCancellationRequested();
+            if(record.Key.Id==0){
+                this.ApplyMutation(()=>this.catalog.SetStorageRow(record.Key,record));
+                _=this.ReadState();
+            }else{
+                var definition=this.PrepareRowAssembly(DecodeDefinition(record) with{Assembly=null});
+                this.ApplyMutation(()=>this.PutDefinition(definition));
+            }
+        }
+        edit.Commit();
+    }
+    /// <summary><see cref="ReadPortableRows"/> の行を入れる。定義を先に入れておく。</summary>
+    internal void ImportPortableRows(IEnumerable<RuntimeRowRecord> records,CancellationToken cancellation){
+        using var edit=this.BeginTransaction(cancellation);
+        var shapes=this.ReadPortableDefinitions().ToDictionary(static definition=>definition.ObjectId,this.GetShape);
+        foreach(var record in records){
+            cancellation.ThrowIfCancellationRequested();
+            if(!shapes.TryGetValue(record.Key.ObjectId,out var shape)){
+                throw new InvalidDataException($"実行時に作った表の行に、定義のない表の番号 {record.Key.ObjectId} があります。");
+            }else{
+                _=Decode(record.Payload,shape);
+            }
+            this.ApplyMutation(()=>{
+                if(!this.rows.Add(record)){
+                    throw new InvalidDataException("実行時に作った表の行の番号が重複しています。");
+                }else{
+                }
+            });
+        }
+        edit.Commit();
+    }
+
     internal void CaptureGenerationBackup(string dataDestination,Action<Predicate<string>> copyGeneration,CancellationToken cancellation){
         this.owner.CaptureRuntimeBackup(()=>{
             var persistent=this.ReadDefinitions().Where(definition=>!definition.Dropped&&definition.Assembly is not null).ToArray();
@@ -396,16 +465,18 @@ public sealed class RuntimeSqlCatalog{
         return state;
     }
 
-    private void PutState(State state){
+    private void PutState(State state)=>this.catalog.SetStorageRow(new(0),EncodeState(state));
+    private static RuntimeCatalogRecord EncodeState(State state){
         var payload=new byte[28];
         BinaryPrimitives.WriteInt32LittleEndian(payload,StateFormat);
         BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(4),state.NextObjectId);
         BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(12),state.NextRowId);
         BinaryPrimitives.WriteInt64LittleEndian(payload.AsSpan(20),state.Revision);
-        this.catalog.SetStorageRow(new(0),new(new(0),payload));
+        return new(new(0),payload);
     }
 
-    private void PutDefinition(Definition value){
+    private void PutDefinition(Definition value)=>this.catalog.SetStorageRow(new(value.ObjectId),EncodeDefinition(value));
+    private static RuntimeCatalogRecord EncodeDefinition(Definition value){
         using var stream=new MemoryStream();
         using var writer=new BinaryWriter(stream,Utf8,leaveOpen:true);
         writer.Write(DefinitionFormat);
@@ -431,8 +502,7 @@ public sealed class RuntimeSqlCatalog{
             WriteOptionalText(writer,assembly.FileName);
         }
         if(stream.Length>1024*1024){throw new InvalidOperationException("Runtime definition is too large.");}
-        var key=new RuntimeCatalogKey(value.ObjectId);
-        this.catalog.SetStorageRow(key,new(key,stream.ToArray()));
+        return new(new(value.ObjectId),stream.ToArray());
     }
 
     private static Definition DecodeDefinition(RuntimeCatalogRecord record){

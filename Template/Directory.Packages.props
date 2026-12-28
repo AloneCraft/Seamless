@@ -1,0 +1,6 @@
+<Project>
+  <!-- テンプレートは利用者がリポジトリの外へ複製して使うので、版は各プロジェクトに書く。 -->
+  <PropertyGroup>
+    <ManagePackageVersionsCentrally>false</ManagePackageVersionsCentrally>
+  </PropertyGroup>
+</Project>

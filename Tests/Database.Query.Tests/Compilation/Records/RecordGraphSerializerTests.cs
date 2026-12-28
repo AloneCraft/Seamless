@@ -132,7 +132,7 @@ public sealed class RecordGraphSerializerTests{
         scope.Codecs.UseRecordGraphSerialization(scope.Budget,scope.CancellationToken);
         var values=new[]{-0.0};var node=new Node(values);node.Link(node);
         var input=new Graph(node,node,values);
-        Assert.StartsWith("seamless-record-graph-v1|",scope.Codecs.Get<Graph>().FormatId);
+        Assert.StartsWith("seamless-record-graph-v2|",scope.Codecs.Get<Graph>().FormatId);
         using(var buffer=scope.Encode(input)){
             Assert.True(scope.Budget.MemoryBytes>=buffer.Memory.Length);
             var result=scope.Codecs.Get<Graph>().Decode(buffer.Memory.Span);
@@ -155,6 +155,73 @@ public sealed class RecordGraphSerializerTests{
         byte[] invalidReference=[..RecordGraphSerializer<object>.Serialize(null!),1];
         invalidReference[36]=1;
         Assert.Throws<InvalidDataException>(()=>RecordGraphSerializer<object>.Deserialize(invalidReference));
+    }
+
+    /// <summary>保存した値を読めなくしないため、バイトの並びそのものを固定の値で確かめる。</summary>
+    [Fact,Trait("Category","Unit")]
+    public void Format_UsesNamesInsteadOfBuildNumbers(){
+        var assembly=typeof(RecordGraphSerializerTests).Assembly.GetName().Name!;
+        var name=typeof(Pair<>).FullName!;
+        var core=typeof(int).Assembly.GetName().Name!;
+        const string start="seamless-record-graph-v2|normalization-v1|";
+        var integer=Hash(start+core+"/System.Int32[]");
+        var pair=Hash(start+assembly+"/"+name+"["+core+"/System.Int32[]]{1 First:"+core+"/System.Int32[]@}{2 Second:"+core+"/System.Int32[]@}");
+        byte[] text(string value)=>[(byte)value.Length,..System.Text.Encoding.UTF8.GetBytes(value)];
+        Assert.Equal([.."SRG2"u8,..pair,1,0,0,0,2,0,0,0],RecordGraphSerializer<Pair<int>>.Serialize(new(1,2)));
+        //object に入れた値は、DLL の名前と型の名前を書く
+        byte[] expected=[.."SRG2"u8,..Hash(start+core+"/System.Object[]"),2,1,0,1,1,..text(assembly),..text(name),1,0,2,1,..text(core),..text("System.Int32"),0,..integer,..pair,1,0,0,0,2,0,0,0];
+        Assert.Equal(expected,RecordGraphSerializer<object>.Serialize(new Pair<int>(1,2)));
+        Assert.Equal(new Pair<int>(1,2),RecordGraphSerializer<object>.Deserialize(expected));
+        static byte[] Hash(string schema)=>System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(schema));
+    }
+
+    [Fact,Trait("Category","Unit")]
+    public void Rebuild_KeepsTheFormatButChangedColumnsAreRejected(){
+        const string source="public sealed class Row{public int First;public int Second;public object? Inner;public Mode Mode;}public enum Mode{None}";
+        var first=Build(source);
+        //前に型を足して、番号がずれるようにする
+        var second=Build("public sealed class Added{public int A;}"+source);
+        Assert.NotEqual(first.Module.ModuleVersionId,second.Module.ModuleVersionId);
+        Assert.NotEqual(first.MetadataToken,second.MetadataToken);
+        var bytes=Write(first);
+        Assert.Equal(bytes,Write(second));
+        var read=Read(second,bytes);
+        Assert.Equal(1,second.GetField("First")!.GetValue(read));
+        Assert.Equal(second,second.GetField("Inner")!.GetValue(read)!.GetType());
+        //同じ型の列の入れ替え、列挙型の幅の違い
+        foreach(var changed in new[]{source.Replace("First;public int Second","Second;public int First"),source.Replace("enum Mode","enum Mode:long")}){
+            Assert.IsType<InvalidDataException>(Assert.Throws<TargetInvocationException>(()=>Read(Build(changed),bytes)).InnerException);
+        }
+        static Type Build(string text){
+            using var output=new MemoryStream();
+            var compilation=Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create("RecordGraphRebuild",[Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(text)],
+                [Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location)],new(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+            var result=compilation.Emit(output);
+            Assert.True(result.Success,string.Join('\n',result.Diagnostics));
+            output.Position=0;
+            return new AssemblyLoadContext("record-graph-rebuild",true).LoadFromStream(output).GetType("Row",true)!;
+        }
+        static byte[] Write(Type type){
+            var value=Activator.CreateInstance(type)!;
+            type.GetField("First")!.SetValue(value,1);
+            type.GetField("Second")!.SetValue(value,2);
+            type.GetField("Inner")!.SetValue(value,Activator.CreateInstance(type));
+            return (byte[])typeof(RecordGraphSerializerTests).GetMethod(nameof(SerializeValue),BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(type).Invoke(null,[value])!;
+        }
+        static object Read(Type type,byte[] data)=>typeof(RecordGraphSerializerTests).GetMethod(nameof(DeserializeValue),BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(type).Invoke(null,[data])!;
+    }
+    private static byte[] SerializeValue<T>(T value)=>RecordGraphSerializer<T>.Serialize(value);
+    private static T DeserializeValue<T>(byte[] bytes)=>RecordGraphSerializer<T>.Deserialize(bytes);
+
+    [Fact,Trait("Category","Unit")]
+    public void TypeNames_CannotLoadOtherAssemblies(){
+        var bytes=RecordGraphSerializer<object>.Serialize(new Node([]));
+        var assembly=typeof(Node).Assembly.GetName().Name!;
+        var start=bytes.AsSpan(0,42+assembly.Length).ToArray();
+        foreach(var name in new[]{"","Missing.Type","System.Collections.Generic.List`1[[Unknown.Type, Unknown]]","A[]","A*"}){
+            Assert.Throws<InvalidDataException>(()=>RecordGraphSerializer<object>.Deserialize([..start,(byte)name.Length,..System.Text.Encoding.UTF8.GetBytes(name),0,..new byte[32]]));
+        }
+        Assert.DoesNotContain(AssemblyLoadContext.All.SelectMany(static context=>context.Assemblies),static loaded=>loaded.GetName().Name=="Unknown");
     }
 
     [Fact,Trait("Category","Unit")]

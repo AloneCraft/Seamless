@@ -20,6 +20,9 @@ internal static class TestProcessEntryPoint{
         if(arguments.Length>0&&arguments[0]=="--join-lookup-resources"){
             return global::Test.Management.JoinLookupResourceProbe.Run(arguments[1..]);
         }
+        if(arguments is ["--migration-old",var step,var migrationRoot]){
+            return DatabaseMigration.RunOldStepAsync(step,migrationRoot);
+        }
         return Task.FromResult(CrashProbe.Main(arguments));
     }
 }

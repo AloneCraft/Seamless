@@ -76,17 +76,16 @@ public static class SqlServerUdtBinary{
         if(types.Contains(typeof(SqlGeography))){registry.Register<SqlGeography>(new SpatialCodec<SqlGeography>());}
     }
 
+    /// <summary>SQL Server 固有の型の変換を全部登録した、保存と受け渡しの変換の組。</summary>
+    internal static CodecRegistry CreateRegistry(){
+        var registry=new CodecRegistry();
+        registry.Register<SqlHierarchyId>(new HierarchyCodec());
+        registry.Register<SqlGeometry>(new SpatialCodec<SqlGeometry>());
+        registry.Register<SqlGeography>(new SpatialCodec<SqlGeography>());
+        return registry;
+    }
     internal readonly struct StoreSerializer<T>:global::Seamless.Collections.Serializers.IStrategy<T>{
-        private static readonly IAdapter<T> Codec=CreateCodec();
-
-        private static IAdapter<T> CreateCodec(){
-            var registry=new CodecRegistry();
-            registry.Register<SqlHierarchyId>(new HierarchyCodec());
-            registry.Register<SqlGeometry>(new SpatialCodec<SqlGeometry>());
-            registry.Register<SqlGeography>(new SpatialCodec<SqlGeography>());
-            return registry.Get<T>();
-        }
-
+        private static readonly IAdapter<T> Codec=CreateRegistry().Get<T>();
         public static ReadOnlySpan<byte> Serialize(ref T value){
             var bytes=new byte[Codec.GetEncodedLength(value)];
             Codec.Encode(value,bytes);

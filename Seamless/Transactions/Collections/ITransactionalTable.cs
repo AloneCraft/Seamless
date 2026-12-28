@@ -13,6 +13,10 @@ public interface ITransactionalTable<TKey,TRecord>:ITransactionParticipant where
 }
 internal interface ITableChanges:ITransactionChanges{
     bool HasPendingWrites{get;}
+    /// <summary>今の中身へ戻れる位置を覚える。行は写さない。</summary>
+    IDisposable CreateUndoPoint();
+    /// <summary>位置まで戻した中身を新しい変更集合へ引き渡す。途中だった列挙が続かないように、この変更集合は使えなくする。</summary>
+    ITransactionChanges Rewind(IDisposable point);
 }
 internal interface ITableChanges<TKey,TRecord>:ITableChanges where TKey:notnull{
     (bool Found,TRecord Row) Read(TKey key);

@@ -12,21 +12,38 @@ public class SnapshotLinkProbe {
         string digest;
         var alias=Path.Combine(root,"snapshot");
         var tuning=new TsavoriteTuning{PageSize=4096,SegmentSize=65536,LogMemorySize=65536,IndexSize=4096};
+        // 別のプロセスが、ハードリンクを作り、開いたまま内容を2回読む。
         using var reader=new Process();
-        reader.StartInfo=new ProcessStartInfo("powershell"){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
+        reader.StartInfo=new ProcessStartInfo{UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true};
         reader.StartInfo.Environment["LINK_PATH"]=alias;
-        reader.StartInfo.ArgumentList.Add("-NoProfile");
-        reader.StartInfo.ArgumentList.Add("-Command");
-        reader.StartInfo.ArgumentList.Add("""
-            $ErrorActionPreference='Stop'
-            New-Item -ItemType HardLink -Path $env:TAIL_LINK -Target $env:TAIL_PATH | Out-Null
-            New-Item -ItemType HardLink -Path $env:LINK_PATH -Target $env:SOURCE_PATH | Out-Null
-            $f=[IO.File]::Open($env:LINK_PATH,'Open','Read','ReadWrite,Delete')
-            function ReadDigest { $f.Position=0; [Console]::WriteLine([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','')) }
-            ReadDigest
-            if([Console]::ReadLine() -eq 'check'){ReadDigest}
-            $f.Dispose()
-            """);
+        if(OperatingSystem.IsWindows()){
+            reader.StartInfo.FileName="powershell";
+            reader.StartInfo.ArgumentList.Add("-NoProfile");
+            reader.StartInfo.ArgumentList.Add("-Command");
+            reader.StartInfo.ArgumentList.Add("""
+                $ErrorActionPreference='Stop'
+                New-Item -ItemType HardLink -Path $env:TAIL_LINK -Target $env:TAIL_PATH | Out-Null
+                New-Item -ItemType HardLink -Path $env:LINK_PATH -Target $env:SOURCE_PATH | Out-Null
+                $f=[IO.File]::Open($env:LINK_PATH,'Open','Read','ReadWrite,Delete')
+                function ReadDigest { $f.Position=0; [Console]::WriteLine([BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($f)).Replace('-','')) }
+                ReadDigest
+                if([Console]::ReadLine() -eq 'check'){ReadDigest}
+                $f.Dispose()
+                """);
+        }else{
+            reader.StartInfo.FileName="/bin/sh";
+            reader.StartInfo.ArgumentList.Add("-c");
+            reader.StartInfo.ArgumentList.Add("""
+                set -e
+                ln "$TAIL_PATH" "$TAIL_LINK"
+                ln "$SOURCE_PATH" "$LINK_PATH"
+                exec 3<"$LINK_PATH"
+                read_digest(){ sha256sum /proc/self/fd/3 | cut -c1-64 | tr a-f A-F; }
+                read_digest
+                read -r line
+                if [ "$line" = check ]; then read_digest; fi
+                """);
+        }
         using(var owner=global::Seamless.Execution.Store.Open(path)){
             using var data=owner.CreateTsavorite<long,long>("records",tuning);
             using(var d=data.Create()){

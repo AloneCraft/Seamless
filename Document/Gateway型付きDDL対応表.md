@@ -18,7 +18,7 @@
 | time(n) | TimeOnly | 対応、n 0～7 | 精度を丸め、日末では最終時刻へ留める | 型付き値・文字列・日末を実機比較 |
 | datetime2(n) | DateTime | 対応、n 0～7 | 精度を丸め、日付繰上げと範囲を検査 | 精度と日付繰上げを実機比較 |
 | datetime／smalldatetime | DateTime | 対応 | datetime の 1/300 秒、smalldatetime の分丸め・範囲 | 29.998／29.999 秒と日付範囲を比較 |
-| datetimeoffset(n) | DateTimeOffset | 対応、n 0～7 | offset を保持し、精度・範囲を検査 | 実接続と日付繰上げを比較 |
+| datetimeoffset(n) | DateTimeOffset | 対応、n 0～7 | 時差は保持せず、同じ瞬間の時差0（UTC）にそろえて保存する。そのため、日付や月を取り出す SQL の答えは UTC のものになる。精度・範囲を検査 | 実接続と日付繰上げを比較 |
 | rowversion／timestamp | Byte[8] | 対応、表ごとに１列。SQL カタログでは timestamp | DB 共通の永続採番、INSERT／UPDATE、追加列の既存行生成、@@DBTS。明示 INSERT は DEFAULT 以外拒否、明示 UPDATE は拒否 | SQL Server の取消・DEFAULT・NULL メタデータを比較。Native・取り込み・列削除・checkpoint／再起動も確認 |
 | sql_variant／CLR UDT／空間型など | 型別の表現・演算が必要 | 型付き DDL の対応表外 | バイナリ取り込みと専用演算を同一視しない | 全受け入れ未完了 |
 

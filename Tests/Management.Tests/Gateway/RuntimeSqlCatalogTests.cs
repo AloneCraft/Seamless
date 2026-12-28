@@ -419,7 +419,9 @@ public sealed class RuntimeSqlCatalogTests{
             SqlParameter[] different=[new(command.Parameter,SqlType.BigInt,false)];
             Assert.NotSame(first,Prepare(different));
             const string aggregateSql="SELECT Id, SUM(Points) AS Total FROM dbo.Scores GROUP BY Id";
-            Assert.Contains("SqlGrouping",Prepare([],aggregateSql).GeneratedCSharp,StringComparison.Ordinal);
+            // 行を並べ替えずに集計できる文は、生成した C# を使わない。重複を除く集計は、並べ替えた行を生成した C# で集計する
+            Assert.Null(Prepare([],aggregateSql).GeneratedCSharp);
+            Assert.Contains("SqlGrouping",Prepare([],"SELECT Id, SUM(DISTINCT Points) AS Total FROM dbo.Scores GROUP BY Id").GeneratedCSharp,StringComparison.Ordinal);
             var aggregated=Assert.Single(Assert.Single(execution.Exec(aggregateSql,session,dialect:command.Dialect)).Rows);
             Assert.Equal(points,Convert.ToInt64(aggregated[1],global::System.Globalization.CultureInfo.InvariantCulture));
             return first;

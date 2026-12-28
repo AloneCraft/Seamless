@@ -23,10 +23,13 @@ public sealed record DatabaseTableDeclaration(string Path,PropertyInfo[] Access)
         IsTransactionalTable(definition)||definition==typeof(Set<,>)||definition==typeof(Set<>));
     private static bool IsTransactionalTable(Type definition)=>definition==typeof(Table<,>)||definition==typeof(Table<>)||
         definition==typeof(Relation<,>)||definition==typeof(Relation<>);
-    private static DatabaseTableDeclaration[] ReadMatching(Type type,Func<Type,bool> matches){var result=new List<DatabaseTableDeclaration>();Walk(type,"",[],new global::System.Collections.Generic.HashSet<Type>());return result.ToArray();
+    /// <summary>公開していないプロパティも含む、保存する表の宣言。</summary>
+    internal static DatabaseTableDeclaration[] ReadAllStoredCollections(Type type)=>ReadMatching(type,static definition=>
+        IsTransactionalTable(definition)||definition==typeof(Set<,>)||definition==typeof(Set<>),BindingFlags.NonPublic);
+    private static DatabaseTableDeclaration[] ReadMatching(Type type,Func<Type,bool> matches,BindingFlags more=default){var result=new List<DatabaseTableDeclaration>();Walk(type,"",[],new global::System.Collections.Generic.HashSet<Type>());return result.ToArray();
         void Walk(Type owner,string prefix,PropertyInfo[] access,global::System.Collections.Generic.HashSet<Type> ancestors){
             if(!ancestors.Add(owner)){throw new InvalidOperationException("Recursive schema type: "+owner.FullName);}
-            try{foreach(var property in owner.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.GetIndexParameters().Length==0)){
+            try{foreach(var property in owner.GetProperties(BindingFlags.Public|BindingFlags.Instance|more).Where(property=>property.GetIndexParameters().Length==0)){
                 var path=prefix+property.Name;var chain=access.Append(property).ToArray();var value=property.PropertyType;
                 if(typeof(DatabaseSchema).IsAssignableFrom(value)){Walk(value,path+".",chain,ancestors);}
                 else if(value.IsGenericType&&matches(value.GetGenericTypeDefinition())){result.Add(new(path,chain));}

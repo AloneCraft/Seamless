@@ -2,7 +2,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
-internal class Join(int 番号,Enumerable outer,Enumerable inner,FuncFragment outerKeySelector,FuncFragment innerKeySelector,FuncFragment resultSelector,string comparer):JoinBase(番号,outer,inner,outerKeySelector,innerKeySelector,resultSelector,comparer) {
+internal class Join(int 番号,Enumerable outer,Enumerable inner,KeySelector outerKeySelector,KeySelector innerKeySelector,FuncFragment resultSelector,string comparer):JoinBase(番号,outer,inner,outerKeySelector,innerKeySelector,resultSelector,comparer) {
     private JoinConsumptionPlan? consumptionPlan;
     internal bool 段階の入出力を計測するか{get;set;}
     internal bool 段階の探索経路を計測するか{get;set;}

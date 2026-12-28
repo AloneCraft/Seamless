@@ -177,6 +177,7 @@ public sealed partial class ManagementStore{
         return File.Exists(path)&&new FileInfo(path).Length==0;
     }
     internal void SetDeletionMarker(string name,bool pending){
+        this.RequireWritable();
         if(!ManagementPlacement.IsEntryName(name)){throw new ManagementException("Validation","削除予定を保存できないDB名です。"+name);}
         var path=this.DeletionPath(name);
         SourceWorkspace.CheckLinks(path);
@@ -384,7 +385,15 @@ public sealed partial class ManagementStore{
     internal string SaveDraftFile(Draft draft,bool local=false,string? replaceHash=null,bool? editing=null)=>
         this.WriteDraftFile(draft,this.FindDraftFile(draft.Owner,draft.Definition.Id),local,replaceHash,editing);
 
+    /// <summary>下書きのファイルは管理情報の取引を通らないので、「読み取りだけの確認」の間は、ここで断る。</summary>
+    private void RequireWritable(){
+        if(this.WriteRefusal is {} refusal){
+            throw new ManagementException("ReadOnly",refusal);
+        }else{
+        }
+    }
     private string WriteDraftFile(Draft draft,(string Path,StoredDraft File)? existing,bool local=false,string? replaceHash=null,bool? editing=null,string? queryDatabaseId=null){
+        this.RequireWritable();
         var previousPath=existing?.Path;
         if(existing is{} found){local=IsLocalDraft(found.Path);replaceHash??=found.File.SourceHash;}
         var active=this.Read<DefinitionVersion>("active",draft.Definition.Id);
@@ -459,6 +468,7 @@ public sealed partial class ManagementStore{
     }
 
     internal void DeleteDraftFile(string owner,string id,string? expectedHash=null){
+        this.RequireWritable();
         if(this.FindDraftFile(owner,id) is not{} entry){return;}
         CheckDraftReplacement(entry,expectedHash??entry.File.SourceHash);
         if(entry.File.Plain&&IsLocalDraft(entry.Path)&&entry.File.Draft is{} removed){

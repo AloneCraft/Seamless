@@ -229,7 +229,7 @@ internal static class MemberBodyInlining{
         &&IsDatabaseReaderInterface(reader);
 
     /// <summary>DB の生成器が作る IReader と、それを実装する Reader・TypedTransaction・スキーマの入口か。</summary>
-    private static bool IsDatabaseEntryType(ITypeSymbol? type)=>
+    internal static bool IsDatabaseEntryType(ITypeSymbol? type)=>
         type is INamedTypeSymbol named&&(IsDatabaseReaderInterface(named)||named.AllInterfaces.Any(IsDatabaseReaderInterface));
 
     private static bool IsDatabaseReaderInterface(INamedTypeSymbol type)=>
@@ -304,10 +304,8 @@ internal static class MemberBodyInlining{
             bool flag=>SyntaxFactory.LiteralExpression(flag?SyntaxKind.TrueLiteralExpression:SyntaxKind.FalseLiteralExpression),
             string text=>SyntaxFactory.LiteralExpression(SyntaxKind.StringLiteralExpression,SyntaxFactory.Literal(text)),
             char character=>SyntaxFactory.LiteralExpression(SyntaxKind.CharacterLiteralExpression,SyntaxFactory.Literal(character)),
-            int number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            long number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            decimal number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
-            double number=>SyntaxFactory.LiteralExpression(SyntaxKind.NumericLiteralExpression,SyntaxFactory.Literal(number)),
+            // SyntaxFactory.Literal は -0.0 の符号を落とし、(E)-1 のように、読み直すと引き算になる形も作る。
+            int or long or decimal or double=>SyntaxFactory.ParseExpression(FLinqIncrementalGenerator.RenderConstantValue(value)),
             _=>null!,
         };
         if(literal is null){return false;}

@@ -79,6 +79,8 @@ internal abstract class FuncFragment {
     public (int Minimum,int Maximum)? SmallIntKeyRange;
     public bool IsDirectJoinKeyMethod;
     public ISymbol? DirectJoinKeyMember;
+    /// <summary>結果に出ないキーとして、そろえるかどうかの判断を済ませたか。</summary>
+    internal bool IsNormalizedKey;
     public string[] TupleHashMembers=[];
     // 代入文として inline 展開する具体実装を派生型に任せる。
     public virtual string RenderInlineAssign(string destination,int number,params string[] arguments) {

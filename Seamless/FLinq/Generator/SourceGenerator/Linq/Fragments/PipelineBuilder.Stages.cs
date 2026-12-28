@@ -104,21 +104,24 @@ internal static partial class PipelineBuilder {
             case "Concat":
                 return TryAppendConcatStage(invocation,services,ref uniqueNumber,stages,currentElementType);
             case "Append":
-                return TryAppendElementStage(PipelineStageKind.Append,invocation,services,stages,currentElementType);
+                return TryAppendElementStage(PipelineStageKind.Append,semanticModel,invocation,services,stages,currentElementType);
             case "Prepend":
-                return TryAppendElementStage(PipelineStageKind.Prepend,invocation,services,stages,currentElementType);
+                return TryAppendElementStage(PipelineStageKind.Prepend,semanticModel,invocation,services,stages,currentElementType);
             case "OrderBy":
-                return TryAppendOrderStage(PipelineStageKind.OrderBy,invocation,method,services,ref uniqueNumber,stages,currentElementType);
+                return TryAppendOrderStage(PipelineStageKind.OrderBy,semanticModel,invocation,method,services,ref uniqueNumber,stages,currentElementType);
             case "OrderByDescending":
-                return TryAppendOrderStage(PipelineStageKind.OrderByDescending,invocation,method,services,ref uniqueNumber,stages,currentElementType);
+                return TryAppendOrderStage(PipelineStageKind.OrderByDescending,semanticModel,invocation,method,services,ref uniqueNumber,stages,currentElementType);
             case "ThenBy":
-                return TryAppendOrderStage(PipelineStageKind.ThenBy,invocation,method,services,ref uniqueNumber,stages,currentElementType);
+                return TryAppendOrderStage(PipelineStageKind.ThenBy,semanticModel,invocation,method,services,ref uniqueNumber,stages,currentElementType);
             case "ThenByDescending":
-                return TryAppendOrderStage(PipelineStageKind.ThenByDescending,invocation,method,services,ref uniqueNumber,stages,currentElementType);
+                return TryAppendOrderStage(PipelineStageKind.ThenByDescending,semanticModel,invocation,method,services,ref uniqueNumber,stages,currentElementType);
             case "GroupBy":
                 return TryAppendGroupByStage(semanticModel,invocation,method,services,ref uniqueNumber,stages,ref currentElementType);
             case "Reverse":
-                stages.Add(new PipelineStage(PipelineStageKind.Reverse,null,null,currentElementType,currentElementType));
+                stages.Add(new PipelineStage(PipelineStageKind.Reverse,null,null,currentElementType,currentElementType){
+                    NeedsForwardEvaluation=EvaluationEffectAnalysis.HasEffectBefore(invocation,semanticModel),
+                    WritesInQuery=EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel),
+                });
                 return true;
             case "DefaultIfEmpty":
                 return TryAppendDefaultIfEmptyStage(invocation,services,stages,currentElementType);
@@ -150,7 +153,9 @@ internal static partial class PipelineBuilder {
                     return false;
                 }
                 // Func=null signals identity key (element itself)
-                stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist));
+                stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist){
+                    WritesInQuery=EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel),
+                });
                 return true;
             }
             case "SkipLast":
@@ -545,6 +550,7 @@ internal static partial class PipelineBuilder {
 
     private static bool TryAppendElementStage(
         PipelineStageKind kind,
+        SemanticModel semanticModel,
         InvocationExpressionSyntax invocation,
         PipelineBuildServices services,
         List<PipelineStage> stages,
@@ -554,7 +560,9 @@ internal static partial class PipelineBuilder {
         }
         var elementExpression = invocation.ArgumentList.Arguments[0].Expression;
         var element = services.RenderExpression(elementExpression);
-        stages.Add(new PipelineStage(kind,null,element,currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(elementExpression,null)));
+        stages.Add(new PipelineStage(kind,null,element,currentElementType,currentElementType,containsNoHoist: EvaluationMarkAnalysis.ContainsNoHoist(elementExpression,null)){
+            ElementNeedsEvaluation=!EvaluationEffectAnalysis.IsSettled(elementExpression,semanticModel),
+        });
         return true;
     }
 
@@ -579,6 +587,7 @@ internal static partial class PipelineBuilder {
 
     private static bool TryAppendOrderStage(
         PipelineStageKind kind,
+        SemanticModel semanticModel,
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
         PipelineBuildServices services,
@@ -609,14 +618,15 @@ internal static partial class PipelineBuilder {
             containsNoHoist=EvaluationMarkAnalysis.ContainsNoHoist(comparerExpression,null);
         }
         var descending = kind is PipelineStageKind.OrderByDescending or PipelineStageKind.ThenByDescending;
+        var writes = EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel);
         // 恒等のキー選択子(x => x)は Order()/OrderDescending() と同じ(キーを計算しない経路)にする。.NoHoist 付きは評価を残す。
         if(keySelector.IsIdentity
             &&!keySelector.ContainsNoHoist
             &&keySelector.ReturnTypeName==currentElementType) {
-            stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist));
+            stages.Add(new PipelineStage(kind,null,comparer,currentElementType,currentElementType,keyType: currentElementType,descending: descending,containsNoHoist: containsNoHoist){WritesInQuery=writes});
             return true;
         }
-        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,descending: descending,containsNoHoist: containsNoHoist));
+        stages.Add(new PipelineStage(kind,keySelector,comparer,currentElementType,currentElementType,keyType: keySelector.ReturnTypeName,descending: descending,containsNoHoist: containsNoHoist){WritesInQuery=writes});
         return true;
     }
 

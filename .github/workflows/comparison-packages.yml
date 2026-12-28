@@ -3,12 +3,14 @@ name: Comparison package consumers
 on:
   push:
     paths:
+      - 'Directory.Packages.props'
       - 'Seamless*/**'
       - 'TestSeamless/**'
       - 'Tests/Database.Query.Tests/**'
       - '.github/workflows/comparison-packages.yml'
   pull_request:
     paths:
+      - 'Directory.Packages.props'
       - 'Seamless*/**'
       - 'TestSeamless/**'
       - 'Tests/Database.Query.Tests/**'

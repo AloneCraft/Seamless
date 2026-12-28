@@ -140,11 +140,20 @@ internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueS
     }
 
     public SerializedDictionary(string path,long initialCapacity = 16,long initialDataCapacity = 4096)
-        : base(path,initialCapacity,initialDataCapacity) {
+        : this(path,initialCapacity,initialDataCapacity,null) {
     }
 
     public SerializedDictionary(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning)
-        : base(path,initialCapacity,initialDataCapacity,tuning) {
+        : base(Checked(path),initialCapacity,initialDataCapacity,tuning) {
+    }
+
+    // 保存できない型は、ファイルを作る前に断る。Entry からは、クラスのキーや値の中が見えない。
+    private static string Checked(string path) {
+        StoredValue<TKey>.ThrowIfRefused();
+        StoredValue<TValue>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<TKey,TKeySerializer>();
+        MemoryPackShape.ThrowIfTruncated<TValue,TValueSerializer>();
+        return path;
     }
 
     // Entry payload=[keyLen][keyBytes][valLen][valBytes]。キーのバイト範囲を索引キーにする。
@@ -172,14 +181,19 @@ internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueS
         : throw new KeyNotFoundException();
 
     public void Set(TKey key,TValue value) => this.Add(new Entry(key,value));
+    // Entry のままでは、キーや値がクラスのときに中がそろわない。
+    public override void Add(Entry item) =>
+        this.AddAsIs(new Entry(StoredValue<TKey>.Normalize(item.Key),StoredValue<TValue>.Normalize(item.Value)));
 
     public bool ContainsKey(TKey key) {
+        key=StoredValue<TKey>.Normalize(key);
         var keyBytes = TKeySerializer.Serialize(ref key);
         return this.TryLookupKey(keyBytes,out _);
     }
 
     // O(1) 索引 lookup → 一致時のみ値のみ deserialize(キーは索引側でバイト透過比較=技法d)。
     public bool TryGetValue(TKey key,[MaybeNullWhen(false)] out TValue value) {
+        key=StoredValue<TKey>.Normalize(key);
         var keyBytes = TKeySerializer.Serialize(ref key);
         if(this.TryLookupKey(keyBytes,out var recordOffset)) {
             value=ExtractValue(this.ReadRecordPayload(recordOffset));

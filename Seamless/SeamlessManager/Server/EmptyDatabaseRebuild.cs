@@ -1,14 +1,23 @@
-using System.Diagnostics;
 using System.Globalization;
-using System.Text;
-
+using Seamless.Database.Transfer;
 namespace Seamless.Management.Server;
 
 internal static class EmptyDatabaseRebuild{
-    internal static string Verify(string root,string id,long version,string artifact,string? transfer=null){
+    internal static string Verify(string root,string id,long version,string artifact,string? transfer=null)=>
+        Read(root,id,version,artifact,empty:transfer is null,(instance,receipt)=>{
+            if(transfer is null){
+                RequireEmpty(instance);
+            }else{
+                HostRebuildRows.Export(instance,transfer,receipt);
+            }
+        });
+    /// <summary>公開版を開いたまま、頼まれた表の行を返す。</summary>
+    internal static void Serve(string root,string id,long version,string artifact,Stream requests,Stream output)=>
+        _=Read(root,id,version,artifact,empty:false,(instance,receipt)=>HostRebuildRows.Serve(instance,receipt,requests,output));
+    private static string Read(string root,string id,long version,string artifact,bool empty,Action<DatabaseInstance,string> read){
         using var owner=Program.LockOffline(root);
         using var store=new ManagementStore(root,owner,true);
-        var active=Target(store,id,version,artifact,empty:transfer is null);
+        var active=Target(store,id,version,artifact,empty:empty);
         using var runtime=new NativeRuntime(store,startAuditWorker:false);
         var generation=Path.GetFullPath(Path.Combine(store.Root,active.StoragePath));
         var relative=Path.GetRelativePath(store.Root,generation);
@@ -18,13 +27,11 @@ internal static class EmptyDatabaseRebuild{
         SourceWorkspace.CheckLinks(Path.Combine(generation,"data"));
         using(var instance=new DatabaseInstance(active.Definition,Path.Combine(generation,"data"),runtime.ReadArtifact(active))){
             instance.Open();
-            if(transfer is null){RequireEmpty(instance);}
-            else{HostRebuildRows.Export(instance,transfer,Receipt(store.InstanceId,id,version,artifact));}
+            read(instance,Receipt(store.InstanceId,id,version,artifact));
         }
         return Receipt(store.InstanceId,id,version,artifact);
     }
-
-    internal static OperationInfo Run(string root,string id,long version,string artifact,string backup,string verificationCopy,string verifier,CancellationToken cancellation,bool preserveRows=false){
+    internal static OperationInfo Run(string root,string id,long version,string artifact,string backup,string verificationCopy,string verifier,CancellationToken cancellation,bool preserveRows=false,TimeSpan? idleLimit=null){
         root=Path.GetFullPath(root);backup=Path.GetFullPath(backup);verificationCopy=Path.GetFullPath(verificationCopy);verifier=Path.GetFullPath(verifier);
         foreach(var path in new[]{root,backup,verificationCopy,verifier}){SourceWorkspace.CheckLinks(path);}
         if(Path.GetRelativePath(backup,verificationCopy).Split(Path.DirectorySeparatorChar)[0]!=".."||
@@ -39,58 +46,119 @@ internal static class EmptyDatabaseRebuild{
         using var store=new ManagementStore(root,owner,true);
         var active=Target(store,id,version,artifact,empty:!preserveRows);
         var receipt=Receipt(store.InstanceId,id,version,artifact);
-        var transfer=preserveRows?Path.Combine(verificationCopy,"host-rebuild-rows.bin"):null;
-        RequireVerified(verifier,verificationCopy,receipt,id,version,artifact,cancellation,transfer);
-        using var rows=transfer is null?null:new HostRebuildRows(transfer,receipt);
-        var nextVersion=checked(version+1);
-        var drafts=store.DraftHeaders().Where(draft=>draft.Definition.Id==id&&draft.BaseVersion==version)
-            .Select(draft=>store.ReadDraft(draft.Owner,id)!)
-            .Select(draft=>draft with{BaseVersion=nextVersion,Revision=checked(draft.Revision+1)}).ToArray();
+        var limit=idleLimit??SourceHost.DefaultIdleLimit;
+        RowTransfer? rows=null;
+        if(preserveRows){
+            MigrationInspection.RequireSettled(Path.Combine(verificationCopy,active.StoragePath,"data"));
+            rows=HostRebuildRows.Open(verifier,verificationCopy,receipt,id,version,artifact,limit,cancellation);
+        }else{
+            SourceHost.RequireOutput(verifier,HostRebuildRows.Arguments("verify-empty-database",verificationCopy,id,version,artifact),receipt,limit,cancellation);
+        }
+        using var opened=rows;
+        return Republish(store,active,rows,backup,()=>_=Target(store,id,version,artifact,empty:!preserveRows),cancellation);
+    }
+    /// <summary>今の定義をこの版でビルドし直し、行を入れた新しい世代を、1つ進めた版として公開する。登録クエリと、その版から始めた下書きも進める。</summary>
+    /// <param name="rows">入れる行。null なら、行を持つ宣言のない DB に限る。</param>
+    /// <param name="backup">操作の記録に残す、退避の場所。</param>
+    /// <param name="recheck">切り替える直前に、対象が変わっていないことを確かめる。</param>
+    internal static OperationInfo Republish(ManagementStore store,DefinitionVersion active,RowTransfer? rows,string? backup,Action recheck,CancellationToken cancellation){
+        var id=active.Definition.Id;
+        var nextVersion=checked(active.Version+1);
         var operation=new OperationInfo(Guid.NewGuid(),"offline-maintenance",active.Database,id,OperationState.Running,null,null,DateTimeOffset.UtcNow,BackupPath:backup);
         var builder=new DraftSdkBuilder(store.SdkBuildWorkRoot,store.SourceBuilds,store.UsesDefaultBuildWorkRoot);
         using var compiled=builder.Build(active.Definition,cancellation);
-        using var runtime=new NativeRuntime(store,startAuditWorker:false);
+        if(compiled.ImportedBuild is null){
+            throw new ManagementException("Validation",$"DB {active.Database} を今の版でビルドできません。"+string.Join(" ",compiled.Result.Diagnostics
+                .Where(static item=>item.Severity=="Error").Take(5).Select(static item=>$"{item.Code}: {item.Message}")));
+        }else{
+        }
+        using var runtime=new NativeRuntime(store,startAuditWorker:false){SdkBuilder=builder};
         runtime.Publish(active.Definition,cancellation,publication=>{
             cancellation.ThrowIfCancellationRequested();
-            _=Target(store,id,version,artifact,empty:!preserveRows);
-            if(publication.Dependents.Length>0){throw new ManagementException("Conflict","依存する登録クエリがあります。");}
+            recheck();
+            foreach(var dependent in publication.Dependents){
+                if(store.Read<DefinitionVersion>("active",dependent.Definition.Id)?.Version!=dependent.ExpectedVersion){
+                    throw new ManagementException("Conflict","依存する登録クエリの版が変わりました。"+dependent.Definition.Id);
+                }else{
+                }
+            }
+            var drafts=new List<Draft>();
+            foreach(var moved in publication.Dependents.Append(publication.Primary)){
+                drafts.AddRange(store.DraftHeaders().Where(draft=>draft.Definition.Id==moved.Definition.Id&&draft.BaseVersion==moved.ExpectedVersion).ToArray()
+                    .Select(draft=>store.ReadDraft(draft.Owner,draft.Definition.Id)!)
+                    .Select(static draft=>draft with{BaseVersion=checked(draft.BaseVersion+1),Revision=checked(draft.Revision+1)}));
+            }
             var candidate=publication.Primary;
             var next=new DefinitionVersion(active.Definition,nextVersion,operation.Owner,DateTimeOffset.UtcNow,candidate.ArtifactHash,candidate.StoragePath){Database=active.Database};
             var complete=operation with{State=OperationState.Succeeded,PublishedVersion=nextVersion};
             store.WritePublication(candidate,()=>{
-                if(candidate.AuditOrigin is{} origin){store.Put("auditOrigin",origin.WalId.ToString("N"),origin);}
-                store.Put("version",id+":"+nextVersion,next);store.Put("active",id,next);
+                if(candidate.AuditOrigin is{} origin){
+                    store.Put("auditOrigin",origin.WalId.ToString("N"),origin);
+                }else{
+                }
+                foreach(var dependent in publication.Dependents){
+                    // 登録クエリは DB の成果物を参照するので、新しい世代に合わせて作り直した版に切り替える
+                    var query=new DefinitionVersion(dependent.Definition,checked(dependent.ExpectedVersion+1),operation.Owner,next.CreatedAt,dependent.ArtifactHash,dependent.StoragePath){Database=active.Database};
+                    store.Put("version",query.Definition.Id+":"+query.Version,query);
+                    store.Put("active",query.Definition.Id,query);
+                    store.AddHistory(operation.Owner,active.Database,"Rebuilt",query.Definition.Id,query.Version);
+                }
+                store.Put("version",id+":"+nextVersion,next);
+                store.Put("active",id,next);
                 store.Put("operation",operation.Id.ToString("N"),complete);
-                store.AddHistory(operation.Owner,active.Database,preserveRows?"DatabaseHostRebuilt":"EmptyDatabaseRebuilt",id,nextVersion);
+                var action="DatabaseHostRebuilt";
+                if(rows is null){
+                    action="EmptyDatabaseRebuilt";
+                }else{
+                }
+                store.AddHistory(operation.Owner,active.Database,action,id,nextVersion);
             });
-            foreach(var draft in drafts){store.SaveDraftFile(draft);}
+            foreach(var draft in drafts){
+                store.SaveDraftFile(draft);
+            }
             operation=complete;
         },selected:compiled,fill:(instance,token)=>{
-            if(rows is null){RequireEmpty(instance);}
-            else{rows.Import(instance,token);}
-        },verifyReopened:rows is null?null:rows.Verify);
+            if(rows is null){
+                RequireEmpty(instance);
+            }else{
+                rows.Import(instance.Database,token);
+            }
+        },verifyReopened:(instance,token)=>rows?.Verify(instance.Database,token));
         return operation;
     }
 
-    private static DefinitionVersion Target(ManagementStore store,string id,long version,string artifact,bool empty){
+    /// <summary>指定した公開版。今の公開版と違えば例外。</summary>
+    internal static DefinitionVersion Active(ManagementStore store,string id,long version,string artifact){
         var active=store.Read<DefinitionVersion>("active",id);
         if(active is null||active.Version!=version||active.ArtifactHash!=artifact){
             throw new ManagementException("Conflict","公開版または成果物が指定と一致しません。");
         }
         if(active.Definition.Kind!=DefinitionKind.Database){throw new ManagementException("Validation","公開済みのDBを指定してください。");}
+        return active;
+    }
+    /// <summary>この DB の、公開済みの登録クエリの名前。</summary>
+    internal static string[] Queries(ManagementStore store,DefinitionVersion active)=>[..
+        Records<DefinitionVersion>(store,"active").Where(item=>item.Definition.Kind==DefinitionKind.Query&&
+            string.Equals(store.CurrentDatabase(item.Definition),active.Database,StringComparison.OrdinalIgnoreCase)).Select(static item=>item.Definition.Id)
+    ];
+    private static DefinitionVersion Target(ManagementStore store,string id,long version,string artifact,bool empty){
+        var active=Active(store,id,version,artifact);
         if(empty&&active.Definition.Hash()!=DatabaseDesigner.Empty(id,active.Definition.Database).Hash()){
             throw new ManagementException("Validation","製品の空DBテンプレートに一致する公開版だけを復旧できます。");
         }
-        if(Records<DefinitionVersion>(store,"active").Any(item=>item.Definition.Kind==DefinitionKind.Query&&
-            string.Equals(store.CurrentDatabase(item.Definition),active.Database,StringComparison.OrdinalIgnoreCase))){
+        if(empty&&Queries(store,active).Length!=0){
             throw new ManagementException("Validation","公開済みの登録クエリがあるため復旧できません。");
         }
-        if(Records<OperationInfo>(store,"operation").Any(operation=>(operation.DefinitionId==id||operation.Database==active.Database)&&
-            operation.State is OperationState.Running or OperationState.OutcomeUnknown)){
+        if(HasUnsettledOperation(store,active)){
             throw new ManagementException("Conflict","結果未確定の操作があるため復旧できません。");
         }
         return active;
     }
+
+    /// <summary>この DB に、結果が決まっていない操作があるか。</summary>
+    internal static bool HasUnsettledOperation(ManagementStore store,DefinitionVersion active)=>
+        Records<OperationInfo>(store,"operation").Any(operation=>(operation.DefinitionId==active.Definition.Id||operation.Database==active.Database)&&
+            operation.State is OperationState.Running or OperationState.OutcomeUnknown);
 
     private static void RequireEmpty(DatabaseInstance instance){
         if(DatabaseInstance.StorageCount(instance.Database.GetType())!=0){
@@ -108,27 +176,6 @@ internal static class EmptyDatabaseRebuild{
         }while(true);
     }
 
-    private static string Receipt(Guid instance,string id,long version,string artifact)=>
+    internal static string Receipt(Guid instance,string id,long version,string artifact)=>
         $"{instance:N} {id} {version.ToString(CultureInfo.InvariantCulture)} {artifact}";
-
-    private static void RequireVerified(string verifier,string root,string receipt,string id,long version,string artifact,CancellationToken cancellation,string? transfer){
-        using var deadline=CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        deadline.CancelAfter(TimeSpan.FromMinutes(3));
-        using var process=new Process{StartInfo=new(verifier){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,
-            StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=Path.GetDirectoryName(verifier)!}};
-        foreach(var argument in new[]{transfer is null?"verify-empty-database":"export-database-for-host-rebuild","--root",root,"--database-id",id,"--version",version.ToString(CultureInfo.InvariantCulture),"--artifact",artifact}){
-            process.StartInfo.ArgumentList.Add(argument);
-        }
-        if(transfer is not null){process.StartInfo.ArgumentList.Add("--output");process.StartInfo.ArgumentList.Add(transfer);}
-        cancellation.ThrowIfCancellationRequested();
-        if(!process.Start()){throw new IOException("旧ホストの検証プロセスを起動できません。");}
-        try{
-            var output=process.StandardOutput.ReadToEndAsync(deadline.Token);
-            var error=process.StandardError.ReadToEndAsync(deadline.Token);
-            process.WaitForExitAsync(deadline.Token).GetAwaiter().GetResult();
-            if(process.ExitCode!=0||output.GetAwaiter().GetResult().Trim()!=receipt){
-                throw new ManagementException("RecoveryRequired","旧ホストで公開版を検証できません。"+error.GetAwaiter().GetResult().Trim());
-            }
-        }finally{if(!process.HasExited){process.Kill(entireProcessTree:true);process.WaitForExit();}}
-    }
 }

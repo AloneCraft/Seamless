@@ -1,4 +1,5 @@
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
@@ -171,6 +172,7 @@ public sealed partial class FLinqIncrementalGenerator {
                         continue;
                     }
                     if(builtLocalMethodBody) {
+                        ローカル静的メソッド群=型パラメーター制約を付ける(ローカル静的メソッド群,target);
                         // [計測点] 目印付きの本体は計測版の組み立てにだけ渡す。通常版・実行計画・ハッシュは目印のない本体で作る。
                         var 目印付き本体 = ローカル本体;
                         ローカル本体=QueryProbeMarkers.Strip(ローカル本体);
@@ -179,6 +181,10 @@ public sealed partial class FLinqIncrementalGenerator {
                         // ビュー・関数の中で書き写せなかった呼び出しは、実行時へ回さずコンパイルエラーにする(差し替えも出さない。設計 I9)。
                         if(ビュー関数の書き写せない式を報告する(target,書き写せない式,ローカル静的メソッド群+"\n"+ローカル本体,diagnostics)){
                             continue;
+                        }
+                        if(非公開の型を報告する(target,ローカル静的メソッド群+"\n"+ローカル本体,diagnostics)){
+                            continue;
+                        }else{
                         }
                         var 書き出し開始=builder.Length;
                         if(!string.IsNullOrWhiteSpace(ローカル静的メソッド群)) {
@@ -287,6 +293,42 @@ public sealed partial class FLinqIncrementalGenerator {
 
         builder.AppendLine("}");
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// 元のメソッドの型引数を引き継いだ補助の型とメソッドに、元と同じ where を付ける。付けないと、T の演算や new T() を中へ書けない。
+    /// </summary>
+    private static string 型パラメーター制約を付ける(string code,Linq傍受対象型 target){
+        if(target.TypeParameterConstraintClause.Length==0||!全型パラメーター取得(target.Method,out var typeParameters,out _)){
+            return code;
+        }else{
+        }
+        const string prefix="class __補助{\n";
+        var root=SyntaxFactory.ParseCompilationUnit(prefix+code+"\n}",options:GeneratedExpressionParseOptions);
+        var insertions=new List<(int Position,string Text)>();
+        foreach(var member in root.DescendantNodes().OfType<MemberDeclarationSyntax>()){
+            var (declared,clauses,end)=member switch{
+                TypeDeclarationSyntax type=>(type.TypeParameterList,type.ConstraintClauses,type.OpenBraceToken),
+                MethodDeclarationSyntax method=>(method.TypeParameterList,method.ConstraintClauses,method.Body?.OpenBraceToken??method.ExpressionBody?.ArrowToken??method.SemicolonToken),
+                _=>(null,default,default),
+            };
+            // 引き継いだ型引数は、いつも先頭に元と同じ順で並ぶ。
+            if(declared is null||!declared.Parameters.Take(typeParameters.Length).Select(static parameter=>parameter.Identifier.ValueText)
+                .SequenceEqual(typeParameters.Select(static parameter=>parameter.Name))){
+                continue;
+            }else{
+            }
+            var missing=typeParameters.Where(parameter=>!clauses.Any(clause=>clause.Name.Identifier.ValueText==parameter.Name)).ToImmutableArray();
+            var added=型パラメーター制約節生成(missing);
+            if(added.Length>0){
+                insertions.Add((end.SpanStart-prefix.Length,added+" "));
+            }else{
+            }
+        }
+        foreach(var (position,text) in insertions.OrderByDescending(static insertion=>insertion.Position)){
+            code=code.Insert(position,text);
+        }
+        return code;
     }
 
     /// <summary>
@@ -474,6 +516,32 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         var location = target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
         diagnostics.Add(Diagnostic.Create(展開失敗警告Descriptor,location,target.Method.Name));
+    }
+
+    /// <summary>
+    /// 生成コードに、生成コードからは見えない型の名前が残っていればエラーを出す。呼び出し側は差し替えを出さない。
+    /// 非公開の型の名前を書けるのはその型を宣言した型の中だけなので、対象のメソッドを囲む型とその基底型の中だけを調べる。
+    /// </summary>
+    private static bool 非公開の型を報告する(Linq傍受対象型 target,string generated,List<Diagnostic> diagnostics) {
+        var code=System.Text.RegularExpressions.Regex.Replace(generated,"//[^\n]*",string.Empty);
+        for(var outer=target.Method.ContainingType;outer is not null;outer=outer.ContainingType){
+            for(var declaring=outer;declaring is not null;declaring=declaring.BaseType){
+                foreach(var nested in declaring.GetTypeMembers()){
+                    if(IsVisibleFromGeneratedCode(nested)){
+                        continue;
+                    }else{
+                    }
+                    var name=nested.ToDisplayString(完全修飾形式.WithGenericsOptions(SymbolDisplayGenericsOptions.None));
+                    if(System.Text.RegularExpressions.Regex.IsMatch(code,System.Text.RegularExpressions.Regex.Escape(name)+@"(?!\w)")){
+                        var location=target.Method.Locations.FirstOrDefault()??target.Invocation.GetLocation();
+                        diagnostics.Add(Diagnostic.Create(非公開の型Descriptor,location,target.Method.Name,nested.ToDisplayString()));
+                        return true;
+                    }else{
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     private static string RenderUnsupportedLocalMethodBody(IReadOnlyList<string> unsupportedMethods) {

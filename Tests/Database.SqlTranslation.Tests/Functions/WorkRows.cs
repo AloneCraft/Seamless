@@ -284,6 +284,36 @@ public sealed class WorkRows:IDisposable{
         Assert.Equal(1,table.Insert(all,[same with{P=new TimeOnly(1)}]));
         Assert.Equal(2627,Number(()=>table.Insert(all,[same with{P=new TimeOnly(1)}])));
     }
+    public readonly record struct Money(decimal? Price,double? Rate);
+    [Theory,InlineData(false,false),InlineData(true,false),InlineData(false,true),InlineData(true,true),Trait("Category","Unit")]public void SpillKeepsForm(bool temporary,bool keyed){
+        //数値だけの行は、値のままファイルへ移る。メモリーに収まったときと、桁も負の0も同じに見える
+        const int count=20000;
+        ResultColumn[] columns=[ResultColumn.FromSql<decimal>("Price",true,"decimal",null,9,2,null),ResultColumn.FromSql<double>("Rate",true,"float",null,null,null,null)];
+        string[][] keys=[];
+        if(keyed){
+            keys=[["Price"]];
+        }else{
+        }
+        var small=Fill(1<<20);
+        //キーがなければ、移ったのは行
+        var spilled=this.Spilled();
+        Assert.True(spilled>0);
+        var large=Fill(256L<<20);
+        Assert.Equal(spilled,this.Spilled());
+        Assert.Contains(large,static text=>text.StartsWith("1.00,",StringComparison.Ordinal));
+        Assert.Contains(large,static text=>text.EndsWith(",-0",StringComparison.Ordinal));
+        Assert.Equal(large,small);
+        string[] Fill(long memory){
+            var table=Create<Money>(temporary,this.Open(memory).Sql,columns,keys,[]);
+            table.Insert(["Price","Rate"],Enumerable.Range(1,count).Select(static id=>new Money(id+0.00m,-0.0)));
+            table.UpdateWhere(static row=>row.Price>count-10,static row=>row with{Rate=0});
+            if(keyed){
+                Assert.Equal(2627,Number(()=>table.Insert(["Price"],[new(1m,null)])));
+            }else{
+            }
+            return [..table.Read().Select(static row=>row.Price!.Value.ToString(CultureInfo.InvariantCulture)+","+row.Rate!.Value.ToString(CultureInfo.InvariantCulture))];
+        }
+    }
     [Fact,Trait("Category","Unit")]public void TransactionState(){
         {
             //取り消ししかできない取引の中では、一時表に書けない

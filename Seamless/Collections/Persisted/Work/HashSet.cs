@@ -24,7 +24,10 @@ public class HashSet<T,TSerializer>:IReadOnlyCollection<T>,IDisposable where TSe
     public int Count=>checked((int)this.GetLongCount());
     public long GetLongCount()=>this.store.Records.DistinctCount;
     public bool IsDisposed=>this.store.IsDisposed;
-    public bool Add(T item){
+    /// <summary>値をそろえて足す。もうあれば false。</summary>
+    public bool Add(T item)=>this.AddAsIs(StoredValue<T>.Normalize(item));
+    /// <summary>値をそろえずに足す。SQL の途中の行のキーに使う。</summary>
+    internal bool AddAsIs(T item){
         var records=this.store.Records;
         var key=TSerializer.Serialize(ref item);
         using var memory=this.store.Budget.ReserveMemory(checked(128+3L*key.Length));
@@ -35,6 +38,7 @@ public class HashSet<T,TSerializer>:IReadOnlyCollection<T>,IDisposable where TSe
         return true;
     }
     public bool Contains(T item){
+        item=StoredValue<T>.Normalize(item);
         var records=this.store.Records;
         var key=TSerializer.Serialize(ref item);
         using var memory=this.store.Budget.ReserveMemory(checked(128+2L*key.Length));

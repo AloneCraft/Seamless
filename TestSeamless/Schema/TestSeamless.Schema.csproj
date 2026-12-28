@@ -5,7 +5,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Seamless" Version="$(SeamlessPackageVersion)" />
+    <PackageReference Include="Seamless" />
     <Compile Include="$(GenerationDirectory)/generated/**/*.cs" />
   </ItemGroup>
 </Project>

@@ -71,7 +71,7 @@ internal sealed class WorkRowBuffer<T>:IDisposable where T:struct{
             }
             this.Spill();
         }
-        this.disk!.Add(row);
+        this.disk!.AddAsIs(row);
     }
     private void Spill(){
         var store=this.scope.CreateWorkStore();
@@ -79,7 +79,8 @@ internal sealed class WorkRowBuffer<T>:IDisposable where T:struct{
             var disk=RuntimeHelpers.IsReferenceOrContainsReferences<T>()
                 ?store.CreatePersistedRandomAccessList<T,WorkRowFormat<T>>("rows")
                 :store.CreatePersistedRandomAccessList<T>("rows");
-            foreach(var row in this.rows!){disk.Add(row);}
+            // メモリーに置いたときと同じ値で読めるように、そろえずに移す
+            foreach(var row in this.rows!){disk.AddAsIs(row);}
             (this.store,this.disk)=(store,disk);
         }catch{
             store.Dispose();
@@ -209,14 +210,14 @@ internal sealed class WorkKeyIndex<TRow,TKey>(WorkKeyShape<TRow,TKey> shape):Wor
         if(!memory.TryAdd(this.BytesOf(key))){return null;}
         return this.keys.Add(key);
     }
-    internal override bool AddToFile(TRow columns)=>this.disk!.Add(shape.KeyFrom(columns));
+    internal override bool AddToFile(TRow columns)=>this.disk!.AddAsIs(shape.KeyFrom(columns));
     internal override void Remove(TRow columns,WorkMemory memory){
         var key=shape.KeyFrom(columns);
         if(this.keys!.Remove(key)){memory.Remove(this.BytesOf(key));}
     }
     internal override void Spill(global::Seamless.Execution.Store store,string name){
         var disk=store.CreatePersistedHashSet<TKey>(name);
-        foreach(var key in this.keys!){disk.Add(key);}
+        foreach(var key in this.keys!){disk.AddAsIs(key);}
         (this.keys,this.disk)=(null,disk);
     }
 }

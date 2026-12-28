@@ -27,6 +27,7 @@ public sealed partial class GatewayTransactionManager:IDisposable{
     public GatewayTransactionManager(string directory,WalOptions? walOptions=null,ResourceBudget? budget=null,Action<GatewayCommitPhase,int>? failureInjection=null):this(directory,walOptions,budget,failureInjection,null){}
     internal GatewayTransactionManager(string directory,WalOptions? walOptions,ResourceBudget? budget,Action<GatewayCommitPhase,int>? failureInjection,DatabaseContainerOptions? databaseOptions){
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);if(!Path.IsPathFullyQualified(directory)){throw new ArgumentException("Gateway storage must use an absolute path.",nameof(directory));}
+        global::Seamless.Execution.Store.CheckSavedUnder(directory);
         this.directory=directory;this.budget=budget??new(256L<<20,16L<<30);this.failureInjection=failureInjection;var versioned=databaseOptions?.TransactionHistory is not null;if(versioned){walOptions=(walOptions??new()) with{CatalogIdentity=(walOptions??new()).CatalogIdentity+"|GatewayDeferredMvccV1"};}this.journal=new(Path.Combine(directory,"common-wal"),walOptions,this.budget,phase=>{if(phase==PreparedTransactionPhase.PreparationDurable){this.failureInjection?.Invoke(GatewayCommitPhase.PreparationDurable,0);}});
         try{
             if(versioned){this.versioned=new(this,databaseOptions!);this.commitCoordinator=this.versioned.Coordinator;}else{this.commitCoordinator=new(null,new TransactionFailure(),this.journal);}

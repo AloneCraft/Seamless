@@ -17,7 +17,7 @@ internal sealed class ScopedBufferedSequence<T>:IReadOnlyList<T>,IDisposable{
 
     internal ScopedBufferedSequence(ExecutionScope scope){
         this.scope=scope;
-        this.codec=scope.Codecs.CanEncode<T>()?scope.Codecs.Get<T>():null;
+        this.codec=scope.Codecs.CanEncode<T>()?scope.Codecs.GetOriginal<T>():null;
         this.canSpill=scope.Budget.TemporaryStorageLimitBytes!=0&&this.codec is not null;
         this.memory=scope.Budget.ReserveMemory(0);
     }
@@ -95,7 +95,7 @@ internal sealed class ScopedBufferedSequence<T>:IReadOnlyList<T>,IDisposable{
 
     private T Copy(T row){
         if(this.codec is null||!RuntimeHelpers.IsReferenceOrContainsReferences<T>()){return row;}
-        using var encoded=this.scope.Encode(row);
+        using var encoded=this.scope.Encode(row,this.codec);
         return this.codec.Decode(encoded.Memory.Span);
     }
 

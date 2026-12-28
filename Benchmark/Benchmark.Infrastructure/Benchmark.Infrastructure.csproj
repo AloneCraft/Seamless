@@ -8,8 +8,8 @@
     <AssemblyName>Benchmark.Infrastructure</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" />
-    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
+    <PackageReference Include="Microsoft.Data.Sqlite" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" />
     <ProjectReference Include="../../Seamless/Runtime.csproj" />
     <EmbeddedResource Include="Storage/Initial.sql" />
     <EmbeddedResource Include="Storage/Common.sql" />

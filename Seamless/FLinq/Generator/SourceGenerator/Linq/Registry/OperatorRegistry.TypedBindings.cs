@@ -167,7 +167,7 @@ internal static partial class OperatorRegistry {
         var number=context.TakeUniqueNumber();
         var argumentIndex=0;
         if(!context.TryBuildSource(out var value0)) return null;
-        if(!context.TryBuildExpressionArgument(argumentIndex,"value",out var value1,out var consumed1)) return null;
+        if(!context.TryBuildStoredSetKeyArgument(value0,argumentIndex,"value",out var value1,out var consumed1)) return null;
         if(consumed1) argumentIndex++;
         var value2=context.ResultType;
         if(!context.HasExactlyArguments(argumentIndex)) return null;

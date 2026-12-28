@@ -34,6 +34,8 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
     }
 
     internal SerializedList(string path,long initialCapacity,long initialDataCapacity,StorageTuning? tuning,IPersistedKeyPolicy? keyPolicy,IPersistedStorageQuota? quota):base(path){
+        StoredValue<T>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T,TSerializer>();
         this.keyPolicy=keyPolicy;
         this.StorageQuota=quota;
         if(initialCapacity<1)
@@ -181,7 +183,10 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         this.ApplyTuning();
     }
 
-    public override void Add(T item) {
+    /// <summary>値をそろえて足す。</summary>
+    public override void Add(T item) => this.AddAsIs(StoredValue<T>.Normalize(item));
+
+    internal sealed override void AddAsIs(T item) {
         this.ThrowIfDisposed();
         var bytes = TSerializer.Serialize(ref item);
         this.AppendRecord(bytes.ToArray());
@@ -746,6 +751,7 @@ public sealed class BlittableList<T>:RandomAccessList<T>
     public override StorageTuning Tuning => this.tuning;
 
     public BlittableList(string path,long initialCapacity = 16,StorageTuning? tuning = null) : base(path) {
+        StoredValue<T>.ThrowIfRefused();
         if(initialCapacity<1)
             throw new ArgumentOutOfRangeException(nameof(initialCapacity));
         this.tuning=tuning??StorageTuning.Default;
@@ -778,7 +784,10 @@ public sealed class BlittableList<T>:RandomAccessList<T>
         }
     }
 
-    public override void Add(T item) {
+    /// <summary>値をそろえて足す。</summary>
+    public override void Add(T item) => this.AddAsIs(StoredValue<T>.Normalize(item));
+
+    internal override void AddAsIs(T item) {
         this.ThrowIfDisposed();
         this.EnsureCapacity(this.Count+1);
         this.accessor.Write(this.GetOffset(this.Count),ref item);

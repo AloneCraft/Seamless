@@ -29,7 +29,7 @@ using Seamless.Collections.Tsavorite;
 
 namespace Seamless.Collections.Tsavorite;
 
-// KEYED-RECORD-CODEC-TODO: TRecord currently persists its TKey as well as the Tsavorite key. Revisit a generated keyed-record codec that constructs TRecord from TKey and deserializes only the remaining fields.
+/// <summary>キーを持つレコードの集合のデータ本体。キーは1回だけ保存し、値には行の残りを書く。</summary>
 public class SetStore<TKey, TRecord>:CollectionStore<TKey,TRecord>
     where TRecord : IRecord<TKey> {
     internal SetStore(long indexSize,long pageSize,long segmentSize,long memorySize,double mutableFraction) :

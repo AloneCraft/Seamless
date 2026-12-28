@@ -39,7 +39,8 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
             compilation.GetTypeByMetadataName("Seamless.Database.Client.NativeWireLayoutAttribute") is not null,
             compilation.GetTypeByMetadataName("Seamless.Database.Client.INativeReplayDecoder`1") is not null,
             compilation.GetTypeByMetadataName("Seamless.Database.GeneratedRecordConstructorAttribute") is not null,
-            DatabaseSqlNames.TextLengthError(symbol,compilation));
+            DatabaseSqlNames.TextLengthError(symbol,compilation),
+            LayoutError(symbol,compilation));
     }
 
     private static void Generate(SourceProductionContext context,ImmutableArray<TypeTarget> targets,bool managed) {
@@ -49,7 +50,7 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         var uniqueTargets=targets
             .GroupBy(static target=>target.Symbol.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),StringComparer.Ordinal)
             .Select(static group=>new TypeTarget(group.First().Symbol,group.Any(static target=>target.IsPartial),
-                group.Any(static target=>target.NativeWire),group.Any(static target=>target.ReplayAvailable),group.Any(static target=>target.ConstructorMetadata),group.First().TextLengthError))
+                group.Any(static target=>target.NativeWire),group.Any(static target=>target.ReplayAvailable),group.Any(static target=>target.ConstructorMetadata),group.First().TextLengthError,group.First().LayoutError))
             .ToArray();
         var markerNamespaces=uniqueTargets
             .Where(static target=>target.Symbol.Name=="DatabaseGenerator")
@@ -121,6 +122,10 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
                 context.ReportDiagnostic(Diagnostic.Create(InvalidRecordDeclaration,symbol.Locations.FirstOrDefault(),symbol.ToDisplayString(),textLengthError));
                 continue;
             }
+            if(target.LayoutError is{} layoutError){
+                context.ReportDiagnostic(Diagnostic.Create(InvalidRecordDeclaration,symbol.Locations.FirstOrDefault(),symbol.ToDisplayString(),layoutError));
+                continue;
+            }
             if(!DatabaseSqlNames.TryOrderKeys(properties,out var keys)){
                 context.ReportDiagnostic(Diagnostic.Create(InvalidRecordDeclaration,symbol.Locations.FirstOrDefault(),symbol.ToDisplayString(),
                     "Explicit primary key positions must be unique, present on every key column, and consecutive from zero."));
@@ -170,6 +175,8 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
         if(replay){contracts.Add($"global::Seamless.Database.Client.INativeReplayDecoder<{type}>");}
         // [通信/配置] 直列化は宣言した列の順に1つずつ書く(AppendDeclaredFormatter)。別プロセスの業務クライアントは、この順で受け取った行を事前検査する。
         if(wire){builder.AppendLine($"[global::Seamless.Database.Client.NativeWireLayoutAttribute(1,new string[]{{{string.Join(",",properties.Select(static property=>global::Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(property.Name,true)))}}})]");}
+        // [行の型/並び] 生成する行とキーは、宣言した順の並びにする。利用者が StructLayout を書いた行は、重ねて書かない。
+        if(isKey||StructLayoutOf(symbol) is null){builder.AppendLine("[global::System.Runtime.InteropServices.StructLayout(global::System.Runtime.InteropServices.LayoutKind.Sequential)]");}
         builder.AppendLine($"{accessibility} {modifiers} {name}:{string.Join(",",contracts)}{{");
         if(!isKey){
             builder.AppendLine($"    private readonly {keyType} _Key;");
@@ -414,5 +421,5 @@ internal sealed partial class DatabaseSchemaGeneration:IIncrementalGenerator {
     private static string NamespaceName(INamespaceSymbol symbol)=>symbol.IsGlobalNamespace?string.Empty:symbol.ToDisplayString();
 
     /// <param name="ConstructorMetadata">利用者の型から Seamless.Database の GeneratedRecordConstructorAttribute が見えるか。クライアント側だけの schema(Seamless.Database.Client だけを参照)には無いので付けない。</param>
-    private sealed record TypeTarget(INamedTypeSymbol Symbol,bool IsPartial,bool NativeWire,bool ReplayAvailable,bool ConstructorMetadata,string? TextLengthError);
+    private sealed record TypeTarget(INamedTypeSymbol Symbol,bool IsPartial,bool NativeWire,bool ReplayAvailable,bool ConstructorMetadata,string? TextLengthError,string? LayoutError);
 }

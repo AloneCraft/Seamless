@@ -19,12 +19,12 @@
     <IsTestProject>true</IsTestProject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" Condition="'$(CoreOnly)'!='true'" />
-    <PackageReference Include="Microsoft.Maui.Controls" Version="10.0.20" Condition="'$(CoreOnly)'!='true'" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" Version="5.6.0" />
-    <PackageReference Include="xunit" Version="2.9.3" />
-    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4">
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Microsoft.Data.Sqlite" Condition="'$(CoreOnly)'!='true'" />
+    <PackageReference Include="Microsoft.Maui.Controls" Condition="'$(CoreOnly)'!='true'" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Workspaces" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio">
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime;build;native;contentfiles;analyzers;buildtransitive</IncludeAssets>
     </PackageReference>
@@ -58,7 +58,7 @@
     <ProjectReference Include="../Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Garnet" Version="[2.2.8]" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
+    <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
     <ProjectReference Include="../Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
     <Reference Include="Garnet.common">
       <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll</HintPath>
@@ -71,8 +71,8 @@
   </ItemGroup>
   <Import Project="../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" />
   <ItemGroup Condition="'$(CoreOnly)'!='true'">
-    <PackageReference Include="Appium.WebDriver" Version="5.1.0" />
-    <PackageReference Include="Selenium.Support" Version="4.35.0" />
+    <PackageReference Include="Appium.WebDriver" />
+    <PackageReference Include="Selenium.Support" />
   </ItemGroup>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>

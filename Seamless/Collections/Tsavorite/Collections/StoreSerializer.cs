@@ -38,6 +38,8 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
 
     internal StoreSerializer(ResourceBudget? budget){
         this.budget=budget;this.codec=null;
+        StoredValue<T>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T,TStrategy>();
         if(budget is not null&&Factory is not null){this.codec=Factory(budget);}
     }
 
@@ -48,7 +50,16 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
     }
     private static IAdapter<T> CreateCodec<TResourceSerializer>(ResourceBudget budget) where TResourceSerializer:IResourceSerializer<T>{return TResourceSerializer.CreateCodec(budget);}
 
+    /// <summary>等しい値が同じバイトになるように、渡された場所の値をそろえる。RecordGraph の変換は、書くときに自分でそろえる。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]private void Normalize(ref T value){
+        if(this.codec is null){
+            value=StoredValue<T>.Normalize(value);
+        }else{
+        }
+    }
+    /// <summary><paramref name="value"/> は、呼び出し側が持つ写し。そろえた値に書き換え、返すバイト列がそこを指すこともある。</summary>
     internal SerializedStoreValue Serialize(ref T value){
+        this.Normalize(ref value);
         if(this.codec is null){return new(TStrategy.Serialize(ref value),null);}
         var length=this.GetEncodedLength(ref value);
         var reservation=this.budget!.ReserveMemory(checked(64L+length));
@@ -58,8 +69,26 @@ internal readonly struct StoreSerializer<T,TStrategy> where TStrategy:global::Se
     }
 
     internal int GetEncodedLength(ref T value){
+        this.Normalize(ref value);
         if(this.codec is null){return TStrategy.Serialize(ref value).Length;}
         var length=this.codec.GetEncodedLength(value);ArgumentOutOfRangeException.ThrowIfNegative(length);return length;
+    }
+
+    /// <summary>レコードの値を書く。行からキーを省く形式だけがキーを使う。</summary>
+    internal SerializedStoreValue Serialize(scoped ReadOnlySpan<byte> key,ref T value){
+        if(TStrategy.RebuildsFromKey){this.Normalize(ref value);return new(TStrategy.Serialize(key,ref value),null);}
+        return this.Serialize(ref value);
+    }
+    internal int GetEncodedLength(scoped ReadOnlySpan<byte> key,ref T value){
+        if(TStrategy.RebuildsFromKey){this.Normalize(ref value);return TStrategy.Serialize(key,ref value).Length;}
+        return this.GetEncodedLength(ref value);
+    }
+
+    /// <summary>レコードの値を戻す。行からキーを省く形式だけがキーを使う。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal T Deserialize(ReadOnlySpan<byte> key,ReadOnlySpan<byte> bytes){
+        if(TStrategy.RebuildsFromKey){return TStrategy.Deserialize(key,bytes);}
+        return this.Deserialize(bytes);
     }
 
     internal T Deserialize(ReadOnlySpan<byte> bytes){

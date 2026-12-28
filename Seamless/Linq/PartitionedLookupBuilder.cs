@@ -76,7 +76,7 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
             var maxRetention=retentionPool is null?0:Math.Min(quota*2/3,available/9);
             for(var index=0;index<count;index++){
                 var child=scope.CreateChild(memoryLimitBytes:quota);
-                try{this.workers[index]=new Worker(child,new ScopedLookup<TKey,(long Ordinal,TElement Value)>(child,this.comparer,spill,retentionPool,maxRetention),this.IsParallel,spill&&typeof(TKey)==typeof(string),this.comparer);}
+                try{this.workers[index]=new Worker(child,ScopedLookup<TKey,(long Ordinal,TElement Value)>.Create(child,this.comparer,spill,retentionPool,maxRetention),this.IsParallel,spill&&typeof(TKey)==typeof(string),this.comparer);}
                 catch{child.Dispose();throw;}
             }
             scope.Own(this);
@@ -170,7 +170,7 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
         return new Group(this,source,worker.Keys);
     }
     private IEnumerable<TElement> ReadMatches(Worker worker,TKey key){
-        foreach(var row in worker.Lookup.Match(key)){this.Check();yield return row.Value;}
+        for(var at=worker.Lookup.FindFirst(key);at!=0;){this.Check();yield return worker.Lookup.ReadNext(ref at).Value;}
     }
     private IEnumerable<IGrouping<TKey,TElement>> ReadGroups(bool preserveOrder){
         // 1 worker の Groups は既に初出順。merge と順序取得用の追加列挙を省く。

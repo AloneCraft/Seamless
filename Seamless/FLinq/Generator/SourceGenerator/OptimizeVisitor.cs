@@ -192,7 +192,8 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
                 arguments.Add(argument);
                 members[pair.Key]=memberName;
             }
-            return (SyntaxFactory.TupleExpression(SyntaxFactory.SeparatedList(arguments)),members);
+            // 利用者が書いた Select と見分ける印。範囲変数は、保存先の行と列をそのまま運ぶ。
+            return (SyntaxFactory.TupleExpression(SyntaxFactory.SeparatedList(arguments)).WithAdditionalAnnotations(new SyntaxAnnotation(KeyNormalization.RangeVariablesAnnotation)),members);
         }
         private static bool IsReservedTupleElementName(string name) =>
             name=="Rest"
@@ -296,6 +297,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     }
     // Query lowering and carrier optimization details.
     public override SyntaxNode? VisitInvocationExpression(InvocationExpressionSyntax node) {
+        if(SystemEvaluationAnalysis.IsKept(node,this.model)){return node;}
         var optimized = this.TryOptimizeInvocation(node);
         if(optimized is null){return base.VisitInvocationExpression(node);}
         this.changes?.Add((node,optimized));
@@ -321,6 +323,12 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
             }
         }
         // 並べ替えの前へも押し下げる(並べ替える要素が減る)。ソースが既に並んでいるときは、並べ替えの段が溜めた値を確かめて並べ替えを省く。
+        if(uc.MethodName is "Distinct" or "Except" or "Intersect" or "Union"
+            &&(uc.Arguments.Count!=RequiredArgumentCount(uc.MethodName)
+                ||this.model.GetTypeInfo(invocation).Type is not INamedTypeSymbol{TypeArguments.Length:1} sequence||!EvaluationEffectAnalysis.IsSameForEqualElements(wl,sequence.TypeArguments[0],this.model)
+                ||!EvaluationEffectAnalysis.CanEvaluateEarly(wl,invocation,this.model,this.enumerableType))){
+            return null;
+        }
         if(PushWhereThroughUnaryMethods.Contains(uc.MethodName)||PushWhereThroughFirstSourceMethods.Contains(uc.MethodName)) {
             return RebuildCall(uc,MoveFilter(invocation,uc.Source,wl),uc.Arguments.Select(static a => a.Expression));
         }
@@ -334,7 +342,7 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
     // Query lowering and carrier optimization details.
     private InvocationExpressionSyntax? TryPushWhereThroughSelect(SequenceCallInfo sc,LambdaExpressionSyntax wl,InvocationExpressionSyntax originalFilter) {
         if(sc.Arguments.Count<1||sc.Arguments[0].Expression is not LambdaExpressionSyntax sl) return null;
-        if(!TryLiftPredicate(wl,sl,out var lb,out var refs)) return null;
+        if(!TryLiftPredicate(wl,sl,out var lb,out var refs)||!EvaluationEffectAnalysis.CanFilterBeforeProjection(wl,sl,this.model)) return null;
         var sp = GetLambdaParameterNames(sl);
         if(sp.Count!=1||refs.Count>1) return null;
         if(refs.Count==1&&!refs.Contains(sp[0])) return null;
@@ -349,9 +357,13 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var rp = GetLambdaParameterNames(rs);
         if(rp.Count!=2) return null;
         if(refs.Count==0||refs.SetEquals(new[] { rp[0] })) {
+            // 外側の要素を先に落とすと、内側の列を作らず、組も作らない。
+            if(!this.CanFilterEarly(GetLambdaParameterNames(wl)[0],wl.ExpressionBody!,rs,originalFilter)
+                ||!TryGetLambdaBody(cs,out var skipped)||!EvaluationEffectAnalysis.CanSkipEnumeration(skipped,this.model)) return null;
             return RebuildCall(smc,MoveFilter(originalFilter,smc.Source,RecreateLambdaWithParameter(rp[0],lb)),smc.Arguments.Select(static a => a.Expression));
         }
-        if(!refs.SetEquals(new[] { rp[1] })||!TryGetLambdaBody(cs,out var cb)) return null;
+        if(!refs.SetEquals(new[] { rp[1] })||!TryGetLambdaBody(cs,out var cb)
+            ||!EvaluationEffectAnalysis.CanFilterBeforeProjection(wl,rs,this.model)) return null;
         var ra = smc.Arguments.Select(static a => a.Expression).ToArray();
         ra[0]=RecreateLambda(cs,MoveFilter(originalFilter,cb,RecreateLambdaWithParameter(rp[1],lb)));
         return RebuildCall(smc,smc.Source,ra);
@@ -363,7 +375,12 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var rp = GetLambdaParameterNames(rs);
         if(rp.Count!=2) return null;
         var canPushInner = string.Equals(c.MethodName,"Join",StringComparison.Ordinal);
+        // 片側の要素を先に落とすと、落とした要素のキーを計算せず、内側の列を数えないこともある。
+        if(!EvaluationEffectAnalysis.CanSkipEnumeration(c.Arguments[0].Expression,this.model)
+            ||!EvaluationEffectAnalysis.CanSkip(c.Arguments[1].Expression,this.model)
+            ||!EvaluationEffectAnalysis.CanSkip(c.Arguments[2].Expression,this.model)) return null;
         if(!TryLiftPredicate(wl,rs,out var lb,out var refs)) return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner,originalFilter);
+        if(!this.CanFilterEarly(GetLambdaParameterNames(wl)[0],wl.ExpressionBody!,rs,originalFilter)) return this.TryPushConjunctsThroughBinaryCarrier(c,wl,rs,canPushInner,originalFilter);
         if(refs.Count==0||refs.SetEquals(new[] { rp[0] }))
             return RebuildCall(c,MoveFilter(originalFilter,c.Source,RecreateLambdaWithParameter(rp[0],lb)),c.Arguments.Select(static a => a.Expression));
         if(canPushInner&&refs.SetEquals(new[] { rp[1] })) {
@@ -388,15 +405,21 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         var outerParts = new List<ExpressionSyntax>();
         var innerParts = new List<ExpressionSyntax>();
         var restParts = new List<ExpressionSyntax>();
+        // 残した条件が例外を出したり何かを書き換えたりするなら、後ろの条件を先に評価してはならない。
+        var blocked = false;
         foreach(var part in parts) {
-            if(!TryLiftPredicate(RecreateLambda(wl,part),rs,out var lb,out var refs)) {
+            if(blocked) {
                 restParts.Add(part);
+            } else if(!TryLiftPredicate(RecreateLambda(wl,part),rs,out var lb,out var refs)||!this.CanFilterEarly(GetLambdaParameterNames(wl)[0],part,rs,originalFilter)) {
+                restParts.Add(part);
+                blocked=!EvaluationEffectAnalysis.CanSkip(part,this.model);
             } else if(refs.Count==0||refs.SetEquals(new[] { rp[0] })) {
                 outerParts.Add(lb);
             } else if(canPushInner&&refs.SetEquals(new[] { rp[1] })) {
                 innerParts.Add(lb);
             } else {
                 restParts.Add(part);
+                blocked=!EvaluationEffectAnalysis.CanSkip(part,this.model);
             }
         }
         if(outerParts.Count==0&&innerParts.Count==0) return null;
@@ -422,6 +445,17 @@ internal sealed class OptimizeVisitor:CSharpSyntaxRewriter {
         ra[0]=MoveFilter(originalFilter,ra[0],wl);
         return RebuildCall(c,MoveFilter(originalFilter,c.Source,wl),ra);
     }
+    private bool CanFilterEarly(string parameterName,ExpressionSyntax predicate,LambdaExpressionSyntax rs,InvocationExpressionSyntax originalFilter) =>
+        EvaluationEffectAnalysis.CanFilterBeforeCombination(predicate,parameterName,rs,originalFilter,this.model,this.enumerableType);
+    // 比較器を渡していないときの引数の数。
+    private static int RequiredArgumentCount(string methodName) {
+        if(methodName=="Distinct") {
+            return 0;
+        } else {
+            return 1;
+        }
+    }
+    // 等しい要素が、どの述語でも同じ結果になる型。等しさを自分で決めた型では、どれが残るかで結果が変わる。
     // carrier から predicate を持ち上げるコア。carrier の逆解析は CarrierAnalysis と共有する。
     // 述語プッシュダウンは carrier メンバを IsLiftableLeaf に限る LeafOnly 方針で使う。
     private bool TryLiftPredicate(LambdaExpressionSyntax pl,LambdaExpressionSyntax sl,out ExpressionSyntax lb,out HashSet<string> refs) =>

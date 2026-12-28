@@ -67,7 +67,12 @@ public static class StoreExtensions{
     /// <summary>指定した詳細設定で、キーを持つレコードの集合のデータ本体を作る。</summary>
     public static SetStore<TKey,TRecord> CreateTsavoriteSet<TKey,TRecord>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0)
         where TRecord:IRecord<TKey>{
-        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,typeof(TRecord).FullName??typeof(TRecord).Name);
+        StoredValue<TKey>.ThrowIfRefused();
+        StoredValue<TRecord>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<TKey>();
+        MemoryPackShape.ThrowIfTruncated<TRecord>();
+        CheckRows(store,name,static ()=>RowShape.Of<TKey,TRecord>());
+        var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,typeof(TRecord).FullName??typeof(TRecord).Name,global::Seamless.Collections.Serializers.KeyedRecord<TKey,TRecord>.FormatId);
         SetStore<TKey,TRecord>? data=null;
         try{
             data=new SetStore<TKey,TRecord>(layout);
@@ -83,9 +88,20 @@ public static class StoreExtensions{
     }
     /// <summary>指定した詳細設定で、Tsavorite の辞書のデータ本体を作る。</summary>
     public static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0)=>
-        CreateTsavorite<TKey,TValue>(store,name,tuning,expectedCount,null);
+        CreateTsavorite<TKey,TValue>(store,name,tuning,expectedCount,null,static ()=>RowShape.Of<TKey,TValue>());
+    /// <summary>永続ストアなら、ファイルに触る前に、保存したときと同じ形かを確かめる。ほかのストアは開き直せないので調べない。</summary>
+    internal static void CheckRows(global::Seamless.Execution.Store store,string name,Func<RowShape> shape){
+        ArgumentNullException.ThrowIfNull(store);
+        if(store.Kind==global::Seamless.Execution.StoreKind.Persistent){
+            store.CheckRows(name,shape());
+        }else{
+        }
+    }
 
-    internal static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount,string? recordFormat){
+    internal static DictionaryStore<TKey,TValue> CreateTsavorite<TKey,TValue>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount,string? recordFormat,Func<RowShape> shape){
+        StoredValue<TKey>.ThrowIfRefused();
+        StoredValue<TValue>.ThrowIfRefused();
+        CheckRows(store,name,shape);
         var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,$"{typeof(TKey).FullName}|{typeof(TValue).FullName}",recordFormat);
         DictionaryStore<TKey,TValue>? data=null;
         try{
@@ -102,6 +118,9 @@ public static class StoreExtensions{
     }
     /// <summary>指定した詳細設定で、Tsavorite のハッシュセットのデータ本体を作る。</summary>
     public static HashSetStore<T> CreateTsavoriteHashSet<T>(this global::Seamless.Execution.Store store,string name,TsavoriteTuning tuning,long expectedCount=0){
+        StoredValue<T>.ThrowIfRefused();
+        MemoryPackShape.ThrowIfTruncated<T>();
+        CheckRows(store,name,static ()=>RowShape.Of<T>());
         var layout=TsavoriteLayout.Resolve(store,name,expectedCount,tuning,typeof(T).FullName??typeof(T).Name);
         HashSetStore<T>? data=null;
         try{

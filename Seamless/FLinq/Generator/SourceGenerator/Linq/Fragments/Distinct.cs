@@ -169,7 +169,8 @@ DistinctByBase は keySelector(item) の結果を HashSet に入れ、初めて�
   - keySelector が identity かつ型/比較器が合う連続 DistinctBy は direct consume を前段へ統合できる。
   - key の範囲が小さい int と分かる場合、HashSet ではなく bool[] seen を使う direct consume を生成する。
 */
-internal abstract class DistinctByBase(int 番号,Enumerable source,FuncFragment keySelector,string comparer):Enumerable(番号), ConsumeDirectExecutionFragment {
+internal abstract class DistinctByBase(int 番号,Enumerable source,KeySelector key,string comparer):Enumerable(番号), ConsumeDirectExecutionFragment {
+    private readonly FuncFragment keySelector=key.Function;
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
         foreach(var child in base.GetChildFragments()) {

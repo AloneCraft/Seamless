@@ -81,7 +81,7 @@ store.Save();                               // Tsavorite と Persisted をまと
 - 削除や上書きでログに無駄がたまったら、`MeasureLogUsage()` で無駄の割合を測り、`Compact()` で詰め直せます。生きているレコードをログの末尾へ少しずつ移し、先頭を進めて空きを返します(中身と件数は変わりません)。操作用オブジェクトも並列区間も無いときだけ呼べます。
   - 永続・一時ストアでは、ディスクのファイルは次の `store.Save()` が確定するまで消えません。詰め直したあとに保存せず終了しても、前の保存へ戻れます。保存すると、前の保存は記録から外れて戻れなくなります(全削除 `Clear()` のあとの保存も同じです)。
   - メモリストアは、写しを書くページの空き(ログの大きさの数ページ分)が必要です。足りなければ何も移さずに `ResourceLimitException` になるので、満杯になる前に詰めてください。
-- 等価判定はシリアライズ後のバイト列の一致です。
+- 等価判定はシリアライズ後のバイト列の一致です。書く値と探す値は、シリアライズの前に1つの形にそろえます（[値をそろえて保存する](Document/guides/永続化ストレージの選び方.md#値をそろえて保存する)）。
 - Persisted はメモリストアでも作れます。既定(`PersistedMemoryBacking.InMemory`)はメモリ上の仮想ファイルで、ストアのメモリ予算で確認します。`memoryBacking: PersistedMemoryBacking.TemporaryFolder` を指定すると一時フォルダのファイルに置き、ディスク予算で確認します(メモリに載らない大きさ向け)。どちらもメモリストアは保存できません。
 - Tsavorite のデータ本体を置くフォルダは、完全パスを約 250 文字以内にしてください。Garnet の制限で、超えると `TsavoriteException`("Path ... is too long")になります(一時ストアも同じ)。Persisted は影響を受けません。空白・日本語・絵文字を含むフォルダは使えます。
 
@@ -150,7 +150,7 @@ dict.Add(7, "seven");
 参照を含む型を格納する場合は `[MemoryPackable]` を付けてください。その際は `MemoryPack` を**自分で参照に加える**必要があります。推移依存では MemoryPack のランタイムしか来ず、`[MemoryPackable]` を処理するソースジェネレータは含まれないためです。
 
 ```xml
-<PackageReference Include="MemoryPack" Version="1.*" />
+<PackageReference Include="MemoryPack" Version="1.22.0" />
 ```
 
 ### Tsavorite backed のコレクション（旧 API）
@@ -181,7 +181,7 @@ Console.WriteLine(set.Contains(1));         // True
 ## 現在の実行・検証基盤
 
 - [`Seamless.Execution`](Seamless/Execution/) は実行スコープ、256 MiB／16 GiBの既定共有予算、決定的Codec、一時資源所有を提供します。
-- [`Seamless.Linq`](Seamless/Linq/) の `scope.Query(source)` は、外部ソート、退避可能なGroupBy／Join／集合演算、バイト一致の既定等値性を提供します。
+- [`Seamless.Linq`](Seamless/Linq/) の `scope.Query(source)` は、外部ソート、退避可能なGroupBy／Join／集合演算を提供します。比較器を省くと、値をそろえた形（`1.0m` と `1.00m` は同じ）のバイトが一致するかで比べ、結果のキーは最初に出た元の値を返します。
 - DynamicはFLinqの検証・固定参照コードとの比較、Scalableは大規模コレクションとLINQ・容量探索を受け持ち、共有SQLite履歴へ記録します。
 - 操作方法と比較条件は [測定履歴・比較・プロファイル](Document/測定履歴と比較検証.md)、利用者向けAPIは [初期設定と拡張](Document/ストア初期設定と拡張.md)、実行・等値性・DB契約は [Execution、LINQ、Databaseの現在仕様](Document/実行基盤とデータベース仕様.md) を参照してください。
 

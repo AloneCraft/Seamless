@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
 internal class LambdaFunc:FuncFragment {
-    internal string? PipelineStageBody { get; init; }
+    internal string? PipelineStageBody { get; set; }
 
     internal string? RenderPipelineStageBody(){
         if(this.PipelineStageBody is{} body){return body;}

@@ -64,9 +64,24 @@ public abstract partial class DatabaseContainer{
 
     private void EnsureImportedIdentityResets(){
         if(this.Options.GatewayProfile is not null||this.importedIdentityResets is not null){return;}
-        if(!DatabaseTableDeclaration.Read(this.GetType()).Any(table=>
-            ImportedIdentityColumns(SqlTableDeclarations.Read(table.Property.PropertyType.GenericTypeArguments[^1])).Any())){return;}
+        if(!this.HasImportedIdentities){return;}
         this.importedIdentityResets=this.GetTable<ImportedIdentityKey,ImportedIdentityReset>(static row=>row.Key,ImportedIdentityResetsTable);
+    }
+
+    /// <summary>番号の列（IDENTITY）を持つ表が1つでもあるか。</summary>
+    internal bool HasImportedIdentities=>DatabaseTableDeclaration.Read(this.GetType()).Any(static table=>
+        ImportedIdentityColumns(SqlTableDeclarations.Read(table.Property.PropertyType.GenericTypeArguments[^1])).Any());
+
+    /// <summary>
+    /// 行を持つ表のうち、宣言から見つけた表でも、Seamless が自分で使う表でもない物の名前。
+    /// 全文索引の中身は行から作り直せる。
+    /// </summary>
+    internal string[] FindUndeclaredTables(IReadOnlySet<object> declared){
+        lock(this.gate){
+            this.EnsureTransactionSchema();
+            return [..this.tables.Where(table=>!declared.Contains(table.Value)&&!this.fullTextStores.Contains(table.Key)&&table.Key!=ImportedIdentityResetsTable)
+                .Select(static table=>table.Key).Order(StringComparer.Ordinal)];
+        }
     }
 
     private TransactionCollection<ImportedIdentityKey,ImportedIdentityReset> IdentityResets(TransactionScope scope)=>
@@ -191,6 +206,8 @@ public abstract partial class DatabaseContainer{
     }
     protected string TransactionCodecIdentity<TKey,TRecord>(string name){
         var identity=name+"|"+this.executionResources.Codecs.Get<TKey>().FormatId+"|"+this.executionResources.Codecs.Get<TRecord>().FormatId;
+        // 値をそろえずに書いた取引の記録は、等しいキーを別の行として戻すので読まない
+        identity+="|NormalizedV1";
         if(this.Options.TransactionHistory is not null){identity+="|DeferredMvccV1";}
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){identity+="|CanonicalStoreV1";}
         if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){identity+="|RecordGraphStoreV1";}
@@ -212,6 +229,10 @@ public abstract partial class DatabaseContainer{
     protected ValueTask<TransactionScope> BeginPlannedTransactionScopeAsync(string[] reads,string[] writes,CancellationToken cancellationToken=default)=>this.BeginTransactionScopeCore(writes.Length==0,cancellationToken,reads,writes);
     private ValueTask<TransactionScope> BeginTransactionScopeCore(bool readOnly,CancellationToken cancellationToken,string[]? reads=null,string[]? writes=null){
         this.EnsureAvailable();
+        if(!readOnly&&this.Options.WriteRefusal is {} refusal){
+            throw new InvalidOperationException(refusal);
+        }else{
+        }
         if(this.Options.GatewayProfile is not null){throw new InvalidOperationException("Use the owning Gateway transaction rather than a standalone transaction scope.");}
         if(this.ambientReadSession.Value is not null||this.ambientTransaction.Value is not null){throw new InvalidOperationException("A legacy/read scope is already active.");}
         var foreground=this.前景処理を開始する();
@@ -280,7 +301,7 @@ public abstract partial class DatabaseContainer{
                 throw new InvalidOperationException("A store copy requires an empty unpublished destination directory.");
             }
             var tuning=this.CurrentTableTuning(table.Name);
-            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning);
+            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning,0,null,this.TableShape<TKey,TRecord>);
             var rows=this.CreateCurrentDictionary(data);
             return new(this,table,currentPath,this.sharedCoordinator!,source,destination,data,rows,
                 (TransactionalTable<TKey,TRecord>)this.ResolveParticipant(table.Name));
@@ -670,6 +691,9 @@ public abstract partial class DatabaseContainer{
             throw;
         }
     }
+    /// <summary>変更記録の中で表を見分ける番号。</summary>
+    private static int TransactionTableId(string name)=>
+        Math.Max(1,BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue);
     private StoredTable<TKey,TRecord> CreateSharedTable<TKey,TRecord>(Func<TRecord,TKey> keySelector,string name) where TKey:struct where TRecord:struct{
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant(keySelector,name);return new(this,keySelector,versioned,name);}
         this.EnsureSharedStorage();
@@ -677,11 +701,10 @@ public abstract partial class DatabaseContainer{
         var tuning=this.CurrentTableTuning(name);
         global::Seamless.Collections.Tsavorite.DictionaryStore<TKey,TRecord>? data=null;
         global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
-            data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning);
+            data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning,0,null,this.TableShape<TKey,TRecord>);
             return this.CreateCurrentDictionary(data);
         }
-        var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;
-        if(id==0){id=1;}
+        var id=TransactionTableId(name);
         // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：条件に合えば、保存の仕組み(メモリを取り置く)は初めて使うときに開き、
         // そのときに、この表の分の変更の記録だけを当て直す。登録(取引の調停への参加)は今までどおり最初の取引の前に行う。
         TransactionalTable<TKey,TRecord>? participant=null;
@@ -939,7 +962,7 @@ public abstract partial class DatabaseContainer{
                 return new(rows,rows.GetLongCount,rows.Add,rows.Contains,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
             };
         }else{
-            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity);
+            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity,this.TableShape<TRecord>);
             create=()=>{
                 var rows=this.CreateCurrentDictionary(data);
                 return new(rows.Keys,rows.GetLongCount,Add,rows.ContainsKey,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
@@ -952,7 +975,7 @@ public abstract partial class DatabaseContainer{
             };
         }
         var table=new StoredTable<TRecord>(this,create(),name,create);
-        var id=BinaryPrimitives.ReadInt32LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes(name)))&int.MaxValue;if(id==0){id=1;}
+        var id=TransactionTableId(name);
         var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
             ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)).GetEnumerator(),
@@ -1224,7 +1247,8 @@ public abstract partial class DatabaseContainer{
         public void Dispose()=>this.walMemory.Dispose();
     }
     private sealed class SharedCheckpoint:IStoreComponent{
-        public string Name=>"~transaction-checkpoint-v2";
+        internal const string ComponentName="~transaction-checkpoint-v2";
+        public string Name=>ComponentName;
         public Guid WalId;
         public long Lsn;
         public int DatabaseId;
@@ -1248,6 +1272,11 @@ public abstract partial class DatabaseContainer{
             tablePositions=checkpoint.TableLsn??new(StringComparer.Ordinal);
             tablePositions[tableName]=lsn;
             return global::System.Text.Json.JsonSerializer.Serialize(checkpoint with{TableLsn=tablePositions});
+        }
+        /// <summary>保存に入っている変更記録の位置と、それと違う位置の表。どの種類の DB の保存点でも読む。</summary>
+        internal static (long Lsn,Dictionary<string,long> Tables) ReadPositions(string state){
+            var checkpoint=global::System.Text.Json.JsonSerializer.Deserialize<CheckpointData>(state)??throw new InvalidDataException("Missing transaction checkpoint.");
+            return (checkpoint.Lsn,checkpoint.TableLsn??new(StringComparer.Ordinal));
         }
         public void Load(string state){
             var value=global::System.Text.Json.JsonSerializer.Deserialize<CheckpointData>(state)??throw new InvalidDataException("Missing transaction checkpoint.");

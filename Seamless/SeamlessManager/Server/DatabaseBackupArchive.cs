@@ -3,13 +3,14 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
+using SavedFormat=Seamless.Execution.SavedFormat;
 
 namespace Seamless.Management.Server;
 
 internal sealed record DatabaseBackupFile(string Path,long Size,string Sha256);
 internal sealed record DatabaseBackupManifest(int Format,Guid Id,string DatabaseId,string Database,long PublishedVersion,
     long Position,DateTimeOffset SavedAt,DateTimeOffset CompletedAt,string ProductVersion,string OperatingSystem,
-    string Architecture,string ArtifactHash,DatabaseBackupFile[] Files);
+    string Architecture,int Dotnet,int SavedFormat,string ArtifactHash,DatabaseBackupFile[] Files);
 
 internal static class DatabaseBackupArchive{
     private const string ManifestName="manifest.json";
@@ -34,7 +35,7 @@ internal static class DatabaseBackupArchive{
                 .OrderBy(static file=>file.Path,StringComparer.Ordinal).ToArray();
         }
         var manifest=new DatabaseBackupManifest(1,id,version.Definition.Id,version.Database,version.Version,position,savedAt,
-            DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),version.ArtifactHash,files);
+            DateTimeOffset.UtcNow,ProductVersion,CurrentOperatingSystem,RuntimeInformation.ProcessArchitecture.ToString(),Environment.Version.Major,SavedFormat.CurrentNumber,version.ArtifactHash,files);
         ValidateManifest(manifest,cancellation);
         var bytes=JsonSerializer.SerializeToUtf8Bytes(manifest,ManagementJson.Options);
         WriteDurably(Path.Combine(staging,ManifestName),bytes);
@@ -44,6 +45,10 @@ internal static class DatabaseBackupArchive{
         return Verify(staging,publicKey,null,cancellation);
     }
 
+    /// <summary>
+    /// 署名とファイルの中身と、.NET の大きい版と、保存形式の番号を確かめる。Seamless の版、OS、CPU の違いでは止めない。
+    /// 開いて復元するときは、<see cref="IsOtherEnvironment"/> なら、その前に見本を確かめる。
+    /// </summary>
     internal static DatabaseBackupManifest Verify(string root,ECDsa trustedKey,string? verifiedCopy,CancellationToken cancellation,
         bool copyEnvelope=false){
         cancellation.ThrowIfCancellationRequested();
@@ -61,9 +66,11 @@ internal static class DatabaseBackupArchive{
         var manifest=JsonSerializer.Deserialize<DatabaseBackupManifest>(bytes,ManagementJson.Options)
             ??throw new InvalidDataException("バックアップのマニフェストを読み取れません。");
         ValidateManifest(manifest,cancellation);
-        if(manifest.ProductVersion!=ProductVersion||manifest.OperatingSystem!=CurrentOperatingSystem
-            ||manifest.Architecture!=RuntimeInformation.ProcessArchitecture.ToString()){
-            throw new NotSupportedException("バックアップと復元先の Seamless バージョン、OS、CPU アーキテクチャが一致しません。");
+        if(manifest.Dotnet!=Environment.Version.Major){
+            throw new NotSupportedException(SavedFormat.WrongDotnet("バックアップ",manifest.Dotnet));
+        }else if(manifest.SavedFormat!=SavedFormat.CurrentNumber){
+            throw new NotSupportedException($"このバックアップの保存形式は {manifest.SavedFormat} で、今の Seamless の保存形式は {SavedFormat.CurrentNumber} です。復元先は変更していません。復元するには、バックアップを作ったときの Seamless {manifest.ProductVersion} を使ってください。{SavedFormat.NoTool}");
+        }else{
         }
         if(verifiedCopy is not null){
             if(ManagementPlacement.Overlaps(root,verifiedCopy)){throw new IOException("復元検証先はバックアップ元と別の場所を指定してください。");}
@@ -91,11 +98,19 @@ internal static class DatabaseBackupArchive{
         return manifest;
     }
 
+    /// <summary>バックアップを作ったときと、Seamless の版、OS、CPU のどれかが違うか。</summary>
+    internal static bool IsOtherEnvironment(DatabaseBackupManifest manifest)=>manifest.ProductVersion!=ProductVersion||IsOtherOperatingSystem(manifest)
+        ||manifest.Architecture!=RuntimeInformation.ProcessArchitecture.ToString();
+    internal static bool IsOtherOperatingSystem(DatabaseBackupManifest manifest)=>manifest.OperatingSystem!=CurrentOperatingSystem;
+    /// <summary>違う版、OS、CPU のバックアップを復元できないときの文。</summary>
+    internal static string DescribeOtherEnvironment(DatabaseBackupManifest manifest,string reason)=>
+        $"別の環境で作ったバックアップなので、復元できません。{reason} 復元先の DB と登録は変更していません。バックアップを作ったとき: Seamless {manifest.ProductVersion}、{manifest.OperatingSystem}、{manifest.Architecture}。今: Seamless {ProductVersion}、{CurrentOperatingSystem}、{RuntimeInformation.ProcessArchitecture}。復元するには、バックアップを作ったときと同じ版の Seamless を、同じ OS と CPU で使ってください。";
+
     private static void ValidateManifest(DatabaseBackupManifest manifest,CancellationToken cancellation){
         cancellation.ThrowIfCancellationRequested();
         if(manifest.Format!=1||manifest.Id==Guid.Empty||string.IsNullOrWhiteSpace(manifest.DatabaseId)
             ||!ManagementPlacement.IsEntryName(manifest.Database)||manifest.PublishedVersion<1||manifest.Position<0
-            ||manifest.SavedAt==default||manifest.CompletedAt<manifest.SavedAt||!IsHash(manifest.ArtifactHash)||manifest.Files is not{Length:>0}){
+            ||manifest.SavedAt==default||manifest.CompletedAt<manifest.SavedAt||manifest.Dotnet<1||!IsHash(manifest.ArtifactHash)||manifest.Files is not{Length:>0}){
             throw new InvalidDataException("バックアップのマニフェストの項目が不正です。");
         }
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase){ManifestName,SignatureName};

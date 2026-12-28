@@ -148,7 +148,7 @@ public sealed class ManagementSystemViewsTests{
             var version=new DefinitionVersion(definition,1,admin.Name,DateTimeOffset.UtcNow,new string('A',64),relative){Database=name};
             var manifest=new ArtifactManifest(definition,version.ArtifactHash,null){PublishedVersion=1};
             File.WriteAllBytes(Path.Combine(path,"manifest.json"),System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(manifest,ManagementJson.Options));
-            File.WriteAllText(Path.Combine(path,"data","store-v2","store.json"),"{\"Format\":\"seamless-store-v1\",\"Checkpoints\":[]}");
+            File.WriteAllText(Path.Combine(path,"data","store-v2","store.json"),System.Text.Json.JsonSerializer.Serialize(new{Format="seamless-store-v1",Saved=global::Seamless.Execution.SavedFormat.Create(null,[]),Checkpoints=Array.Empty<object>()}));
             if(hasWal){File.WriteAllBytes(Path.Combine(path,"data","wal-v2","segment-00000000000000000000.wal"),[0]);}
             return version;
         }

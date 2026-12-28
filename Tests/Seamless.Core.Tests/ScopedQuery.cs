@@ -54,7 +54,8 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                 Assert.Equal(Enumerable.Range(0,300),groups.Select(group=>group.Key));
                 Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
                 Assert.Single(Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories));
-                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+                // 索引と中身の2本
+                Assert.Equal(2,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
             }
             Assert.Empty(Directory.EnumerateFileSystemEntries(normal));
             Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
@@ -100,7 +101,7 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                 Assert.Equal(count,groups.Length);
                 Assert.InRange(scope.Budget.PeakMemoryBytes,1,memory);
                 Assert.InRange(scope.Budget.PeakTemporaryStorageBytes,1,disk);
-                Assert.Equal(4,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
+                Assert.Equal(2,Directory.GetFiles(alternate,"*.tmp",SearchOption.AllDirectories).Length);
                 using(var watcher=new FileSystemWatcher(alternate,"store-*"){NotifyFilter=NotifyFilters.DirectoryName}){
                     var created=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
                     watcher.Created+=(_,eventArgs)=>created.TrySetResult(eventArgs.FullPath);
@@ -120,14 +121,14 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                     using var next=ExecutionStore.CreateTemporaryForSharedWhere(rows,"probe");
                     Assert.Equal(whereDefault,Path.GetDirectoryName(next.DirectoryPath));
                 }
-                Assert.Equal(4,Directory.EnumerateFileSystemEntries(alternate,"*",SearchOption.AllDirectories).Count(path=>path.EndsWith(".tmp",StringComparison.Ordinal)));
+                Assert.Equal(2,Directory.EnumerateFileSystemEntries(alternate,"*",SearchOption.AllDirectories).Count(path=>path.EndsWith(".tmp",StringComparison.Ordinal)));
                 Assert.All(groups,group=>Assert.Equal(group.Key,Assert.Single(group)));
                 Assert.Equal(count,Enumerable.Count(Enumerable.Distinct(Enumerable.SelectMany(groups,group=>group))));
             }
             Assert.Empty(Directory.EnumerateFileSystemEntries(alternate));
             using(var nextScope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
                 Assert.Equal(count,Enumerable.Count(nextScope.Query(rows).GroupBy(value=>value)));
-                Assert.Equal(4,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
+                Assert.Equal(2,Directory.GetFiles(normal,"*.tmp",SearchOption.AllDirectories).Length);
             }
             var snapshot=Assert.IsType<OptimizationDecisionSnapshot>(profiler.Complete().OptimizationDecisions);
             Assert.Equal(0,snapshot.DroppedDecisions);
@@ -251,7 +252,7 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
     [InlineData(false)]
     [InlineData(true)]
     public void DiskGroupByReleasesReservationsWhenBuildFails(bool diskBudget){
-        using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=diskBudget?2048:1048576});
+        using var scope=new Scope(new(){MemoryLimitBytes=8192,TemporaryStorageLimitBytes=diskBudget?8192:1048576});
         var query=scope.Query(Enumerable.Range(0,500)).GroupBy(i=>i%4,i=>!diskBudget&&i==400?throw new FormatException():i);
         if(diskBudget){
             Assert.Equal(ResourceLimitKind.TemporaryStorage,Assert.Throws<ResourceLimitException>(()=>Enumerable.ToArray(query)).Kind);
@@ -281,7 +282,7 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
         {
             using var scope=new Scope(new(){MemoryLimitBytes=32768});
             var input=new[]{0f,BitConverter.Int32BitsToSingle(unchecked((int)0x80000000)),0f};
-            Assert.Equal(2,scope.Query(input).Distinct().Count());
+            Assert.Equal(1,scope.Query(input).Distinct().Count());
             Assert.Equal(1,scope.Query(input).Distinct(EqualityComparer<float>.Default).Count());
         }
         {
@@ -298,14 +299,50 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
             Assert.Equal(2,scope.Query(objects).Distinct(ReferenceEqualityComparer.Instance).Count());
         }
     }
-    [Fact]public void ScopedByteEquality_DoesNotChangeFLinqSystemEquality(){
+    [Fact]public void ScopedNormalizedEquality_DoesNotChangeFLinqSystemEquality(){
         var input=new[]{0f,BitConverter.Int32BitsToSingle(unchecked((int)0x80000000)),0f};
         AssertQuery.MatchesWithZeroFallback(()=>FLinqDistinctCount(input), 1);
         using var scope=new Scope(new(){MemoryLimitBytes=32768});
-        Assert.Equal(2,scope.Query(input).Distinct().Count());
+        Assert.Equal(1,scope.Query(input).Distinct().Count());
     }
     [global::Seamless.FLinq.LinqIntercept(true)]
     private static int FLinqDistinctCount(float[] input)=>input.Distinct().Count();
+    /// <summary>比較器を省いた各演算は、等しい値を同じキーにし、結果には最初に出た元の値を返す。途中で退避する量でも同じ。</summary>
+    [Theory]
+    [InlineData(64<<20,false)]
+    [InlineData(8192,false)]
+    [InlineData(64<<20,true)]
+    [InlineData(32<<10,true)]
+    [global::Seamless.FLinq.LinqIntercept(false)]
+    public void NormalizedKeysReturnTheFirstOriginalValues(int memory,bool graph){
+        using var scope=new Scope(new(){MemoryLimitBytes=memory,TemporaryStorageLimitBytes=64<<20});
+        if(graph){
+            scope.Codecs.UseRecordGraphSerialization(scope.Budget);
+        }else{
+        }
+        var first=Enumerable.ToArray(Enumerable.Select(Enumerable.Range(0,600),static i=>i+0.00m));
+        var second=Enumerable.ToArray(Enumerable.Select(Enumerable.Range(0,600),static i=>(decimal)i));
+        var expected=Enumerable.ToArray(Enumerable.Select(first,Shape));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).GroupBy(static x=>x)),static group=>Shape(group.Key)));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).Distinct()),Shape));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Union(second)),Shape));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Intersect(second)),Shape));
+        Assert.Empty(Enumerable.ToArray(scope.Query(first).Except(second)));
+        var joined=Enumerable.ToArray(scope.Query(second).Join(first,static x=>x,static x=>x,static (outer,inner)=>Shape(outer)+"/"+Shape(inner)));
+        Assert.Equal(Enumerable.Zip(second,first,static (outer,inner)=>Shape(outer)+"/"+Shape(inner)),joined);
+        // 比較器を渡しても、組の要素、並べ替えた行、保存した途中結果も、元の値のまま
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).GroupBy(static x=>x,EqualityComparer<decimal>.Default)),static group=>Shape(group.Key)));
+        Assert.Equal(Enumerable.Zip(first,second,static (x,y)=>Shape(x)+"/"+Shape(y)),
+            Enumerable.Select(Enumerable.ToArray(scope.Query(first).Concat(second).GroupBy(static x=>x)),static group=>string.Join("/",Enumerable.Select(group,Shape))));
+        Assert.Equal(expected,Enumerable.Select(Enumerable.ToArray(scope.Query(Enumerable.Reverse(first)).OrderBy(static x=>x)),Shape));
+        // 少ない上限では、実際にファイルへ移っている
+        Assert.Equal(memory<1<<20,scope.Budget.PeakTemporaryStorageBytes>0);
+        using(var stored=scope.Query(first).ToStorage()){
+            Assert.Equal(expected,Enumerable.Select(stored,Shape));
+        }
+        static string Shape(decimal value)=>string.Join(",",decimal.GetBits(value));
+    }
+
     [Fact]public void ToStorage(){
         using var scope=new Scope(new(){MemoryLimitBytes=32768});
         using var storage=scope.Query(Enumerable.Range(0,10000)).Select(x=>x*2).ToStorage();

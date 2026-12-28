@@ -15,7 +15,7 @@
     <InternalsVisibleTo Include="Benchmark.Infrastructure.Tests" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="BenchmarkDotNet" Version="0.15.8" />
+    <PackageReference Include="BenchmarkDotNet" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/UI/LinqInterceptAssembly.cs" Link="Shared\LinqInterceptAssembly.cs" />

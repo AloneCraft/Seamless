@@ -7,7 +7,7 @@ public sealed class PartitionedLookupBuilder{
     [Theory]
     [InlineData(16,0)]
     [InlineData(16,1)]
-    [InlineData(4,0)]
+    [InlineData(1,0)]
     public void SkewedWorkersShareRetentionWithoutChangingLookupResults(int memoryMiB,int shift){
         if(global::Seamless.Execution.CpuScheduler.Shared.Usage.Capacity<4){return;}
         using var scope=new Scope(new(){
@@ -20,7 +20,7 @@ public sealed class PartitionedLookupBuilder{
             Assert.Equal(Enumerable.Range(0,4096).Select(value=>value*3+shift),lookup.Groups().Select(group=>group.Key));
             Assert.Equal(new[]{1024},lookup.Match(3072+shift));
             Assert.Empty(lookup.Match(-1));
-            Assert.Equal(memoryMiB==4,scope.Budget.PeakTemporaryStorageBytes>0);
+            Assert.Equal(memoryMiB==1,scope.Budget.PeakTemporaryStorageBytes>0);
         }
         Assert.Equal(0,scope.Budget.MemoryBytes);
         Assert.Equal(0,scope.Budget.TemporaryStorageBytes);

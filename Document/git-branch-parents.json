@@ -2,6 +2,11 @@
   "schemaVersion": 1,
   "initialForkRef": "v0.1.0",
   "branches": {
+    "版が変わったときのDB移行をmainに取り込む": {
+      "parent": "main",
+      "forkPoint": "43d8320f224746fdb043097828f8ddc6e0774642",
+      "purpose": "版が変わったときのDB移行を main へ取り込んだ結果を PC のチャットに渡す"
+    },
     "main": {
       "parent": null
     },
@@ -120,47 +125,47 @@
       "forkPoint": "e4b3ded284e2a024603ed2dc267e04a5b64e5c91",
       "purpose": "SQL Server・PostgreSQL・MySQL・Oracle のどれとも、取り込みと書き出しができるようにする(2026-12-25)。製品ごとの作業はクラウドの枝 claude/* で行い、ここへ戻す"
     },
-    "claude/quirky-knuth-dcoory": {
+    "作業ブランチを分岐元へ戻す規則を加える": {
       "parent": "main",
       "forkPoint": "2ae1e67e9b16ee742917df1a1e6e41f50cd54ae0",
       "purpose": "チャットの作業ブランチを分岐元へ戻してから完了とする規則を加える"
     },
-    "claude/brave-lamport-1og88w": {
+    "Oracle対応の下調べと設計": {
       "parent": "db/root",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "Oracle 対応の下調べと設計(2026-12-25)。指示書の db/oracle に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
-    "claude/sleepy-pascal-3ym5dn": {
+    "MySQL対応": {
       "parent": "db/root",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "MySQL への対応。第1段の下調べと設計(2026-12-24)"
     },
-    "claude/sleepy-cannon-jpp9i4": {
+    "文字列の列の上限を宣言できるようにする": {
       "parent": "db/root",
       "forkPoint": "ad60a6793861b62c41f83d132201d8c3294eb345",
       "purpose": "文字列の列の上限を [MaxLength] で宣言できるようにする(2026-12-25)。同じ名前の前の作業(接続パネルの手続きの一覧と FLinq の直し、分岐元は main の e4b3ded284e2a024603ed2dc267e04a5b64e5c91)は db/root へ戻し済み"
     },
-    "claude/practical-pascal-mv67x5": {
+    "PostgreSQL対応": {
       "parent": "db/root",
       "forkPoint": "fccc8dc65fdfddfc0aabc5fa8e41c44ca6ff593d",
       "purpose": "PostgreSQL への対応。書き出しの書き手と、共通の正解を実物で確かめる試験から始める(2026-12-24)。指示書の db/postgresql に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
-    "claude/practical-turing-a4qblj": {
+    "SQL_Server手続き変換の2段目": {
       "parent": "db/root",
       "forkPoint": "d9841fc036b12f1bd782d3f998359831a3569d0a",
       "purpose": "SQL Server への対応。手続き変換の2段目を、前の担当の claude/friendly-lovelace-5iawax から引き継ぐ(2026-12-24)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
-    "claude/management-ci": {
+    "管理の自動試験の設定を直して分ける": {
       "parent": "main",
       "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
       "purpose": "管理の自動の試験に足りない設定を足し、時間内に終わるように分ける。Linux でだけ落ちる試験も直す(2026-12-24)"
     },
-    "claude/nice-cray-2go5iu": {
+    "ビューと関数の戻り値の型を重複の有無で分ける": {
       "parent": "main",
       "forkPoint": "f544a806014ecad557eae4bb5ce146bd94ee5eeb",
       "purpose": "重複の有無で、ビューと表を返す関数の戻り値を ISet と IEnumerable に書き分ける(設計書 20261224-素直なCSharpへの変換)"
     },
-    "claude/flinq-hoist-test": {
+    "FLinqの回帰試験の期待を今の仕様に合わせる": {
       "parent": "main",
       "forkPoint": "11a89a7e2677a7c845540731a69c91c27600ff74",
       "purpose": "FLinq の回帰試験の期待を、印の無い呼び出しを1回にまとめる今の仕様に合わせる(2026-12-25)"
@@ -175,10 +180,20 @@
       "forkPoint": "ead4071f293d1e227b324720a748a12f70386392",
       "purpose": "内部構造と比較の文書の図も、画面の下に浮かぶ1枚の板で操作する(2026-12-26)"
     },
-    "claude/jolly-tesla-8myp58": {
+    "LIKEの付く文字の数え方を実物で確かめる": {
       "parent": "db/root",
       "forkPoint": "3f8363dbc9d760602f6ea380724dc12d08a312f8",
       "purpose": "LIKE で、前の文字に付く文字(別の文字として書いたアクセントや濁点)の数え方を4つの DB の実物で確かめる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
+    },
+    "版が変わったときのDB移行": {
+      "parent": "表専用の保存先とDB移行の試作",
+      "forkPoint": "55a09e6defad59778ff0214c7b8ab11b11ac3e80",
+      "purpose": "版が変わったときの DB の移行の続き(2026-12-28)"
+    },
+    "表専用の保存先とDB移行の試作": {
+      "parent": "main",
+      "forkPoint": "28feb6f2b59f53896e5d0585c0ebaba5aee04937",
+      "purpose": "Tsavorite を使わない、表専用の保存先を試作して現行と比べる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

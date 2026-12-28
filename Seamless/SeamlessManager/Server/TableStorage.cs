@@ -9,7 +9,7 @@ internal sealed record TableStorageLocation(string Table,string Root,Guid Alloca
 internal sealed record TableStorageLayout(Guid Id,bool Bundled,TableStorageLocation[] Locations);
 
 internal sealed class TableStorage{
-    private const string LayoutFile="table-storage-layout.json";
+    internal const string LayoutFile="table-storage-layout.json";
     private const string BundleDirectory="external-tables";
     private const string OwnerFile="owner.txt";
     private static readonly StringComparer PathComparer=OperatingSystem.IsWindows()?StringComparer.OrdinalIgnoreCase:StringComparer.Ordinal;

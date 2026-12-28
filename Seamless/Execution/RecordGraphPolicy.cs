@@ -30,7 +30,7 @@ internal sealed partial class RecordGraphPolicy{
 
     private static RecordGraphPolicy Create(Type type){
         var values=RecordTypePolicy.Get(type);
-        var schema=new StringBuilder("seamless-record-graph-v1|normalization-v1|");
+        var schema=new StringBuilder(Codecs.RecordGraphFormat.Name+"|normalization-v1|");
         AppendSchema(type,schema,new HashSet<Type>());
         var policy=new RecordGraphPolicy{Values=values,Schema=SHA256.HashData(Encoding.UTF8.GetBytes(schema.ToString()))};
         if(values.InlineElement is{} element){
@@ -53,14 +53,20 @@ internal sealed partial class RecordGraphPolicy{
         RuntimeHelpers.EnsureSufficientExecutionStack();
         if(type.IsArray){schema.Append(type.IsSZArray?"vector":"array").Append(type.GetArrayRank());AppendSchema(type.GetElementType()!,schema,visited);return;}
         if(type.Assembly.IsDynamic){throw new NotSupportedException("Record graph storage requires precompiled types.");}
-        schema.Append(type.Module.ModuleVersionId).Append('/').Append(type.MetadataToken).Append('[');
+        var identity=RecordGraphType.Of(type);
+        schema.Append(identity.Assembly).Append('/').Append(identity.Name).Append('[');
         if(type.IsGenericType){foreach(var argument in type.GetGenericArguments()){AppendSchema(argument,schema,visited);}}
         schema.Append(']');
         if(!visited.Add(type)){schema.Append('@');return;}
+        if(type.IsEnum){AppendSchema(Enum.GetUnderlyingType(type),schema,visited);return;}
         if(RecordScalarValue.IsScalar(type)){return;}
         var values=RecordTypePolicy.Get(type);
         if(values.InlineElement is{} element){schema.Append("inline").Append(values.InlineLength);AppendSchema(element,schema,visited);}
-        foreach(var field in values.Fields){schema.Append('{').Append(field.MetadataToken).Append(':');AppendSchema(field.FieldType,schema,visited);schema.Append('}');}
+        // クラスの中の列は保存の目録に並ばないので、同じ型の列を入れ替えたことが分かるように、番号のほかに名前も入れる
+        for(var index=0;index<values.Fields.Length;index++){
+            var field=values.Fields[index];
+            schema.Append('{').Append(index+1).Append(' ').Append(Collections.RowSamples.ColumnName(field)).Append(':');AppendSchema(field.FieldType,schema,visited);schema.Append('}');
+        }
     }
 
     private static void Owner(ILGenerator il,Type type){il.Emit(OpCodes.Ldarg_0);il.Emit(type.IsValueType?OpCodes.Unbox:OpCodes.Castclass,type);}

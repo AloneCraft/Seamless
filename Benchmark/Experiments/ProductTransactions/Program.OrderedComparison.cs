@@ -52,7 +52,7 @@ internal sealed partial class Program{
         using(var db=new Database(options)){
             for(var start=0;start<rows;start+=512){
                 await using var tx=await db.BeginTransactionAsync();
-                for(var index=start;index<Math.Min(rows,start+512);index++){var id=(index*4051)&(rows-1);tx.Accounts.Add(new(id,InitialBalance(id)));}
+                tx.Accounts.InsertRange(Enumerable.Range(start,Math.Min(512,rows-start)).Select(index=>{var id=(index*4051)&(rows-1);return new Row(id,InitialBalance(id));}));
                 await tx.CommitAsync();
             }
             await db.CheckpointTransactionsAsync();

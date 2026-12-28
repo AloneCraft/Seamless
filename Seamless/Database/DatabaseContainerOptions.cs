@@ -15,6 +15,9 @@ public enum DatabaseRecordSerialization{Default,CanonicalV1,RecordGraphV1}
 public sealed record DatabaseContainerOptions {
     [global::System.Text.Json.Serialization.JsonIgnore]
     internal bool PreparedTransactionWal{get;init;}
+    /// <summary>書き込みを全部断るときの理由。null なら断らない。移行の「読み取りだけの確認」で使う。</summary>
+    [global::System.Text.Json.Serialization.JsonIgnore]
+    internal string? WriteRefusal{get;init;}
     [global::System.Text.Json.Serialization.JsonIgnore]
     internal int? ExperimentalWalFrameBytes{get;init;}
     /// <summary>新規の保存用SharedV2で、処理済み保存までWALの付随情報を保持する。</summary>
