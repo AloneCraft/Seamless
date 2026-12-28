@@ -3,9 +3,10 @@ using System.Globalization;
 using System.Runtime.Loader;
 using System.Security.Cryptography;
 using System.Text;
+using Database.Verification.Tests.MySql;
 using Microsoft.Data.SqlClient;
-using Npgsql;
 using Seamless.Database;
+using Seamless.Database.MySql;
 using Seamless.Database.PostgreSql;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
@@ -20,24 +21,97 @@ namespace Database.Verification.Tests;
 /// </summary>
 [global::Seamless.FLinq.LinqIntercept(false)]
 public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
-    private sealed class BothProductsFactAttribute:FactAttribute{
-        public BothProductsFactAttribute()=>this.Skip=new SqlServerFactAttribute().Skip??new PostgreSqlFactAttribute().Skip;
+    private sealed class PostgreSqlProductFactAttribute:FactAttribute{
+        public PostgreSqlProductFactAttribute()=>this.Skip=new SqlServerFactAttribute().Skip??new PostgreSqlFactAttribute().Skip;
     }
-    private static readonly PostgreSqlExporter exporter=new();
+    private sealed class MySqlProductFactAttribute:FactAttribute{
+        public MySqlProductFactAttribute()=>this.Skip=new SqlServerFactAttribute().Skip??new MySqlFactAttribute().Skip;
+    }
+    /// <summary>書き出し先の製品ごとに違う所。</summary>
+    /// <param name="Open">書き出した(これから書き出す)DB を読む口。閉じるときに DB を消す。</param>
+    /// <param name="Select">元のスキーマ・表・列の名前から、書き出し先で全行を読む文を作る。</param>
+    private sealed record Product(string Name,DatabaseExporter Exporter,string Administrator,Func<string,Task<Target>> Open,Func<string,string,string[],string> Select);
+    private sealed class Target(DbConnection connection,Func<ValueTask> drop):IAsyncDisposable{
+        internal DbConnection Connection=>connection;
+        public async ValueTask DisposeAsync(){
+            await connection.DisposeAsync();
+            await drop();
+        }
+    }
+    private static Product PostgreSql()=>new("PostgreSQL",new PostgreSqlExporter(),PostgreSqlServer.Administrator,
+        static name=>{
+            var server=PostgreSqlServer.Open(name);
+            return Task.FromResult(new Target(server.Connect(),server.DisposeAsync));
+        },
+        static (schema,name,columns)=>"SELECT "+string.Join(",",columns.Select(Double))+" FROM "+Double(schema)+"."+Double(name));
+    private static string Double(string name)=>"\""+name.Replace("\"","\"\"")+"\"";
+    // MySQL には DB の下のスキーマが無い。dbo の表は同じ名前、ほかのスキーマの表は スキーマ__名前 になる。
+    private static Product MySql()=>new("MySQL",new MySqlDatabaseExporter(static async (_,token)=>{
+            var connection=MySqlServer.Administer();
+            await connection.OpenAsync(token);
+            return connection;
+        }),Environment.GetEnvironmentVariable(MySqlFactAttribute.Variable)!,
+        static name=>{
+            var connection=MySqlServer.Administer();
+            // DB は書き出しが作るので、接続は書き出しの後に開く。失敗した書き出しの DB は、書き出しが消している。
+            return Task.FromResult(new Target(connection,async ()=>{
+                await using var other=MySqlServer.Administer();
+                await other.OpenAsync();
+                await using var command=other.CreateCommand();
+                command.CommandText="DROP DATABASE IF EXISTS "+Back(name);
+                command.CommandTimeout=0;
+                await command.ExecuteNonQueryAsync();
+            }));
+        },
+        static (schema,name,columns)=>"SELECT "+string.Join(",",columns.Select(Back))+" FROM "+Back(schema=="dbo"?name:schema+"__"+name));
+    private static string Back(string name)=>"`"+name.Replace("`","``")+"`";
 
     // SDB010 は利用者のコードが DB を外部の処理へ渡すのを止める規則。書き出しの部品は DB を受け取る製品の口なので、ここだけ止める。
 #pragma warning disable SDB010
-    private static DatabaseExportPlan Prepare(SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures)=>
-        exporter.Prepare(catalog,options,database,failures,default);
-    private static Task<IReadOnlyDictionary<string,long>> ExportAsync(DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options)=>
-        exporter.ExportAsync(database,catalog,options,null,null,default);
+    private static DatabaseExportPlan Prepare(Product product,SeamlessCatalog catalog,DatabaseExportOptions options,DatabaseContainer database,ICollection<ExportFailure> failures)=>
+        product.Exporter.Prepare(catalog,options,database,failures,default);
+    private static Task<IReadOnlyDictionary<string,long>> ExportAsync(Product product,DatabaseContainer database,SeamlessCatalog catalog,DatabaseExportOptions options)=>
+        product.Exporter.ExportAsync(database,catalog,options,null,null,default);
 #pragma warning restore SDB010
 
-    [BothProductsFact,Trait("Category","LiveSqlServer")]
-    public async Task RowsAndViewsAreTheSameInPostgreSql(){
+    [PostgreSqlProductFact,Trait("Category","LiveSqlServer")]
+    public Task RowsAndViewsAreTheSameInPostgreSql()=>this.Compare(PostgreSql());
+    [MySqlProductFact,Trait("Category","LiveSqlServer")]
+    public Task RowsAndViewsAreTheSameInMySql()=>this.Compare(MySql());
+
+    /// <summary>行ごとの守りの付いた DB も書き出せる。守りは、どの製品へも持っていかない。</summary>
+    [MySqlProductFact,Trait("Category","LiveSqlServer")]
+    public async Task DatabasesWithRowSecurityAreExportedToMySql(){
+        var name="seamless_row_security_"+Guid.NewGuid().ToString("N");
+        var master=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){InitialCatalog="master",Pooling=false}.ConnectionString;
+        await Execute(master,"CREATE DATABASE "+name);
+        try{
+            var origin=new SqlConnectionStringBuilder(master){InitialCatalog=name}.ConnectionString;
+            await Execute(origin,"CREATE TABLE dbo.Items(Id int PRIMARY KEY,Owner int NOT NULL); INSERT dbo.Items VALUES(1,1),(2,2)");
+            await Execute(origin,"CREATE FUNCTION dbo.Seen(@Owner int) RETURNS TABLE WITH SCHEMABINDING AS RETURN SELECT 1 AS ok WHERE @Owner>0");
+            await Execute(origin,"CREATE SECURITY POLICY dbo.OnItems ADD FILTER PREDICATE dbo.Seen(Owner) ON dbo.Items WITH (STATE=ON)");
+            var different=new List<string>();
+            await this.Verify(MySql(),name,different);
+            Assert.True(different.Count==0,string.Join("\n",different));
+        }finally{await Execute(master,"ALTER DATABASE "+name+" SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE "+name);}
+
+        static async Task Execute(string connectionString,string sql){
+            await using var connection=new SqlConnection(connectionString);
+            await connection.OpenAsync();
+            await using var command=new SqlCommand(sql,connection);
+            await command.ExecuteNonQueryAsync();
+        }
+    }
+
+    private async Task Compare(Product product){
         var different=new List<string>();
         foreach(var name in (Environment.GetEnvironmentVariable("SEAMLESS_EXPORT_DATABASES")??"Northwind,pubs").Split(',',StringSplitOptions.TrimEntries|StringSplitOptions.RemoveEmptyEntries)){
-            await this.Verify(name,different);
+            // 1つの DB で止まっても、残りの DB を比べる。
+            try{await this.Verify(product,name,different);}
+            catch(Exception error){
+                different.Add($"{name}: 途中で止まった {error}");
+                this.Say(different[^1]);
+            }
         }
         Assert.True(different.Count==0,string.Join("\n",different));
     }
@@ -47,7 +121,7 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
         // 大きな DB は時間がかかるので、途中の様子も見えるようにする。
         Console.WriteLine(DateTime.Now.ToString("HH:mm:ss ",CultureInfo.InvariantCulture)+text);
     }
-    private async Task Verify(string name,List<string> different){
+    private async Task Verify(Product product,string name,List<string> different){
         var origin=new SqlConnectionStringBuilder(Environment.GetEnvironmentVariable("SEAMLESS_SQLSERVER_TEST_CONNECTION")){
             InitialCatalog=name,ApplicationIntent=ApplicationIntent.ReadOnly,Pooling=false
         }.ConnectionString;
@@ -64,13 +138,13 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
             using(var rows=new SqlServerImportSource(origin,generated.Tables,consistentRead:true)){_=GeneratedDatabaseLoader.Load(database,generated.Tables,rows);}
             this.Say($"{name}: 取り込んだ");
             var published=SeamlessCatalogReader.Read(database);
-            var (options,refused)=Accept(published,database);
+            var (options,refused)=Accept(product,published,database);
             foreach(var failure in refused){this.Say($"{name}: 断った {failure.Object} — {failure.Reason}");}
-            await using var target=PostgreSqlServer.Open(options.DatabaseName);
+            await using var target=await product.Open(options.DatabaseName);
             IReadOnlyDictionary<string,long> written;
             while(true){
                 try{
-                    written=await ExportAsync(database,published,options);
+                    written=await ExportAsync(product,database,published,options);
                     break;
                 }catch(InvalidDataException error){
                     // 下見で断らずに途中で止まるのは誤り。記録し、その物を外して、残りを最後まで比べる。
@@ -80,21 +154,22 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
                     different.Add($"{name}.{stopped}: 書き出しの途中で止まった {error.Message}");
                     this.Say(different[^1]);
                     options=isTable?options with{ExcludedTables=[..options.ExcludedTables,stopped]}:options with{ExcludedViews=[..options.ExcludedViews,stopped]};
-                    (options,var more)=Accept(published,database,options);
+                    (options,var more)=Accept(product,published,database,options);
                     refused.AddRange(more);
                 }
             }
             this.Say($"{name}: 書き出した {written.Count} 表 {written.Values.Sum()} 行");
             await using var before=new SqlConnection(origin);
-            await using var after=target.Connect();
+            var after=target.Connection;
             await before.OpenAsync();
             await after.OpenAsync();
+            if(product.Name=="MySQL"){await after.ChangeDatabaseAsync(options.DatabaseName);}
             var same=0;
             foreach(var schema in catalog.Schemas){
                 foreach(var (item,columns) in schema.Tables.Select(static table=>(table.Name,table.Columns)).Concat(schema.Views.Select(static view=>(view.Name,view.Columns)))){
                     var full=schema.Name+"."+item;
                     if(options.ExcludedTables.Contains(full)||options.ExcludedViews.Contains(full)){continue;}
-                    var problem=await Difference(before,after,schema.Name,item,[..columns.OrderBy(static column=>column.Ordinal).Select(static column=>column.Name)]);
+                    var problem=await Difference(product,before,after,schema.Name,item,[..columns.OrderBy(static column=>column.Ordinal).Select(static column=>column.Name)]);
                     if(problem is null){same++;}
                     else{
                         different.Add($"{name}.{full}: {problem}");
@@ -109,12 +184,12 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
         }
     }
     /// <summary>断られた物を外しながら、書き出せる物だけの指定を作る。</summary>
-    private static (DatabaseExportOptions Options,List<ExportFailure> Refused) Accept(SeamlessCatalog catalog,DatabaseContainer database,DatabaseExportOptions? start=null){
+    private static (DatabaseExportOptions Options,List<ExportFailure> Refused) Accept(Product product,SeamlessCatalog catalog,DatabaseContainer database,DatabaseExportOptions? start=null){
         var refused=new List<ExportFailure>();
-        var options=start??new DatabaseExportOptions(PostgreSqlServer.Administrator,"seamless_export_"+Guid.NewGuid().ToString("N"));
+        var options=start??new DatabaseExportOptions(product.Administrator,"seamless_export_"+Guid.NewGuid().ToString("N"));
         while(true){
             var failures=new List<ExportFailure>();
-            _=Prepare(catalog,options,database,failures);
+            _=Prepare(product,catalog,options,database,failures);
             if(failures.Count==0){return (options,refused);}
             var names=failures.Select(static failure=>failure.Object??"").ToHashSet();
             // 名前の無い失敗や、外しても残る失敗は、外せない。
@@ -127,14 +202,14 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
 
     // ---- 行の比べ方 ----
     /// <summary>順番に依らずに全行を比べる。違うときは、件数か、違う列の名前を返す。</summary>
-    private static async Task<string?> Difference(SqlConnection before,NpgsqlConnection after,string schema,string name,string[] columns){
+    private static async Task<string?> Difference(Product product,SqlConnection before,DbConnection after,string schema,string name,string[] columns){
         Bag left,right;
         try{
             left=await Bag.Read(before,"SELECT "+string.Join(",",columns.Select(static column=>"["+column.Replace("]","]]")+"]"))+$" FROM [{schema.Replace("]","]]")}].[{name.Replace("]","]]")}]",columns.Length);
         }catch(SqlException error){return "SQL Server で読めない: "+error.Message;}
         try{
-            right=await Bag.Read(after,"SELECT "+string.Join(",",columns.Select(static column=>"\""+column.Replace("\"","\"\"")+"\""))+$" FROM \"{schema.Replace("\"","\"\"")}\".\"{name.Replace("\"","\"\"")}\"",columns.Length);
-        }catch(PostgresException error){return "PostgreSQL で読めない: "+error.MessageText;}
+            right=await Bag.Read(after,product.Select(schema,name,columns),columns.Length);
+        }catch(DbException error){return product.Name+" で読めない: "+error.Message;}
         if(left.Count!=right.Count){return $"件数が違う {left.Count} と {right.Count}";}
         if(left.Rows==right.Rows){return null;}
         var parts=columns.Where((_,index)=>left.Columns[index]!=right.Columns[index]).ToArray();
@@ -183,6 +258,8 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
             TimeSpan time=>time.ToString("c",CultureInfo.InvariantCulture),
             DateOnly day=>Text(day.ToDateTime(TimeOnly.MinValue)),
             TimeOnly time=>Text(time.ToTimeSpan()),
+            // MySQL の書き出しは、uniqueidentifier を binary(16)(.NET の ToByteArray の並び)にする。
+            Guid id=>Convert.ToHexString(id.ToByteArray()),
             byte[] bytes=>Convert.ToHexString(bytes),
             _=>Convert.ToString(value,CultureInfo.InvariantCulture)!
         };

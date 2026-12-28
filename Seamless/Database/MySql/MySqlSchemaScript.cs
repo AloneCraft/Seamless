@@ -90,6 +90,7 @@ internal sealed record MySqlSchemaScript(IReadOnlyList<string> Tables,IReadOnlyL
             attempt(()=>{
                 if(table.TemporalPeriod is not null){throw new NotSupportedException("変更の履歴を自動で残す表は、MySQL にはありません。");}
                 if(table.MemoryOptimized is not null){throw new NotSupportedException("メモリ最適化表は、まだ MySQL の形で書けません。");}
+                if(catalog.ImportedSqlColumnEncryption?.Columns.Any(column=>column.Schema==schema&&column.Table==table.Name)==true){throw new NotSupportedException("暗号化した列は、MySQL へそのまま移せません。");}
                 if(this.columns.GroupBy(static name=>name,StringComparer.OrdinalIgnoreCase).FirstOrDefault(static group=>group.Count()>1) is{} same){
                     throw new NotSupportedException("大文字と小文字だけが違う列の名前は、MySQL では使えません。 "+string.Join(", ",same));
                 }
