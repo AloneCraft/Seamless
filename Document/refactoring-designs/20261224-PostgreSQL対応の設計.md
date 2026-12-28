@@ -463,21 +463,21 @@ ExternalTransferService(Server)
 - 見本の AdventureWorks2017 の71表のうち、54表を行の無い形で作れた。17表は上の理由で断る。
 - 失敗、取り消し、同じ名前の DB。どれも、作りかけの DB とファイルは残らず、前からある DB は変わらない。
 
-**見本の DB を行ごと書き出した結果**（2026-12-25、この PC の SQL Server 2025 と PostgreSQL 19。`ExternalProductRoundTrip.cs`）
+**見本の DB を行ごと書き出した結果**（2026-12-28、この PC の SQL Server 2025 と PostgreSQL 19。`ExternalProductRoundTrip.cs`）
 
 取り込んだ DB を PostgreSQL へ書き出し、表とビューの全行を元の答えと比べた。
 
 | 見本 | 書いた行 | 答えが同じ表とビュー | 理由を出して断った物 | 答えの違い |
 |---|---|---|---|---|
-| Northwind | 3,308 | 29 | 4 | 0 |
-| pubs | 181 | 9 | 5 | 0 |
+| Northwind | 3,308 | 29 | 2 | 0 |
+| pubs | 255 | 13 | 1 | 0 |
 | TPC_C | 599,274 | 10 | 6 | 0 |
-| WideWorldImportersDW | 805,998 | 20 | 15 | 0 |
-| WideWorldImporters | 4,602,782 | 24 | 40 | 0 |
-| AdventureWorks2016 | 486,699 | 64 | 40 | 0（2026-12-28 に流し直し） |
-| AdventureWorks2016_EXT | 1,064,190 | 79 | 62 | 0（2026-12-28 に流した） |
+| WideWorldImportersDW | 805,998 | 20 | 29 | 0 |
+| WideWorldImporters | 4,673,292 | 25 | 40 | 0 |
+| AdventureWorks2016 | 486,699 | 64 | 40 | 0 |
+| AdventureWorks2016_EXT | 1,064,190 | 79 | 62 | 0 |
 
-AdventureWorks2016 と AdventureWorks2016_EXT は 2026-12-28 に流し、合格した。ほかの5つは 2026-12-25 の結果で、流し直していない。関数と手続きは、書き出せた物も結果を比べていない。
+関数と手続きは、書き出せた物も結果を比べていない。
 
 **共通の部分に残ること**
 
