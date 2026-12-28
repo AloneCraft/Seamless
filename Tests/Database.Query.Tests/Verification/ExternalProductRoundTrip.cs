@@ -258,6 +258,8 @@ public sealed class ExternalProductRoundTrip(ITestOutputHelper output){
             TimeSpan time=>time.ToString("c",CultureInfo.InvariantCulture),
             DateOnly day=>Text(day.ToDateTime(TimeOnly.MinValue)),
             TimeOnly time=>Text(time.ToTimeSpan()),
+            // MySQL の書き出しは、uniqueidentifier を binary(16)(.NET の ToByteArray の並び)にする。
+            Guid id=>Convert.ToHexString(id.ToByteArray()),
             byte[] bytes=>Convert.ToHexString(bytes),
             _=>Convert.ToString(value,CultureInfo.InvariantCulture)!
         };
