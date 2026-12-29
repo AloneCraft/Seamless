@@ -124,6 +124,10 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     public void CopyTo(TRecord[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    /// <summary>全件を1件ずつ <typeparamref name="TStrategy"/> に渡す。false が返ったら打ち切る。列挙より速い。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord>{
+        this.Table.Iterate(this.usage,ref strategy);
+    }
     public void ExceptWith(Seamless.Collections.ISet<TKey,TRecord> other)=>Operations.ExceptWith(this,other);
     public void IntersectWith(Seamless.Collections.ISet<TKey,TRecord> other){
         ArgumentNullException.ThrowIfNull(other);

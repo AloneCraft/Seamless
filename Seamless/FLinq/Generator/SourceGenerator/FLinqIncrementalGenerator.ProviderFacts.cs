@@ -128,6 +128,21 @@ public sealed partial class FLinqIncrementalGenerator {
         return false;
     }
 
+    // 独自の保存先の集合。1人で使う HashSet<T>・Set<TKey,TRecord> は、錠の型引数を持つ型から派生している。
+    private static bool IsPartitionedSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
+        if(TryMatchGenericNamedType(type,"Seamless.Collections.Partitioned","HashSet`2",2,out var whole)) {
+            elementType=whole.TypeArguments[0];
+            return true;
+        }
+        if(TryMatchGenericNamedType(type,"Seamless.Collections.Partitioned","Set`3",3,out var keyed)) {
+            elementType=keyed.TypeArguments[1];
+            return true;
+        }
+
+        elementType=null!;
+        return false;
+    }
+
     // DB の取引を通さない表(db.X、Seamless.Database.Set<TKey,TRecord>・Set<TRecord>)。中で並列区間とスレッドごとのマルチ用を使う。
     private static bool IsDatabaseDirectSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
         if(TryMatchGenericNamedType(type,"Seamless.Database","Set`2",2,out var keyed)) {

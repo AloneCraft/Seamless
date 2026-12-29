@@ -2,8 +2,12 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
+using Seamless.Collections.Iteration;
+using Seamless.Execution;
 namespace Seamless.Collections.Partitioned;
 internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>列挙が返すもの。型引数で渡すので、行ごとには選ばない。</summary>
@@ -27,7 +31,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         if(UsesRanges(u)){
             // ほかの人が同時に変えるので、写しながら読む
-            return new CopyCursor<TOut,TReader>(this,u,reader);
+            return this.OpenCopy<TOut,TReader>(u,reader);
         }else{
             return new LiveCursor<TOut,TReader>(this,u,reader);
         }
@@ -35,11 +39,159 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>使用区間の外で列挙する。塊を写す間だけ錠を取るので、長く読んでも書く人を止めない。</summary>
     internal IEnumerator<TItem> GetSnapshotEnumerator(){
         if(TLock.IsShared){
-            return new CopyCursor<TItem,ItemReader>(this,null,default);
+            return this.OpenCopy<TItem,ItemReader>(null,default);
         }else{
             // 錠なしの表はほかの人がいないので、その場所で読める
             ObjectDisposedException.ThrowIf(this.IsDisposed,this);
             return new LiveCursor<TItem,ItemReader>(this,new(),default,true);
+        }
+    }
+    private CopyCursor<TOut,TReader> OpenCopy<TOut,TReader>(Usage? outer,TReader reader) where TReader:struct,ICursorReader<TOut>{
+        CopyCursor<TOut,TReader>[] one=[new(this,outer,reader)];
+        this.StartTogether<TOut,TReader>(one);
+        return one[0];
+    }
+    /// <summary>使用区間の中の全件を、1件ずつ <typeparamref name="TStrategy"/> に渡す。false が返ったら打ち切る。</summary>
+    internal void Iterate<TStrategy>(Usage u,ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TItem>{
+        var rows=this.Open<TItem,ItemReader>(u,default);
+        if(rows is CopyCursor<TItem,ItemReader> copy){
+            copy.Drain(ref strategy);
+        }else{
+            ((LiveCursor<TItem,ItemReader>)rows).Drain(ref strategy);
+        }
+    }
+    /// <summary>使用区間の外で、始めた時点の全件を <typeparamref name="TStrategy"/> に渡す。読んでいる間も、ほかの人は表を変えられる。</summary>
+    internal void IterateSnapshot<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TItem>{
+        var rows=this.GetSnapshotEnumerator();
+        if(rows is CopyCursor<TItem,ItemReader> copy){
+            copy.Drain(ref strategy);
+        }else{
+            ((LiveCursor<TItem,ItemReader>)rows).Drain(ref strategy);
+        }
+    }
+    /// <summary>
+    /// 使用区間の外で、始めた時点の全件を、区画を分けて <paramref name="workers"/> 個までの仕事で読む。
+    /// 仕事ごとの途中の結果を、最後に <paramref name="strategy"/> へまとめる。錠なしの表は、呼んだスレッドだけで読む。
+    /// </summary>
+    internal void IterateParallel<TStrategy>(ref TStrategy strategy,int workers) where TStrategy:struct,IParallelStrategy<TStrategy,TItem>{
+        ArgumentOutOfRangeException.ThrowIfNegative(workers);
+        if(workers==0){
+            workers=Environment.ProcessorCount;
+        }else{
+        }
+        workers=Math.Min(workers,PartitionCount);
+        if(!TLock.IsShared||workers<=1){
+            this.IterateSnapshot(ref strategy);
+            return;
+        }else{
+        }
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        CopyCursor<TItem,ItemReader>[] parts;
+        while(true){
+            parts=new CopyCursor<TItem,ItemReader>[workers];
+            for(var i=0;i<workers;i++){
+                parts[i]=new(this,null,default,PartitionCount*i/workers,PartitionCount*(i+1)/workers);
+            }
+            try{
+                this.StartTogether<TItem,ItemReader>(parts);
+                break;
+            }catch(ResourceLimitException error) when(error.Kind==ResourceLimitKind.Memory&&workers>1){
+                // 塊を写す置き場が借りられなければ、仕事を減らす
+                workers/=2;
+            }
+        }
+        var partials=new TStrategy[workers];
+        var seed=strategy;
+        try{
+            Parallel.For(0,workers,new ParallelOptions{MaxDegreeOfParallelism=workers},i=>{
+                var partial=TStrategy.CreatePartial(in seed);
+                parts[i].Drain(ref partial);
+                partials[i]=partial;
+            });
+        }catch(AggregateException error){
+            ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }finally{
+            foreach(var part in parts){
+                part.Dispose();
+            }
+        }
+        foreach(ref readonly var partial in partials.AsSpan()){
+            TStrategy.Merge(ref strategy,in partial);
+        }
+    }
+    /// <summary>仲間の列挙を、同じ時点から始める。塊を写す置き場の分を、先に借りる。</summary>
+    private void StartTogether<TOut,TReader>(ReadOnlySpan<CopyCursor<TOut,TReader>> parts) where TReader:struct,ICursorReader<TOut>{
+        parts[0].Leave();
+        try{
+            if(TLock.Ranges!=0){
+                this.EnterGate();
+                try{
+                    foreach(var part in parts){
+                        this.Reserve(part.Usage,true);
+                    }
+                    var snapshot=++this.version;
+                    foreach(var part in parts){
+                        part.Begin(snapshot);
+                    }
+                }finally{
+                    this.ExitGate();
+                }
+            }else{
+                var slot=this.EnterReadPrepared(parts);
+                try{
+                    // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
+                    lock(this.cursors){
+                        var snapshot=Interlocked.Increment(ref this.version);
+                        foreach(var part in parts){
+                            part.Begin(snapshot);
+                        }
+                    }
+                }finally{
+                    this.gate!.ExitRead(slot);
+                }
+            }
+        }catch{
+            foreach(var part in parts){
+                this.memory.Return(part.Usage.Charged);
+            }
+            throw;
+        }
+        foreach(var part in parts){
+            part.Ready();
+        }
+    }
+    /// <summary>読む側の錠を取る。塊を写す置き場の分を、先に借りてから入る。</summary>
+    private int EnterReadPrepared<TOut,TReader>(ReadOnlySpan<CopyCursor<TOut,TReader>> parts) where TReader:struct,ICursorReader<TOut>{
+        var gate=this.gate!;
+        while(true){
+            var slot=gate.EnterRead();
+            try{
+                var prepared=true;
+                foreach(var part in parts){
+                    part.Usage.Slot=slot;
+                    if(!this.TryPrepare(part.Usage,true)){
+                        prepared=false;
+                        break;
+                    }else{
+                    }
+                }
+                if(prepared){
+                    return slot;
+                }else{
+                }
+            }catch{
+                gate.ExitRead(slot);
+                throw;
+            }
+            gate.ExitRead(slot);
+            gate.EnterWrite();
+            try{
+                foreach(var part in parts){
+                    this.Reserve(part.Usage,true);
+                }
+            }finally{
+                gate.ExitWrite();
+            }
         }
     }
     /// <summary>
@@ -51,6 +203,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         protected int partition;
         protected int block=1;
         protected int offset;
+        /// <summary>読む区画の、終わりの次の番号。分けて読むときだけ、全部より小さい。</summary>
+        protected int last=PartitionCount;
         protected Partition[] partitions=[];
         /// <summary>開いた時点で書きかけだった塊と、その長さ。ここより後ろの行は、開いた後に足された。</summary>
         protected readonly (int Block,int Used)[] ends=new (int,int)[PartitionCount];
@@ -70,7 +224,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         /// <summary>この行がまだ先にあるか。通り過ぎた行と、開いた後に足された行は false。</summary>
         internal bool WillRead(Partition p,int block,int offset){
-            if(p.Number<this.partition||this.partitions[p.Number]!=p||p.Blocks[block].Born>=this.Snapshot){
+            if(p.Number<this.partition||p.Number>=this.last||this.partitions[p.Number]!=p||p.Blocks[block].Born>=this.Snapshot){
                 return false;
             }else if(this.ends[p.Number].Block==block&&offset>=this.ends[p.Number].Used){
                 return false;
@@ -197,6 +351,19 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             u.Cursors.Add(this);
         }
         object? IEnumerator.Current=>this.current;
+        /// <summary>残りを全部 <typeparamref name="TStrategy"/> に渡して閉じる。</summary>
+        internal void Drain<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TOut>{
+            try{
+                while(this.MoveNext()){
+                    if(!TStrategy.Invoke(ref strategy,this.current)){
+                        break;
+                    }else{
+                    }
+                }
+            }finally{
+                this.Dispose();
+            }
+        }
         public bool MoveNext(){
             if(this.closed){
                 this.CheckAbandoned();
@@ -204,7 +371,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }else{
             }
             ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
-            for(;this.partition<PartitionCount;this.NextPartition()){
+            for(;this.partition<this.last;this.NextPartition()){
                 var p=this.partitions[this.partition];
                 for(;this.block<p.Top;this.NextBlock()){
                     ref var block=ref p.Blocks[this.block];
@@ -295,45 +462,32 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         private readonly Usage? outer;
         internal readonly Usage Usage=new();
         internal override Usage CopyUsage=>this.Usage;
-        private readonly byte[] buffer;
+        private byte[] buffer=[];
         private readonly ulong[] dead=new ulong[DeadMapBytes(BlockBytes)/8];
         private bool anyDead;
         private System.Collections.Generic.Dictionary<int,Old>? olds;
         private int at;
         private int used;
-        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage? outer,TReader reader):base(table,reader){
+        /// <summary><see cref="StartTogether"/> で始めるまで、使えない。</summary>
+        internal CopyCursor(RowTable<TKey,TRow,TItem,TStrategy,TLock> table,Usage? outer,TReader reader,int first=0,int last=PartitionCount):base(table,reader){
             this.outer=outer;
             this.Usage.Gate=table.gate;
-            this.Leave();
-            try{
-                if(TLock.Ranges!=0){
-                    table.EnterGate();
-                    try{
-                        table.Reserve(this.Usage,true);
-                        this.Start(++table.version);
-                        table.cursors.Add(this);
-                    }finally{
-                        table.ExitGate();
-                    }
-                }else{
-                    this.Enter();
-                    // 書く人はいないので、全区画の終わりの場所は同じ時点のものになる
-                    lock(table.cursors){
-                        this.Start(Interlocked.Increment(ref table.version));
-                        table.cursors.Add(this);
-                    }
-                    table.gate!.ExitRead(this.Usage.Slot);
-                }
-            }catch{
-                table.memory.Return(this.Usage.Charged);
-                throw;
-            }
+            this.partition=first;
+            this.last=last;
+        }
+        /// <summary>この時点から読む。表の錠を持って呼ぶ。</summary>
+        internal void Begin(long snapshot){
+            this.Start(snapshot);
+            this.table.cursors.Add(this);
+        }
+        /// <summary>錠を離した後の支度。</summary>
+        internal void Ready(){
             this.buffer=GC.AllocateUninitializedArray<byte>((int)this.Usage.Charged,true);
-            outer?.Cursors.Add(this);
-            outer?.Return();
+            this.outer?.Cursors.Add(this);
+            this.outer?.Return();
         }
         /// <summary>表の錠を取る前に、始まった使用区間の、使用中の印を外す。外で始めた列挙は、使用区間の中では進められない。</summary>
-        private void Leave(){
+        internal void Leave(){
             if(this.outer is null){
                 ThreadUsage.Check();
             }else{
@@ -341,30 +495,20 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 this.outer.Leave();
             }
         }
-        /// <summary>読む側の錠を取る。塊を写す置き場の分を、先に借りてから入る。</summary>
-        private void Enter(){
-            var gate=this.table.gate!;
-            while(true){
-                this.Usage.Slot=gate.EnterRead();
-                try{
-                    if(this.table.TryPrepare(this.Usage,true)){
-                        return;
+        object? IEnumerator.Current=>this.current;
+        /// <summary>残りを全部 <typeparamref name="TStrategy"/> に渡して閉じる。</summary>
+        internal void Drain<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IStrategy<TStrategy,TOut>{
+            try{
+                while(this.MoveNext()){
+                    if(!TStrategy.Invoke(ref strategy,this.current)){
+                        break;
                     }else{
                     }
-                }catch{
-                    gate.ExitRead(this.Usage.Slot);
-                    throw;
                 }
-                gate.ExitRead(this.Usage.Slot);
-                gate.EnterWrite();
-                try{
-                    this.table.Reserve(this.Usage,true);
-                }finally{
-                    gate.ExitWrite();
-                }
+            }finally{
+                this.Dispose();
             }
         }
-        object? IEnumerator.Current=>this.current;
         public bool MoveNext(){
             if(this.closed){
                 this.CheckAbandoned();
@@ -428,7 +572,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         private long CopyUnderLock(byte* data){
             this.at=0;
             this.used=0;
-            for(;this.partition<PartitionCount;this.NextPartition()){
+            for(;this.partition<this.last;this.NextPartition()){
                 var p=this.partitions[this.partition];
                 for(;this.block<p.Top;this.block++){
                     ref var block=ref p.Blocks[this.block];

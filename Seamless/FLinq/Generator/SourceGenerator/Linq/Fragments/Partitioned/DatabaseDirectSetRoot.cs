@@ -3,7 +3,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
 // DB の取引を通さない表(db.X、Seamless.Database.Set<TKey,TRecord>・Set<TRecord>)。
-// 走査(Iterate)の間は表がスレッドの置き場を使用中にし、件数は区間を開いたときの件数に各スレッドの増減を足した値を O(1) で返す。
+// 走査(Iterate)は始めた時点の行を渡し、書く人を止めない。件数は行の範囲ごとの件数の合計で、すぐに返る。
 // 設計：Document/refactoring-designs/20261115-取引を通さない表の作り直し.md
 internal sealed class DatabaseDirectSetRoot(
     int 番号,

@@ -143,13 +143,7 @@ public sealed class Set<TKey,TRecord>:IReadOnlyCollection<TRecord>,IDisposable w
     }
     /// <summary>行を1つずつ渡す。FLinq の生成コードが呼ぶ。渡すのは、始めた時点の行。</summary>
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord> {
-        using var rows=this.Table.GetSnapshotEnumerator();
-        while(rows.MoveNext()){
-            if(!TStrategy.Invoke(ref strategy,rows.Current)){
-                return;
-            }else{
-            }
-        }
+        this.Table.IterateSnapshot(ref strategy);
     }
     /// <summary>始めた時点の行を列挙する。列挙を破棄するまで、変える前の行を残す分のメモリを使う。</summary>
     public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetSnapshotEnumerator();
@@ -219,13 +213,7 @@ public sealed class Set<TRecord>:IReadOnlyCollection<TRecord>,IDisposable where 
         }
     }
     public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord> {
-        using var rows=this.Table.GetSnapshotEnumerator();
-        while(rows.MoveNext()){
-            if(!TStrategy.Invoke(ref strategy,rows.Current)){
-                return;
-            }else{
-            }
-        }
+        this.Table.IterateSnapshot(ref strategy);
     }
     public IEnumerator<TRecord> GetEnumerator()=>this.Table.GetSnapshotEnumerator();
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
