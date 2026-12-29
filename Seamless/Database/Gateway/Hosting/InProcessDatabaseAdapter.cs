@@ -75,7 +75,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     internal void PrepareGatewayWrite(SessionContext session)=>this.GatewayTransactions?.EnsureWrite(session,this);
 
     internal void TruncateGatewayTable(TableMetadata table,Action prepare){
-        if(!this.tables.TryGetValue(table.IdentifierKey,out var binding)||binding.StoredObject(this.database) is not IGatewayTruncatableTable stored){
+        if(!this.tables.TryGetValue(table.IdentifierKey,out var binding)||binding.GetTable(this.database) is not IGatewayTruncatableTable stored){
             throw new SqlQueryException("The table does not support transactional truncate.",40515);
         }
         stored.TruncateGatewayRows(prepare);
@@ -129,9 +129,9 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
 
     internal QueryResult ExecuteSqlSource(string tableName,SessionContext session)=>this.ExecuteSelect(tableName,null,null,session,true);
     internal long? ReadKnownRowCount(string tableName)=>this.tables.TryGetValue(tableName,out var binding)
-        &&binding.StoredObject(this.database) is IKnownSnapshotRowCount table?table.ReadKnownRowCount():null;
+        &&binding.GetTable(this.database) is IKnownSnapshotRowCount table?table.ReadKnownRowCount():null;
     internal bool 存在判定のストア条件と一致するか(string 表名,整数存在判定校正 校正)=>this.tables.TryGetValue(表名,out var 対応する表)
-        &&対応する表.StoredObject(this.database) is IKnownSnapshotRowCount 表&&表.存在判定のストア条件と一致するか(校正);
+        &&対応する表.GetTable(this.database) is IKnownSnapshotRowCount 表&&表.存在判定のストア条件と一致するか(校正);
 
     private QueryResult ExecuteSelect(string tableName,IReadOnlyList<string>? columnNames,Func<object,bool>? predicate,SessionContext session,bool hideUnsupported){
         using var lookup=this.GatewayTransactions?.AcquireRead(session,this);
@@ -287,12 +287,13 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
 
     internal int ExecuteAtomicUpdate(string name,IReadOnlyDictionary<string,Func<object,object?>> values,Func<object,bool> predicate,SessionContext session){
         var binding=this.tables[name];
-        var source=binding.StoredObject(this.database);
-        var types=source.GetType().GetGenericArguments();
-        if(types.Length==1){types=[types[0],types[0]];}
-        var result=typeof(InProcessDatabaseAdapter).GetMethod(nameof(ApplyAtomicUpdate),BindingFlags.Instance|BindingFlags.NonPublic)!
-            .MakeGenericMethod(types).Invoke(this,BindingFlags.DoNotWrapExceptions,null,[binding,source,values,predicate,session],null);
-        return (int)result!;
+        return ((IStoredTable)binding.GetTable(this.database)).Accept(new AtomicUpdate(this,binding,values,predicate,session));
+    }
+
+    private sealed class AtomicUpdate(InProcessDatabaseAdapter adapter,TableBinding binding,IReadOnlyDictionary<string,Func<object,object?>> values,
+        Func<object,bool> predicate,SessionContext session):IStoredTableVisitor<int>{
+        public int Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct=>adapter.ApplyAtomicUpdate(binding,table,values,predicate,session);
+        public int FullRow<TRow>(StoredTable<TRow> table) where TRow:struct=>adapter.ApplyAtomicUpdate(binding,table,values,predicate,session);
     }
 
     private int ApplyAtomicUpdate<TKey,TRow>(TableBinding binding,Table<TKey,TRow> table,
@@ -490,10 +491,9 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
                 propertyNames.Add(rp.Name);
             }
             var declaration=new DatabaseTableDeclaration(path,member.Path);
-            object GetTable(DatabaseContainer db)=>declaration.GetTable(db);
             var metadata=new TableMetadata(schema,name,columns,sourceTable?.PrimaryKey){CreateDate=sourceTable?.CreateDate};
             var storagePath=member.Schema.Length==0?prop.Name:member.Schema+"."+prop.Name;
-            var binding=new TableBinding(GetTable,path,storagePath,recordType,keyType,metadata,columns,propertyNames,this.database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,source?.Columns.Where(static column=>column.IsSynthetic).Select(static column=>column.PropertyName).ToArray()??[],this.database.Options.GatewayVersionedBinding is not null){
+            var binding=new TableBinding(TableAccess.Opener(this.database,declaration),path,storagePath,recordType,keyType,metadata,columns,propertyNames,this.database.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,source?.Columns.Where(static column=>column.IsSynthetic).Select(static column=>column.PropertyName).ToArray()??[],this.database.Options.GatewayVersionedBinding is not null){
                 IsRelation=generic==typeof(Relation<,>)||generic==typeof(Relation<>)
             };
             if(!this.tables.TryAdd(metadata.IdentifierKey,binding)){throw new InvalidOperationException($"Duplicate relation '{metadata.IdentifierKey}'.");}
@@ -561,128 +561,71 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     }
 
     private static object? NormalizeValue(object? value)=>SqlServer.SqlServerImportSource.ToSqlValue(value);
-    private static byte[] EncodeRecord<T>(CodecRegistry codecs,object record){var codec=codecs.Get<T>();var typed=(T)record;var bytes=new byte[codec.GetEncodedLength(typed)];codec.Encode(typed,bytes);return bytes;}
-    private static object DecodeRecord<T>(CodecRegistry codecs,byte[] bytes)=>codecs.Get<T>().Decode(bytes)!;
-    private static byte[] EncodeLegacyRecord<T>(object record)=>MemoryPackSerializer.Serialize((T)record);
-    private static object DecodeLegacyRecord<T>(byte[] bytes)=>MemoryPackSerializer.Deserialize<T>(bytes)!;
+    // 行を一時的に書き出して戻す。取引の記録や、キーを文字にする所で使う。
+    private sealed class RowEncoding(CodecRegistry? codecs):IRowTypeVisitor<(Func<object,byte[]> Encode,Func<byte[],object> Decode)>{
+        public (Func<object,byte[]> Encode,Func<byte[],object> Decode) Row<TRow>(RowMembers<TRow> members){
+            if(codecs is null){return (static row=>MemoryPackSerializer.Serialize((TRow)row),static bytes=>MemoryPackSerializer.Deserialize<TRow>(bytes)!);}
+            var codec=codecs.Get<TRow>();
+            return (row=>{
+                var typed=(TRow)row;
+                var bytes=new byte[codec.GetEncodedLength(typed)];
+                codec.Encode(typed,bytes);
+                return bytes;
+            },bytes=>codec.Decode(bytes)!);
+        }
+    }
+    private delegate Action<TransactionScope?,SqlServer.SqlServerImportedAfterTriggers.Statement>? BindTrigger(DatabaseContainer database,string path,TriggerActionType operation);
+    private sealed class AuthoredTrigger:IRowTypeVisitor<BindTrigger>{
+        public BindTrigger Row<TRow>(RowMembers<TRow> members)=>SqlServer.SqlServerImportedAfterTriggers.BindAuthored<TRow>;
+    }
 
     private sealed partial class TableBinding{
         internal bool IsRelation{get;init;}
         internal bool CapturesNormalizedWrites{get;set;}
         private readonly Func<DatabaseContainer,object> getTable;
-        private readonly ConstructorInfo? constructor;
-        // 生成した行の作り方(キーの型を先に作る)。手書きの行など生成コンストラクターの無い型では null で、constructor を使う。
-        private readonly GeneratedRecordShape? shape;
-        private readonly MethodInfo insertMethod;
-        private readonly MethodInfo deleteMethod;
-        private readonly MethodInfo? replaceMethod;
-        private readonly PropertyInfo? indexerProperty;
-        private readonly ConstructorInfo? keyConstructor;
-        private readonly PropertyInfo[]? keyProperties;
-        private readonly PropertyInfo[] recordProperties;
-        private readonly Func<object,object?>?[] computedStoredGetters;
-        // 生成した行で、計算列をキーにした列の番号(recordProperties の位置)。キーは _Key に保存した値で決まるので、行を作るときに計算して入れる。
+        private readonly RowMembers members;
+        // 行を作る列の番号ごとの、SQL の列。SQL から見えない列(取込用の内部の行番号など)は null。
+        private readonly (ColumnMetadata Column,SqlType Type)?[] inputs;
+        // 計算列の番号。プロパティを読むと Gateway が登録した式で計算し直すので、保存した値を使う。
+        private readonly bool[] computed;
+        // 計算列をキーにした列の番号。キーに保存した値で決まるので、行を作るときに計算して入れる。
         private readonly int[] computedKeyColumns;
         private readonly Type? keyType;
         private readonly IReadOnlyList<string> propertyNames;
         private readonly Dictionary<string,(ColumnMetadata Column,SqlType Type)> assignmentColumns;
-        private readonly PropertyInfo? internalRowId;
+        private readonly int internalRowId=-1;
         private readonly object internalRowIdGate=new();
         private long? lastInternalRowId;
 
         internal string Path{get;}
         internal string StoragePath{get;}
-        internal Func<DatabaseContainer,string,TriggerActionType,Action<TransactionScope?,SqlServer.SqlServerImportedAfterTriggers.Statement>?> BindAuthoredTrigger{get;}
+        internal BindTrigger BindAuthoredTrigger{get;}
 
         public TableBinding(Func<DatabaseContainer,object> getTable,string path,string storagePath,Type recordType,Type? keyType,TableMetadata metadata,IReadOnlyList<ColumnMetadata>columns,IReadOnlyList<string> propertyNames,bool canonical,IReadOnlyList<string> syntheticProperties,bool nativeVersioned){
             this.getTable=getTable;this.Path=path;this.StoragePath=storagePath;this.propertyNames=propertyNames;
-            this.BindAuthoredTrigger=typeof(SqlServer.SqlServerImportedAfterTriggers).GetMethod(nameof(SqlServer.SqlServerImportedAfterTriggers.BindAuthored),BindingFlags.Static|BindingFlags.NonPublic)!
-                .MakeGenericMethod(recordType).CreateDelegate<Func<DatabaseContainer,string,TriggerActionType,Action<TransactionScope?,SqlServer.SqlServerImportedAfterTriggers.Statement>?>>();
+            this.members=RowMembers.Of(recordType);
+            this.BindAuthoredTrigger=this.members.Accept(new AuthoredTrigger());
             this.assignmentColumns=propertyNames.Select((name,index)=>(Name:name,Column:columns[index])).ToDictionary(static pair=>pair.Name,static pair=>(pair.Column,new SqlType(pair.Column.SqlTypeName,pair.Column.ClrType,pair.Column.MaximumLength,pair.Column.Precision,pair.Column.Scale,pair.Column.Collation)),StringComparer.Ordinal);
             if(syntheticProperties.Count>1){throw new InvalidDataException("A generated table must have at most one internal row ID.");}
-            if(syntheticProperties.Count==1){this.internalRowId=recordType.GetProperty(syntheticProperties[0])??throw new InvalidDataException("The internal row ID member is missing.");if(this.internalRowId.PropertyType!=typeof(long)&&this.internalRowId.PropertyType!=typeof(int)){throw new InvalidDataException("The internal row ID must be Int32 or Int64.");}}
-            if(canonical){
-                var codecs=new CodecRegistry();
-                this.Encode=typeof(InProcessDatabaseAdapter).GetMethod("EncodeRecord",BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(recordType).CreateDelegate<Func<object,byte[]>>(codecs);
-                this.Decode=typeof(InProcessDatabaseAdapter).GetMethod("DecodeRecord",BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(recordType).CreateDelegate<Func<byte[],object>>(codecs);
-            }else{
-                this.Encode=typeof(InProcessDatabaseAdapter).GetMethod("EncodeLegacyRecord",BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(recordType).CreateDelegate<Func<object,byte[]>>();
-                this.Decode=typeof(InProcessDatabaseAdapter).GetMethod("DecodeLegacyRecord",BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(recordType).CreateDelegate<Func<byte[],object>>();
+            if(syntheticProperties.Count==1){
+                this.internalRowId=this.members.Require(syntheticProperties[0]);
+                var type=recordType.GetProperty(syntheticProperties[0])?.PropertyType;
+                if(type!=typeof(long)&&type!=typeof(int)){throw new InvalidDataException("The internal row ID must be Int32 or Int64.");}
             }
+            (this.Encode,this.Decode)=this.members.Accept(new RowEncoding(canonical?new CodecRegistry():null));
             this.RecordType=recordType;
             this.keyType=keyType;
             this.Metadata=metadata;
 
-            var tableObjType=typeof(Table<,>).MakeGenericType(keyType??recordType,recordType);
-            this.insertMethod=tableObjType.GetMethod(nameof(Table<int>.Insert),[recordType])!;
-            this.deleteMethod=tableObjType.GetMethod(nameof(Table<int>.Delete),[keyType??recordType])!;
-            this.replaceMethod=tableObjType.GetMethod(nameof(Table<int>.Replace),[keyType??recordType,recordType]);
-
-            if(keyType is not null){
-                this.indexerProperty=tableObjType.GetProperty("Item",new[]{keyType});
-                var kProps=keyType.GetProperties(BindingFlags.Public|BindingFlags.Instance);
-                this.keyProperties=new PropertyInfo[kProps.Length];
-                for(var i=0;i<kProps.Length;i++){
-                    this.keyProperties[i]=recordType.GetProperty(kProps[i].Name)??throw new InvalidOperationException($"Key property {kProps[i].Name} not found on {recordType.Name}");
-                }
-                var kCtors=keyType.GetConstructors(BindingFlags.Public|BindingFlags.Instance);
-                foreach(var c in kCtors){
-                    if(c.GetParameters().Length==kProps.Length){
-                        this.keyConstructor=c;
-                        break;
-                    }else{
-                    }
-                }
-            }else{
-                this.indexerProperty=null;
-                this.keyProperties=null;
-                this.keyConstructor=null;
-            }
-
-            // [列の並び] SQL の列を先に、その後に SQL から見えない列(取込用の内部の行番号など)を並べる。
-            // 生成した行は作り方の列だけを足す(行の Key プロパティは列ではない)。手書きの行は残りの公開プロパティを足す。
-            this.shape=GeneratedRecordShape.TryCreate(recordType);
-            var ordered=new List<PropertyInfo>(columns.Count);
-            for(var i=0;i<columns.Count;i++){
-                ordered.Add(recordType.GetProperty(propertyNames[i])??throw new InvalidOperationException($"Property {columns[i].Name} not found on {recordType.Name}"));
-            }
-            var extra=this.shape is not null
-                ?this.shape.Columns.Select(name=>recordType.GetProperty(name)??throw new InvalidDataException("The generated record has no property for the column: "+name))
-                :recordType.GetProperties(BindingFlags.Public|BindingFlags.Instance);
-            foreach(var member in extra){if(!ordered.Contains(member)){ordered.Add(member);}}
-            this.recordProperties=ordered.ToArray();
-            // [計算列] プロパティを読むと Gateway が登録した式で計算し直すので、保存した値は生成した行の入れ物から読む。
-            this.computedStoredGetters=new Func<object,object?>?[this.recordProperties.Length];
-            for(var index=0;index<this.recordProperties.Length;index++){
-                if(this.recordProperties[index].GetCustomAttribute<ComputedColumnAttribute>() is null){continue;}
-                if(this.shape is null){throw new InvalidDataException("A computed column requires a generated record.");}
-                var value=Expression.Parameter(typeof(object));
-                this.computedStoredGetters[index]=Expression.Lambda<Func<object,object?>>(Expression.Convert(this.shape.Stored(Expression.Convert(value,recordType),this.recordProperties[index].Name),typeof(object)),value).Compile();
-            }
-
-            var keyColumns=this.shape is{IsKeyed:true}?this.shape.KeyColumns.ToHashSet(StringComparer.Ordinal):[];
-            this.computedKeyColumns=global::System.Linq.Enumerable.Range(0,this.recordProperties.Length).Where(index=>this.computedStoredGetters[index] is not null&&keyColumns.Contains(this.recordProperties[index].Name)).ToArray();
-
-            var ctors=recordType.GetConstructors(BindingFlags.Public|BindingFlags.Instance);
-            ConstructorInfo? matchedCtor=null;
-            foreach(var ctor in ctors){
-                var ps=ctor.GetParameters();
-                if(ps.Length==this.recordProperties.Length){
-                    matchedCtor=ctor;
-                    break;
-                }else{
-                }
-            }
-            this.constructor=matchedCtor??(recordType.IsValueType?null:throw new InvalidOperationException($"Constructor not found on {recordType.Name}"));
-
-            var getters=new Func<object,object?>[columns.Count];
-            for(var i=0;i<columns.Count;i++){
-                var p=recordType.GetProperty(propertyNames[i])!;
-                var obj=Expression.Parameter(typeof(object));
-                getters[i]=Expression.Lambda<Func<object,object?>>(Expression.Convert(Expression.Property(Expression.Convert(obj,recordType),p),typeof(object)),obj).Compile();
-            }
-            this.ColumnGetters=getters;
-            if(nativeVersioned){this.BindIntegerPrimaryKey(tableObjType);}
+            this.inputs=[..this.members.Names.Take(this.members.Count).Select(name=>this.assignmentColumns.TryGetValue(name,out var column)?column:((ColumnMetadata,SqlType)?)null)];
+            this.computed=[..this.members.Names.Take(this.members.Count).Select(name=>recordType.GetProperty(name)!.IsDefined(typeof(ComputedColumnAttribute),false))];
+            var keys=GeneratedRecordShape.TryCreate(recordType)?.KeyColumns.ToHashSet(StringComparer.Ordinal)??[];
+            this.computedKeyColumns=[..global::System.Linq.Enumerable.Range(0,this.members.Count).Where(index=>this.computed[index]&&keys.Contains(this.members.Names[index]))];
+            this.ColumnGetters=[..propertyNames.Select(name=>{
+                var column=this.members.Require(name);
+                return (Func<object,object?>)(row=>this.members.Get(row,column));
+            })];
+            if(nativeVersioned){this.BindIntegerPrimaryKey();}
         }
 
         public Func<object,byte[]> Encode{get;}
@@ -691,7 +634,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         public TableMetadata Metadata{get;}
         public IReadOnlyList<Func<object,object?>>ColumnGetters{get;}
         internal ColumnMetadata ProcedureUpdateColumn(string property){
-            if(!this.assignmentColumns.TryGetValue(property,out var assignment)||this.internalRowId?.Name==property){
+            if(!this.assignmentColumns.TryGetValue(property,out var assignment)||this.internalRowId>=0&&this.members.Names[this.internalRowId]==property){
                 throw new SqlQueryException($"Invalid column name '{property}'.",207);
             }
             var column=assignment.Column;
@@ -712,130 +655,69 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
             }
         }
 
-        internal object StoredObject(DatabaseContainer db)=>this.getTable(db);
-
         public void InsertRecord(DatabaseContainer db,object record){
-            var tableObj=this.getTable(db);
             try{
-                this.insertMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[record],null);
+                this.Rows(db).Insert(record);
             }catch(PrimaryKeyViolationException){
                 throw new SqlQueryException("Duplicate primary key.",2627);
             }
         }
 
         public void RemoveRecord(DatabaseContainer db,object record){
-            var tableObj=this.getTable(db);
-            var key=this.keyType is not null?this.CreateKeyFromRecord(record):record;
-            this.deleteMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[key],null);
+            var table=this.Rows(db);
+            table.Delete(table.KeyOf(record));
         }
 
         public void SetOrUpdateRecord(DatabaseContainer db,object oldRecord,object updatedRecord){
-            var tableObj=this.getTable(db);
-            if(this.indexerProperty is not null&&this.keyType is not null){
-                var key=this.CreateKeyFromRecord(updatedRecord);
-                var oldKey=this.CreateKeyFromRecord(oldRecord);
-                if(this.IsRelation||!Equals(oldKey,key)){
-                    if(this.replaceMethod is null){throw new NotSupportedException("This table cannot replace an indexed key atomically.");}
-                    if(this.replaceMethod.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[oldKey,updatedRecord],null) is false){
-                        throw new SqlQueryException("Duplicate primary key.",2627);
-                    }
-                }else{
-                    this.indexerProperty.SetValue(tableObj,updatedRecord,BindingFlags.DoNotWrapExceptions,null,[key],null);
-                }
-            }else if(this.replaceMethod!.Invoke(tableObj,BindingFlags.DoNotWrapExceptions,null,[oldRecord,updatedRecord],null) is false){
-                throw new SqlQueryException("Duplicate primary key.",2627);
-            }
+            var table=this.Rows(db);
+            var previous=table.KeyOf(oldRecord);
+            if(this.keyType is not null&&!this.IsRelation&&Equals(previous,table.KeyOf(updatedRecord))){table.Set(updatedRecord);return;}
+            if(!table.Replace(previous,updatedRecord)){throw new SqlQueryException("Duplicate primary key.",2627);}
         }
+
+        private IBoxedRows Rows(DatabaseContainer db)=>(IBoxedRows)this.getTable(db);
 
         public IReadOnlyDictionary<string,object?> MapValues(IReadOnlyDictionary<string,object?> values){var mapped=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);foreach(var pair in values){var index=this.Metadata.Columns.ToList().FindIndex(c=>c.Name.Equals(pair.Key,StringComparison.OrdinalIgnoreCase));if(index<0){throw new InvalidOperationException("Unknown SQL column.");}mapped.Add(this.propertyNames[index],pair.Value);}return mapped;}
 
         public object CreateRecord(DatabaseContainer database,IReadOnlyDictionary<string,object?>values){
-            var args=new object?[this.recordProperties.Length];
-            for(var i=0;i<this.recordProperties.Length;i++){
-                var p=this.recordProperties[i];
-                if(values.TryGetValue(p.Name,out var val)){
-                    args[i]=this.ConvertColumn(val,p);
-                }else if(p==this.internalRowId){
-                    lock(this.internalRowIdGate){
-                        this.lastInternalRowId??=this.GetRows(database).Cast<object>().Select(row=>p.GetValue(row) switch{long id=>id,int id=>id,_=>throw new InvalidDataException("Invalid internal row ID.")}).DefaultIfEmpty().Max();
-                        this.lastInternalRowId=checked(this.lastInternalRowId.Value+1);args[i]=p.PropertyType==typeof(long)?(object)this.lastInternalRowId.Value:checked((int)this.lastInternalRowId.Value);
-                    }
-                }else{
-                    args[i]=p.PropertyType.IsValueType?Activator.CreateInstance(p.PropertyType):null;
-                }
+            var columns=new object?[this.members.Count];
+            for(var index=0;index<columns.Length;index++){
+                if(values.TryGetValue(this.members.Names[index],out var value)){columns[index]=this.Assign(value,index);}
+                else if(index==this.internalRowId){columns[index]=this.NextInternalRowId(database);}
             }
-            if(this.shape is not null){return this.CreateFromColumns(args);}
-            if(this.constructor is not null){return this.constructor.Invoke(args);}
-            var instance=Activator.CreateInstance(this.RecordType)!;
-            for(var i=0;i<this.recordProperties.Length;i++){if(this.recordProperties[i].CanWrite){this.recordProperties[i].SetValue(instance,args[i]);}}
-            return instance;
+            return this.Create(columns);
+        }
+
+        private long NextInternalRowId(DatabaseContainer database){
+            lock(this.internalRowIdGate){
+                this.lastInternalRowId??=this.GetRows(database).Cast<object>().Select(row=>SqlRowValues.ToInt64(this.members.Get(row,this.internalRowId))).DefaultIfEmpty().Max();
+                this.lastInternalRowId=checked(this.lastInternalRowId.Value+1);
+                return this.lastInternalRowId.Value;
+            }
         }
 
         public object UpdateRecord(object existing,IReadOnlyDictionary<string,object?>newValues){
-            var args=new object?[this.recordProperties.Length];
-            for(var i=0;i<this.recordProperties.Length;i++){
-                var p=this.recordProperties[i];
-                if(newValues.TryGetValue(p.Name,out var val)){
-                    args[i]=this.ConvertColumn(val,p);
-                }else{
-                    args[i]=this.computedStoredGetters[i] is{} stored?stored(existing):p.GetValue(existing);
-                }
+            var columns=new object?[this.members.Count];
+            for(var index=0;index<columns.Length;index++){
+                columns[index]=newValues.TryGetValue(this.members.Names[index],out var value)?this.Assign(value,index)
+                    :this.computed[index]?this.members.Stored(existing,index):this.members.Get(existing,index);
             }
-            if(this.shape is not null){return this.CreateFromColumns(args);}
-            if(this.constructor is not null){return this.constructor.Invoke(args);}
-            var instance=Activator.CreateInstance(this.RecordType)!;
-            for(var i=0;i<this.recordProperties.Length;i++){if(this.recordProperties[i].CanWrite){this.recordProperties[i].SetValue(instance,args[i]);}}
-            return instance;
+            return this.Create(columns);
         }
 
-        // 列の順(recordProperties)に並べた値から、生成した行の作り方で行を作る。
         // 計算列をキーにした表は、仮の行でキーの列を計算し(プロパティを読むと登録した式で計算し直す)、その値をキーに入れて作り直す。
-        private object CreateFromColumns(object?[] args){
-            var ordinals=new Dictionary<string,int>(StringComparer.Ordinal);for(var index=0;index<this.recordProperties.Length;index++){ordinals[this.recordProperties[index].Name]=index;}
-            object Create()=>this.shape!.Create(name=>ordinals.TryGetValue(name,out var index)?args[index]:throw new InvalidDataException("The generated record column is not bound: "+name));
-            var record=Create();
+        private object Create(object?[] columns){
+            var record=this.members.Create(columns);
             if(this.computedKeyColumns.Length==0){return record;}
-            foreach(var index in this.computedKeyColumns){args[index]=this.recordProperties[index].GetValue(record);}
-            return Create();
+            foreach(var index in this.computedKeyColumns){columns[index]=this.members.Get(record,index);}
+            return this.members.Create(columns);
         }
 
-        private object CreateKeyFromRecord(object record){
-            if(this.keyProperties is null||this.keyConstructor is null){
-                throw new InvalidOperationException("Key metadata not available.");
-            }else{
-            }
-            var keyArgs=new object?[this.keyProperties.Length];
-            for(var i=0;i<this.keyProperties.Length;i++){
-                keyArgs[i]=this.keyProperties[i].GetValue(record);
-            }
-            return this.keyConstructor.Invoke(keyArgs);
-        }
-
-        private object? ConvertColumn(object? val,PropertyInfo property){
-            if(this.assignmentColumns.TryGetValue(property.Name,out var assignment)){var column=assignment.Column;if(val is null||val is DBNull){if(!column.IsNullable){throw new SqlQueryException("Cannot insert NULL into column '"+column.Name+"'.",515);}return null;}val=SqlScalarConversion.Assign(val,assignment.Type);}
-            return ConvertValue(val,property.PropertyType);
-        }
-        private static object? ConvertValue(object? val,Type targetType){
-            if(val is null){
-                return null;
-            }else{
-            }
-            var underlying=Nullable.GetUnderlyingType(targetType)??targetType;
-            if(underlying.IsInstanceOfType(val)){
-                return val;
-            }else{
-                if(underlying.FullName=="Seamless.Database.SqlServer.Types.Bit"){return Activator.CreateInstance(underlying,Convert.ToInt32(val));}
-                if(underlying==typeof(SqlXmlValue)&&val is string xml){return new SqlXmlValue(xml);}
-                if(val is string xmlText&&SchemaXml.Binding(underlying) is not null){return SchemaXml.Parse(underlying,xmlText);}
-                if(underlying==typeof(SqlServer.Types.Money)){return new SqlServer.Types.Money(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
-                if(underlying==typeof(SqlServer.Types.SmallMoney)){return new SqlServer.Types.SmallMoney(Convert.ToDecimal(val,global::System.Globalization.CultureInfo.InvariantCulture));}
-                if(SqlServer.Types.FixedDecimal.IsType(underlying)){return SqlServer.Types.FixedDecimal.FromValue(underlying,val);}
-                if(SqlServer.Functions.SqlServerUdtBinary.IsUdt(underlying)&&val is byte[] bytes){return SqlServer.Functions.SqlServerUdtBinary.FromBinary(underlying,bytes);}
-                if(underlying==typeof(Guid)){return Guid.Parse(val.ToString()!);}
-                if(underlying==typeof(DateOnly)&&val is DateTime date){return DateOnly.FromDateTime(date);}
-                if(underlying==typeof(TimeOnly)&&val is TimeSpan time){return TimeOnly.FromTimeSpan(time);}
-                return Convert.ChangeType(val,underlying,global::System.Globalization.CultureInfo.InvariantCulture);
-            }
+        // SQL の代入の決まり(長さ・桁・NULL)を当てた値にする。行の型への変換は、行を作るコードが行う。
+        private object? Assign(object? value,int index){
+            if(this.inputs[index] is not{} assignment){return value;}
+            if(value is not (null or DBNull)){return SqlScalarConversion.Assign(value,assignment.Type);}
+            return assignment.Column.IsNullable?null:throw new SqlQueryException("Cannot insert NULL into column '"+assignment.Column.Name+"'.",515);
         }
     }
 }

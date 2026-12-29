@@ -84,8 +84,8 @@ internal sealed partial class NativeRuntime{
     }
 
     private static IOnlineStoreTable ResolveOnlineTable(DatabaseContainer database,string tableName){
-        var declaration=DatabaseTableDeclaration.Read(database.GetType()).SingleOrDefault(item=>item.Path==tableName);
-        return declaration?.GetTable(database) as IOnlineStoreTable??
+        var table=database.__TableAccess.SingleOrDefault(item=>!item.IsDirectSet&&item.Path==tableName);
+        return table?.Accept(database,OnlineTables.Instance)??
             throw new ManagementException("Unsupported","この表形式はオンライン移動に対応していません。"+tableName);
     }
 

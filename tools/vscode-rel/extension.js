@@ -28,7 +28,7 @@ async function activate(context) {
     if (!installed) {
         return;
     }
-    const watcher = vscode.workspace.createFileSystemWatcher('**/*.cs');
+    const watcher = vscode.workspace.createFileSystemWatcher('**/*.{cs,rel}');
     context.subscriptions.push(watcher);
     client = new LanguageClient('seamless-rel', 'Seamless REL', {
         command: 'dotnet',

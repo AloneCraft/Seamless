@@ -27,6 +27,7 @@ public sealed class DatabaseCalibrationSettings{
             Assert.Equal(new 検証対象(0,null){AutomaticCalibration=true},サービス.校正設定を読む(管理者,識別子));
             Assert.Equal(new 検証対象(0,null){AutomaticCalibration=false},
                 サービス.校正設定を保存する(管理者,new(識別子,0,0){AutomaticCalibration=false}));
+            Assert.Null(ストア.DB校正設定を読む("calibration"));
             Assert.Equal(new 検証対象(1,0){AutomaticCalibration=false},サービス.校正設定を保存する(管理者,new(識別子,0,0)));
             Assert.Equal(0,ストア.DB校正設定を読む("calibration")!.許容遅延率);
             Assert.Null(ストア.DB校正設定を読む("other"));
@@ -49,8 +50,32 @@ public sealed class DatabaseCalibrationSettings{
         }
         using(var ストア=new ManagementStore(ルート))
         using(var サービス=new Service(ストア,null,startAuditWorker:false)){
-            Assert.Equal(保存する設定 with{AutomaticCalibration=true},サービス.校正設定を読む(管理者,識別子));
+            Assert.Equal(保存する設定,サービス.校正設定を読む(管理者,識別子));
+            Assert.Equal(new 検証対象(0,null){AutomaticCalibration=true},サービス.校正設定を読む(管理者,"db:other"));
             Assert.Equal("Renamed",サービス.GetDefinition(管理者,"calibration").Database);
+            Assert.Equal(new 検証対象(0,null){AutomaticCalibration=false},
+                サービス.校正設定を保存する(管理者,new("db:other",0,0){AutomaticCalibration=false}));
+        }
+        // 遅延率を決めていない DB の入り切りと、入り切りを持たない以前の保存内容の両方を読む。
+        using(var ストア=new ManagementStore(ルート))
+        using(var サービス=new Service(ストア,null,startAuditWorker:false)){
+            Assert.Equal(new 検証対象(0,null){AutomaticCalibration=false},サービス.校正設定を読む(管理者,"db:other"));
+            Assert.Null(ストア.DB校正設定を読む("other"));
+            ストア.Write(()=>ストア.Put("databaseCalibrationSettings","calibration",new 検証対象(2,2.5)));
+        }
+        using(var ストア=new ManagementStore(ルート))
+        using(var サービス=new Service(ストア,null,startAuditWorker:false)){
+            Assert.Equal(保存する設定 with{AutomaticCalibration=true},サービス.校正設定を読む(管理者,識別子));
         }
     }
+
+    [Theory]
+    [InlineData("32K","32768")]
+    [InlineData("8M","8388608")]
+    [InlineData("1024","1024")]
+    [InlineData("","")]
+    [InlineData("K","")]
+    [InlineData("不明","")]
+    public void LinuxCacheSizeUsesTheSameByteUnitAsWindows(string 表記,string 期待するバイト数)=>
+        Assert.Equal(期待するバイト数,PhysicalProcessorInventory.LinuxCacheBytes(表記));
 }

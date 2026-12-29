@@ -88,7 +88,7 @@ test('計画の絶対パスからソースを開き、Schema プロジェクト�
     const opened = [];
     const { bridge, posted } = create(null, { showTextDocument: async document => { opened.push(document.file); return { document, revealRange() { } }; } }, root);
     Object.assign(bridge.vscode, {
-        workspace: { openTextDocument: async uri => ({ file: uri.fsPath, positionAt: offset => offset }) },
+        workspace: { openTextDocument: async uri => ({ file: uri.fsPath, getText: () => 'class Views{}', positionAt: offset => offset }) },
         Range: class { constructor(start, end) { Object.assign(this, { start, end }); } }, Selection: class { }
     });
     for (const [id, file] of [path.join(folder, 'Views.cs'), 'Views.cs', path.join(root, 'secret.txt'), '../secret.txt'].entries()) {
@@ -96,7 +96,37 @@ test('計画の絶対パスからソースを開き、Schema プロジェクト�
     }
     assert.deepEqual(posted.map(message => message.ok), [true, true, false, false]);
     assert.deepEqual(opened, [path.join(folder, 'Views.cs'), path.join(folder, 'Views.cs')]);
+    // 調べた後にソースが動いていても、近い所の同じ名前を選ぶ。行と桁の指定もできる。
+    const selected = [];
+    bridge.vscode.Selection = class { constructor(start, end) { selected.push([start, end]); } };
+    bridge.vscode.Range = class { constructor(...values) { [this.start, this.end] = values.length === 4 ? [values.slice(0, 2), values.slice(2)] : values; } };
+    await bridge.receive({ type: 'host', id: 7, action: 'openSource', params: { file: 'Views.cs', start: 40, length: 5, find: 'Views' } });
+    await bridge.receive({ type: 'host', id: 8, action: 'openSource', params: { file: 'Views.cs', line: 3, column: 5 } });
+    assert.deepEqual(selected, [[6, 11], [[2, 4], [2, 4]]]);
     posted.length = 0;
     await bridge.receive({ type: 'host', id: 9, action: 'openSource', params: { file: 'Program.cs', project: 'Server' } });
     assert.deepEqual(posted.map(message => message.ok), [false]);
+});
+
+test('エラーは独立したダイアログで出し、選んだ操作の番号を返す。長い文は縮め、全文を写せる', async () => {
+    const shown = [];
+    const copied = [];
+    let choose = () => undefined;
+    const { bridge, posted } = create(null, { showErrorMessage: async (message, options, ...items) => { shown.push({ message, options, items }); return choose(items); } });
+    bridge.vscode.env = { clipboard: { writeText: async text => { copied.push(text); } } };
+    const ask = async (text, actions) => {
+        await bridge.receive({ type: 'host', id: 1, action: 'showError', params: { text, actions } });
+        return posted.pop();
+    };
+    assert.deepEqual(await ask('列「Id」: 整数を入力してください。'), { type: 'response', id: 1, ok: true, result: null });
+    assert.deepEqual([shown[0].message, shown[0].options, shown[0].items.map(item => item.title)], ['列「Id」: 整数を入力してください。', { modal: true, detail: '' }, ['閉じる']]);
+    choose = items => items[1];
+    assert.equal((await ask('食い違い', ['やめる', '読み直す'])).result, 1);
+    choose = items => items.at(-1);
+    assert.equal((await ask('食い違い', ['読み直す'])).result, null);
+    const long = Array.from({ length: 30 }, (_, index) => '行' + index).join('\n');
+    choose = items => items.find(item => item.title === '全文をコピー');
+    assert.equal((await ask(long, ['読み直す'])).result, null);
+    assert.match(shown.at(-1).options.detail, /行20\nほか 9 行$/);
+    assert.deepEqual(copied, [long]);
 });

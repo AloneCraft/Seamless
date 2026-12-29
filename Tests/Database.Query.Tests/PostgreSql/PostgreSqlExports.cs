@@ -70,8 +70,8 @@ public sealed class PostgreSqlExports(ITestOutputHelper output){
         private static object? Convert(object? value,Type property){
             var type=Nullable.GetUnderlyingType(property)??property;
             if(value is null||type.IsInstanceOfType(value)){return value;}
-            if(value is string&&type.Name.StartsWith("SqlXml",StringComparison.Ordinal)){return Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,type);}
-            if(Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return Seamless.Database.SqlServer.Types.FixedDecimal.FromValue(type,value);}
+            if(value is string&&type.Name.StartsWith("SqlXml",StringComparison.Ordinal)){return Seamless.Database.SqlRowValues.Convert(value,type);}
+            if(Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return Seamless.Database.SqlRowValues.Convert(value,type);}
             if(type.IsPrimitive){return System.Convert.ChangeType(value,type,CultureInfo.InvariantCulture);}
             if(value is bool flag){return flag?Seamless.Database.SqlServer.Types.Bit.One:Seamless.Database.SqlServer.Types.Bit.Zero;}
             return Activator.CreateInstance(type,[value is decimal or string?value:System.Convert.ToDecimal(value,CultureInfo.InvariantCulture)]);

@@ -15,13 +15,66 @@ function renderHtml(webview, uiUri, html, joinPath) {
         .replace('src="app.js"', `src="${webview.asWebviewUri(joinPath(uiUri, 'app.js'))}"`);
 }
 
+function findProjectFile(solutionRoot, role, file) {
+    const folder = fs.readdirSync(solutionRoot).find(name => name.endsWith('.' + role) && fs.existsSync(path.join(solutionRoot, name, name + '.csproj')));
+    if (!folder) {
+        throw new Error(role + ' プロジェクトが見つかりません。');
+    }
+    return path.join(solutionRoot, folder, file);
+}
+/** 前に調べた位置に、その名前がまだあるか。ソースが変わって動いていたら、近い所の同じ名前を探す。 */
+function locate(text, start, length, find) {
+    if (!find || text.slice(start, start + length) === find) {
+        return { start, length };
+    }
+    const places = [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}_])${find.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_])`, 'gu'))].map(match => match.index);
+    return places.length === 0 ? { start: 0, length: 0 } : { start: places.reduce((near, place) => Math.abs(place - start) < Math.abs(near - start) ? place : near), length: find.length };
+}
+/** 定義のソースを開いて選ぶ。位置は start と length、または1から数えた line と column で指定する。 */
+async function openSource(vscode, solutionRoot, { file, start = 0, length = 0, project = 'Schema', line, column = 1, find }) {
+    if (project !== 'Schema' && project !== 'Migration') {
+        throw new Error('開けないプロジェクトです: ' + project);
+    }
+    const root = findProjectFile(solutionRoot, project, '.');
+    const full = path.resolve(root, file);
+    if (path.relative(root, full).startsWith('..') || !fs.existsSync(full)) {
+        throw new Error('ソースが見つかりません: ' + file);
+    }
+    const editor = await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(vscode.Uri.file(full)));
+    const document = editor.document;
+    const place = locate(document.getText(), start, length, find);
+    const range = line
+        ? new vscode.Range(line - 1, column - 1, line - 1, column - 1)
+        : new vscode.Range(document.positionAt(place.start), document.positionAt(place.start + place.length));
+    editor.selection = new vscode.Selection(range.start, range.end);
+    editor.revealRange(range, vscode.TextEditorRevealType?.InCenterIfOutsideViewport);
+}
+
+const errorLines = 20;
+/** エラーを、VS Code の独立したダイアログで出す。選んだ操作の番号を返し、閉じただけなら null。 */
+async function showError(vscode, { text, actions = [] }) {
+    const [message, ...rest] = String(text).split(/\r?\n/);
+    const long = rest.length > errorLines;
+    const copy = { title: '全文をコピー' };
+    const items = [...actions.map(title => ({ title })), ...long ? [copy] : []];
+    const chosen = await vscode.window.showErrorMessage(message, {
+        modal: true, detail: [...rest.slice(0, errorLines), ...long ? [`ほか ${rest.length - errorLines} 行`] : []].join('\n')
+    }, ...items, { title: '閉じる', isCloseAffordance: true });
+    if (chosen === copy) {
+        await vscode.env.clipboard.writeText(String(text));
+    }
+    const index = items.indexOf(chosen);
+    return index >= 0 && index < actions.length ? index : null;
+}
+
 /** 画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。 */
 class AppBridge {
-    constructor(vscode, solutionRoot, post, createClient, onChanged = () => { }) {
+    constructor(vscode, solutionRoot, post, createClient, onChanged = () => { }, onUnsaved = () => { }) {
         this.vscode = vscode;
         this.solutionRoot = solutionRoot;
         this.post = post;
         this.onChanged = onChanged;
+        this.onUnsaved = onUnsaved;
         this.short = createClient();
         this.long = createClient();
         this.cancels = new Map();
@@ -72,7 +125,7 @@ class AppBridge {
         } finally {
             this.cancels.delete(id);
             source.dispose();
-            if (['applyRelease', 'restoreGeneration', 'cloneDevelopment', 'resetDevelopment', 'startProduction', 'stopProduction', 'importSchema', 'switchRestore'].includes(method)) {
+            if (['applyRelease', 'restoreGeneration', 'cloneDevelopment', 'resetDevelopment', 'startProduction', 'stopProduction', 'importSchema', 'switchRestore', 'editSchemaDiagram'].includes(method)) {
                 this.onChanged();
             }
         }
@@ -91,6 +144,8 @@ class AppBridge {
             case 'copy':
                 await env.clipboard.writeText(params.text);
                 return true;
+            case 'showError':
+                return showError(this.vscode, params);
             case 'connections':
                 return [];
             case 'selectFolder':
@@ -130,36 +185,17 @@ class AppBridge {
                 await commands.executeCommand('revealFileInOS', Uri.file(path.join(this.solutionRoot, 'generations', String(Number(params.generation)))));
                 return true;
             case 'openServerSettings':
-                await edit(this.findProjectFile('Server', 'Program.cs'));
+                await edit(findProjectFile(this.solutionRoot, 'Server', 'Program.cs'));
                 return true;
             case 'openSource':
-                await this.openSource(params, edit);
+                await openSource(this.vscode, this.solutionRoot, params);
+                return true;
+            case 'unsaved':
+                this.onUnsaved(Number(params.count));
                 return true;
             default:
                 throw new Error('この IDE で使えない操作です: ' + action);
         }
-    }
-    findProjectFile(role, file) {
-        const folder = fs.readdirSync(this.solutionRoot).find(name => name.endsWith('.' + role) && fs.existsSync(path.join(this.solutionRoot, name, name + '.csproj')));
-        if (!folder) {
-            throw new Error(role + ' プロジェクトが見つかりません。');
-        }
-        return path.join(this.solutionRoot, folder, file);
-    }
-    async openSource({ file, start = 0, length = 0, project = 'Schema' }, edit) {
-        if (project !== 'Schema' && project !== 'Migration') {
-            throw new Error('開けないプロジェクトです: ' + project);
-        }
-        const root = this.findProjectFile(project, '.');
-        const full = path.resolve(root, file);
-        if (path.relative(root, full).startsWith('..') || !fs.existsSync(full)) {
-            throw new Error('ソースが見つかりません: ' + file);
-        }
-        const editor = await edit(full);
-        const document = editor.document;
-        const range = new this.vscode.Range(document.positionAt(start), document.positionAt(start + length));
-        editor.selection = new this.vscode.Selection(range.start, range.end);
-        editor.revealRange(range);
     }
     dispose() {
         this.short.dispose();
@@ -176,7 +212,8 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
             enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [uiUri]
         });
         const bridge = new AppBridge(vscode, solutionRoot, message => panel.webview.postMessage(message),
-            options.createClient ?? (() => new ManagementBridgeClient(serverDll, solutionRoot)), options.onChanged);
+            options.createClient ?? (() => new ManagementBridgeClient(serverDll, solutionRoot)), options.onChanged,
+            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); });
         entry = { panel, bridge };
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
@@ -202,4 +239,4 @@ function refreshApps() {
     }
 }
 
-module.exports = { AppBridge, openApp, refreshApps, renderHtml };
+module.exports = { AppBridge, openApp, openSource, refreshApps, renderHtml };

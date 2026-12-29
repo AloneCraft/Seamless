@@ -23,11 +23,8 @@ public static class TypedGenerationMigrator{
         long count=0;
         if(source is not null){
             foreach(var binding in target.Generated.Tables){
-                var table=TableObject(target.Database,binding.ObjectName);
-                var (key,row)=TableTypes(table);
-                var method=typeof(TypedGenerationMigrator).GetMethod(nameof(ImportTable),BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(key,row);
-                try{count=checked(count+(long)method.Invoke(null,[table,binding.ObjectName,source,snapshot,cancellationToken])!);}
-                catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
+                var table=(IStoredTable)TableObject(target.Database,binding.ObjectName);
+                count=checked(count+table.Accept(new Importing(binding.ObjectName,source,snapshot,cancellationToken)));
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -35,15 +32,19 @@ public static class TypedGenerationMigrator{
         snapshot.Complete();
         return count;
     }
-    private static long ImportTable<TKey,TRow>(object table,string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,CancellationToken cancellationToken) where TKey:struct where TRow:struct{
-        long count=0;
-        foreach(var row in source.ReadTable<TRow>(new(name))){
-            cancellationToken.ThrowIfCancellationRequested();
-            if(table is StoredTable<TRow> fullRow){snapshot.Insert(fullRow,row);}
-            else{snapshot.Insert((StoredTable<TKey,TRow>)table,row);}
-            count=checked(count+1);
+    private sealed class Importing(string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,
+        CancellationToken cancellationToken):IStoredTableVisitor<long>{
+        public long Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct=>this.Import<TRow>(row=>snapshot.Insert(table,row));
+        public long FullRow<TRow>(StoredTable<TRow> table) where TRow:struct=>this.Import<TRow>(row=>snapshot.Insert(table,row));
+        private long Import<TRow>(Action<TRow> insert){
+            long count=0;
+            foreach(var row in source.ReadTable<TRow>(new(name))){
+                cancellationToken.ThrowIfCancellationRequested();
+                insert(row);
+                count=checked(count+1);
+            }
+            return count;
         }
-        return count;
     }
     public static long Prepare(LoadedDatabaseGeneration source,LoadedDatabaseGeneration target,IReadOnlyList<GeneratedTableMigration> migrations,MigrationContext context,IReadOnlySet<string>? createdTables=null)=>
         PrepareCore(source,target,migrations,context,createdTables,comparisonDirect:null);

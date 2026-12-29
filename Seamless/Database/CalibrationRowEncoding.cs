@@ -1,11 +1,21 @@
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 
 namespace Seamless.Database;
 
 internal static class CalibrationRowEncoding{
     internal static ReadOnlyMemory<byte> Encode(object? row)=>JsonSerializer.SerializeToUtf8Bytes(Project(row,new(ReferenceEqualityComparer.Instance),0));
+
+    private static readonly ConditionalWeakTable<Type,Func<object,object?>[]> Getters=new();
+    // 型ごとに1回だけ、読む列を決める。
+    private static Func<object,object?>[] Columns(Type type)=>[
+        ..type.GetProperties(BindingFlags.Instance|BindingFlags.Public).OrderBy(property=>property.Name,StringComparer.Ordinal)
+            .Where(property=>property.GetMethod?.IsPublic==true&&property.GetIndexParameters().Length==0&&!(property.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(type)))
+            .Select(property=>RowGetters.Of(type,property.Name)),
+        ..type.GetFields(BindingFlags.Instance|BindingFlags.Public).OrderBy(field=>field.Name,StringComparer.Ordinal).Select(field=>RowGetters.Of(type,field.Name))
+    ];
 
     private static object? Project(object? value,HashSet<object> path,int depth){
         if(depth>64){throw new InvalidDataException("A calibrated row exceeds the supported nesting depth.");}
@@ -23,15 +33,8 @@ internal static class CalibrationRowEncoding{
                 }
                 return items;
             }
-            var columns=new List<object?>();
-            foreach(var property in type.GetProperties(BindingFlags.Instance|BindingFlags.Public).OrderBy(property=>property.Name,StringComparer.Ordinal)){
-                if(property.GetMethod?.IsPublic!=true||property.GetIndexParameters().Length!=0||property.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(type)){continue;}
-                columns.Add(Project(property.GetValue(value),path,depth+1));
-            }
-            foreach(var field in type.GetFields(BindingFlags.Instance|BindingFlags.Public).OrderBy(field=>field.Name,StringComparer.Ordinal)){
-                columns.Add(Project(field.GetValue(value),path,depth+1));
-            }
-            if(columns.Count==0){throw new InvalidDataException($"Calibration cannot compare values of {type}.");}
+            var columns=Array.ConvertAll(Getters.GetValue(type,Columns),read=>Project(read(value),path,depth+1));
+            if(columns.Length==0){throw new InvalidDataException($"Calibration cannot compare values of {type}.");}
             return columns;
         }finally{if(!type.IsValueType){path.Remove(value);}}
     }

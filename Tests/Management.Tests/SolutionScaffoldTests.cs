@@ -84,6 +84,25 @@ public sealed class SolutionScaffoldTests:IDisposable{
         var folder=this.Folder("Empty",[..Projects("Shop"),("Shop.slnx","<Solution/>"),("Shop.Schema/Schema.cs",""),("Shop.Schema/EmptyDatabase.cs",text)]);
         Assert.Equal(empty,Program.IsEmptySchema(DevelopmentProjects.Read(folder)!));
     }
+    /// <summary>EmptyDatabase.cs を残したまま Schema.cs に表を書いたら、もう空ではない。</summary>
+    [Theory]
+    [InlineData("namespace Shop.Schema;\npublic sealed class Queries(ApplicationDatabase database);",true)]
+    [InlineData("namespace Shop.Schema.Tables;\npublic partial struct Item{[Key] public partial int Id{get;}}",false)]
+    [InlineData("namespace Shop.Schema.Tables;\npublic partial struct Item{[Key] public partial int",false)]
+    public void TablesWrittenInSchemaBlockAnImport(string schema,bool empty){
+        const string database="namespace Shop.Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);";
+        var folder=this.Folder("Written",[..Projects("Shop"),("Shop.slnx","<Solution/>"),("Shop.Schema/Schema.cs",schema),("Shop.Schema/EmptyDatabase.cs",database)]);
+        Assert.Equal(empty,Program.IsEmptySchema(DevelopmentProjects.Read(folder)!));
+    }
+    [Fact]
+    public void BuildProblemsLeaveOutWarningsAndCountTheRest(){
+        var warning=@"C:\Shop\Schema.cs(1,1): warning CS8618: The error handler is null [C:\Shop\Shop.csproj]";
+        var problem=@"C:\Shop\Schema.cs(3,5): error CS1002: ; が必要です";
+        Assert.Equal(problem,SolutionCommands.DescribeProblems(warning+"\n"+problem+@" [C:\Shop\Shop.Schema.csproj]"+"\r\n"+problem+@" [C:\Shop\Shop.Schema.csproj::TargetFramework=net10.0]"));
+        Assert.Equal("MSBUILD : error MSB1009: Project file does not exist.",SolutionCommands.DescribeProblems("MSBUILD : error MSB1009: Project file does not exist."));
+        Assert.EndsWith("ほかに 2 件あります。",SolutionCommands.DescribeProblems(string.Join('\n',Enumerable.Range(1,12).Select(line=>$"A.cs({line},1): error CS0103: x"))));
+        Assert.Equal("止まりました",SolutionCommands.DescribeProblems("止まりました\n"));
+    }
     [Fact]
     public async Task StartingWaitsForAShortReadButNotForARunningServer(){
         var folder=this.Folder("Store");

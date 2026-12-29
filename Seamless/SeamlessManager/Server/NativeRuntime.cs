@@ -79,17 +79,16 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
         this.Database=(DatabaseContainer)(Activator.CreateInstance(type,[debugOptions??options])??throw new ManagementException("Validation","DBコンストラクターが必要です。"));
         if(placement is not null){this.Database.ExecutionResources.Budget.AttachQueryPlacement(placement);}
         if(directories is not null){
-            var declarations=DatabaseTableDeclaration.Read(type).ToDictionary(table=>table.Path,StringComparer.Ordinal);
             foreach(var (name,path) in directories){
-                if(!declarations.TryGetValue(name,out var declaration)){throw new ManagementException("TableStorage","テーブルが見つかりません。"+name+" "+path);}
-                var table=declaration.GetTable(this.Database);
-                if(table.GetType().GetProperty("Name")?.GetValue(table) is not string actual||actual!=name){
+                var table=this.Database.__TableAccess.SingleOrDefault(item=>!item.IsDirectSet&&item.Path==name)
+                    ??throw new ManagementException("TableStorage","テーブルが見つかりません。"+name+" "+path);
+                if(table.Accept(this.Database,NativeRuntime.TableNames.Instance)!=name){
                     throw new ManagementException("TableStorage","テーブル名とストレージ名が一致しません。"+name+" "+path);
                 }
             }
         }
         _=this.Database.Queries;
-        foreach(var property in Tables(this.Database)){_=property.GetValue(this.Database); }
+        foreach(var table in this.Database.__TableAccess.Where(static item=>!item.IsDirectSet&&!item.Path.Contains('.'))){_=table.Accept(this.Database,NativeRuntime.TableNames.Instance);}
     }
     // 表ごとのログのメモリ(MemorySize)。表を開くときに、これを元に索引・ページの分を DB の上限から先に取り置く(空の表でも約15MB)。
     internal const long TableMemoryBytes=1L<<24;
@@ -98,7 +97,6 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     internal static long MemoryLimit(Type database)=>Math.Max(256L<<20,checked((64L<<20)+StorageCount(database)*TableMemoryBytes));
     // 自分の保存の仕組み(Tsavorite)を開く宣言の数：取引で書く表・集計の表・取引を通さない表。
     internal static int StorageCount(Type database)=>DatabaseTableDeclaration.ReadStoredCollections(database).Length;
-    internal static PropertyInfo[] Tables(DatabaseContainer database)=>database.GetType().GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.PropertyType.IsGenericType&&(property.PropertyType.GetGenericTypeDefinition()==typeof(Table<,>)||property.PropertyType.GetGenericTypeDefinition()==typeof(Table<>))).ToArray();
     public void Dispose(){if(this.disposed){return;}this.disposed=true;try{this.Database?.Dispose();}finally{try{this.Context.Unload();}finally{this.Compiled.Dispose();}}}
 }
 
@@ -550,27 +548,10 @@ internal sealed partial class NativeRuntime:IDisposable{
     }
 
     private static void CopyDirectSets(DatabaseContainer before,DatabaseContainer after,CancellationToken cancellation){
-        var targets=DatabaseTableDeclaration.ReadDirectSets(after.GetType()).ToDictionary(item=>item.Path,StringComparer.Ordinal);
-        foreach(var source in DatabaseTableDeclaration.ReadDirectSets(before.GetType())){
-            if(!targets.TryGetValue(source.Path,out var target)){continue;}
-            var type=target.Property.PropertyType;
-            var method=type.GetGenericTypeDefinition()==typeof(Set<,>)?nameof(CopyIntoKeyedSet):nameof(CopyIntoKeylessSet);
-            var copy=typeof(NativeRuntime).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(type.GenericTypeArguments);
-            try{copy.Invoke(null,[source.Path,(System.Collections.IEnumerable)source.GetTable(before),target.GetTable(after),cancellation]);}
-            catch(TargetInvocationException error) when(error.InnerException is not null){System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();}
+        var targets=after.__TableAccess.Where(static item=>item.IsDirectSet).ToDictionary(item=>item.Path,StringComparer.Ordinal);
+        foreach(var source in before.__TableAccess.Where(static item=>item.IsDirectSet)){
+            if(targets.TryGetValue(source.Path,out var target)){target.Accept(after,new SetCopying(source.Accept(before,SetRows.Instance),cancellation));}
         }
-    }
-    private static void CopyIntoKeyedSet<TKey,TRecord>(string path,System.Collections.IEnumerable rows,object target,CancellationToken cancellation) where TRecord:global::Seamless.Collections.IRecord<TKey>{
-        var set=(Set<TKey,TRecord>)target;
-        foreach(var row in rows){cancellation.ThrowIfCancellationRequested();if(!set.Add((TRecord)ReadDirectSetRow(path,row,typeof(TRecord)))){throw new ManagementException("Validation","取引を通さない表を写すときに主キーが重複しました: "+path);}}
-    }
-    private static void CopyIntoKeylessSet<TRecord>(string path,System.Collections.IEnumerable rows,object target,CancellationToken cancellation) where TRecord:notnull{
-        var set=(Set<TRecord>)target;
-        foreach(var row in rows){cancellation.ThrowIfCancellationRequested();set.Add((TRecord)ReadDirectSetRow(path,row,typeof(TRecord)));}
-    }
-    private static object ReadDirectSetRow(string path,object? row,Type type){
-        try{return RuntimeValueJson.Deserialize(RuntimeValueJson.Serialize(row),type)??throw new InvalidDataException("null");}
-        catch(Exception error) when(error is not OperationCanceledException and not ManagementException){throw new ManagementException("Validation","取引を通さない表の行の形が新しい定義と合わないため、写せません: "+path+"（"+error.Message+"）");}
     }
     internal void CloseForDatabaseDeletion(string definitionId){
         if(this.databases.TryRemove(definitionId,out var instance)){instance.Dispose();}
@@ -582,7 +563,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         global::Seamless.Database.Query.RuntimeSqlCatalog? runtime=null;
         if(version.Definition.Kind==DefinitionKind.Database&&File.Exists(Path.Combine(generation,"data","runtime-sql-v1.profile"))){
             // 直接管理する集合は DB を閉じたときにだけ保存される。動的表のチェックポイントより先に保存する。
-            if(this.databases.TryGetValue(version.Definition.Id,out var mixed)&&DatabaseTableDeclaration.ReadDirectSets(mixed.Database.GetType()).Length!=0){
+            if(this.databases.TryGetValue(version.Definition.Id,out var mixed)&&mixed.Database.__TableAccess.Any(static item=>item.IsDirectSet)){
                 this.CloseForDatabaseDeletion(version.Definition.Id);
             }
             runtime=((global::Seamless.Database.Query.RuntimeSqlDatabaseContainer)this.Open(version).Database).RuntimeSql;
@@ -757,11 +738,11 @@ internal sealed partial class NativeRuntime:IDisposable{
         var (_,version)=this.Validation(request.ValidationDatabaseId,user);if(request.Tables.Sum(table=>(long)table.Rows.Length)>1000){throw new ManagementException("InvalidRequest","投入は合計1000行以下に分割してください。");}
         var gate=this.Gate("validation:"+request.ValidationDatabaseId);gate.Wait();try{
             _=this.Validation(request.ValidationDatabaseId,user);using var instance=new DatabaseInstance(version.Definition,System.IO.Path.Combine(this.Full(version.StoragePath),"data"),this.ReadValidationArtifact(version));instance.Open();
-            var declarations=DatabaseTableDeclaration.Read(instance.Database.GetType());using var tx=instance.Database.BeginTransaction();
-            foreach(var input in request.Tables){var declaration=declarations.SingleOrDefault(table=>table.Path==input.Table)??throw new ManagementException("NotFound","テーブルがありません: "+input.Table);var table=declaration.GetTable(instance.Database);var type=declaration.Property.PropertyType.GetGenericArguments()[^1];var rows=Array.CreateInstance(type,input.Rows.Length);
-                for(var index=0;index<input.Rows.Length;index++){rows.SetValue(Materialize(input.Rows[index],type),index);}
-                var insert=table.GetType().GetMethod(nameof(Table<int>.InsertRange),[typeof(IEnumerable<>).MakeGenericType(type)])!;
-                try{insert.Invoke(table,BindingFlags.DoNotWrapExceptions,null,[rows],null);}
+            using var tx=instance.Database.BeginTransaction();
+            foreach(var input in request.Tables){
+                var table=instance.Database.__TableAccess.SingleOrDefault(item=>!item.IsDirectSet&&item.Path==input.Table)
+                    ??throw new ManagementException("NotFound","テーブルがありません: "+input.Table);
+                try{_=table.Accept(instance.Database,new RowInserting(input.Rows));}
                 catch(PrimaryKeyViolationException){throw new ManagementException("Constraint","キーが重複しています。");}
             }tx.Commit();
         }finally{gate.Release();}
@@ -804,10 +785,10 @@ internal sealed partial class NativeRuntime:IDisposable{
             cancellationToken.ThrowIfCancellationRequested();this.BeforeQueryExecution?.Invoke();capture?.Invoking(method);var result=method.Invoke(null,arguments);var count=0;
             if(result is IEnumerable rows&&result is not string){
                 if(capture is not null){capture.IsSequence=true;}
-                var iterator=rows.GetEnumerator();try{
-                    while(count<request.MaximumRows&&iterator.MoveNext()){cancellationToken.ThrowIfCancellationRequested();var row=iterator.Current;count++;capture?.Output();var encoded=RuntimeValueJson.Serialize(row);this.AfterQueryRow?.Invoke();yield return new(encoded);}
+                using(var iterator=OpenResult(null,rows)){
+                    while(count<request.MaximumRows&&iterator.MoveNext()){cancellationToken.ThrowIfCancellationRequested();count++;capture?.Output();var encoded=RuntimeValueJson.Encode(iterator.Write);this.AfterQueryRow?.Invoke();yield return new(encoded);}
                     if(count==request.MaximumRows&&(definition.WritesData||capture is not null)&&iterator.MoveNext()){capture?.Output();if(capture is not null){capture.HasMore=true;}if(definition.WritesData){throw new ManagementException("ResultLimit","更新結果が上限を超えたため、取引を取り消しました。");}}
-                }finally{(iterator as IDisposable)?.Dispose();}
+                }
             }else{capture?.Output();yield return new(RuntimeValueJson.Serialize(result));}
             cancellationToken.ThrowIfCancellationRequested();capture?.BeforeCompletion();beforeCompletion?.Invoke();
             if(write is not null){
@@ -820,5 +801,4 @@ internal sealed partial class NativeRuntime:IDisposable{
         if(completedRead is{} sample){this.ReadCompleted?.Invoke(sample);}
     }
     public void Dispose(){this.公開結合校正の実行担当?.Dispose();this.StopStoreMoves();this.StopAuditDelivery();foreach(var item in this.databases.Values){item.Dispose();}this.databases.Clear();}
-    private static object Materialize(JsonElement value,Type type)=>RuntimeValueJson.Deserialize(value,type)??throw new ManagementException("Validation","行の値を構築できません。");
 }

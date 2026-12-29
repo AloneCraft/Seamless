@@ -51,9 +51,13 @@ class 仮の要素 {
 
 const 待つ = () => new Promise(返す => setTimeout(返す, 20));
 const 場所々 = { 案内: new 仮の要素('nav'), 見出し: new 仮の要素('header'), 本体: new 仮の要素('main') };
-const IDE = { running: false, 版の失敗: false, 下見: null, 受け口: null };
+const IDE = { running: false, 版の失敗: false, 下見: null, 受け口: null, 窓: [] };
 
 function 返事(依頼) {
+    if (依頼.type === 'host' && 依頼.action === 'showError') {
+        IDE.窓.push(依頼.params.text);
+        return { ok: true, result: null };
+    }
     if (依頼.type === 'host') {
         return { ok: true, result: [] };
     }
@@ -72,7 +76,7 @@ const 知らせる = 内容 => IDE.受け口({ data: 内容 });
 
 async function 画面を開く() {
     globalThis.document = {
-        createElement: 種類 => new 仮の要素(種類),
+        createElement: 種類 => new 仮の要素(種類), createElementNS: (空間, 種類) => new 仮の要素(種類),
         getElementById: 名 => 場所々[名],
         body: new 仮の要素('body'),
         documentElement: new 仮の要素('html')
@@ -111,14 +115,15 @@ test('書き出し画面: Oracle を出さず、ビューなども示し、起�
         assert.match(場所.文, /MySQL 用の SQL ファイルへ/);
         assert.doesNotMatch(場所.文, /Oracle/);
     });
-    await t.test('内容の確認の停止の知らせは、起動すると消える。入力は残る', async () => {
+    await t.test('内容の確認の失敗は IDE の窓で出し、画面の中の位置を動かさない。入力は残る', async () => {
         IDE.running = false;
         知らせる({ type: 'refresh' });
         await 待つ();
         const 宛先 = 場所.全部.find(子 => 子.属性['aria-label'] === '新しい DB の名前');
         宛先.value = 'ShopCopy';
         await 押す(場所, '内容を確認');
-        assert.match(場所.文, /停止しています/);
+        assert.deepEqual(IDE.窓, ['開発用の Server は停止しています。']);
+        assert.doesNotMatch(場所.文, /停止しています/);
         IDE.running = true;
         知らせる({ type: 'refresh' });
         await 待つ();

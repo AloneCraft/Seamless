@@ -47,19 +47,12 @@ public static class GeneratedDatabaseLoader{
         using var snapshot=database.BeginUnpublishedSnapshot();
         foreach(var binding in tables){
             cancellationToken.ThrowIfCancellationRequested();
-            var table=TableObject(database,binding.ObjectName);
-            var types=table.GetType().GetGenericArguments();
-            var load=table.GetType().IsGenericType&&table.GetType().GetGenericTypeDefinition()==typeof(StoredTable<>)
-                ?nameof(LoadFullRowTable):nameof(LoadTable);
-            var method=typeof(GeneratedDatabaseLoader).GetMethod(load,BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(types);
+            var table=(IStoredTable)TableObject(database,binding.ObjectName);
             try{
-                counts[binding.ObjectName]=(long)method.Invoke(null,[table,binding.ObjectName,source,snapshot,progress,cancellationToken])!;
-            }catch(TargetInvocationException error)when(error.InnerException is OperationCanceledException canceled){
-                ExceptionDispatchInfo.Capture(canceled).Throw();
-                throw;
-            }catch(TargetInvocationException error)when(error.InnerException is not null){
+                counts[binding.ObjectName]=table.Accept(new Loading(binding.ObjectName,source,snapshot,progress,cancellationToken));
+            }catch(Exception error)when(error is not OperationCanceledException){
                 // どの表で失敗したかを、利用者が分かるように付ける。元の例外は中に残す。
-                throw new InvalidOperationException($"表 '{binding.ObjectName}' の取り込みに失敗しました: {error.InnerException.Message}",error.InnerException);
+                throw new InvalidOperationException($"表 '{binding.ObjectName}' の取り込みに失敗しました: {error.Message}",error);
             }
         }
         cancellationToken.ThrowIfCancellationRequested();
@@ -67,14 +60,14 @@ public static class GeneratedDatabaseLoader{
         return counts;
     }
 
-    private static long LoadTable<TKey,TRow>(object table,string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,IProgress<GeneratedTableLoadProgress>? progress,CancellationToken cancellationToken) where TKey:struct where TRow:struct{
-        var typed=(Table<TKey,TRow>)table;
-        return LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(typed,row));
-    }
-
-    private static long LoadFullRowTable<TRow>(object table,string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,IProgress<GeneratedTableLoadProgress>? progress,CancellationToken cancellationToken) where TRow:notnull{
-        var typed=(Table<TRow>)table;
-        return LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(typed,row));
+    private sealed class Loading(string name,IDatabaseImportSource source,DatabaseContainer.UnpublishedSnapshotBuilder snapshot,
+        IProgress<GeneratedTableLoadProgress>? progress,CancellationToken cancellationToken):IStoredTableVisitor<long>{
+        public long Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct=>
+            LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(table,row));
+        public long FullRow<TRow>(StoredTable<TRow> table) where TRow:struct=>
+            LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(table,row));
+        public long Reference<TRow>(StoredTable<TRow> table) where TRow:notnull=>
+            LoadRows<TRow>(name,source,progress,cancellationToken,row=>snapshot.Insert(table,row));
     }
 
     private static long LoadRows<TRow>(string name,IDatabaseImportSource source,IProgress<GeneratedTableLoadProgress>? progress,

@@ -1,4 +1,3 @@
-using System.Reflection;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Query;
 using Seamless.Database.Gateway.Sql;
@@ -35,9 +34,8 @@ public sealed partial class InProcessDatabaseAdapter{
                             Probe(relationship.Owner,relationship.Table.Name,childNames,input)));
                     }
                 }
-                var typed=binding.GetTable(this.database);
-                var types=typed.GetType().GetGenericArguments();
-                if(types.Length==1&&typed.GetType().GetGenericTypeDefinition()==typeof(StoredTable<>)){
+                var typed=(IStoredTable)binding.GetTable(this.database);
+                if(typed.Accept(FullRowKey.Instance)){
                     if(table.PrimaryKey is not null){
                         throw new InvalidDataException($"全列キーの宣言と SQL の主キー定義が競合しています: {owner.Name}.{table.Name}");
                     }
@@ -46,13 +44,11 @@ public sealed partial class InProcessDatabaseAdapter{
                             Same(key.ReferencedSchema,owner.Name)&&Same(key.ReferencedTable,table.Name));
                     if(foreignKeys.Count!=0||referenced||checks.Length!=0||
                         table.Columns.Any(static column=>column.IsIdentity||column.IsComputedPersisted||column.Type.SqlTypeName is "rowversion" or "timestamp")){
-                        typeof(InProcessDatabaseAdapter).GetMethod(nameof(RegisterFullRowWrites),BindingFlags.Static|BindingFlags.NonPublic)!
-                            .MakeGenericMethod(types).Invoke(null,[this,typed,binding,table,checks,foreignKeys.ToArray(),referenced]);
+                        typed.Accept(new ChangeRegistration(this,binding,table,checks,foreignKeys.ToArray(),referenced));
                     }
                     continue;
                 }
-                typeof(InProcessDatabaseAdapter).GetMethod(nameof(RegisterChanges),BindingFlags.Static|BindingFlags.NonPublic)!
-                    .MakeGenericMethod(types[0],types[1]).Invoke(null,[this,typed,binding,table,checks,foreignKeys.ToArray()]);
+                typed.Accept(new ChangeRegistration(this,binding,table,checks,foreignKeys.ToArray(),false));
             }
         }
         SqlQueryPlan Probe(string owner,string name,string[] names,ColumnCatalog[] input){
@@ -64,6 +60,23 @@ public sealed partial class InProcessDatabaseAdapter{
         static ColumnCatalog[] Columns(TableCatalog table,string[] names)=>
             names.Select(name=>table.Columns.Single(column=>Same(column.Name,name))).ToArray();
         static string Quote(string name)=>"["+name.Replace("]","]]",StringComparison.Ordinal)+"]";
+    }
+    private sealed class FullRowKey:IStoredTableVisitor<bool>{
+        internal static FullRowKey Instance{get;}=new();
+        public bool Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct=>false;
+        public bool FullRow<TRow>(StoredTable<TRow> table) where TRow:struct=>true;
+        public bool Reference<TRow>(StoredTable<TRow> table) where TRow:notnull=>true;
+    }
+    private sealed class ChangeRegistration(InProcessDatabaseAdapter adapter,TableBinding binding,TableCatalog definition,UntrustedCheck[] checks,
+        ForeignKeyCheck[] foreignKeys,bool referenced):IStoredTableVisitor<bool>{
+        public bool Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct{
+            RegisterChanges(adapter,table,binding,definition,checks,foreignKeys);
+            return true;
+        }
+        public bool FullRow<TRow>(StoredTable<TRow> table) where TRow:struct{
+            RegisterFullRowWrites(adapter,table,binding,definition,checks,foreignKeys,referenced);
+            return true;
+        }
     }
     private static void RegisterFullRowWrites<TRow>(InProcessDatabaseAdapter adapter,StoredTable<TRow> table,TableBinding binding,TableCatalog definition,
         UntrustedCheck[] checks,ForeignKeyCheck[] foreignKeys,bool referenced)
@@ -159,9 +172,8 @@ public sealed partial class InProcessDatabaseAdapter{
             return (TRow)binding.UpdateRecord(row,binding.MapValues(fields));
         };
     }
-    private static void RegisterChanges<TKey,TRow>(InProcessDatabaseAdapter adapter,object source,TableBinding binding,TableCatalog definition,
+    private static void RegisterChanges<TKey,TRow>(InProcessDatabaseAdapter adapter,StoredTable<TKey,TRow> stored,TableBinding binding,TableCatalog definition,
         UntrustedCheck[] checks,ForeignKeyCheck[] foreignKeys) where TKey:struct where TRow:struct{
-        var stored=(StoredTable<TKey,TRow>)source;
         if(checks.Length!=0){
             stored.GatewayCheckWrite=(before,after)=>adapter.ValidateUntrustedChecks(binding,checks,before,after);
             adapter.database.DeferGatewayUntrustedChecks(stored.Name);

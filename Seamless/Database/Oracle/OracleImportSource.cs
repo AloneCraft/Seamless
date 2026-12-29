@@ -42,7 +42,6 @@ internal sealed class OracleImportSource:Transfer.FileStagedImportSource{
             throw;
         }
     }
-    protected override object? ToRowValue(object value,DatabaseType type,Type target)=>SqlServerImportSource.ConvertValue(value,target);
     protected override void EndRead()=>this.transaction.Commit();
     protected override void Close(){
         this.transaction.Dispose();

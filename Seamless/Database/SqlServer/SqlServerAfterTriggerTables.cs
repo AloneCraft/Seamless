@@ -1,4 +1,3 @@
-using System.Reflection;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
@@ -177,9 +176,11 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
     private sealed class BoundTable{
         private readonly SqlObjectName name;
         private readonly SqlColumn[] columns;
-        private readonly PropertyInfo[] properties;
+        // 列ごとの、行の型の列の番号。
+        private readonly int[] positions;
+        private readonly RowMembers members;
+        private readonly RowMembers? keyMembers;
         private readonly Dictionary<string,int> ordinals;
-        private readonly GeneratedRecordShape shape;
         private readonly Func<DatabaseContainer,TransactionScope?,ITable> open;
         private readonly ColumnCatalog[] fields;
         private readonly bool fullRowKey;
@@ -196,38 +197,29 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
             this.Triggers=table.Triggers;
             var arguments=declaration.Property.PropertyType.GetGenericArguments();
             var row=arguments[^1];
-            this.shape=GeneratedRecordShape.TryCreate(row)??throw new NotSupportedException("Trigger rows must have a generated constructor: "+name.Name);
+            var shape=GeneratedRecordShape.TryCreate(row)??throw new NotSupportedException("Trigger rows must have a generated constructor: "+name.Name);
+            this.members=RowMembers.Of(row);
             var fields=export.Columns.ToDictionary(static column=>column.Name,static column=>column.PropertyName,StringComparer.Ordinal);
             this.fields=table.Columns.Where(column=>fields.ContainsKey(column.Name)).ToArray();
             this.columns=this.fields.Select((column,index)=>
                 new SqlColumn(column.Name,DatabaseSqlType.ToSqlType(column.Type),column.Type.IsNullable,name,index)).ToArray();
-            this.properties=this.columns.Select(column=>row.GetProperty(fields[column.Name])!).ToArray();
+            this.positions=this.columns.Select(column=>this.members.Require(fields[column.Name])).ToArray();
             this.ordinals=this.columns.ToDictionary(static column=>column.Name,static column=>column.Ordinal,StringComparer.OrdinalIgnoreCase);
             this.fullRowKey=declaration.Property.PropertyType.GetGenericTypeDefinition()==typeof(Table<>);
-            var keyMembers=this.shape.Columns.ToHashSet(StringComparer.Ordinal);
+            this.keyMembers=this.fullRowKey?null:RowMembers.Of(arguments[0]);
+            var keyMembers=shape.Columns.ToHashSet(StringComparer.Ordinal);
             this.Keys=this.fullRowKey
                 ?this.columns.Where(column=>keyMembers.Contains(fields[column.Name])).Select(static column=>column.Name).ToArray()
                 :(table.PrimaryKey?.Columns??[]).Select(static column=>column.Name).ToArray();
-            var factory=typeof(BoundTable).GetMethod(this.fullRowKey?nameof(OpenFullRow):nameof(Open),BindingFlags.Static|BindingFlags.NonPublic)!
-                .MakeGenericMethod(arguments);
-            this.open=(Func<DatabaseContainer,TransactionScope?,ITable>)factory.Invoke(null,[declaration])!;
+            this.open=(database,scope)=>((IStoredTable)TableAccess.Opener(database,declaration)(database)).Accept(new TableOpening(database,scope));
         }
 
-        private static Func<DatabaseContainer,TransactionScope?,ITable> Open<TKey,TRow>(DatabaseTableDeclaration declaration)
-            where TKey:struct where TRow:struct=>(database,scope)=>{
-                var table=(StoredTable<TKey,TRow>)declaration.GetTable(database);
-                return scope is null?new LegacyGatewayTable<TKey,TRow>(table)
-                    :new TypedTable<TKey,TRow>(database.GetTransactionCollection(scope,table));
-            };
-
-        private static Func<DatabaseContainer,TransactionScope?,ITable> OpenFullRow<TRow>(DatabaseTableDeclaration declaration)
-            where TRow:struct=>(database,scope)=>{
-                var stored=(StoredTable<TRow>)declaration.GetTable(database);
-                if(scope is not null&&database.Options.GatewayProfile is null){
-                    return new FullRowTable<TRow>(database.GetTransactionCollection(scope,stored));
-                }
-                return new FullRowTable<TRow>(stored);
-            };
+        private sealed class TableOpening(DatabaseContainer database,TransactionScope? scope):IStoredTableVisitor<ITable>{
+            public ITable Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct=>
+                scope is null?new LegacyGatewayTable<TKey,TRow>(table):new TypedTable<TKey,TRow>(database.GetTransactionCollection(scope,table));
+            public ITable FullRow<TRow>(StoredTable<TRow> table) where TRow:struct=>
+                new FullRowTable<TRow>(scope is not null&&database.Options.GatewayProfile is null?database.GetTransactionCollection(scope,table):(Table<TRow,TRow>)table);
+        }
 
         internal SqlTable Query(SqlServerAfterTriggerTables catalog)=>
             this.ProjectedTable(catalog,this.name,()=>this.open(catalog.database,catalog.scope).Rows());
@@ -285,10 +277,10 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
             catch(SqlQueryException error){throw new SqlQueryException("Computed column "+target+": "+error.Message,error.Number,error.Line);}
         }
         internal decimal? ReadIdentityBoundary(DatabaseContainer database,TransactionScope? scope,ColumnCatalog column){
-            var field=this.properties[this.ordinals[column.Name]];
+            var field=this.positions[this.ordinals[column.Name]];
             decimal? boundary=null;
             foreach(var row in this.open(database,scope).Rows()){
-                var value=Convert.ToDecimal(field.GetValue(row),global::System.Globalization.CultureInfo.InvariantCulture);
+                var value=Convert.ToDecimal(this.members.Get(row,field),global::System.Globalization.CultureInfo.InvariantCulture);
                 if(boundary is null||(column.IdentityIncrement>0?value>boundary:value<boundary)){boundary=value;}
             }
             return boundary;
@@ -296,7 +288,7 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
         private IEnumerable<object?[]> Project(IEnumerable<object> rows,CancellationToken token){
             foreach(var row in rows){
                 token.ThrowIfCancellationRequested();
-                var values=new object?[this.properties.Length];
+                var values=new object?[this.positions.Length];
                 for(var index=0;index<values.Length;index++){
                     values[index]=ReadValue(row,index);
                 }
@@ -306,49 +298,47 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
 
         // XML・通貨・固定幅の文字・階層・座標は、公開した表と同じ規則で SQL の値にする。
         private object? ReadValue(object row,int index)=>
-            SqlServerImportSource.ToSqlValue(this.properties[index].GetValue(row));
+            SqlServerImportSource.ToSqlValue(this.members.Get(row,this.positions[index]));
 
         internal void Apply(DatabaseContainer database,TransactionScope? scope,SqlServerTriggerProgram.Mutation mutation,
             IEnumerable<(object?[] Key,object?[] Values)> results,Func<SqlObjectName,string,object?> omittedInsertValue,Action<AppliedMutation> afterMutation,long? memoryLimit){
             var table=this.open(database,scope);
-            var inputs=mutation.Columns.Select((column,index)=>(Property:this.properties[this.ordinals[column.Name]],Index:index))
-                .ToDictionary(static pair=>pair.Property.Name,static pair=>pair.Index,StringComparer.Ordinal);
-            var keys=mutation.Keys.Select((name,index)=>(Property:this.properties[this.ordinals[name]],Index:index))
-                .ToDictionary(static pair=>pair.Property.Name,static pair=>pair.Index,StringComparer.Ordinal);
-            var names=this.properties.Select((property,index)=>(property.Name,Column:this.columns[index]))
-                .ToDictionary(static pair=>pair.Name,static pair=>pair.Column,StringComparer.Ordinal);
+            // 行の型の列の番号から、SQL の列と、文が渡した値の番号を引く。
+            var targets=new int?[this.members.Count];
+            for(var index=0;index<this.positions.Length;index++){if(this.positions[index]<targets.Length){targets[this.positions[index]]=index;}}
+            var inputs=mutation.Columns.Select((column,index)=>(Position:this.positions[this.ordinals[column.Name]],Index:index))
+                .ToDictionary(static pair=>pair.Position,static pair=>pair.Index);
+            var keys=mutation.Keys.Select((name,index)=>(Name:this.members.Names[this.positions[this.ordinals[name]]],Index:index))
+                .ToDictionary(static pair=>pair.Name,static pair=>pair.Index,StringComparer.Ordinal);
+            SqlColumn Target(int position)=>targets[position] is{} index?this.columns[index]
+                :throw new InvalidOperationException("Trigger row member has no SQL column: "+this.members.Names[position]);
             using var resources=database.ExecutionResources.CreateChild(memoryLimitBytes:memoryLimit);
             if(keys.Count==0){
-                var rows=results.Select(result=>this.shape.Create(property=>{
-                    var column=names[property];
-                    var assigned=inputs.TryGetValue(property,out var index);
+                var rows=results.Select(result=>this.CreateRow(position=>{
+                    var column=Target(position);
+                    var assigned=inputs.TryGetValue(position,out var index);
                     if(this.fullRowKey&&database.Options.GatewayProfile is not null){
                         var field=this.fields[column.Ordinal];
                         if(field.IsComputedPersisted){
-                            if(assigned){throw new SqlQueryException("A computed column cannot be inserted into.",271);}
-                            var type=this.properties[column.Ordinal].PropertyType;
-                            return type.IsValueType?Activator.CreateInstance(type):null;
+                            // 値は、書き込むときに計算して入れる。
+                            return assigned?throw new SqlQueryException("A computed column cannot be inserted into.",271):null;
                         }
                         if(field.Type.SqlTypeName is "rowversion" or "timestamp"){
                             if(assigned){throw new SqlQueryException("An explicit timestamp value cannot be inserted.",273);}
                             return new byte[8];
                         }
                     }
-                    var value=assigned?result.Values[index]:omittedInsertValue(this.name,column.Name);
-                    return this.ToRecordValue(column,value);
+                    return ToRecordValue(column,assigned?result.Values[index]:omittedInsertValue(this.name,column.Name));
                 }));
                 table.Insert(resources,rows,inserted=>afterMutation(new(this.name,inserted,[],null)));
                 return;
             }
             var updates=results.Select(result=>{
-                object? ReadKey(string property)=>this.ToRecordValue(names[property],result.Key[keys[property]]);
-                var key=this.fullRowKey?this.shape.Create(ReadKey):this.shape.CreateKey(ReadKey);
+                var row=this.keyMembers??this.members;
+                var key=row.Create([..row.Names.Take(row.Count).Select(name=>ToRecordValue(Target(this.members.Require(name)),result.Key[keys[name]]))]);
                 var previous=table.Read(key);
-                var next=this.shape.Create(property=>{
-                    var column=names[property];
-                    if(inputs.TryGetValue(property,out var index)){return this.ToRecordValue(column,result.Values[index]);}
-                    return this.properties[column.Ordinal].GetValue(previous);
-                });
+                var next=this.CreateRow(position=>inputs.TryGetValue(position,out var index)
+                    ?ToRecordValue(Target(position),result.Values[index]):this.members.Get(previous,position));
                 return(Key:key,Previous:previous,Next:next);
             });
             var columns=new HashSet<string>(mutation.Columns.Select(static column=>column.Name),StringComparer.OrdinalIgnoreCase);
@@ -363,11 +353,16 @@ internal sealed partial class SqlServerAfterTriggerTables:ISqlCatalog{
             finally{updateColumns.Value=previousUpdate;}
         }
 
-        private object? ToRecordValue(SqlColumn column,object? value){
+        private object CreateRow(Func<int,object?> value){
+            var values=new object?[this.members.Count];
+            for(var index=0;index<values.Length;index++){values[index]=value(index);}
+            return this.members.Create(values);
+        }
+
+        // SQL の列の型に合わせる。XML・通貨・固定幅の文字などから行の型への変換は、行を作るコードが行う。
+        private static object? ToRecordValue(SqlColumn column,object? value){
             if(value is null&&!column.IsNullable){throw new SqlQueryException("Cannot write NULL to trigger column "+column.Name,515);}
-            var converted=SqlValues.ConvertTo(value,column.Type);
-            // XML・通貨・固定幅の文字などは、取り込みと同じ規則で行の型の値にする。
-            return converted is null?null:SqlServerImportSource.ConvertValue(converted,this.properties[column.Ordinal].PropertyType);
+            return SqlValues.ConvertTo(value,column.Type);
         }
     }
 

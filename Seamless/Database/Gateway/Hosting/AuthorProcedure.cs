@@ -16,6 +16,8 @@ namespace Seamless.Database.Gateway.Hosting;
 
 internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyList<ParameterInfo> inputs,int outputIndex,string? source,
     IReadOnlyList<SqlParameter>? importedParameters=null){
+    // 行を渡さなかった引数に入れる、空の行。引数ごとに1回だけ作る。
+    private readonly object?[] emptyRows=new object?[inputs.Count];
     internal Type Receiver=>receiver;
     internal bool IsImported=>importedParameters is not null;
     /// <summary>取引と TRY を C# の文として持ち、文ごとに確定する手続きか。</summary>
@@ -173,7 +175,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             var parameter=parameters[i];
             if(parameter.IsTable){
                 var rows=input[parameter.Name];
-                arguments[Position(i)]=rows==SqlParameter.NoRows?EmptyRows.MakeGenericMethod(RowsType(inputs[i].ParameterType)!).Invoke(null,null):rows;
+                arguments[Position(i)]=rows==SqlParameter.NoRows?this.emptyRows[i]??=EmptyRows.MakeGenericMethod(RowsType(inputs[i].ParameterType)!).Invoke(null,null):rows;
                 continue;
             }
             var converted=SqlScalarConversion.AssignArgument(input[parameter.Name],parameter.Type,parameter.Name);
@@ -183,19 +185,15 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
             declared=Nullable.GetUnderlyingType(declared)??declared;
             arguments[Position(i)]=converted is byte[] bytes&&SqlServerUdtBinary.IsUdt(declared)?SqlServerUdtBinary.FromBinary(declared,bytes):converted;
         }
-        object? returned;
-        try{returned=method.Invoke(null,arguments);}
-        catch(TargetInvocationException error) when(error.InnerException is{} cause){
-            global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cause).Throw();throw;
-        }
+        var returned=CompiledCall.Invoke(method,null,arguments);
         for(var i=0;i<inputs.Count;i++){
             if(inputs[i].ParameterType.IsByRef){output.Add(parameters[i].Name,SqlScalarConversion.Assign(SqlServerUdtBinary.Stored(arguments[Position(i)]),parameters[i].Type));}
         }
         var status=returned is int value?value:0;
         if(IsProcedureResult(method.ReturnType)){
-            if(returned is null){throw Invalid(method,"The returned procedure result is null.");}
-            status=(int)method.ReturnType.GetProperty(nameof(ProcedureResult<int>.ReturnStatus))!.GetValue(returned)!;
-            returned=method.ReturnType.GetProperty(nameof(ProcedureResult<int>.Results))!.GetValue(returned);
+            var result=returned as IProcedureResult??throw Invalid(method,"The returned procedure result is null.");
+            status=result.ReturnStatus;
+            returned=result.Results;
         }
         if(returned is not int&&method.ReturnType!=typeof(void)){WriteReturned(returned,results);}
         return status;
@@ -213,10 +211,8 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
         if(value is ITuple tuple){for(var i=0;i<tuple.Length;i++){WriteReturned(tuple[i],output);}return;}
         if(value is ResultSet dynamic){output.Write(dynamic);return;}
         if(value is null){throw new InvalidDataException("A procedure result set cannot be null.");}
-        var type=value.GetType();
-        // 行はここで初めて読まれる。読む途中のエラーを、番号の付いたまま返す。
-        typeof(IProcedureOutput).GetMethods().Single(method=>method.IsGenericMethodDefinition).MakeGenericMethod(type.GetGenericArguments()[0])
-            .Invoke(output,BindingFlags.DoNotWrapExceptions,null,[value],null);
+        // 行はここで初めて読まれる。
+        (value as ITypedResultSet??throw new InvalidDataException("Unsupported procedure result "+value.GetType()+".")).WriteTo(output);
     }
 
     internal static ResultColumn[] Shape(Type row){
@@ -265,6 +261,7 @@ internal sealed class AuthorProcedure(MethodInfo method,Type receiver,IReadOnlyL
 }
 
 internal sealed class RoutineReceiverLease:IDisposable{
+    private static readonly ConditionalWeakTable<Type,global::System.Collections.Concurrent.ConcurrentDictionary<string,MethodInfo>> Openers=new();
     private Action<string,bool>? demand;
     internal RoutineReceiverLease(InProcessDatabaseAdapter adapter,Type receiver,TransactionScope? scope,Action<string,bool> demand)
         :this(adapter,"__OpenProcedureReceiver",receiver,scope,demand){}
@@ -272,9 +269,10 @@ internal sealed class RoutineReceiverLease:IDisposable{
         :this(adapter,"__OpenLiveProcedureReceiver",receiver,scope,demand){}
     private RoutineReceiverLease(InProcessDatabaseAdapter adapter,string opener,Type receiver,object? scope,Action<string,bool> demand){
         this.demand=demand;
-        var factory=adapter.Database.GetType().GetMethod(opener,BindingFlags.Instance|BindingFlags.NonPublic)
-            ??throw new InvalidDataException("The generated procedure receiver is unavailable.");
-        this.Value=factory.Invoke(adapter.Database,[receiver,scope,(Action<string,bool>)Demand])!;
+        var factory=Openers.GetValue(adapter.Database.GetType(),static _=>new()).GetOrAdd(opener,static (name,database)=>
+            database.GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic)
+                ??throw new InvalidDataException("The generated procedure receiver is unavailable."),adapter.Database.GetType());
+        this.Value=CompiledCall.Invoke(factory,adapter.Database,receiver,scope,(Action<string,bool>)Demand)!;
     }
     internal object Value{get;}
     private void Demand(string path,bool write)=>(this.demand??throw new ObjectDisposedException(nameof(RoutineReceiverLease)))(path,write);
@@ -367,8 +365,8 @@ internal sealed class AuthorProcedureOutput(ExecutionScope storage,CancellationT
         }
         if(AuthorProcedure.IsValueRow(typeof(TRow))){throw new InvalidDataException("A procedure result of plain values needs its columns. Use ResultSet.Of.");}
         var columns=AuthorProcedure.Shape(typeof(TRow));
-        var properties=columns.Select(column=>typeof(TRow).GetProperty(column.Name)!).ToArray();
-        this.Write(columns,result.ReadRows(storage).Select(row=>properties.Select(property=>property.GetValue(row)).ToArray()),result.SuppressRowCountNotification);
+        var getters=Array.ConvertAll(columns,static column=>RowGetters<TRow>.Of(column.Name));
+        this.Write(columns,result.ReadRows(storage).Select(row=>Array.ConvertAll(getters,getter=>getter(row))),result.SuppressRowCountNotification);
     }
     public void Write(ResultSet result){
         ArgumentNullException.ThrowIfNull(result);

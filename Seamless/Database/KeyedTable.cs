@@ -5,10 +5,11 @@ using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>候補キーで探索できる物理テーブル。</summary>
-public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IOnlineStoreTable,IGatewayTruncatableTable,ILegacyRowTriggerTable,Query.IKnownSnapshotRowCount
+public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System.Collections.Generic.IReadOnlyCollection<TRecord>,IDisposable,IOnlineStoreTable,IGatewayTruncatableTable,ILegacyRowTriggerTable,Query.IKnownSnapshotRowCount,IStoredTable
     where TKey:struct
     where TRecord:struct {
     private readonly DatabaseContainer database;
+    TResult IStoredTable.Accept<TResult>(IStoredTableVisitor<TResult> visitor)=>visitor.Keyed(this);
     bool ILegacyRowTriggerTable.HasDmlTriggers=>this.database.HasTableDmlTriggers<TRecord>(this.Name);
     Task<StoreTransferMeasurement> IOnlineStoreTable.MoveStoreAsync(string workDirectory,string destinationDirectory,
         Action<StoreTransferPhase> report,global::System.Threading.CancellationToken cancellationToken)=>

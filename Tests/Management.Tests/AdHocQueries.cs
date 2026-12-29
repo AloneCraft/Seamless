@@ -3503,7 +3503,7 @@ public sealed class AdHocQueries{
     [Fact]
     public void StageCancellationDisposesTheIteratorBeforeReadingAnotherValue(){
         var read=typeof(NativeRuntime).GetMethod("ReadAdHocValue",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic)!
-            .CreateDelegate<Func<long,object?,CancellationToken,bool,int,int,Type?,Action?,ObjectExecutionResult>>();
+            .CreateDelegate<Func<long,object?,CancellationToken,bool,int,int,global::Seamless.Database.DatabaseQuery?,Action?,ObjectExecutionResult>>();
         using var cancellation=new CancellationTokenSource();
         var observed=0;
         var disposed=0;
@@ -3516,11 +3516,11 @@ public sealed class AdHocQueries{
             }finally{disposed++;}
         }
 
-        Assert.ThrowsAny<OperationCanceledException>(()=>read(1,Input(),cancellation.Token,false,4096,10,typeof(int),()=>observed++));
+        Assert.ThrowsAny<OperationCanceledException>(()=>read(1,Input(),cancellation.Token,false,4096,10,null,()=>observed++));
         Assert.Equal(1,observed);
         Assert.Equal(1,disposed);
 
-        var next=read(1,new[]{2,3},CancellationToken.None,false,4096,10,typeof(int),null);
+        var next=read(1,new[]{2,3},CancellationToken.None,false,4096,10,null,null);
         Assert.Equal(new[]{2,3},next.Rows.Select(row=>row.GetInt32()));
     }
 

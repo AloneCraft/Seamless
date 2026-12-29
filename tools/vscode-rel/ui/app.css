@@ -1,6 +1,11 @@
 /* 色は VS Code の変数を使う。Visual Studio では、同じ名前の変数を拡張機能がテーマから設定する。 */
 :root {
     color-scheme: light dark;
+    /* 文字の行の間。一覧・表・文章・コードで同じにする。 */
+    --行間隔: 2px;
+    /* 行データの表は IDE の文字の大きさ。それ以外は 1px 大きくする。 */
+    --表の文字: var(--vscode-font-size, 13px);
+    --文字の大きさ: calc(var(--表の文字) + 1px);
     --文字: var(--vscode-foreground, CanvasText);
     --背景: var(--vscode-editor-background, Canvas);
     --側面: var(--vscode-sideBar-background, Canvas);
@@ -20,61 +25,117 @@
     --良好: var(--vscode-testing-iconPassed, #2a2);
     --強調: var(--vscode-focusBorder, #07c);
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; line-height: calc(1em + var(--行間隔)); }
 /* 欄や道具は display を指定するので、隠す指定が打ち消されないようにする。 */
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; }
-body { display: grid; grid-template-columns: 220px minmax(0, 1fr); font: var(--vscode-font-size, 13px)/1.5 var(--vscode-font-family, "Segoe UI", "Yu Gothic UI", sans-serif); color: var(--文字); background: var(--背景); padding: 0; }
+body { display: grid; grid-template-columns: 220px minmax(0, 1fr); font: var(--文字の大きさ)/1.5 var(--vscode-font-family, "Segoe UI", "Yu Gothic UI", sans-serif); color: var(--文字); background: var(--背景); padding: 0; }
 nav { overflow: auto; background: var(--側面); border-right: 1px solid var(--枠); padding: 8px 0; }
 main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0; }
 #本体 { overflow: auto; position: relative; }
-#本体 > section { padding: 12px 16px; min-height: 100%; }
+#本体 > section { padding: 4px 12px 12px; min-height: 100%; }
+/* 知らせは本文に重ね、出たり消えたりしても本文の位置を動かさない。 */
+.浮く { position: fixed; right: 16px; bottom: 12px; z-index: 4; margin: 0; padding: 6px 12px; max-width: min(520px, 90vw); background: var(--側面); border: 1px solid var(--枠); box-shadow: 0 2px 8px #0004; white-space: pre-wrap; }
 #本体 > section[hidden] { display: none; }
 #見出し { display: flex; overflow-x: auto; border-bottom: 1px solid var(--枠); }
 #見出し > div { display: flex; align-items: center; white-space: nowrap; border-right: 1px solid var(--枠); border-top: 2px solid transparent; }
 #見出し > div.選択 { background: var(--背景); border-top-color: var(--強調); }
-#見出し button { background: none; color: inherit; padding: 5px 4px 5px 10px; }
+#見出し button { border: 0; background: none; color: inherit; padding: 5px 4px 5px 10px; }
 #見出し button.閉じる { padding: 5px 8px 5px 4px; color: var(--薄い); }
-.運用用 { --対象色: #c2410c; }
-.開発用 { --対象色: #2563a8; }
-.札 { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--対象色, var(--枠)); color: var(--対象色, var(--薄い)); margin-right: 6px; }
+.運用用 { --対象色: color-mix(in srgb, #d9541e 75%, var(--文字)); }
+.開発用 { --対象色: color-mix(in srgb, #2f7ed8 75%, var(--文字)); }
+.札 { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--対象色, var(--枠)); color: var(--対象色, var(--薄い)); margin-right: 6px; }
 section.運用用 { box-shadow: inset 3px 0 0 var(--対象色); }
 .対象 { display: flex; gap: 4px; padding: 0 8px 8px; }
-.対象 button { flex: 1; background: var(--控えめ); color: var(--控えめ文字); border-bottom: 3px solid transparent; }
+.対象 button { flex: 1; border: 0; background: var(--控えめ); color: var(--控えめ文字); border-bottom: 3px solid transparent; }
 .対象 button[aria-pressed=true] { border-bottom-color: var(--対象色); font-weight: 600; }
 body.一覧なし { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .切替 button[aria-pressed=true] { border-bottom: 3px solid var(--対象色, var(--強調)); font-weight: 600; }
-.状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 12px; }
-h1 { font-size: 16px; margin: 0 0 10px; }
-h2 { font-size: 14px; margin: 18px 0 6px; }
-nav h2 { font-size: 11px; color: var(--薄い); margin: 12px 10px 2px; }
-nav button, .枝 { display: block; width: 100%; text-align: left; background: none; color: inherit; padding: 3px 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 13px; }
+h1 { font-size: 17px; margin: 0 0 10px; }
+h2 { font-size: 15px; margin: 18px 0 6px; }
+h2:first-child { margin-top: 0; }
+#本体 > section > h2:first-child, #本体 > section > div:first-child > h2:first-child { margin-top: 8px; }
+nav h2, nav h2:first-child { font-size: 12px; color: var(--薄い); margin: 12px 10px 2px; }
+/* 行を詰めても p や g の下が切れないように、横だけを省略する。 */
+nav button, .枝 { display: block; width: 100%; text-align: left; background: none; color: inherit; padding: 0 8px; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
 nav .対象 button { text-align: center; padding: 4px; }
 nav button:hover { background: var(--重ね); }
-nav details > :not(summary) { padding-left: 22px; }
-nav summary { padding: 3px 10px; cursor: default; }
-button { font: inherit; border: 0; border-radius: 2px; padding: 4px 12px; background: var(--ボタン); color: var(--ボタン文字); cursor: pointer; }
+nav summary { display: flex; align-items: center; gap: var(--行間隔); padding: 0 8px; cursor: default; list-style: none; }
+nav summary::-webkit-details-marker { display: none; }
+nav summary::before { content: ''; flex: 0 0 10px; height: 8px; background: currentColor; clip-path: polygon(20% 0, 90% 50%, 20% 100%); }
+nav details[open] > summary::before { clip-path: polygon(0 10%, 100% 10%, 50% 95%); }
+/* 枝の線は、親の三角の中心から下ろす。 */
+nav details > :not(summary) { margin-left: 12px; width: auto; border-left: 1px solid var(--枠); }
+nav details details > :not(summary) { margin-left: 8px; }
+nav details details > summary { padding-left: 4px; }
+nav details button, nav details .枝 { padding-left: 16px; }
+nav details .枝.列 { padding-left: 4px; }
+nav summary.物 > button:first-child { flex: 1; min-width: 0; padding: 0; }
+nav button.小さい { display: inline-block; width: auto; padding: 0 4px; }
+nav p.枝 { margin: 0; }
+.アイコン { display: inline-block; width: 1.15em; height: 1.15em; flex: none; vertical-align: -.2em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+button:not(.絵だけ) > .アイコン { margin-right: 5px; }
+button.絵だけ { padding: 3px 5px; }
+.道具 button.絵だけ { min-width: 28px; }
+nav .アイコン, td .アイコン, th .アイコン { width: 1.05em; height: 1.05em; vertical-align: -.15em; }
+th .アイコン { margin-right: 3px; }
+.アイコン[data-名=テーブル] { color: #2f958d; }
+.アイコン[data-名=ビュー] { color: #6b93cd; }
+.アイコン[data-名=関数], .アイコン[data-名=手続き] { color: #a27cc0; }
+.アイコン[data-名=主キー] { color: #c08a2e; }
+button:not(.控えめ):not(nav *) > .アイコン { color: inherit; }
+nav button[aria-current], nav summary.物:has(> button[aria-current]) { background: var(--選択); color: var(--選択文字); }
+nav button[aria-current] > .アイコン { color: inherit; }
+/* 行の操作は、名前の隣に場所を取っておき、指したときと選んだときに出す。 */
+nav .行 { display: flex; align-items: center; }
+nav .行 > button:first-child { flex: 1; min-width: 0; }
+nav button.行の操作 { flex: none; width: auto; padding: 0 4px; opacity: 0; }
+nav :is(.行, summary.物):hover > .行の操作, nav button.行の操作:focus-visible { opacity: 1; }
+.道具の組 > .道具 { margin: 0; }
+.印 { display: inline-block; width: 16px; margin-right: 4px; text-align: center; color: var(--薄い); }
+.変更印 { margin-left: 6px; font-weight: 600; }
+nav .追加 { color: var(--vscode-gitDecoration-addedResourceForeground, #2b8a57); }
+nav .変更 { color: var(--vscode-gitDecoration-modifiedResourceForeground, #b8860b); }
+nav .削除 { color: var(--vscode-gitDecoration-deletedResourceForeground, #c23b5e); }
+#見出し > div.未保存 button[role=tab]::after { content: ' ●'; color: var(--注意); }
+button.リンク { display: inline; background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; text-align: left; white-space: inherit; }
+button { font: inherit; border: 1px solid transparent; border-radius: 2px; padding: 3px 11px; background: var(--ボタン); color: var(--ボタン文字); cursor: pointer; }
 button.控えめ { background: color-mix(in srgb, currentColor 14%, transparent); color: var(--控えめ文字); border: 1px solid color-mix(in srgb, currentColor 45%, transparent); }
+td button, td button.絵だけ { padding: 0 6px; background: none; }
+td button:hover { background: var(--重ね); }
+td button, td button.控えめ, nav button { border: 0; }
 button.危険 { background: #b3261e; color: #fff; }
 button:disabled { opacity: .5; cursor: default; }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 1px solid var(--強調); outline-offset: 1px; }
 input, select, textarea { font: inherit; background: var(--入力); color: var(--入力文字); border: 1px solid var(--vscode-input-border, var(--枠)); padding: 3px 6px; }
 input[type=checkbox] { accent-color: var(--ボタン); }
-textarea.コード, pre { font-family: var(--vscode-editor-font-family, Consolas, monospace); font-size: var(--vscode-editor-font-size, 13px); }
+textarea.コード, pre { font-family: var(--vscode-editor-font-family, Consolas, monospace); font-size: calc(var(--vscode-editor-font-size, 13px) + 1px); }
 textarea.コード { width: 100%; min-height: 140px; resize: vertical; tab-size: 4; }
 pre { overflow: auto; border: 1px solid var(--枠); padding: 8px; margin: 6px 0; white-space: pre-wrap; }
-.道具 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0; }
+.道具 { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+/* 並んだ操作は、ボタンも入力欄も同じ高さにそろえる。 */
+.道具 :is(button, input:not([type=checkbox], [type=range]), select) { min-height: 26px; }
+:is(td, .欄) .道具 { margin: 0; }
+td .道具 button { min-height: 0; }
+.道具 > label { display: inline-flex; align-items: center; gap: 4px; }
 .欄 { display: grid; grid-template-columns: minmax(130px, max-content) minmax(0, 420px); gap: 6px 12px; align-items: center; margin: 8px 0; }
 .欄 > .全幅 { grid-column: 1 / -1; }
+.左右 { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: flex-start; }
+.左右 > div { min-width: 0; max-width: 100%; }
+.左右 > div:last-child { flex: 1 1 380px; }
+.権限 { border-left: 2px solid var(--枠); padding-left: 10px; margin: 6px 0; }
+.権限 strong { width: 2.5em; }
 .薄い { color: var(--薄い); }
 .誤り { color: var(--誤り); white-space: pre-wrap; }
 .注意 { color: var(--注意); }
 .良好 { color: var(--良好); }
 .札列 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; margin: 8px 0; }
 .札列 > div { border: 1px solid var(--枠); border-top: 3px solid var(--対象色, var(--枠)); padding: 10px 12px; }
-.表枠 { overflow: auto; max-height: 70vh; border: 1px solid var(--枠); }
-table { border-collapse: separate; border-spacing: 0; }
-th, td { box-sizing: border-box; border-right: 1px solid var(--枠); border-bottom: 1px solid var(--枠); padding: 3px 8px; text-align: left; vertical-align: top; max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.表枠 { overflow: auto; width: fit-content; max-width: 100%; max-height: 70vh; border: 1px solid var(--枠); }
+.表枠 + .表枠 { margin-top: 8px; }
+table { border-collapse: separate; border-spacing: 0; font-size: var(--表の文字); }
+th, td { box-sizing: border-box; border-right: 1px solid var(--枠); border-bottom: 1px solid var(--枠); padding: 0 8px; text-align: left; vertical-align: top; max-width: 480px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 th { position: sticky; top: 0; background: var(--側面); z-index: 1; font-weight: 600; }
 th.並べ替え { cursor: pointer; user-select: none; }
 .幅つまみ { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; touch-action: none; }
@@ -82,12 +143,25 @@ th.並べ替え { cursor: pointer; user-select: none; }
 td.折り返し { white-space: normal; overflow-wrap: anywhere; min-width: 260px; }
 td.数 { text-align: right; font-variant-numeric: tabular-nums; }
 td.無 { color: var(--薄い); font-style: italic; }
-td.編集 { padding: 0; }
-td.編集 input { width: 100%; min-width: 80px; border: 1px solid transparent; background: transparent; color: inherit; padding: 3px 7px; }
-td.編集 input:focus { background: var(--入力); }
-td.編集 input.変更 { border-color: var(--注意); }
-td.編集 input::placeholder { font-style: italic; }
-tr.削除 td { opacity: .5; text-decoration: line-through; }
+td.編集 { padding: 0; position: relative; }
+td.編集 .入力 { display: block; width: 100%; min-width: 80px; border: 0; background: transparent; color: inherit; padding: 0 8px 1px; }
+td.編集 textarea.入力 { min-width: 120px; resize: none; white-space: pre; overflow: hidden; }
+.セル, .行番号 { scroll-margin-top: 48px; }
+td.セル:focus, td.行番号:focus { outline: 1px solid var(--強調); outline-offset: -1px; }
+td.編集 .入力:focus { background: var(--入力); outline: 1px solid var(--強調); outline-offset: 0; }
+td.編集 .入力.変更 { box-shadow: inset 0 0 0 1px var(--注意); }
+td.編集 .入力.競合, td.編集 .入力[aria-invalid=true] { box-shadow: inset 0 0 0 1px var(--誤り); }
+td.編集 .入力::placeholder { font-style: italic; }
+td.補助つき .入力 { min-width: 160px; }
+.補助枠 { display: none; position: absolute; right: 2px; top: 1px; gap: 2px; }
+td.編集:focus-within .補助枠 { display: flex; }
+.補助枠 .補助 { padding: 0 4px; font-size: 9px; line-height: 13px; height: 13px; border: 0; }
+.補助枠 input.補助 { width: 24px; }
+.補助枠 input.補助::-webkit-datetime-edit { display: none; }
+.行番号 { width: 1px; text-align: right; color: var(--薄い); background: var(--側面); cursor: default; user-select: none; }
+tr.選択行 td { background: var(--選択); color: var(--選択文字); }
+th small { display: block; font-weight: normal; }
+tr.削除 td.セル { opacity: .6; text-decoration: line-through; }
 tr.追加 td { background: var(--vscode-diffEditor-insertedLineBackground, #2a22); }
 tr.選べる { cursor: pointer; }
 tr.選べる:hover td { background: var(--重ね); }
@@ -101,9 +175,11 @@ dialog { color: var(--文字); background: var(--背景); border: 1px solid var(
 dialog::backdrop { background: #0007; }
 dialog .道具 { justify-content: flex-end; margin: 14px 0 0; }
 svg { display: block; max-width: 100%; }
-svg text { fill: var(--文字); font-size: 12px; }
+svg text { fill: var(--文字); font-size: 13px; }
 @media (max-width: 560px) { body { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } nav { max-height: 35vh; border-right: 0; border-bottom: 1px solid var(--枠); } }
-.図枠 { overflow: auto; max-height: 62vh; border: 1px solid var(--枠); }
+.図枠 { overflow: auto; max-height: 62vh; border: 1px solid var(--枠); cursor: grab; user-select: none; }
+.図枠.引く { cursor: grabbing; }
+.図枠:focus-visible { outline: 1px solid var(--強調); outline-offset: 1px; }
 .図枠 > svg { max-width: none; }
 .節 rect { fill: var(--側面); stroke: var(--枠); }
 .節.入力 rect { stroke: #2b8a57; }
@@ -111,7 +187,7 @@ svg text { fill: var(--文字); font-size: 12px; }
 .節.注目 rect { stroke: var(--注意); stroke-width: 2; }
 .節[tabindex] { cursor: pointer; outline: none; }
 .節[tabindex]:focus-visible rect, .節.選択 rect { stroke: var(--強調); stroke-width: 2; }
-svg text.副 { fill: var(--薄い); font-size: 11px; }
+svg text.副 { fill: var(--薄い); font-size: 12px; }
 .線 { fill: none; stroke: var(--薄い); }
 .線.流れ { stroke: var(--強調); stroke-width: 3; }
 .やじり { fill: var(--薄い); }
@@ -124,16 +200,61 @@ svg text.副 { fill: var(--薄い); font-size: 11px; }
 .凡例 i { display: inline-block; width: 10px; height: 10px; margin-right: 5px; background: var(--系列); }
 .再生 { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .再生 input { flex: 1; }
-.CPU図 { display: flex; flex-wrap: wrap; gap: 8px; }
+.CPU図 { margin-bottom: 14px; display: flex; flex-wrap: wrap; gap: 8px; }
 .CPU図 .囲み { border: 1px solid var(--枠); padding: 4px 6px; display: flex; flex-wrap: wrap; gap: 4px; align-content: flex-start; }
-.CPU図 .囲み > span { width: 100%; font-size: 11px; color: var(--薄い); }
+.CPU図 .囲み > span { width: 100%; font-size: 12px; color: var(--薄い); }
 .CPU図 button { padding: 2px 8px; }
 .CPU図 button[aria-pressed=true] { background: var(--ボタン); color: var(--ボタン文字); }
-.関係面 { position: relative; }
-.関係面 > svg { position: absolute; inset: 0; max-width: none; pointer-events: none; }
+.CPU図 .囲み.未確認 { border-style: dashed; }
+.CPU面 { position: relative; }
+/* 後ろを通る線で、番号が読めなくならないように、透けない色にする。 */
+.CPU面 .CPU図 button { position: relative; }
+.CPU面 .CPU図 button[aria-pressed=false] { background: color-mix(in srgb, currentColor 14%, var(--背景)); }
+.CPU面 > .結線 { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; pointer-events: none; }
+.結び { fill: none; stroke-opacity: 0.75; pointer-events: stroke; }
+.結び.速い { stroke: #2b8a57; } .結び.中ほど { stroke: #b8860b; } .結び.遅い { stroke: #c23b5e; }
+.棒表 { display: grid; grid-template-columns: max-content minmax(80px, 420px) max-content; gap: 0 10px; align-items: center; margin: 6px 0; }
+.棒表 > div { height: 12px; min-width: 2px; background: var(--強調); }
+.関係台 { position: relative; overflow: hidden; }
+.関係面 { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.関係面 > svg { position: absolute; inset: 0; max-width: none; }
+.関係の知らせ { flex: 1; min-width: 200px; min-height: 28px; }
+.関係の知らせ :is(p, .道具) { margin: 3px 0; }
+.関係の問題 { border: 1px solid var(--枠); border-left: 3px solid var(--注意); padding: 4px 10px; margin: 8px 0; max-height: 26vh; overflow: auto; }
+.関係の問題[role=alert] { border-left-color: var(--誤り); }
+.関係の問題 p { margin: 0 0 var(--行間隔); }
+.関係の問題 button { display: block; max-width: 100%; white-space: normal; }
+.関係の空 { padding: 24px; width: 500px; }
+.関係の詳細 { display: flex; gap: 6px; align-items: center; min-height: 28px; margin: 4px 0; }
+.関係の詳細 button { flex: none; }
+/* 選ぶたびに図の位置が変わらないように、説明は1行に収める。 */
+.関係の詳細 > span { min-width: 0; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.関係の使い方 { margin: 4px 0; padding-left: 20px; }
 .関係表 { position: absolute; width: 210px; background: var(--側面); border: 1px solid var(--枠); }
-.関係表 > strong { display: block; padding: 4px 8px; border-bottom: 1px solid var(--枠); cursor: move; touch-action: none; overflow: hidden; text-overflow: ellipsis; }
-.関係表 > div { display: flex; justify-content: space-between; gap: 8px; height: 22px; padding: 1px 8px; font-size: 12px; overflow: hidden; white-space: nowrap; touch-action: none; cursor: crosshair; }
-.関係表 > div > span:last-child { color: var(--薄い); overflow: hidden; text-overflow: ellipsis; }
-.関係表.受け先 { outline: 2px solid var(--強調); }
-.誤り線 { stroke: var(--誤り); stroke-dasharray: 4 3; }
+.関係表 > strong { display: block; height: var(--頭の高さ); padding: 3px 8px; font-size: var(--頭の文字); border-bottom: 1px solid var(--枠); cursor: move; touch-action: none; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
+.関係表 > div { display: flex; justify-content: space-between; gap: 8px; height: var(--行の高さ); padding: 0 8px; font-size: var(--列の文字); white-space: nowrap; touch-action: none; cursor: crosshair; }
+.関係表 > div > span { min-width: 0; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; }
+.関係表 > div > span:last-child { flex: none; max-width: 60%; color: var(--薄い); }
+.関係表 > :is(strong, div):focus-visible { outline: 1px solid var(--強調); outline-offset: -1px; }
+.関係表.選択 { border-color: var(--強調); box-shadow: 0 0 0 1px var(--強調); }
+.関係表.外れ { opacity: .35; }
+.関係表 > div.結ぶ { background: color-mix(in srgb, var(--強調) 28%, transparent); }
+.関係表.受け先 { outline: 2px solid var(--良好); }
+.関係表.断る先 { outline: 2px solid var(--誤り); cursor: not-allowed; }
+.辺 { cursor: pointer; outline: none; }
+.辺 .当たり { fill: none; stroke: transparent; stroke-width: 11; pointer-events: stroke; }
+.辺 .端 { fill: var(--背景); stroke: var(--薄い); }
+.辺:hover :is(.線, .端), .辺.選択 :is(.線, .端), .辺:focus-visible :is(.線, .端) { stroke: var(--強調); stroke-width: 2.5; }
+.辺:hover .やじり, .辺.選択 .やじり, .辺:focus-visible .やじり { fill: var(--強調); }
+.誤り線 :is(.線, .端) { stroke: var(--誤り); }
+.誤り線 .線 { stroke-dasharray: 5 3; }
+.誤り線 .やじり, svg .誤り線 text { fill: var(--誤り); }
+.仮の線 { fill: none; stroke: var(--強調); stroke-width: 2; stroke-dasharray: 5 4; pointer-events: none; }
+.仮の線.可 { stroke: var(--良好); }
+.仮の線.不可 { stroke: var(--誤り); }
+.引く説明 { position: fixed; z-index: 5; max-width: 360px; padding: 3px 8px; background: var(--背景); border: 1px solid var(--良好); pointer-events: none; }
+.引く説明.不可 { border-color: var(--誤り); color: var(--誤り); }
+.対応する列 { display: flex; gap: 6px; align-items: center; margin: 3px 0; }
+.関係の凡例 { align-items: center; color: var(--薄い); }
+.関係表 .アイコン { width: 1em; height: 1em; margin-right: 3px; vertical-align: -.12em; }
+.関係の凡例 svg { display: inline-block; vertical-align: middle; margin-right: 5px; }

@@ -515,7 +515,7 @@ public sealed class ImportedTableRules(ITestOutputHelper output){
         var type=Nullable.GetUnderlyingType(property)??property;
         if(value is null){return type.IsValueType&&type==property?Activator.CreateInstance(type):type==typeof(string)?null:null;}
         if(type.IsInstanceOfType(value)){return value;}
-        if(global::Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return global::Seamless.Database.SqlServer.Types.FixedDecimal.FromValue(type,value);}
+        if(global::Seamless.Database.SqlServer.Types.FixedDecimal.IsType(type)){return Seamless.Database.SqlRowValues.Convert(value,type);}
         if(type==typeof(global::Seamless.Database.SqlServer.Types.SmallMoney)){return new global::Seamless.Database.SqlServer.Types.SmallMoney(System.Convert.ToDecimal(value,CultureInfo.InvariantCulture));}
         if(type==typeof(DateOnly)&&value is DateTime date){return DateOnly.FromDateTime(date);}
         return value is string?Activator.CreateInstance(type,[value]):System.Convert.ChangeType(value,type,CultureInfo.InvariantCulture);

@@ -1,14 +1,16 @@
-import { 要素, ボタン, 入れ替え, 数 } from '../dom.js';
+import { 要素, ボタン, 文を変える, 入れ替え, 日時, 数 } from '../dom.js';
 import { 一覧 } from '../grid.js';
 import { 図, 時間の図, 折れ線 } from '../graph.js';
 import { までの件数, ミリ秒 } from '../layout.js';
-import { 種類, 方式, 状態, 理由, 校正項目, 根拠, 単位, 段階名, 段階キー, 層名, 結果名, 文にする } from '../words.js';
+import { 種類, 方式, 状態, 理由, 校正項目, 根拠, 単位, 段階名, 段階キー, 層名, 結果名, 資源の範囲, 欠測の状態, 値の根拠, 記録の保存, 診断を文に, 文にする } from '../words.js';
 import { IDE } from '../host.js';
 import { 実行結果 } from './data.js';
 
 export const 小数 = 値 => typeof 値 === 'number' ? 値.toLocaleString('ja-JP', { maximumFractionDigits: 3 }) : '';
 const 短い型 = 文 => 文?.replaceAll('global::', '') ?? '';
 const 折り = (題, 文, 開く = false) => 文 && 要素('details', { open: 開く }, 要素('summary', {}, 題), 要素('pre', {}, 文));
+/** 常には並べない、詳しい説明。押すと開く。 */
+export const 説明 = (題, ...文々) => 要素('details.薄い', {}, 要素('summary', {}, 題), 文々.map(文 => 要素('p', {}, 文)));
 /** 選べる項目が2つ以上あるときだけ、選択欄を出す。 */
 function 切り替え(名, 項目々, 描く) {
     const 下 = 要素('div');
@@ -18,9 +20,10 @@ function 切り替え(名, 項目々, 描く) {
     return 要素('div', {}, 項目々.length > 1 && 要素('div.道具', {}, 要素('label', {}, 名 + ' ', 選択)), 下);
 }
 
+const 計画の辺 = 計画 => 計画.edges ?? 計画.nodes.flatMap(節 => 節.inputs.map(from => ({ from, to: 節.id, kind: '' })));
 /** 計画1つ。層を切り替えながら、処理のつながりと、選んだ処理の詳しい値を出す。 */
 function 計画図(計画, 選んだ) {
-    const 辺々 = 計画.edges ?? 計画.nodes.flatMap(節 => 節.inputs.map(from => ({ from, to: 節.id, kind: '' })));
+    const 辺々 = 計画の辺(計画);
     const 層々 = Object.keys(層名).filter(層 => 計画.nodes.some(節 => 節.layer === 層));
     const 最初 = 層々.indexOf('Selected');
     if (最初 > 0) {
@@ -33,7 +36,8 @@ function 計画図(計画, 選んだ) {
             辺々.map(辺 => ({ ...辺, 文: 辺.inputRole ?? '' })), {
                 名: '実行計画', 選ぶ: ({ 節 }) => {
                     入れ替え(詳細, 要素('h2', {}, 節.label || 節.kind),
-                        節.sourcePath && !節.sourcePath.endsWith('.g.cs') && 要素('div.道具', {}, ボタン('ソースを開く', () => IDE('openSource', { file: 節.sourcePath, start: 節.start ?? 0, length: 節.length ?? 0 }), '控えめ'), 要素('span.薄い', {}, '今のソースを開きます。公開の後に変えた所では、位置がずれます。')),
+                        節.properties['Calibration.JoinLookup.Requirement'] === 'None' && 要素('p', {}, 'この結合の方式は、コードを作るときに決まりました。校正や比較は要りません。'),
+                        節.sourcePath && !節.sourcePath.endsWith('.g.cs') && 要素('div.道具', {}, ボタン('ソースを開く', () => IDE('openSource', { file: 節.sourcePath, start: 節.start ?? 0, length: 節.length ?? 0 }), '控えめ'), 要素('span.薄い', {}, '公開の後に変えた所では、位置がずれます。')),
                         一覧([{ 名: '項目', 値: ([項目]) => 項目 }, { 名: '値', 値: ([, 値]) => String(値) }], Object.entries({ 種類: 節.kind, ...節.properties }).filter(([, 値]) => 値 !== '')));
                     選んだ?.(節, 詳細);
                 }
@@ -86,7 +90,7 @@ export function 判断を表示(記録) {
     return 要素('div', {}, 要素('h2', {}, '実行時に選んだ方式'), 記録.decisions.length === 0 && 要素('p.薄い', {}, 'この実行に、方式を選ぶ処理はありませんでした。'),
         記録.decisions.map(判断 => {
             const 名 = 値 => 文にする(方式, 値, 判断.kind);
-            const 詳細 = [['選んだ方式', 判断.selectedRoute && 名(判断.selectedRoute)], ['実際に使った方式', 名(判断.actualRoute)], ['校正 ID', 判断.calibrationId], ['DB の設定の版', 判断.calibrationPolicyRevision], ['処理', 判断.nodeId ?? 判断.site], ['表の番号', 判断.tableId], ['区画', 判断.partition], ['読み取り版', 判断.readVersion], ['入力の保存先', 判断.sourceVolume], ['退避先', 判断.actualVolume], ['退避先の候補', 判断.candidateVolume], ['比べた方式', 判断.comparedRoutes?.map(名).join('、')]]
+            const 詳細 = [['選んだ方式', 判断.selectedRoute && 名(判断.selectedRoute)], ['実際に使った方式', 名(判断.actualRoute)], ['校正 ID', 判断.calibrationId], ['校正した日時', 日時(判断.calibrationMeasuredAt)], ['DB の設定の版', 判断.calibrationPolicyRevision], ['処理', 判断.nodeId ?? 判断.site], ['表の番号', 判断.tableId], ['区画', 判断.partition], ['読み取り版', 判断.readVersion], ['入力の保存先', 判断.sourceVolume], ['退避先', 判断.actualVolume], ['退避先の候補', 判断.candidateVolume], ['比べた方式', 判断.comparedRoutes?.map(名).join('、')]]
                 .filter(([, 値]) => 値 !== null && 値 !== undefined && 値 !== '');
             return 要素('details', { open: true }, 要素('summary', {}, `${文にする(種類, 判断.kind)}: ${名(判断.actualRoute)}`), 要素('p', {}, 文にする(理由, 判断.reason)),
                 一覧([{ 名: '項目', 値: ([項目]) => 項目 }, { 名: '値', 値: ([, 値]) => String(値) }], 詳細),
@@ -97,22 +101,64 @@ export function 判断を表示(記録) {
 }
 /** 全体の時間と件数。 */
 export function 統計を表示(観測) {
-    return 観測 && 一覧([{ 名: '項目', 値: ([項目]) => 項目 }, { 名: '値', 値: ([, 値]) => 値 }], [
+    return 観測 && [一覧([{ 名: '項目', 値: ([項目]) => 項目 }, { 名: '値', 値: ([, 値]) => 値 }], [
         ['全体の時間', 小数(ミリ秒(観測.elapsed)) + ' ms'], ['順番待ち', 小数(ミリ秒(観測.databaseGateWait)) + ' ms'],
         ['最初の行が出るまで', 観測.timeToFirstOutput ? 小数(ミリ秒(観測.timeToFirstOutput)) + ' ms' : '行なし'],
-        ['取り出した行', 数(観測.observedOutputCount)], ['表示した行', 数(観測.returnedOutputCount) + (観測.isPartial ? '（途中まで）' : '')], ...観測.outcome ? [['結果', (結果名[観測.outcome] ?? 観測.outcome) + (観測.errorCode ? ' ' + 観測.errorCode : '')]] : []]);
+        ['取り出した行', 数(観測.observedOutputCount)], ['表示した行', 数(観測.returnedOutputCount) + (観測.isPartial ? '（途中まで）' : '')], ...観測.outcome ? [['結果', (結果名[観測.outcome] ?? 観測.outcome) + (観測.errorCode ? ' ' + 観測.errorCode : '')]] : []]), 時間の帯(観測)];
 }
-/** 生成された処理ごとの時間と、入出力の件数。 */
+/** 実行の始まりから終わりまでを、順番待ちと、最初の行が出るまでに分けて描く。どれも実測の時刻。 */
+function 時間の帯(観測) {
+    const 全体 = ミリ秒(観測.elapsed);
+    const 待ち始め = 観測.gateWaitStartedOffset ? ミリ秒(観測.gateWaitStartedOffset) : null;
+    const 棒 = (名, 始, 終) => ({ 名, 棒々: [{ 始, 終, 文: `${名}: ${小数(始)} ms から ${小数(終)} ms まで（${小数(終 - 始)} ms）` }] });
+    return 全体 > 0 && 時間の図([棒('実行の全体', 0, 全体), 待ち始め !== null && 棒('順番待ち', 待ち始め, 待ち始め + ミリ秒(観測.databaseGateWait)), 観測.timeToFirstOutput && 棒('最初の行が出るまで', 0, ミリ秒(観測.timeToFirstOutput))].filter(Boolean), 全体, { 名: '実行の時間の内訳' });
+}
+/** 計測した処理が、この計画のものか。本体とソースの位置まで同じ計画にだけ重ねる。 */
+const 計画の処理か = (計画, 対象) => 対象.methodKey === 計画.methodKey && 対象.sourceHash === 計画.sourceHash && 対象.generatedBodyHash === 計画.generatedBodyHash
+    && Boolean(計画.callSite && 対象.callSite) && ['path', 'start', 'length', 'caller'].every(項目 => 計画.callSite[項目] === 対象.callSite[項目]);
+/** 計画の処理ごとに、実測した時間と行数をまとめる。返り値は、節の id から文への対応。 */
+export function 実測を重ねる(計画, 計測) {
+    const 節々 = new Map(計画.nodes.filter(節 => 節.layer === 'Selected').map(節 => [節.id, 節]));
+    const 区間々 = new Map();
+    const 条件々 = new Map();
+    const ためる = (組, id, 値) => 組.set(id, [...組.get(id) ?? [], 値]);
+    for (const 行 of 計測.regions.filter(行 => 計画の処理か(計画, 行.target))) {
+        if (['Fragment', 'PipelineStage'].includes(節々.get(行.target.nodeId)?.kind)) {
+            ためる(区間々, 行.target.nodeId, 行);
+            行.whereCounts?.filter(件 => 節々.get(件.nodeId)?.kind === 'PipelineStage' && 節々.get(件.nodeId).label === 'Where').forEach(件 => ためる(条件々, 件.nodeId, 件));
+        }
+    }
+    const 計 = (行々, 項目) => 行々.reduce((和, 行) => 和 + 行[項目], 0);
+    const 文々 = new Map([...区間々].map(([id, 行々]) => {
+        const 時間 = 行々.reduce((和, 行) => 和 + (行.endTimestamp - 行.startTimestamp), 0) * 1000 / 計測.stopwatchFrequency;
+        return [id, `実測 ${行々.length > 1 ? `${数(行々.length)} 回の合計 ` : ''}${小数(時間)} ms` + (行々.every(行 => 行.outputCountKnown) ? `・出力 ${数(計(行々, 'outputCount'))}` : '')];
+    }));
+    条件々.forEach((件々, id) => 文々.set(id, `実測 ${数(計(件々, 'inputCount'))} → ${数(計(件々, 'outputCount'))} 行`));
+    return 文々;
+}
+/** 計測した処理を含む計画だけを、処理ごとの実測を書き込んで描く。 */
+export function 実測の計画を表示(計測, 計画々) {
+    const 有る = 計画々.map(計画 => ({ 計画, 実測: 実測を重ねる(計画, 計測) })).filter(({ 実測 }) => 実測.size > 0);
+    const 重なった = 計測.regions.filter(行 => 計画々.some(計画 => 計画の処理か(計画, 行.target))).length;
+    return 要素('div', {}, 要素('h2', {}, '計画に重ねた実測'),
+        有る.length === 0 ? 要素('p.薄い', {}, '計測した処理に対応する計画がありません。') : [要素('p.薄い', {}, '「実測」と書いた処理は、この実行で測った値です。ほかの処理は測っていません。'),
+            切り替え('計画', 有る.map(({ 計画, 実測 }, 番号) => ({ 題: `${番号 + 1}. ${計画.methodKey.split('(')[0].split('.').slice(-2).join('.')}`, 値: { 計画, 実測 } })), ({ 計画, 実測 }) => {
+                const 節々 = 計画.nodes.filter(節 => 節.layer === 'Selected');
+                return 図(節々.map(節 => ({ id: 節.id, 題: 節.label || 節.kind, 副: 実測.get(節.id) ?? 節.kind, 色: 実測.has(節.id) ? '注目' : 節.inputs.length === 0 ? '入力' : '' })), 計画の辺(計画), { 名: '実測を重ねた計画' }).場所;
+            })],
+        重なった < 計測.regions.length && 要素('p.薄い', {}, `計画と結び付けられない処理が ${数(計測.regions.length - 重なった)} 件あります。`));
+}
+/** 生成された処理ごとの時間と、入出力の件数。時刻は、実行の始まりを 0 とする。 */
 export function 演算を表示(計測) {
     if (!計測) {
         return null;
     }
-    const 時 = 値 => (値 - 計測.startedTimestamp) * 1000 / 計測.stopwatchFrequency;
+    const 時 = 値 => (値 - 計測.queryStartedTimestamp) * 1000 / 計測.stopwatchFrequency;
     const 長さ = Math.max(0, ...計測.regions.map(行 => 時(行.endTimestamp)));
     return 要素('div', {}, 計測.regions.length > 0 && [要素('h2', {}, '処理ごとの時間'),
         時間の図(計測.regions.map(行 => ({ 名: `${行.target.nodeId}（スレッド ${行.managedThreadId}）`, 棒々: [{ 始: 時(行.startTimestamp), 終: 時(行.endTimestamp), 文: `${小数(時(行.endTimestamp) - 時(行.startTimestamp))} ms・入力 ${行.inputCountKnown ? 数(行.inputCount) : '不明'}・出力 ${行.outputCountKnown ? 数(行.outputCount) : '不明'}` }] })), 長さ),
         一覧([{ 名: '処理', 値: 行 => 行.target.nodeId }, { 名: 'スレッド', 値: 行 => 行.managedThreadId }, { 名: '時間 (ms)', 値: 行 => 時(行.endTimestamp) - 時(行.startTimestamp) }, { 名: '入力', 値: 行 => 行.inputCountKnown ? 行.inputCount : '不明' }, { 名: '出力', 値: 行 => 行.outputCountKnown ? 行.outputCount : '不明' }, { 名: '結果', 値: 行 => 結果名[行.outcome] ?? 行.outcome }], 計測.regions),
-        計測.regions.some(行 => 行.whereCounts) && 一覧([{ 名: '条件', 値: 行 => 行.nodeId }, { 名: '調べた行', 値: 行 => 行.inputCount }, { 名: '残った行', 値: 行 => 行.outputCount }], 計測.regions.flatMap(行 => 行.whereCounts ?? []))],
+        計測.regions.some(行 => 行.whereCounts) && 一覧([{ 名: '条件', 値: 行 => 行.nodeId }, { 名: '調べた行', 値: 行 => 行.inputCount }, { 名: '残った行', 値: 行 => 行.outputCount }, { 名: '除いた行', 値: 行 => 行.inputCount - 行.outputCount }], 計測.regions.flatMap(行 => 行.whereCounts ?? []))],
     計測.regions.length === 0 && 要素('p.薄い', {}, 'この実行では、処理ごとの時間を記録できませんでした。'),
     計測.droppedRegions > 0 && 要素('p.注意', {}, `上限に達したため、${数(計測.droppedRegions)} 件の処理は記録していません。`), 判断を表示(計測.optimizationDecisions));
 }
@@ -128,14 +174,43 @@ export function 資源を表示(記録) {
     記録.samples.filter(点 => 点.value !== null).forEach(点 => 組.get(点.laneId)?.push(点));
     const 有る = 記録.lanes.filter(線 => 組.get(線.id).some(点 => 点.value > 0));
     const 長さ = Math.max(0, ...記録.samples.map(点 => 時(点.endTimestamp)));
-    const 種々 = [...new Set(有る.map(線 => 線.kind))];
-    return 要素('div', {}, 要素('h2', {}, '資源の使用'), 種々.length === 0 && 要素('p.薄い', {}, '値を取れた資源はありません。計測の間隔より短い実行では、値が出ないことがあります。'),
-        種々.length > 0 && 切り替え('資源の種類', [...種々.length > 1 ? [{ 題: 'すべて', 値: null }] : [], ...種々.map(値 => ({ 題: 資源の種類[値] ?? 値, 値 }))], 選んだ => 時間の図(有る.filter(線 => !選んだ || 線.kind === 選んだ).map(線 => {
-            const 点々 = 組.get(線.id);
-            const 最大 = Math.max(...点々.map(点 => 点.value));
-            return { 名: 線.label, 棒々: 点々.map(点 => ({ 始: 時(点.startTimestamp), 終: 時(点.endTimestamp), 濃さ: 点.percent !== null ? 点.percent / 100 : 点.value / 最大, 文: `${線.label}: ${小数(点.value)} ${線.unit}` + (点.percent !== null ? `（${小数(点.percent)}%）` : '') })) };
-        }), 長さ, { 名: '資源の使用' })),
-        要素('p.薄い', {}, 'PC 全体の値には、同じ時間に動いたほかの処理も含まれます。'), 記録.droppedSamples > 0 && 要素('p.注意', {}, `上限に達したため、${数(記録.droppedSamples)} 件の値は記録していません。`));
+    const 選べる = (行々, 項目, 名々) => {
+        const 値々 = [...new Set(行々.map(行 => 行[項目]))];
+        return [...値々.length > 1 ? [{ 題: 'すべて', 値: null }] : [], ...値々.map(値 => ({ 題: 名々[値] ?? 値, 値 }))];
+    };
+    const 点の文 = (線, 点) => `${線.label}: ${小数(点.value)} ${線.unit}` + (点.percent !== null ? `（${小数(点.percent)}%）` : '') + `・${値の根拠[点.evidence] ?? 点.evidence}` + (点.aggregation === 'Instant' ? '・その時点の値' : '・区間の値');
+    const 描く = 線々 => 時間の図(線々.map(線 => {
+        const 点々 = 組.get(線.id);
+        const 最大 = Math.max(...点々.map(点 => 点.value));
+        return { 名: 線.label, 棒々: 点々.map(点 => ({ 始: 時(点.startTimestamp), 終: 時(点.endTimestamp), 濃さ: 点.percent !== null ? 点.percent / 100 : 点.value / 最大, 文: 点の文(線, 点) })) };
+    }), 長さ, { 名: '資源の使用' });
+    return 要素('div', {}, 要素('h2', {}, '資源の使用'), 有る.length === 0 && 要素('p.薄い', {}, '値を取れた資源はありません。計測の間隔より短い実行では、値が出ないことがあります。'),
+        有る.length > 0 && 切り替え('だれの使用量か', 選べる(有る, 'scope', 資源の範囲), 範囲 => {
+            const 中 = 有る.filter(線 => !範囲 || 線.scope === 範囲);
+            return 切り替え('資源の種類', 選べる(中, 'kind', 資源の種類), 種 => 描く(中.filter(線 => !種 || 線.kind === 種)));
+        }),
+        欠測を表示(記録), 割合の分母(有る),
+        記録.droppedSamples > 0 && 要素('p.注意', {}, `上限に達したため、${数(記録.droppedSamples)} 件の値は記録していません。`),
+        説明('この値について', '濃い所ほど、使用量が多い時間です。割合が分からない資源は、その資源の最大値に対する濃さで表します。', 'PC 全体と Server のプロセスの値には、同じ時間に動いたほかの処理も含まれます。'),
+        記録.persistence && 要素('p.薄い', {}, `この記録: ${記録の保存[記録.persistence.state] ?? 記録.persistence.state}` + (記録.persistence.reason ? `（${記録.persistence.reason}）` : '')),
+        記録.diagnostics?.length > 0 && 要素('details', {}, 要素('summary', {}, `記録についての注意 ${数(記録.diagnostics.length)} 件`), 記録.diagnostics.map(文 => 要素('p', { title: 文 }, 診断を文に(文)))));
+}
+/** 値を取れなかった資源を、状態と理由ごとに数える。 */
+function 欠測を表示(記録) {
+    const 名々 = new Map(記録.lanes.map(線 => [線.id, 線.label]));
+    const 組々 = new Map();
+    for (const 点 of 記録.samples.filter(点 => 点.value === null)) {
+        const 鍵 = [点.laneId, 点.state, 点.missingReason].join('\n');
+        const 行 = 組々.get(鍵) ?? { 名: 名々.get(点.laneId) ?? 点.laneId, 状態: 欠測の状態[点.state] ?? 点.state, 理由: 点.missingReason ?? '', 件: 0 };
+        行.件++;
+        組々.set(鍵, 行);
+    }
+    return 組々.size > 0 && 要素('details', {}, 要素('summary', {}, `値を取れなかった資源 ${数(new Set([...組々.values()].map(行 => 行.名)).size)} 個`), 一覧([{ 名: '資源', 値: 行 => 行.名 }, { 名: '状態', 値: 行 => 行.状態 }, { 名: '記録された理由', 値: 行 => 行.理由 }, { 名: '回数', 値: 行 => 行.件 }], [...組々.values()]));
+}
+/** 割合が、何に対する割合か。 */
+function 割合の分母(線々) {
+    const 有る = 線々.filter(線 => 線.percentBasis);
+    return 有る.length > 0 && 要素('details', {}, 要素('summary', {}, '割合の分母'), 一覧([{ 名: '資源', 値: 行 => 行.label }, { 名: '100% にあたる量', 値: 行 => 行.percentBasis.capacity === null ? '不明' : `${小数(行.percentBasis.capacity)} ${行.percentBasis.unit}` }, { 名: '説明', 値: 行 => 行.percentBasis.description }], 有る));
 }
 
 /** 段階ごとの実行を比べる。 */
@@ -169,14 +244,14 @@ function 再生(記録, 絵) {
             目盛.value = String(Math.min(1000, (今 - 始) / 5));
             描く();
             動き = Number(目盛.value) < 1000 && 目盛.isConnected ? requestAnimationFrame(進む) : null;
-            押す.textContent = 動き ? '止める' : '再生';
+            文を変える(押す, 動き ? '止める' : '再生');
         };
         動き = requestAnimationFrame(進む);
     }, '控えめ');
     function 止める() {
         cancelAnimationFrame(動き);
         動き = null;
-        押す.textContent = '再生';
+        文を変える(押す, '再生');
     }
     function 描く() {
         const t = Number(目盛.value) / 1000 * 記録.durationTicks;

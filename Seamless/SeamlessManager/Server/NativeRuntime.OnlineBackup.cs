@@ -141,17 +141,9 @@ internal sealed partial class NativeRuntime{
                     throw new InvalidDataException("復元した DB の確定位置が保存時点と一致しません。");
                 }
                 instance.Database.ValidateRelations();
-                foreach(var table in DatabaseTableDeclaration.ReadStoredCollections(instance.Database.GetType())){
+                foreach(var table in instance.Database.__TableAccess){
                     cancellation.ThrowIfCancellationRequested();
-                    if(table.GetTable(instance.Database) is not System.Collections.IEnumerable rows){
-                        throw new InvalidDataException("復元した表を読み取れません。"+table.Path);
-                    }
-                    var iterator=rows.GetEnumerator();
-                    try{
-                        var count=0;
-                        if(iterator.MoveNext()){_=iterator.Current;count=1;}
-                        tableRead?.Invoke(new(table.Path,count));
-                    }finally{(iterator as IDisposable)?.Dispose();}
+                    tableRead?.Invoke(new(table.Path,table.Accept(instance.Database,FirstRows.Instance)));
                 }
                 if(instance.Database is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime){
                     var catalog=runtime.RuntimeSql;

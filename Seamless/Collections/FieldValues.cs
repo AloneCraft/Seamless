@@ -210,6 +210,8 @@ internal sealed class ValueSteps(bool keepsOwnEquality=false){
             for(;!values.IsEmpty;values=values[stride..]){
                 ref var place=ref MemoryMarshal.GetReference(values.Slice(at,Unsafe.SizeOf<TValue>()));
                 Unsafe.WriteUnaligned(ref place,normalize(Unsafe.ReadUnaligned<TValue>(ref place)));
+                // 構造体ごと書き戻すと、DateTimeOffset のすき間に、決まっていないバイトが戻る
+                Padding<TValue>.Clear(ref Unsafe.As<byte,TValue>(ref place));
             }
         }
     }

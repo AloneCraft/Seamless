@@ -64,7 +64,7 @@ internal sealed class PostgreSqlImportSource:Transfer.IExternalImportSource{
         if(!this.rowsReadByTable.TryAdd(table.ObjectName,0)){throw new InvalidOperationException($"表 {table.ObjectName} を2回読もうとしました。");}
         var address=(table.SourceSchema,table.SourceTable);
         if(this.captured&&!this.staged.Contains(address)){yield break;}
-        var row=RowShape<TRecord>(table);
+        var row=new ImportedRows<TRecord>(table);
         using var command=this.connection.CreateCommand();
         command.CommandTimeout=0;
         // 写すときに確かめた行は、もう確かめない。
@@ -88,10 +88,11 @@ internal sealed class PostgreSqlImportSource:Transfer.IExternalImportSource{
                 if(reader.IsDBNull(source)){continue;}
                 var value=reader.GetValue(source);
                 if(value is string text&&text.Length>(table.Columns[index].Type.MaximumLength??int.MaxValue)){throw Refused(table,table.Columns[index],null);}
-                try{values[index]=Value(value,table.Columns[index].Type,row.Types[index]);}
-                catch(XmlException){throw Refused(table,table.Columns[index],null);}
+                values[index]=Value(value,table.Columns[index].Type);
             }
-            var record=row.Create(values);
+            TRecord record;
+            try{record=row.Create(values);}
+            catch(ImportedValueException error)when(error.InnerException is XmlException){throw Refused(table,error.Column,null);}
             this.rowsReadByTable[table.ObjectName]++;
             yield return record;
         }
@@ -102,24 +103,13 @@ internal sealed class PostgreSqlImportSource:Transfer.IExternalImportSource{
             return this.Run(reader.Read,this.cancellationToken);
         }
     }
-    // 生成した行は、列の名前から作る。手で書いた行は、列と同じ数の引数を持つコンストラクターで作る。
-    private static (Type[] Types,Func<object?[],TRecord> Create) RowShape<TRecord>(GeneratedTableBinding table){
-        if(global::Seamless.Database.GeneratedRecordShape.TryCreate(typeof(TRecord)) is{} shape){
-            var ordinals=table.Columns.Select(static (column,index)=>(column.PropertyName,index)).ToDictionary(StringComparer.Ordinal);
-            return ([..table.Columns.Select(static column=>typeof(TRecord).GetProperty(column.PropertyName)?.PropertyType??throw new InvalidOperationException($"行の型 {typeof(TRecord)} に列 {column.PropertyName} がありません。"))],
-                values=>(TRecord)shape.Create(name=>values[ordinals[name]]));
-        }
-        var constructor=typeof(TRecord).GetConstructors(BindingFlags.Instance|BindingFlags.Public).SingleOrDefault(item=>item.GetParameters().Length==table.Columns.Count)
-            ??throw new InvalidOperationException($"行の型 {typeof(TRecord)} に、引数が {table.Columns.Count} 個のコンストラクターがありません。");
-        return ([..constructor.GetParameters().Select(static parameter=>parameter.ParameterType)],values=>(TRecord)constructor.Invoke(values));
-    }
-    private static object Value(object value,DatabaseType type,Type target)=>SqlServerImportSource.ConvertValue(type.SqlTypeName switch{
+    private static object Value(object value,DatabaseType type)=>type.SqlTypeName switch{
         // 時差の無い時刻として渡ってくる。接続の時間帯は UTC に決めてある。
         "datetimeoffset" when value is DateTime moment=>new DateTimeOffset(DateTime.SpecifyKind(moment,DateTimeKind.Utc)),
         // 後ろの空白は長さをそろえるための物で、値の一部ではない。長さは UTF-16 の数え方でそろえる。
         "nchar"=>((string)value).PadRight(type.MaximumLength!.Value),
         _=>value
-    },target);
+    };
 
     // ---- 同じにできない値 ----
     /// <summary>同じ値にできない列の名前と行の場所を返す式。無ければ NULL。</summary>

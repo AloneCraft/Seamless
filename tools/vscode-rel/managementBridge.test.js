@@ -13,7 +13,7 @@ function createFakeSpawn(handler) {
         child.stdin = new PassThrough();
         child.stdout = new PassThrough();
         child.stderr = new PassThrough();
-        child.kill = () => child.emit('exit', 0);
+        child.kill = () => child.emit('close', 0);
         let inputBuffer = '';
         child.stdin.setEncoding('utf8');
         child.stdin.on('data', chunk => {
@@ -78,7 +78,7 @@ test('進み具合を渡し、取り消しは対象の要求番号で伝える',
         const child = new EventEmitter();
         child.stdin = new PassThrough();
         child.stdout = new PassThrough();
-        child.kill = () => child.emit('exit', 0);
+        child.kill = () => child.emit('close', 0);
         const write = message => child.stdout.write(JSON.stringify(message) + '\n');
         child.stdin.setEncoding('utf8');
         // 実際の子プロセスと同じく、書き込みが終わった後に答える。
@@ -103,5 +103,38 @@ test('進み具合を渡し、取り消しは対象の要求番号で伝える',
     assert.deepEqual(texts, ['1/3 行']);
     assert.deepEqual(received.map(request => request.method), ['importSchema', 'cancel']);
     assert.equal(received[1].params.id, received[0].id);
+    client.dispose();
+});
+
+test('途中で終わったら理由を返し、次の要求で起動し直す', async () => {
+    const children = [];
+    const client = new ManagementBridgeClient('C:\\S\\Server.dll', 'C:\\Shop', {
+        spawn() {
+            const child = new EventEmitter();
+            Object.assign(child, { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill() { } });
+            child.stdin.setEncoding('utf8');
+            child.stdin.on('data', line => {
+                if (children.length > 1) {
+                    child.stdout.write(JSON.stringify({ id: JSON.parse(line).id, ok: true, result: '動いた' }) + '\n');
+                }
+            });
+            children.push(child);
+            return child;
+        }
+    });
+    const first = client.request('ping');
+    children[0].stdout.write('{"id":"1","途中');
+    children[0].stderr.write('.NET 10 が見つかりません');
+    await new Promise(resolve => setImmediate(resolve));
+    children[0].emit('close', 150);
+    await assert.rejects(first, /150.*\.NET 10 が見つかりません/);
+    assert.equal(await client.request('ping'), '動いた');
+    // 起動そのものに失敗しても、次の要求で起動し直す。
+    const third = client.request('stop');
+    children[1].stdin.removeAllListeners('data');
+    children[1].emit('error', Object.assign(new Error('spawn dotnet ENOENT'), { code: 'ENOENT' }));
+    await third.catch(error => assert.match(error.message, /dotnet を起動できません/));
+    client.request('ping').catch(() => { });
+    assert.equal(children.length, 3);
     client.dispose();
 });

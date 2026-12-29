@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Reflection;
 using System.Reflection.Emit;
 using System.Runtime.CompilerServices;
@@ -13,6 +14,9 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
     private sealed class Plan{
         internal Field[] Fields=[];
         internal long Bytes,ElementBytes;
+        // 列挙型の値と、1次元の配列の要素の移し方。型の組ごとに1回だけ用意する。
+        internal Func<object,object>? Enum;
+        internal ArrayItems? Items;
     }
     private sealed record Field(Func<object,object?> Read,Action<object,object?> Write,Type Target);
     private readonly Dictionary<(Type,Type),Plan> plans=[];
@@ -66,7 +70,7 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         if(references.TryGetValue(source,out var previous)){return previous;}
         var plan=this.GetPlan(sourceType,actual);
         memory.Resize(checked(memory.Bytes+plan.Bytes+256));
-        if(sourceType.IsEnum){var value=Enum.ToObject(actual,System.Convert.ChangeType(source,Enum.GetUnderlyingType(sourceType))!);references.Add(source,value);return value;}
+        if(plan.Enum is{} convert){var value=convert(source);references.Add(source,value);return value;}
         object result;
         if(source is Array array){
             var lengths=new int[array.Rank];var indices=new int[array.Rank];var bounds=new int[array.Rank];
@@ -75,9 +79,14 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
             }
             var element=actual.GetElementType()!;
             memory.Resize(checked(memory.Bytes+array.LongLength*plan.ElementBytes));
-            Array copy;
-            if(actual.IsSZArray){copy=Array.CreateInstance(element,lengths[0]);}
-            else{copy=Array.CreateInstance(element,lengths,bounds);}
+            if(plan.Items is{} items){
+                var typed=items.Create(lengths[0]);references.Add(source,typed);
+                var index=0;
+                foreach(var value in array){items.Set(typed,index++,this.Copy(value,element,references,memory,cancellation));}
+                return typed;
+            }
+            // 次元が2つ以上の配列は、型付きの書き込みがないので、番号の組で入れる。
+            var copy=Array.CreateInstance(element,lengths,bounds);
             result=copy;references.Add(source,result);
             foreach(var value in array){
                 copy.SetValue(this.Copy(value,element,references,memory,cancellation),indices);
@@ -92,6 +101,14 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         foreach(var field in plan.Fields){field.Write(result,this.Copy(field.Read(source),field.Target,references,memory,cancellation));}
         return result;
     }
+    private abstract class ArrayItems{
+        internal abstract Array Create(int length);
+        internal abstract void Set(Array array,int index,object? value);
+    }
+    private sealed class ArrayItems<T>:ArrayItems{
+        internal override Array Create(int length)=>new T[length];
+        internal override void Set(Array array,int index,object? value)=>((T[])array)[index]=(T)value!;
+    }
     private Plan GetPlan(Type source,Type target){
         if(this.plans.TryGetValue((source,target),out var existing)){return existing;}
         if(!SameTypeName(source,target,before,after)||source.IsValueType!=target.IsValueType||source.IsAbstract!=target.IsAbstract||source.IsInterface!=target.IsInterface){throw Incompatible(source,target);}
@@ -99,10 +116,16 @@ internal sealed class MigrationValueConverter(Assembly before,Assembly after){
         if(Scalar(source)&&source==target){plan.Bytes=Size(target);return plan;}
         if(source.IsEnum&&target.IsEnum){
             if(Enum.GetUnderlyingType(source)!=Enum.GetUnderlyingType(target)){throw Incompatible(source,target);}
-            plan.Bytes=Size(target);return plan;
+            plan.Bytes=Size(target);
+            var value=Expression.Parameter(typeof(object));
+            plan.Enum=Expression.Lambda<Func<object,object>>(Expression.Convert(Expression.Convert(Expression.Convert(
+                Expression.Convert(value,source),Enum.GetUnderlyingType(source)),target),typeof(object)),value).Compile();
+            return plan;
         }
         if(source.IsArray&&target.IsArray){
-            this.GetPlan(source.GetElementType()!,target.GetElementType()!);plan.Bytes=64L+target.GetArrayRank()*16L;plan.ElementBytes=Size(target.GetElementType()!);return plan;
+            this.GetPlan(source.GetElementType()!,target.GetElementType()!);plan.Bytes=64L+target.GetArrayRank()*16L;plan.ElementBytes=Size(target.GetElementType()!);
+            if(target.IsSZArray){plan.Items=(ArrayItems)Activator.CreateInstance(typeof(ArrayItems<>).MakeGenericType(target.GetElementType()!))!;}
+            return plan;
         }
         ValidateDataType(source);ValidateDataType(target);
         var previous=Fields(source);var next=Fields(target).ToDictionary(Identity,StringComparer.Ordinal);

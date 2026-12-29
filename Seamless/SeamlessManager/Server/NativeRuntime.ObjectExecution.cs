@@ -142,37 +142,23 @@ internal sealed partial class NativeRuntime{
                     instance.Compiled.Result.Plans,requested,authorize??(()=>{}),cancellation);
                 return new(version.Version,false,null,[],[],false){OptimizationComparison=comparison};
             }
-            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
+            var arguments=ReadArguments(query,request.Arguments);
             cancellation.ThrowIfCancellationRequested();
             measurement?.Invoking();
             trace?.Invoking();
             using var invocation=query.Execute(database,arguments);
             var result=invocation.Value;
             if(query.Kind is DatabaseObjectKind.ScalarFunction or DatabaseObjectKind.Property){
-                var output=result;measurement?.ObservedOutput();trace?.Output();
-                var value=RuntimeValueJson.Serialize(output);
+                measurement?.ObservedOutput();trace?.Output();
+                var value=WriteResult(query,result);
                 if(Encoding.UTF8.GetByteCount(value.GetRawText())>responseBytes){throw new ManagementException("Limit","戻り値が応答上限を超えています。");}
-                var columns=query.Kind==DatabaseObjectKind.Property&&output is not null?RuntimeValueJson.Columns(output.GetType()):[];
+                CatalogField[] columns=[];
+                if(query.Kind==DatabaseObjectKind.Property&&result is not null){columns=query.Values is{} known?Fields(known.Columns):RuntimeValueJson.Columns(result.GetType());}
                 response=columns.Length==0?new(version.Version,false,value,[],[],false):new(version.Version,true,null,[value],columns,false);
             }else{
                 if(result is not IEnumerable sequence){throw new ManagementException("Validation","問い合わせの戻り値を列挙できません。");}
-                var rows=new List<JsonElement>();var bytes=0;var more=false;
-                var enumerator=global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(sequence).GetEnumerator();
-                try{
-                    while(enumerator.MoveNext()){
-                        cancellation.ThrowIfCancellationRequested();measurement?.ObservedOutput();trace?.Output();
-                        if(rows.Count==request.Limit){more=true;break;}
-                        var row=RuntimeValueJson.Serialize(enumerator.Current);
-                        var size=Encoding.UTF8.GetByteCount(row.GetRawText())+256;
-                        if(size>responseBytes-bytes){
-                            if(rows.Count==0){throw new ManagementException("Limit","1行の表示データが応答上限を超えています。");}
-                            more=true;break;
-                        }
-                        rows.Add(row);bytes+=size;
-                    }
-                }finally{(enumerator as IDisposable)?.Dispose();}
-                var rowType=query.ResultType;
-                response=new(version.Version,true,null,rows.ToArray(),RuntimeValueJson.Columns(rowType),more);
+                response=ReadAdHocValue(version.Version,global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(sequence),cancellation,scalarObject:false,
+                    responseBytes,request.Limit,query,()=>{measurement?.ObservedOutput();trace?.Output();});
             }
             authorize?.Invoke();
         }catch(TargetInvocationException exception) when(exception.InnerException is not null){
@@ -321,7 +307,7 @@ internal sealed partial class NativeRuntime{
         var scalar=query.Kind==global::Seamless.Database.System.DatabaseObjectKind.ScalarFunction
             ||query.Kind==global::Seamless.Database.System.DatabaseObjectKind.Property;
         var comparison=ExecuteOptimizationStages(stages,authorize,cancellation,(request.CaptureStageReplay,request.MeasureStages),Resolve,
-            (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalar,bytes,request.Limit,query.ResultType,observed),
+            (value,bytes,observed)=>ReadAdHocValue(version,value,cancellation,scalar,bytes,request.Limit,query,observed),
             ProfileForStage,
             request.WhereSample,request.IncludeOptimizationCode?StageReplayCapture.JoinSourceKey(artifactHash,request.ObjectId):null,
             request.JoinSample,request.IncludeOptimizationCode?plans:null,request.OperatorSample);
@@ -359,6 +345,6 @@ internal sealed partial class NativeRuntime{
             _=>null
             };
         }
-        object?[] Arguments()=>query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
+        object?[] Arguments()=>ReadArguments(query,request.Arguments);
     }
 }

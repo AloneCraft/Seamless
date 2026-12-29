@@ -18,6 +18,22 @@ public sealed class RuntimeValueJsonTests{
         Assert.Equal([new Row(1,"a",1),new Row(2,"b",2)],Read<IReadOnlyList<Row>>("""[{"id":1,"name":"a","points":1},{"id":2,"name":"b","points":2}]"""));
         Assert.Equal(new Row(5,"c",5),Read<Dictionary<string,Row>>("""{"x":{"id":5,"name":"c","points":5}}""")["x"]);
     }
+    public readonly struct Wide(long id,decimal price,ulong? mark){
+        public long Id{get;}=id;
+        public decimal Price{get;}=price;
+        public ulong? Mark{get;}=mark;
+    }
+    /// <summary>画面の数値では桁が変わる値も、画面を往復して同じ値に戻る。</summary>
+    [Fact]public void NumbersThatJavaScriptCannotHoldTravelAsText(){
+        var row=new Wide(9007199254740993,1.50m,ulong.MaxValue);
+        var sent=JsonSerializer.Serialize(RuntimeValueJson.Serialize(row),ExactNumberJson.Options);
+        Assert.Equal("""{"id":"9007199254740993","price":"1.50","mark":"18446744073709551615"}""",sent);
+        var back=Read<Wide>(sent);
+        Assert.Equal(row,back);
+        Assert.Equal("1.50",back.Price.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal("""{"id":9007199254740991,"price":1.5,"mark":null}""",JsonSerializer.Serialize(RuntimeValueJson.Serialize(new Wide(9007199254740991,1.5m,null)),ExactNumberJson.Options));
+        Assert.Equal("""[0.1,-3,"0.12345678901234567890",{"a":true,"b":"x"}]""",JsonSerializer.Serialize(JsonSerializer.Deserialize<JsonElement>("""[0.1,-3,0.12345678901234567890,{"a":true,"b":"x"}]"""),ExactNumberJson.Options));
+    }
     [Theory]
     [InlineData("""{"id":"abc","name":"a","points":1}""","id")]
     [InlineData("""{"id":1.5,"name":"a","points":1}""","id")]

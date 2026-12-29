@@ -241,19 +241,6 @@ internal static class DatabaseSqlNames{
     }
 
 
-    private static Dictionary<string,ExpressionSyntax> Fields(ExpressionSyntax expression)=>
-        (expression as BaseObjectCreationExpressionSyntax)?.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>()
-            .ToDictionary(field=>field.Left.ToString(),field=>field.Right,StringComparer.Ordinal)
-        ??throw new FormatException("表の定義には型付きのオブジェクト初期化子を指定してください。");
-
-    private static IEnumerable<ExpressionSyntax> Elements(ExpressionSyntax expression)=>expression switch{
-        ArrayCreationExpressionSyntax{Initializer:{} initializer}=>initializer.Expressions,
-        ImplicitArrayCreationExpressionSyntax{Initializer:{} initializer}=>initializer.Expressions,
-        CollectionExpressionSyntax collection=>collection.Elements.Select(element=>element is ExpressionElementSyntax item
-            ?item.Expression:throw new FormatException("表の定義のコレクション式には要素を直接指定してください。")),
-        _=>throw new FormatException("表の定義には配列またはコレクション式を指定してください。")
-    };
-
     private static object? ReadValue(ExpressionSyntax expression)=>expression switch{
         LiteralExpressionSyntax literal when literal.RawKind==(int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.TrueLiteralExpression=>true,
         LiteralExpressionSyntax literal when literal.RawKind==(int)Microsoft.CodeAnalysis.CSharp.SyntaxKind.FalseLiteralExpression=>false,
@@ -272,6 +259,33 @@ internal static class DatabaseSqlNames{
         _=>throw new FormatException("表の定義には値のリテラル、配列、名前付きフィールドを使用してください。")
     };
 #endif
+
+    /// <summary>取り込んだ外部キー(ForeignKeyRules)の、参照先の行の型と列の組。C# のプロパティ名で返す。</summary>
+    public static IEnumerable<(ITypeSymbol Referenced,(string Column,string ReferencedColumn)[] Columns)> ImportedForeignKeys(ITypeSymbol row,Compilation compilation){
+        var declaration=row.GetMembers("ForeignKeyRules").OfType<IFieldSymbol>().SingleOrDefault(static field=>field.IsStatic&&field.IsReadOnly);
+        if((declaration?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() as VariableDeclaratorSyntax)?.Initializer?.Value is not{} rules){yield break;}
+        var model=compilation.GetSemanticModel(rules.SyntaxTree);
+        foreach(var item in Elements(rules)){
+            if(model.GetTypeInfo(item).Type is not INamedTypeSymbol{TypeArguments.Length:1} rule){continue;}
+            var columns=Elements(Fields(item)["Columns"]).Select(pair=>pair is BaseObjectCreationExpressionSyntax{ArgumentList.Arguments:{Count:2} names}
+                &&model.GetConstantValue(names[0].Expression).Value is string column&&model.GetConstantValue(names[1].Expression).Value is string referencedColumn
+                ?(column,referencedColumn):throw new FormatException("外部キーに列と参照先の列が必要です。")).ToArray();
+            yield return (rule.TypeArguments[0],columns);
+        }
+    }
+
+    private static Dictionary<string,ExpressionSyntax> Fields(ExpressionSyntax expression)=>
+        (expression as BaseObjectCreationExpressionSyntax)?.Initializer?.Expressions.OfType<AssignmentExpressionSyntax>()
+            .ToDictionary(field=>field.Left.ToString(),field=>field.Right,StringComparer.Ordinal)
+        ??throw new FormatException("表の定義には型付きのオブジェクト初期化子を指定してください。");
+
+    private static IEnumerable<ExpressionSyntax> Elements(ExpressionSyntax expression)=>expression switch{
+        ArrayCreationExpressionSyntax{Initializer:{} initializer}=>initializer.Expressions,
+        ImplicitArrayCreationExpressionSyntax{Initializer:{} initializer}=>initializer.Expressions,
+        CollectionExpressionSyntax collection=>collection.Elements.Select(element=>element is ExpressionElementSyntax item
+            ?item.Expression:throw new FormatException("表の定義のコレクション式には要素を直接指定してください。")),
+        _=>throw new FormatException("表の定義には配列またはコレクション式を指定してください。")
+    };
     public const string SqlNameAttribute="Seamless.Database.SqlNameAttribute";
     public const string KeyAttribute="Seamless.Database.KeyAttribute";
     public const string ForeignKeyAttribute="Seamless.Database.ForeignKeyAttribute";

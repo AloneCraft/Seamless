@@ -87,6 +87,15 @@
       {
         "command": "seamless.open",
         "title": "SeamlessDB: 開く"
+      },
+      {
+        "command": "seamless.openSource",
+        "title": "SeamlessDB: ソースを開く"
+      },
+      {
+        "command": "seamless.openDefinition",
+        "title": "C# の定義を開く",
+        "icon": "$(go-to-file)"
       }
     ],
     "viewsContainers": {
@@ -150,6 +159,16 @@
           "command": "seamless.exportDatabase",
           "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
           "group": "transfer"
+        },
+        {
+          "command": "seamless.openDefinition",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object)$/",
+          "group": "inline"
+        },
+        {
+          "command": "seamless.openDefinition",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object)$/",
+          "group": "source"
         }
       ],
       "editor/context": [
@@ -170,6 +189,14 @@
         },
         {
           "command": "seamless.open",
+          "when": "false"
+        },
+        {
+          "command": "seamless.openSource",
+          "when": "false"
+        },
+        {
+          "command": "seamless.openDefinition",
           "when": "false"
         },
         {

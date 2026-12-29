@@ -140,7 +140,7 @@ if($prepared){
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\WPF\PresentationFramework.dll",
         "$env:windir\Microsoft.NET\Framework\v4.0.30319\netstandard.dll"
     )
-    $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbAppBridge.cs','SeamlessDbPage.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
+    $pkgSources=@('SeamlessDbBridgeClient.cs','SeamlessDbAppBridge.cs','SeamlessDbPage.cs','SeamlessDbErrorWindow.cs','SeamlessDbToolWindow.cs','SeamlessDbPackage.cs') | ForEach-Object {Join-Path $source "VisualStudio\$_"}
     $pkgReferences=@($pkgLibs | ForEach-Object {"/reference:$_"})
     & $compiler /nologo /target:library "/out:$stage\SeamlessDbPackage.dll" "/resource:$vsPkgRes,VSPackage.resources" $pkgReferences $pkgSources
     if($LASTEXITCODE -ne 0){throw 'SeamlessDbPackage.dll をビルドできませんでした。'}

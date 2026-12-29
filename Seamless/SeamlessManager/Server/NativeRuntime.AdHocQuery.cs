@@ -399,26 +399,25 @@ internal sealed partial class NativeRuntime{
     private static string SourceTypeName(Type type)=>"global::"+EscapeQualifiedName(type.FullName!.Replace('+','.'));
 
     private static ObjectExecutionResult ReadAdHocValue(long version,object? value,CancellationToken cancellation,bool scalarObject,
-        int responseBytes=MaximumRowResponseBytes,int rowLimit=100,Type? declaredRowType=null,Action? observed=null){
+        int responseBytes=MaximumRowResponseBytes,int rowLimit=100,DatabaseQuery? query=null,Action? observed=null){
         cancellation.ThrowIfCancellationRequested();
         if(scalarObject||value is not IEnumerable sequence||value is string or byte[]){
             observed?.Invoke();
-            var scalar=RuntimeValueJson.Serialize(value);
+            var scalar=WriteResult(query,value);
             if(Encoding.UTF8.GetByteCount(scalar.GetRawText())>responseBytes){
                 throw new ManagementException("Limit","戻り値が応答上限を超えています。");
             }
             return new(version,false,scalar,[],[],false);
         }
-        var type=declaredRowType??value.GetType().GetInterfaces().FirstOrDefault(item=>item.IsGenericType&&item.GetGenericTypeDefinition()==typeof(IEnumerable<>))?.GenericTypeArguments[0];
-        var columns=type is null?[]:RuntimeValueJson.Columns(type);
+        var type=query?.ResultType??RowType(value);
+        CatalogField[] columns=query?.Values is{} known?Fields(known.Columns):type is null?[]:RuntimeValueJson.Columns(type);
         var rows=new List<JsonElement>();var bytes=0;var more=false;
-        var enumerator=sequence.GetEnumerator();
-        try{
-            while(enumerator.MoveNext()){
+        using(var reader=OpenResult(query,sequence)){
+            while(reader.MoveNext()){
                 cancellation.ThrowIfCancellationRequested();
                 observed?.Invoke();
                 if(rows.Count==rowLimit){more=true;break;}
-                var row=RuntimeValueJson.Serialize(enumerator.Current);
+                var row=RuntimeValueJson.Encode(reader.Write);
                 var size=Encoding.UTF8.GetByteCount(row.GetRawText())+256;
                 if(size>responseBytes-bytes){
                     if(rows.Count==0){throw new ManagementException("Limit","1行の表示データが応答上限を超えています。");}
@@ -428,7 +427,20 @@ internal sealed partial class NativeRuntime{
                 rows.Add(row);
                 bytes+=size;
             }
-        }finally{(enumerator as IDisposable)?.Dispose();}
+        }
         return new(version,true,null,rows.ToArray(),columns,more);
     }
+    private static Type? RowType(object rows)=>rows.GetType().GetInterfaces().FirstOrDefault(static item=>item.IsGenericType&&item.GetGenericTypeDefinition()==typeof(IEnumerable<>))?.GenericTypeArguments[0];
+    /// <summary>結果の値を1つ書く。生成した書き方があれば、それを使う。</summary>
+    private static JsonElement WriteResult(DatabaseQuery? query,object? value){
+        if(value is null||query?.Values is not{} known){return RuntimeValueJson.Serialize(value);}
+        try{return RuntimeValueJson.Encode(writer=>known.WriteValue(writer,value));}
+        catch(RowValueException error){throw new ManagementException("ResultLimit",error.Message);}
+    }
+    /// <summary>結果の行を書く口を開く。生成した書き方が無いときと、段階の比較で行の型が違うときは、その型の書き方を1回だけ組み立てる。</summary>
+    private static QueryRowReader OpenResult(DatabaseQuery? query,IEnumerable sequence)=>query?.Values?.Open(sequence)
+        ??(RowType(sequence) is{} type?RuntimeValueWriter.For(type).Open(sequence):null)
+        ??RuntimeValueWriter.For(typeof(object)).Open(sequence.Cast<object?>())!;
+    private static object?[] ReadArguments(DatabaseQuery query,JsonElement[] arguments)=>query.Parameters.Select((parameter,index)=>parameter.Read is{} read
+        ?RuntimeValueJson.Read(parameter.Name,()=>read(arguments[index])):RuntimeValueJson.ReadArgument(parameter.Name,arguments[index],parameter.Type)).ToArray();
 }

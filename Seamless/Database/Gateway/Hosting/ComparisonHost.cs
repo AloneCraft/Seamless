@@ -164,6 +164,7 @@ public sealed class ComparisonHost:IDisposable{
         var row=method.ReturnType.GetGenericArguments()[0];
         var members=row.GetConstructors().Single(constructor=>constructor.GetParameters().Length==routine.ResultColumns.Count).GetParameters();
         var properties=members.Select(member=>row.GetProperty(member.Name!)??throw new InvalidDataException("Generated result column is missing.")).ToArray();
+        var getters=Array.ConvertAll(properties,property=>RowGetters.Of(row,property.Name));
         var columns=routine.ResultColumns.Select((column,index)=>{
             var propertyType=properties[index].PropertyType;
             if(propertyType!=RoutineRuntimeType(column.Type)){
@@ -178,7 +179,7 @@ public sealed class ComparisonHost:IDisposable{
             foreach(var item in SqlServer.Functions.SqlProjection.ReadSqlRows(result)){
                 var values=new object?[properties.Length];
                 for(var index=0;index<values.Length;index++){
-                    var value=properties[index].GetValue(item);
+                    var value=getters[index](item);
                     values[index]=value switch{NativeBit bit=>(bool)bit,_=>value};
                 }
                 yield return values;

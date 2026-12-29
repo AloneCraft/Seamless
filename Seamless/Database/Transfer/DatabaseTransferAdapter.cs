@@ -78,6 +78,7 @@ public sealed class DatabaseTransferAdapter{
         if(source is not IEnumerable records){throw new InvalidOperationException("Native table was not found: "+table.Schema+"."+table.Name);}
         if(ExecutionContext.IsFlowSuppressed()){throw new InvalidOperationException("Native row transfer requires execution-context flow.");}
         var iterator=records.GetEnumerator();
+        Func<object,object?>[]? getters=null;
         // async iteratorのyieldを跨ぐと、同期enumeratorが作成したAsyncLocalの読取scopeが呼出し側へ戻らない。
         // 各MoveNextとDisposeを同じ列挙用コンテキストで実行し、呼出し側の状態を書き換えない。
         var context=ExecutionContext.Capture()!;
@@ -90,13 +91,9 @@ public sealed class DatabaseTransferAdapter{
                 },null);
                 if(!next){break;}
                 cancellationToken.ThrowIfCancellationRequested();if(record is null){throw new InvalidDataException("A native table returned a null record.");}
-                var row=new object?[table.Columns.Length];var type=record.GetType();
-                for(var index=0;index<row.Length;index++){
-                    var name=table.Columns[index].MemberName;
-                    var property=type.GetProperty(name,BindingFlags.Public|BindingFlags.Instance);
-                    if(property is not null){row[index]=property.GetValue(record);}
-                    else{row[index]=(type.GetField(name,BindingFlags.Public|BindingFlags.Instance)??throw new MissingMemberException(type.FullName,name)).GetValue(record);}
-                }
+                getters??=[..table.Columns.Select(column=>RowGetters.Of(record.GetType(),column.MemberName))];
+                var row=new object?[getters.Length];
+                for(var index=0;index<row.Length;index++){row[index]=getters[index](record);}
                 yield return row;
             }
         }finally{ExecutionContext.Run(context,_=>(iterator as IDisposable)?.Dispose(),null);}

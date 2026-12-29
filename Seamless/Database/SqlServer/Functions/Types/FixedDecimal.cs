@@ -67,8 +67,4 @@ internal static class FixedDecimal{
             };
         }
     }
-
-    internal static object FromValue(Type type,object value)=>
-        Activator.CreateInstance(type,[Convert.ToDecimal(value,CultureInfo.InvariantCulture)])!;
-
 }

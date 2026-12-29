@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Execution;
@@ -14,7 +13,6 @@ public sealed partial class ManagementService{
 
 internal sealed partial class NativeRuntime{
     private 公開結合校正ワーカー? 公開結合校正の実行担当;
-    private readonly ConcurrentDictionary<string,bool> 公開DBの自動校正設定=new(StringComparer.Ordinal);
     private readonly Dictionary<string,(公開校正予約 Reservation,公開校正対象[] Targets)> 公開結合校正対象一覧=new(StringComparer.Ordinal);
 
     internal void 公開結合校正ワーカーを開始する(){
@@ -22,10 +20,10 @@ internal sealed partial class NativeRuntime{
             (対象,制限,取消)=>this.公開結合校正を実行する(対象.DefinitionId,対象.ObjectId,制限,取消,対象));
     }
 
-    internal bool 公開時の自動校正を使うか(string 定義ID)=>this.公開DBの自動校正設定.GetValueOrDefault(定義ID,true);
+    internal bool 公開時の自動校正を使うか(string 定義ID)=>this.store.自動校正を使うか(定義ID);
 
     internal void 公開時の自動校正を設定する(string 定義ID,bool 自動校正か){
-        this.公開DBの自動校正設定[定義ID]=自動校正か;
+        this.store.自動校正を保存する(定義ID,自動校正か);
         if(this.databases.TryGetValue(定義ID,out var DBインスタンス)){DBインスタンス.Database.管理側の校正モードを設定する(自動校正か);}
         if(自動校正か){this.store.公開校正の開始を通知する(定義ID);}
     }

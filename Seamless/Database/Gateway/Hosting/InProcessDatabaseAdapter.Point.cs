@@ -1,4 +1,3 @@
-using System.Linq.Expressions;
 using Seamless.Database.Query;
 namespace Seamless.Database.Gateway.Hosting;
 
@@ -12,13 +11,20 @@ public sealed partial class InProcessDatabaseAdapter{
     }
     private sealed partial class TableBinding{
         internal ColumnMetadata? IntegerPrimaryKey{get;private set;}
-        private Func<DatabaseContainer,object,(bool Found,object? Row)>? integerPoint;
-        private void BindIntegerPrimaryKey(Type tableType){
-            if(this.Metadata.PrimaryKey?.Columns.Count!=1||this.keyProperties?.Length!=1||this.keyConstructor?.GetParameters().Length!=1||this.keyType is null){return;}
-            var column=this.Metadata.Columns.SingleOrDefault(column=>column.Name.Equals(this.Metadata.PrimaryKey.Columns[0].Name,StringComparison.OrdinalIgnoreCase));if(column is null||column.IsNullable||column.ComputedDefinition is not null||column.ClrType!=typeof(byte)&&column.ClrType!=typeof(short)&&column.ClrType!=typeof(int)&&column.ClrType!=typeof(long)||this.keyConstructor.GetParameters()[0].ParameterType!=column.ClrType||this.keyProperties[0].PropertyType!=column.ClrType){return;}
-            var index=this.Metadata.Columns.ToList().IndexOf(column);if(this.propertyNames[index]!=this.keyProperties[0].Name){return;}var lookup=tableType.GetMethod("TryGetValue",[this.keyType,this.RecordType.MakeByRefType()]);if(lookup is null){return;}
-            var database=Expression.Parameter(typeof(DatabaseContainer));var key=Expression.Parameter(typeof(object));var row=Expression.Variable(this.RecordType);var target=Expression.Convert(Expression.Invoke(Expression.Constant(this.getTable),database),tableType);var call=Expression.Call(target,lookup,Expression.Convert(key,this.keyType),row);var tuple=typeof(ValueTuple<bool,object>).GetConstructor([typeof(bool),typeof(object)])!;this.integerPoint=Expression.Lambda<Func<DatabaseContainer,object,(bool,object?)>>(Expression.Block([row],Expression.New(tuple,call,Expression.Convert(row,typeof(object)))),database,key).Compile();this.IntegerPrimaryKey=column;
+        private RowMembers? integerKey;
+        private void BindIntegerPrimaryKey(){
+            if(this.Metadata.PrimaryKey?.Columns.Count!=1||this.keyType is null){return;}
+            var column=this.Metadata.Columns.SingleOrDefault(column=>column.Name.Equals(this.Metadata.PrimaryKey.Columns[0].Name,StringComparison.OrdinalIgnoreCase));
+            if(column is null||column.IsNullable||column.ComputedDefinition is not null
+                ||column.ClrType!=typeof(byte)&&column.ClrType!=typeof(short)&&column.ClrType!=typeof(int)&&column.ClrType!=typeof(long)){return;}
+            var key=RowMembers.Of(this.keyType);
+            if(key.Count!=1||this.propertyNames[this.Metadata.Columns.ToList().IndexOf(column)]!=key.Names[0]||this.keyType.GetProperty(key.Names[0])?.PropertyType!=column.ClrType){return;}
+            this.integerKey=key;
+            this.IntegerPrimaryKey=column;
         }
-        internal (bool Found,object? Row) ReadIntegerPoint(DatabaseContainer database,object key)=>this.integerPoint!(database,this.keyConstructor!.Invoke([key]));
+        internal (bool Found,object? Row) ReadIntegerPoint(DatabaseContainer database,object key){
+            var row=this.Rows(database).Find(this.integerKey!.Create([key]));
+            return (row is not null,row);
+        }
     }
 }

@@ -46,12 +46,13 @@ internal static class ComputedColumnCheck{
     private sealed class Column<TRecord>(PropertyInfo property){
         private readonly Func<object?,object?> normalize=typeof(ComputedColumnCheck).GetMethod(nameof(Normalize),BindingFlags.Static|BindingFlags.NonPublic)!
             .MakeGenericMethod(property.PropertyType).CreateDelegate<Func<object?,object?>>();
+        private readonly Func<TRecord,object?> read=RowGetters<TRecord>.Of(property.Name);
         private readonly int ordinal=property.GetCustomAttribute<ComputedColumnAttribute>()!.Ordinal;
         internal string Name=>property.Name;
         internal long Different{get;private set;}
         internal string? Example{get;private set;}
         internal void Compare(TRecord row,Func<TRecord,int,object?> evaluate){
-            var saved=property.GetValue(row);
+            var saved=this.read(row);
             string result;
             try{
                 var computed=evaluate(row,this.ordinal);

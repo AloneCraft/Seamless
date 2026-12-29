@@ -36,8 +36,8 @@ internal abstract class FileStagedImportSource(IEnumerable<GeneratedTableBinding
     // ---- 製品ごとに決める所 ----
     /// <summary>元の表の行を、合成した列を除いた値の並びで返す。stop が真を返したら、そこで終わる。</summary>
     protected abstract IEnumerable<object?[]> Rows(GeneratedTableBinding table,Func<bool> stop,CancellationToken token);
-    /// <summary>読んだ値を、行の型の値に直す。</summary>
-    protected abstract object? ToRowValue(object value,DatabaseType type,Type target);
+    /// <summary>読んだ値を、SQL Server で同じ型の値に直す。行の型への変換は、行を作るコードが行う。</summary>
+    protected virtual object? ToRowValue(object value,DatabaseType type)=>value;
     /// <summary>元の DB の取引を終える。</summary>
     protected abstract void EndRead();
     /// <summary>元の DB との接続を閉じる。</summary>
@@ -65,7 +65,7 @@ internal abstract class FileStagedImportSource(IEnumerable<GeneratedTableBinding
     }
     private IEnumerable<TRecord> Read<TRecord>(GeneratedTableBinding table){
         if(!this.rowsReadByTable.TryAdd(table.ObjectName,0)){throw new InvalidOperationException($"表 {table.ObjectName} を2回読もうとしました。");}
-        var row=RowShape<TRecord>(table);
+        var row=new ImportedRows<TRecord>(table);
         var rowId=0L;
         foreach(var source in this.captured?this.Copied(table):this.Rows(table,()=>this.interruptRead?.Invoke()==true?throw Interrupted():false,this.cancellationToken)){
             this.cancellationToken.ThrowIfCancellationRequested();
@@ -76,7 +76,7 @@ internal abstract class FileStagedImportSource(IEnumerable<GeneratedTableBinding
             for(var index=0;index<values.Length;index++){
                 var column=table.Columns[index];
                 if(column.IsSynthetic){values[index]=rowId;}
-                else if(source[position++] is{} value){values[index]=this.ToRowValue(value,column.Type,row.Types[index]);}
+                else if(source[position++] is{} value){values[index]=this.ToRowValue(value,column.Type);}
             }
             var record=row.Create(values);
             this.rowsReadByTable[table.ObjectName]++;
@@ -85,18 +85,6 @@ internal abstract class FileStagedImportSource(IEnumerable<GeneratedTableBinding
 
         static OperationCanceledException Interrupted()=>new("取り込みを中断しました。");
     }
-    // 生成した行は、列の名前から作る。手で書いた行は、列と同じ数の引数を持つコンストラクターで作る。
-    private static (Type[] Types,Func<object?[],TRecord> Create) RowShape<TRecord>(GeneratedTableBinding table){
-        if(global::Seamless.Database.GeneratedRecordShape.TryCreate(typeof(TRecord)) is{} shape){
-            var ordinals=table.Columns.Select(static (column,index)=>(column.PropertyName,index)).ToDictionary(StringComparer.Ordinal);
-            return ([..table.Columns.Select(static column=>typeof(TRecord).GetProperty(column.PropertyName)?.PropertyType??throw new InvalidOperationException($"行の型 {typeof(TRecord)} に列 {column.PropertyName} がありません。"))],
-                values=>(TRecord)shape.Create(name=>values[ordinals[name]]));
-        }
-        var constructor=typeof(TRecord).GetConstructors(BindingFlags.Instance|BindingFlags.Public).SingleOrDefault(item=>item.GetParameters().Length==table.Columns.Count)
-            ??throw new InvalidOperationException($"行の型 {typeof(TRecord)} に、引数が {table.Columns.Count} 個のコンストラクターがありません。");
-        return ([..constructor.GetParameters().Select(static parameter=>parameter.ParameterType)],values=>(TRecord)constructor.Invoke(values));
-    }
-
     // ---- 先に写す ----
     public void StageForImport(DatabaseCatalog catalog,Func<bool> stop,Action<string,long> progress,CancellationToken token,Action<string>? completed=null){
         if(this.file is null){throw new InvalidOperationException("行を先に写す指定で開いていません。");}

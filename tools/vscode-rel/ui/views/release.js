@@ -14,7 +14,7 @@ async function 描く(場所, 引数, 文脈) {
 
     // 静か: 起動や停止を知って読み直すとき。実行中の表示と、直前の失敗の知らせは消さない。
     async function 更新(静か = false) {
-        const 聞く = (文, method) => 静か ? 文脈.要求(method) : 作業.実行(文, () => 文脈.要求(method));
+        const 聞く = (文, method) => 静か ? 文脈.要求(method) : 作業.実行(文, () => 文脈.要求(method), { 読み: true });
         const 状態 = await 聞く('状態を確認しています。', 'applicationStatus');
         if (!状態) {
             return;

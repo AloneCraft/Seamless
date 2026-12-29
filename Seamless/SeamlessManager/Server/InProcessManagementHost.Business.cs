@@ -35,7 +35,7 @@ public sealed partial class InProcessManagementHost{
             void Validate(){if(count!=1){throw new ManagementException("ResultShape","単一値の問い合わせには結果が1件必要です。");}}
             foreach(var row in service.Execute(user,frozen,cancellationToken,Validate)){
                 if(count!=0){throw new ManagementException("ResultShape","複数の結果を単一値として返せません。");}
-                result=(TResult)RuntimeValueJson.Deserialize(row.Value,typeof(TResult))!;count++;
+                result=RuntimeValueJson.Deserialize<TResult>(row.Value);count++;
             }
             return result;
         },cancellationToken);

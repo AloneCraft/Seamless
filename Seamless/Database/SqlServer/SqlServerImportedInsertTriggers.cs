@@ -147,23 +147,20 @@ internal static class SqlServerImportedInsertTriggers{
                 .ToDictionary(static property=>property.Name,static property=>DatabaseNames.Of(property),StringComparer.Ordinal);
             var inputs=projection.TargetColumns.Select((column,index)=>(column,Property:source[projection.SourceColumns[index]]))
                 .ToDictionary(static item=>item.column,static item=>item.Property,StringComparer.Ordinal);
-            var key=Constructor(typeof(TKey));
-            var row=Constructor(typeof(TTarget));
-            var keyFields=key.GetCustomAttribute<GeneratedRecordConstructorAttribute>()!.Members.Select(member=>inputs[destinations[member]]).ToArray();
-            var rowFields=row.GetCustomAttribute<GeneratedRecordConstructorAttribute>()!.Members.Skip(1).Select(member=>inputs[destinations[member]]).ToArray();
+            var members=RowMembers<TTarget>.Current;
+            // 行の型の列ごとの、元の行の列。
+            var fields=members.Names.Take(members.Count).Select(member=>RowGetters<TRow>.Of(inputs[destinations[member]].Name)).ToArray();
             var filter=projection.Filter is{} predicate?SqlServerImportedTableChecks.For<TRow>.Bind(predicate,source):null;
             return (database,changes)=>{
                 if(useGatewayStatement&&SqlServerImportedAfterTriggers.CollectsInsertProjection(database,self.Schema,self.Name)){return;}
                 var rows=changes.Inserted.Where(item=>filter is null||filter(item)==true).Select(item=>{
-                    var keyValue=key.Invoke(keyFields.Select(field=>field.GetValue(item)).ToArray());
-                    return (TTarget)row.Invoke([keyValue,..rowFields.Select(field=>field.GetValue(item))]);
+                    var column=0;
+                    return members.Create(Array.ConvertAll(fields,field=>field(item)),ref column);
                 });
                 var table=(Table<TKey,TTarget>)target.GetTable(database);
                 table.InsertRange(rows);
             };
         }
 
-        private static ConstructorInfo Constructor(Type type)=>type.GetConstructors().Single(constructor=>
-            constructor.IsDefined(typeof(GeneratedRecordConstructorAttribute),inherit:false));
     }
 }

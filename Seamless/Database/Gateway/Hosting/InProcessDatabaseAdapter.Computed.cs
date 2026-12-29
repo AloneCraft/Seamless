@@ -1,4 +1,3 @@
-using System.Reflection;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.Gateway.Sql;
@@ -26,16 +25,15 @@ public sealed partial class InProcessDatabaseAdapter{
                         expression.Inputs.Select(input=>getters[input.Name]).ToArray(),
                         queries.Prepare(expression.Sql,catalog.Name,GatewayComputedExpressions.Parameters(expression.Inputs)));
                 }).ToArray();
-                typeof(InProcessDatabaseAdapter).GetMethod(nameof(RegisterComputed),BindingFlags.Static|BindingFlags.NonPublic)!
-                    .MakeGenericMethod(binding.RecordType).Invoke(null,[this,bound,queries,catalog.Name]);
+                RowMembers.Of(binding.RecordType).RegisterComputed(ComputedValue(this,bound,queries,catalog.Name));
                 this.persistedComputed[binding]=table.Columns.Where(static column=>column.IsComputedPersisted)
                     .Select(column=>(column.Name,getters[column.Name])).ToArray();
             }
         }
     }
     private sealed record ComputedBinding(ColumnCatalog Column,string Sql,ColumnCatalog[] Inputs,Func<object,object?>[] GetInputs,SqlQueryPlan Plan){internal SqlQueryPlan Current{get;set;}=Plan;}
-    private static void RegisterComputed<TRow>(InProcessDatabaseAdapter adapter,ComputedBinding[] expressions,SqlQueryEngine queries,string database) where TRow:struct{
-        GeneratedRowExpression<TRow>.Evaluate=(row,ordinal)=>{
+    private static Func<object,int,object?> ComputedValue(InProcessDatabaseAdapter adapter,ComputedBinding[] expressions,SqlQueryEngine queries,string database)=>
+        (row,ordinal)=>{
             if(computedDepth>=32){throw new SqlQueryException("Computed column evaluation exceeded nesting limit 32.",217);}
             computedDepth++;
             try{
@@ -57,7 +55,6 @@ public sealed partial class InProcessDatabaseAdapter{
                 return SqlScalarConversion.Assign(value,ComparisonHost.ToSqlType(expression.Column.Type));
             }finally{computedDepth--;}
         };
-    }
     internal void NormalizePersistedComputed(SessionContext session){
         foreach(var (binding,columns) in this.persistedComputed){if(columns.Length==0){continue;}using var scope=new ExecutionScope(new(){ParentBudget=this.database.Options.ParentBudget,CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Select(binding.Encode).ToStorage();foreach(var encoded in rows){session.CancellationToken.ThrowIfCancellationRequested();var row=binding.Decode(encoded);var values=columns.ToDictionary(column=>column.Name,column=>column.Get(row));var updated=binding.UpdateRecord(row,binding.MapValues(values));if(!encoded.AsSpan().SequenceEqual(binding.Encode(updated))){binding.SetOrUpdateRecord(this.database,row,updated);}}}
     }

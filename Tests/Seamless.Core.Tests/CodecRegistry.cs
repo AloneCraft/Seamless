@@ -101,6 +101,75 @@ public sealed class CodecRegistry{
             Fixed("01"+"0101000000"+"0102000000",(1,2));
         }
     }
+    /// <summary>書く処理は型ごとに組み立てる。値を1つずつ調べて書く、単純な手本と同じバイトになる。</summary>
+    [Fact,Trait("Category","Unit")]public void WritersMatchTheSimpleForm(){
+        var numbers=new Numbers(true,1,-2,-3,65535,'\uD800',-4,uint.MaxValue,long.MinValue,ulong.MaxValue,BitConverter.Int32BitsToSingle(0x7FC00001),-0d,(Half)1.5,-5,UInt128.MaxValue);
+        var others=new Others(-1.250m,Guid.Parse("00112233-4455-6677-8899-aabbccddeeff"),new(638000000000000000,DateTimeKind.Utc),new(2026,12,26,1,2,3,TimeSpan.FromHours(-5)),
+            new(2026,12,26),new(1,2,3),TimeSpan.FromTicks(-1),"日本\uD800",[0,128,255],[1,null,3],["a",null],Color.Blue,Narrow.B);
+        var optional=new Optional(true,1,-2,'x',1.5m,Guid.Empty,DateTime.MaxValue,(Half)2,Color.Red,Narrow.A,numbers);
+        Same(numbers);Same(others);Same(optional);Same(default(Numbers));Same(default(Others));Same(default(Optional));
+        Same((Numbers?)numbers);Same((Numbers?)null);Same(new[]{numbers,default});Same(new Numbers?[]{numbers,null});
+        Same(new Pack<Pack<Others>>(new(others)));Same(new Pack<(int,string?,Others,int,int,int,int,long)>((1,null,others,2,3,4,5,6)));
+        Same(new{Number=12,Text="日本語",Nested=new{Flag=true,Values=new[]{2,3,5}},Row=others,Color=Color.Blue,Missing=(int?)null});
+        Same(new[]{new[]{1,2},[],[3]});Same(Color.Blue);Same((Narrow?)Narrow.B);Same(new After(1,"a"));Same(new Pack<Others[]>([others]));
+
+        //登録した変換は、列でも、NULL を入れられる列でも、配列でも、列挙型の中でも使う
+        var registry=new Registry();
+        registry.Register<int,Seamless.Execution.Codecs.Serializer<int,Seamless.Collections.Serializers.Blittable<int>>>(new("int-v1"));
+        registry.Register<Before,Text>(new());
+        var custom=(1,(int?)2,new[]{3,4},Color.Blue,new Before(5,"b"),(Before?)new Before(6,"c"));
+        var codec=registry.Get<(int,int?,int[],Color,Before,Before?)>();
+        Assert.Equal(Reference(custom.GetType(),custom,registry),Bytes(codec,custom)[32..]);
+        var decoded=codec.Decode(Bytes(codec,custom));
+        Assert.Equal((custom.Item1,custom.Item2,custom.Item4,custom.Item5,custom.Item6),(decoded.Item1,decoded.Item2,decoded.Item4,decoded.Item5,decoded.Item6));
+        Assert.Equal(custom.Item3,decoded.Item3);
+
+        static void Same<T>(T value){
+            var codec=new Registry().Get<T>();
+            var bytes=Bytes(codec,value);
+            Assert.Equal(Convert.ToHexString(Reference(typeof(T),value,null)),Convert.ToHexString(bytes.AsSpan(32)));
+            Assert.Equal(bytes,Bytes(codec,codec.Decode(bytes)));
+        }
+    }
+    // 保存の形の手本。1つの値の前に印が1バイト付く。NULL を入れられる型と列挙型は、中の値にも印が付く。
+    [Seamless.FLinq.LinqIntercept(false)]private static byte[] Reference(Type type,object? value,Registry? custom){
+        if(custom is not null&&type==typeof(int)){return [4,0,0,0,..BitConverter.GetBytes((int)value!)];}
+        if(custom is not null&&type==typeof(Before)){var text=System.Text.Encoding.UTF8.GetBytes(Text.Of((Before)value!));return [..BitConverter.GetBytes(text.Length),..text];}
+        if(value is null){return [0];}
+        if(Nullable.GetUnderlyingType(type) is{} inner){return [1,..Reference(inner,value,custom)];}
+        if(type.IsEnum){return [1,..Reference(Enum.GetUnderlyingType(type),Convert.ChangeType(value,Enum.GetUnderlyingType(type)),custom)];}
+        IEnumerable<byte> body=value switch{
+            bool flag=>[flag?(byte)1:(byte)0],byte number=>[number],sbyte number=>[unchecked((byte)number)],
+            short number=>BitConverter.GetBytes(number),ushort number=>BitConverter.GetBytes(number),char character=>BitConverter.GetBytes(character),
+            int number=>BitConverter.GetBytes(number),uint number=>BitConverter.GetBytes(number),long number=>BitConverter.GetBytes(number),ulong number=>BitConverter.GetBytes(number),
+            float number=>BitConverter.GetBytes(number),double number=>BitConverter.GetBytes(number),Half number=>BitConverter.GetBytes(number),
+            Int128 number=>BitConverter.GetBytes(number),UInt128 number=>BitConverter.GetBytes(number),
+            decimal number=>decimal.GetBits(number).SelectMany(BitConverter.GetBytes),Guid id=>id.ToByteArray(),
+            DateTime time=>[..BitConverter.GetBytes(time.Ticks),(byte)time.Kind],DateTimeOffset time=>[..BitConverter.GetBytes(time.UtcTicks),..BitConverter.GetBytes((short)time.TotalOffsetMinutes)],
+            DateOnly day=>BitConverter.GetBytes(day.DayNumber),TimeOnly time=>BitConverter.GetBytes(time.Ticks),TimeSpan span=>BitConverter.GetBytes(span.Ticks),
+            string text=>[..BitConverter.GetBytes(text.Length),..text.SelectMany(BitConverter.GetBytes)],
+            Array array=>[..BitConverter.GetBytes(array.Length),..array.Cast<object?>().SelectMany(item=>Reference(type.GetElementType()!,item,custom))],
+            _ when !type.IsValueType=>type.GetProperties().SelectMany(property=>Reference(property.PropertyType,property.GetValue(value),custom)),
+            _=>type.GetFields(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic).OrderBy(static field=>field.MetadataToken)
+                .SelectMany(field=>Reference(field.FieldType,field.GetValue(value),custom))
+        };
+        return [1,..body];
+    }
+    private enum Color{Red,Blue=7}
+    private enum Narrow:byte{A,B=200}
+    private readonly record struct Numbers(bool Flag,byte Tiny,sbyte Signed,short Small,ushort Unsigned,char Letter,int Whole,uint Positive,long Large,ulong Huge,float Single,double Double,Half Half,Int128 Wide,UInt128 Widest);
+    private readonly record struct Others(decimal Money,Guid Id,DateTime Time,DateTimeOffset At,DateOnly Day,TimeOnly Clock,TimeSpan Span,string? Text,byte[]? Blob,int?[]? Items,string?[]? Names,Color Color,Narrow Narrow);
+    private readonly record struct Optional(bool? Flag,byte? Tiny,short? Small,char? Letter,decimal? Money,Guid? Id,DateTime? Time,Half? Half,Color? Color,Narrow? Narrow,Numbers? Numbers);
+    private readonly struct Text:Seamless.Execution.Codecs.IStrategy<Text,Before>{
+        internal static string Of(Before value)=>value.Id+":"+value.Name;
+        public static string FormatId(in Text self)=>"before-v1";
+        public static int GetEncodedLength(ref Text self,Before value)=>System.Text.Encoding.UTF8.GetByteCount(Of(value));
+        public static void Encode(ref Text self,Before value,Span<byte> destination)=>System.Text.Encoding.UTF8.GetBytes(Of(value),destination);
+        public static Before Decode(ref Text self,ReadOnlySpan<byte> source){
+            var parts=System.Text.Encoding.UTF8.GetString(source).Split(':');
+            return new(int.Parse(parts[0]),parts[1]);
+        }
+    }
     [Fact,Trait("Category","Unit")]public void FormatId(){
         {
             //列の名前と生成器の名前だけが違う型は、中の構造体としても、同じ形になる

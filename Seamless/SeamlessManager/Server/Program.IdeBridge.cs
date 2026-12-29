@@ -15,6 +15,7 @@ public static partial class Program{
     private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
     private sealed record IdeBridgeDefinitionParams(string? Id);
     private sealed record IdeCreateRequest(string Name,bool Sample);
+    private sealed record IdeSourceLocationRequest(string ObjectId);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){
         string? solutionArg=null;
@@ -37,10 +38,10 @@ public static partial class Program{
         // 要求は届いた順に1件ずつ処理する。取り消しだけは、処理中でも受け付ける。
         var pending=new System.Collections.Concurrent.ConcurrentDictionary<string,CancellationTokenSource>(StringComparer.Ordinal);
         using var output=new SemaphoreSlim(1);
-        async Task WriteAsync(object message){
+        async Task WriteAsync(object message,JsonSerializerOptions? options=null){
             await output.WaitAsync().ConfigureAwait(false);
             try{
-                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(message,ManagementJson.Options)).ConfigureAwait(false);
+                await Console.Out.WriteLineAsync(JsonSerializer.Serialize(message,options??ManagementJson.Options)).ConfigureAwait(false);
                 await Console.Out.FlushAsync().ConfigureAwait(false);
             }finally{output.Release();}
         }
@@ -55,7 +56,9 @@ public static partial class Program{
             catch(ManagementException error){response=new(request.Id,false,ErrorCode:error.Code,Message:error.Message);}
             catch(Exception error){response=new(request.Id,false,ErrorCode:"Error",Message:error.Message);}
             pending.TryRemove(request.Id??"",out _);
-            await WriteAsync(response).ConfigureAwait(false);
+            // 行と実行結果の値は、画面で桁が変わらない形にする。
+            var values=request.Method is "readRows" or "executeObject" or "executeFunction" or "executeAdHocQuery";
+            await WriteAsync(response,values?ExactNumberJson.Options:null).ConfigureAwait(false);
         }
         var last=Task.CompletedTask;
         while(await Console.In.ReadLineAsync().ConfigureAwait(false) is{} line){
@@ -110,6 +113,20 @@ public static partial class Program{
         if(request.Method is "applicationStatus" or "discardInterruptedImport" or "previewRelease" or "createMigrations" or "applyRelease" or "cloneDevelopment" or "resetDevelopment" or "startProduction" or "stopProduction" or "generations" or "restoreGeneration" or "schemaDiagram" or "editSchemaDiagram"){
             var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
             return new(request.Id,true,await RunSolutionOperationAsync(request,projects,progress,cancellation).ConfigureAwait(false));
+        }
+        if(request.Method=="sourceChanges"){
+            var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
+            // 止まっている開発用は、読む間だけ開く。比べる間まで開いたままにすると、F5 の起動を待たせる。
+            var running=await WithIdeOperationsAsync(serverRoot,request.Target,async operations=>{
+                var database=(await operations.DatabasesAsync(cancellationToken:cancellation).ConfigureAwait(false)).Items.Single(static item=>!item.IsSystem&&!string.IsNullOrEmpty(item.DefinitionId));
+                return await operations.GetDefinitionAsync(database.DefinitionId,cancellation).ConfigureAwait(false);
+            },cancellation).ConfigureAwait(false);
+            return new(request.Id,true,await SourceChanges.ReadAsync(projects,running.Definition,cancellation).ConfigureAwait(false));
+        }
+        if(request.Method=="sourceLocation"){
+            var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
+            var wanted=request.Read<IdeSourceLocationRequest>()??throw new ManagementException("InvalidRequest","開く物を指定してください。");
+            return new(request.Id,true,await SourceLocations.FindAsync(projects,wanted.ObjectId,cancellation).ConfigureAwait(false));
         }
         if(request.Method=="call"){return await CallManagementAsync(request,serverRoot,cancellation).ConfigureAwait(false);}
         if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot,serverRoot));}
@@ -310,10 +327,15 @@ public static partial class Program{
         if(Directory.GetFiles(schema,"*.cs").Length!=2||!File.Exists(path)||!File.Exists(Path.Combine(schema,"Schema.cs"))){return false;}
         // Visual Studio は、テンプレートから作ったファイルの空白と名前空間の書き方を、利用者の設定に整え直す。
         var text=string.Concat(File.ReadAllText(path).Where(letter=>!char.IsWhiteSpace(letter)));
+        // Schema.cs に表を書き始めたソリューションは、取り込みで上書きしない。
+        if(HasDeclaredRow(File.ReadAllText(Path.Combine(schema,"Schema.cs")))){return false;}
         var scope="namespace"+projects.Name+".Schema";
         const string type="publicsealedpartialclassApplicationDatabase(Seamless.Database.DatabaseContainerOptionsoptions):Seamless.Database.DatabaseContainer(options);";
         return text==scope+";"+type||text==scope+"{"+type+"}";
     }
+    // 表・ビュー用の行の型は struct で書く。テンプレートの空の Schema.cs には struct がない。
+    private static bool HasDeclaredRow(string text)=>Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(text).GetRoot().DescendantNodes()
+        .OfType<Microsoft.CodeAnalysis.CSharp.Syntax.StructDeclarationSyntax>().Any();
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){
         var connection=request.Read<ExternalConnectionRequest>();
         if(connection is null||connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}

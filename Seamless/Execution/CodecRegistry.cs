@@ -30,6 +30,7 @@ public sealed class CodecRegistry{
     private readonly Dictionary<Type,object> originals=[];
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,MemberInfo[]> members=new();
     private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,CanonicalFieldReader> fieldReaders=new();
+    private readonly global::System.Collections.Concurrent.ConcurrentDictionary<Type,CanonicalFieldWriter> fieldWriters=new();
     private bool frozen;
     private ResourceBudget? graphBudget;
     private CancellationToken graphCancellation;
@@ -258,7 +259,11 @@ public sealed class CodecRegistry{
                 WriteDefaultByteArray((byte[])value,ref writer);
                 return;
             }
-            foreach(var element in array){this.Write(type.GetElementType()!,element,ref writer);}
+            Elements.Of(type.GetElementType()!).Write(this,array,ref writer);
+            return;
+        }
+        if(RuntimeFeature.IsDynamicCodeSupported){
+            this.fieldWriters.GetOrAdd(type,static (owner,registry)=>registry.BuildFieldWriter(owner),this)(this,value,ref writer);
             return;
         }
         foreach(var member in this.GetMembers(type)){this.Write(MemberType(member),MemberValue(member,value),ref writer);}
@@ -307,10 +312,7 @@ public sealed class CodecRegistry{
             if(type==typeof(byte[])&&!this.registered.ContainsKey(typeof(byte))){
                 return ReadDefaultByteArray(count,ref reader);
             }
-            var elementType=type.GetElementType()!;
-            var array=Array.CreateInstance(elementType,count);
-            for(var i=0;i<count;i++){array.SetValue(this.Read(elementType,ref reader),i);}
-            return array;
+            return Elements.Of(type.GetElementType()!).Read(this,count,ref reader);
         }
         if(RuntimeFeature.IsDynamicCodeSupported&&this.fieldReaders.TryGetValue(type,out var cachedReader)){
             return this.ReadFields(type,cachedReader,ref reader);
@@ -363,6 +365,113 @@ public sealed class CodecRegistry{
 
     private delegate T CanonicalValueReader<T>(CodecRegistry registry,ref Decoder reader);
     private delegate void CanonicalFieldReader(CodecRegistry registry,object value,ref Decoder reader);
+    private delegate void CanonicalValueWriter<T>(CodecRegistry registry,ref T value,ref Encoder writer);
+    private delegate void CanonicalFieldWriter(CodecRegistry registry,object value,ref Encoder writer);
+
+    // 配列の要素。要素の型ごとに1回だけ作る。
+    private abstract class Elements{
+        private static readonly ConditionalWeakTable<Type,Elements> Known=new();
+        internal static Elements Of(Type element)=>Known.GetValue(element,static type=>(Elements)Activator.CreateInstance(typeof(Elements<>).MakeGenericType(type))!);
+        internal abstract void Write(CodecRegistry registry,Array array,ref Encoder writer);
+        internal abstract Array Read(CodecRegistry registry,int count,ref Decoder reader);
+    }
+    private sealed class Elements<T>:Elements{
+        internal override void Write(CodecRegistry registry,Array array,ref Encoder writer){foreach(var item in (T[])array){registry.Write(typeof(T),item,ref writer);}}
+        internal override Array Read(CodecRegistry registry,int count,ref Decoder reader){
+            var array=new T[count];
+            for(var i=0;i<count;i++){array[i]=registry.ReadField<T>(ref reader);}
+            return array;
+        }
+    }
+
+    // ---- 書く側。読む側と同じく、型ごとに1回だけ処理を組み立てる。書くバイトは Write と同じ。 ----
+    private CanonicalValueWriter<T>? PrepareValueWriter<T>(){
+        var type=typeof(T);
+        if(!RuntimeFeature.IsDynamicCodeSupported||!this.WritesFieldsInPlace(type)){return null;}
+        var method=new DynamicMethod("WriteCanonicalValue",typeof(void),
+            [typeof(CodecRegistry),type.MakeByRefType(),typeof(Encoder).MakeByRefType()],typeof(CodecRegistry).Module,true);
+        var il=method.GetILGenerator();
+        EmitWriteMarker(il);
+        this.EmitWriteFields(il,type,()=>il.Emit(OpCodes.Ldarg_1));
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<CanonicalValueWriter<T>>();
+    }
+    private CanonicalFieldWriter BuildFieldWriter(Type owner){
+        var method=new DynamicMethod("WriteCanonicalFields",typeof(void),
+            [typeof(CodecRegistry),typeof(object),typeof(Encoder).MakeByRefType()],typeof(CodecRegistry).Module,true);
+        var il=method.GetILGenerator();
+        this.EmitWriteFields(il,owner,()=>{
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(owner.IsValueType?OpCodes.Unbox:OpCodes.Castclass,owner);
+        });
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<CanonicalFieldWriter>();
+    }
+    private bool WritesFieldsInPlace(Type type)=>
+        type.IsValueType&&!type.IsEnum&&!IsScalar(type)&&Nullable.GetUnderlyingType(type) is null&&!this.registered.ContainsKey(type);
+    private void EmitWriteFields(ILGenerator il,Type type,Action loadOwner){
+        foreach(var member in this.GetMembers(type)){
+            if(member is FieldInfo nested&&this.WritesFieldsInPlace(nested.FieldType)){
+                EmitWriteMarker(il);
+                this.EmitWriteFields(il,nested.FieldType,()=>{loadOwner();il.Emit(OpCodes.Ldflda,nested);});
+                continue;
+            }
+            var column=MemberType(member);
+            var (method,argument)=this.ResolveFieldWriter(column);
+            if(column.IsEnum&&argument!=column){EmitWriteMarker(il);}
+            if(!method.IsStatic){il.Emit(OpCodes.Ldarg_0);}
+            loadOwner();
+            if(member is FieldInfo field){il.Emit(OpCodes.Ldfld,field);}
+            else{il.Emit(OpCodes.Callvirt,((PropertyInfo)member).GetMethod!);}
+            il.Emit(OpCodes.Ldarg_2);
+            il.Emit(OpCodes.Call,method);
+        }
+    }
+    private static void EmitWriteMarker(ILGenerator il){
+        il.Emit(OpCodes.Ldarg_2);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Call,typeof(Encoder).GetMethod(nameof(Encoder.Byte))!);
+    }
+    private (MethodInfo Method,Type Argument) ResolveFieldWriter(Type column){
+        var method=nameof(WriteField);
+        var type=column;
+        if(!this.registered.ContainsKey(column)){
+            var inner=column.IsEnum?Enum.GetUnderlyingType(column):Nullable.GetUnderlyingType(column);
+            if(inner is null){
+                if(IsScalar(column)&&column!=typeof(string)){method=nameof(WriteScalarField);}
+            }else if(!this.registered.ContainsKey(inner)&&!inner.IsEnum&&IsScalar(inner)){
+                method=column.IsEnum?nameof(WriteScalarField):nameof(WriteNullableScalarField);
+                type=inner;
+            }
+        }
+        return (typeof(CodecRegistry).GetMethod(method,BindingFlags.Instance|BindingFlags.Static|BindingFlags.NonPublic)!.MakeGenericMethod(type),type);
+    }
+    private void WriteField<T>(T value,ref Encoder writer)=>this.Write(typeof(T),value,ref writer);
+    private static void WriteNullableScalarField<T>(T? value,ref Encoder writer) where T:struct{
+        if(value is not{} present){writer.Byte(0);return;}
+        writer.Byte(1);
+        WriteScalarField(present,ref writer);
+    }
+    private static void WriteScalarField<T>(T value,ref Encoder writer) where T:struct{
+        writer.Byte(1);
+        if(typeof(T)==typeof(bool)){writer.Byte((byte)(Unsafe.As<T,bool>(ref value)?1:0));}
+        else if(typeof(T)==typeof(byte)||typeof(T)==typeof(sbyte)){writer.Byte(Unsafe.As<T,byte>(ref value));}
+        else if(typeof(T)==typeof(short)||typeof(T)==typeof(ushort)||typeof(T)==typeof(char)||typeof(T)==typeof(Half)){writer.Int16(Unsafe.As<T,short>(ref value));}
+        else if(typeof(T)==typeof(int)||typeof(T)==typeof(uint)||typeof(T)==typeof(float)){writer.Int32(Unsafe.As<T,int>(ref value));}
+        else if(typeof(T)==typeof(long)||typeof(T)==typeof(ulong)||typeof(T)==typeof(double)){writer.Int64(Unsafe.As<T,long>(ref value));}
+        else if(typeof(T)==typeof(Guid)){
+            Span<byte> bytes=stackalloc byte[16];Unsafe.As<T,Guid>(ref value).TryWriteBytes(bytes);writer.Bytes(bytes);
+        }else if(typeof(T)==typeof(decimal)){
+            Span<int> parts=stackalloc int[4];decimal.GetBits(Unsafe.As<T,decimal>(ref value),parts);
+            foreach(var part in parts){writer.Int32(part);}
+        }else if(typeof(T)==typeof(DateTime)){var date=Unsafe.As<T,DateTime>(ref value);writer.Int64(date.Ticks);writer.Byte((byte)date.Kind);}
+        else if(typeof(T)==typeof(DateTimeOffset)){var time=Unsafe.As<T,DateTimeOffset>(ref value);writer.Int64(time.UtcTicks);writer.Int16((short)time.TotalOffsetMinutes);}
+        else if(typeof(T)==typeof(DateOnly)){writer.Int32(Unsafe.As<T,DateOnly>(ref value).DayNumber);}
+        else if(typeof(T)==typeof(TimeOnly)){writer.Int64(Unsafe.As<T,TimeOnly>(ref value).Ticks);}
+        else if(typeof(T)==typeof(TimeSpan)){writer.Int64(Unsafe.As<T,TimeSpan>(ref value).Ticks);}
+        else if(typeof(T)==typeof(Int128)||typeof(T)==typeof(UInt128)){writer.Int128(Unsafe.As<T,UInt128>(ref value));}
+        else{throw new global::System.Diagnostics.UnreachableException();}
+    }
 
     private CanonicalValueReader<T>? PrepareValueReader<T>(){
         var type=typeof(T);
@@ -552,17 +661,21 @@ public sealed class CodecRegistry{
         private readonly CodecRegistry registry=registry;
         private readonly byte[] header=header;
         private readonly CanonicalValueReader<T>? unboxedRoot=registry.PrepareValueReader<T>();
+        private readonly CanonicalValueWriter<T>? unboxedWriter=registry.PrepareValueWriter<T>();
+        private void Write(T value,ref Encoder writer){
+            writer.Bytes(this.header);
+            if(this.unboxedWriter is{} write){write(this.registry,ref value,ref writer);}
+            else{this.registry.Write(typeof(T),value,ref writer);}
+        }
         public string FormatId=>CanonicalFormat+":"+Convert.ToHexString(this.header);
         public int GetEncodedLength(T value){
             var writer=new Encoder(default,true);
-            writer.Bytes(this.header);
-            this.registry.Write(typeof(T),value,ref writer);
+            this.Write(value,ref writer);
             return writer.Position;
         }
         public void Encode(T value,Span<byte> destination){
             var writer=new Encoder(destination,false);
-            writer.Bytes(this.header);
-            this.registry.Write(typeof(T),value,ref writer);
+            this.Write(value,ref writer);
             if(writer.Position!=destination.Length){throw new InvalidDataException("Destination length does not match the codec length.");}
         }
         public T Decode(ReadOnlySpan<byte> source){

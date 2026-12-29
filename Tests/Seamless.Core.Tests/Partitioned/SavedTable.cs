@@ -311,7 +311,8 @@ public sealed partial class SavedTable{
         //読めない保存なら、今の内容は変わらない
         rows.Put(1,2,1);
         expected[1]=2;
-        var path=Path.Combine(FolderOf(root),Names(root,"rows-*").Single());
+        //Windows では、表が開いている行のファイルは外から書けない。毎回読み直す一覧のファイルを壊す
+        var path=Path.Combine(FolderOf(root),Names(root,OperatingSystem.IsWindows()?"list-*":"rows-*").Single());
         var bytes=File.ReadAllBytes(path);
         using(var file=new FileStream(path,new FileStreamOptions{Access=FileAccess.Write,Share=FileShare.ReadWrite|FileShare.Delete})){
             file.Position=bytes.Length-20;

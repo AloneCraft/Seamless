@@ -19,6 +19,18 @@ public enum TriggerEvent{
     Delete=4
 }
 
+/// <summary>SQL の処理系が、行を object のまま渡す表の操作。型付きの操作へ直接つなぐ。</summary>
+internal interface IBoxedRows{
+    void Insert(object row);
+    void Delete(object key);
+    /// <summary>キーも変わる書き換え。先のキーの行が既にあれば false。</summary>
+    bool Replace(object key,object row);
+    /// <summary>キーが変わらない書き換え。</summary>
+    void Set(object row);
+    object KeyOf(object row);
+    object? Find(object key);
+}
+
 /// <summary>
 /// 表(関係)。保存された表・取引の中の表・表の式(Where/Union/Except/Intersect の結果や行の集まり)を同じ型で表す。
 /// </summary>
@@ -29,7 +41,13 @@ public enum TriggerEvent{
 /// 表ではない式へ書き込むと例外になる(解析器はコンパイルエラーにする)。
 /// </remarks>
 [CollectionBuilder(typeof(TableBuilder),nameof(TableBuilder.Create))]
-public class Table<TKey,TRecord>:IEnumerable<TRecord> where TKey:notnull{
+public class Table<TKey,TRecord>:IEnumerable<TRecord>,IBoxedRows where TKey:notnull{
+    void IBoxedRows.Insert(object row)=>this.Insert((TRecord)row);
+    void IBoxedRows.Delete(object key)=>this.Delete((TKey)key);
+    bool IBoxedRows.Replace(object key,object row)=>this.Replace((TKey)key,(TRecord)row);
+    void IBoxedRows.Set(object row){var typed=(TRecord)row;this[this.GetKey(typed)]=typed;}
+    object IBoxedRows.KeyOf(object row)=>this.GetKey((TRecord)row);
+    object? IBoxedRows.Find(object key)=>this.TryGetValue((TKey)key,out var row)?row:null;
     private readonly TableExpression<TKey,TRecord>? expression;
 
     /// <summary>保存された表・取引の中の表(派生の型)が使う。</summary>

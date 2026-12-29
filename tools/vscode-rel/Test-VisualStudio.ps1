@@ -9,7 +9,7 @@ $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'Install-VisualStudio.ps1') -BuildOnly -ExtensionsRoot $ExtensionsRoot -ServerPath $ServerPath -VisualStudioPath $VisualStudioPath
 $exe=Join-Path $target 'EditorTests.exe'
 $references=@(($debugReferences+$relReferences+$pkgReferences) | Sort-Object -Unique)
-$tests=@('SeamlessAttach.test.cs','RelationalWorkspaceEdit.test.cs','SeamlessDbApp.test.cs','SeamlessDbBridgeClient.cs','SeamlessDbAppBridge.cs','SeamlessDbPage.cs') | ForEach-Object { Join-Path $source "VisualStudio\$_" }
+$tests=@('SeamlessAttach.test.cs','RelationalWorkspaceEdit.test.cs','SeamlessDbApp.test.cs','SeamlessDbBridgeClient.cs','SeamlessDbAppBridge.cs','SeamlessDbPage.cs','SeamlessDbErrorWindow.cs') | ForEach-Object { Join-Path $source "VisualStudio\$_" }
 & $compiler /nologo /target:exe "/out:$exe" $references $debugSources $relSources $tests
 if($LASTEXITCODE -ne 0){throw 'Visual Studio 拡張の試験のビルドに失敗しました。'}
 $search=@($ide,"$ide\PrivateAssemblies","$ide\PublicAssemblies") + @(($debugLibs+$libs) | Where-Object { [IO.Path]::IsPathRooted($_) } | ForEach-Object { Split-Path -Parent $_ })

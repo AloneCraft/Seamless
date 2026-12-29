@@ -16,6 +16,7 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
     private readonly string solutionRoot;
     private readonly object gate=new object();
     private readonly object writing=new object();
+    private readonly StringBuilder reason=new StringBuilder();
     private Process process;
     private int sequence;
     private bool disposed;
@@ -38,9 +39,20 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
             UseShellExecute=false,
             RedirectStandardInput=true,
             RedirectStandardOutput=true,
+            RedirectStandardError=true,
+            StandardErrorEncoding=new UTF8Encoding(false),
             StandardOutputEncoding=new UTF8Encoding(false)
         };
         this.process=Process.Start(start)??throw new InvalidOperationException("ide-management-bridge を起動できませんでした。");
+        lock(this.reason){this.reason.Clear();}
+        this.process.ErrorDataReceived+=(_,args)=>{
+            if(args.Data==null){return;}
+            lock(this.reason){
+                this.reason.AppendLine(args.Data);
+                if(this.reason.Length>2000){this.reason.Remove(0,this.reason.Length-2000);}
+            }
+        };
+        this.process.BeginErrorReadLine();
     }
 
     /// <summary>target は production(運用用)または development(開発用)。省略時は開発用。</summary>
@@ -57,8 +69,15 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
                 using(cancellationToken.Register(()=>this.Write(this.NextId(),"cancel",new{id},null))){
                     while(true){
                         var line=this.process.StandardOutput.ReadLine();
-                        if(line==null){throw new IOException("ide-management-bridge が応答前に終了しました。");}
-                        var response=JObject.Parse(line);
+                        if(line==null){
+                            // 標準エラーを読み終えてから、起動できなかった理由を添える。次の要求で起動し直す。
+                            var ended=this.process;
+                            ended?.WaitForExit();
+                            string reason;
+                            lock(this.reason){reason=this.reason.ToString().Trim();}
+                            throw new IOException("DB の管理プログラムが終了しました。"+reason);
+                        }
+                        var response=Parse(line);
                         // 取り消しの受付の返事など、この要求以外の行は読み飛ばす。
                         if(response.Value<string>("id")!=id){continue;}
                         if(response["progress"]!=null){
@@ -73,6 +92,11 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
                 }
             }
         });
+    }
+
+    /// <summary>日付に見える文字の値を、日付へ読み替えて書式や時差を変えてしまわないように読む。</summary>
+    internal static JObject Parse(string json){
+        using(var reader=new JsonTextReader(new StringReader(json)){DateParseHandling=DateParseHandling.None}){return JObject.Load(reader);}
     }
 
     private string NextId()=>Interlocked.Increment(ref this.sequence).ToString(System.Globalization.CultureInfo.InvariantCulture);

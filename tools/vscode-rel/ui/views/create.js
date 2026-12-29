@@ -9,7 +9,7 @@ async function 描く(場所, 引数, 文脈) {
     const 中 = 要素('div');
     const 下 = 要素('div');
     入れ替え(場所, 中, 作業.場所, 下);
-    const 状態 = await 作業.実行('場所を確認しています。', () => 文脈.要求('workspaceStatus'));
+    const 状態 = await 作業.実行('場所を確認しています。', () => 文脈.要求('workspaceStatus'), { 読み: true });
     if (!状態) {
         return;
     }

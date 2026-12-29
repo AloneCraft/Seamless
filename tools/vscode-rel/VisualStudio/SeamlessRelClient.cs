@@ -33,7 +33,7 @@ internal sealed class SeamlessRelClient:ILanguageClient,ILanguageClientCustomMes
     public string Name=>"Seamless REL";
     public IEnumerable<string> ConfigurationSections=>Array.Empty<string>();
     public object InitializationOptions=>new{_seamlessApplyChanges=true};
-    public IEnumerable<string> FilesToWatch=>new[]{"**/*.cs"};
+    public IEnumerable<string> FilesToWatch=>new[]{"**/*.cs","**/*.rel"};
     public bool ShowNotificationOnInitializeFailed=>true;
     public event AsyncEventHandler<EventArgs> StartAsync;
     public event AsyncEventHandler<EventArgs> StopAsync{add{}remove{}}

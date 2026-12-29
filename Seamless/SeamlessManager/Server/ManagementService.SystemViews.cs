@@ -102,8 +102,9 @@ public sealed partial class ManagementService{
 
         TableRows Page<T>(global::Seamless.Collections.ISet<T> rows,long version){
             if(request.ExpectedVersion is{} expected&&expected!=version){throw new ManagementException("CatalogChanged","システムビューの公開版が変わりました。");}
-            return NativeRuntime.ReadRows(rows,static row=>row,null,typeof(T),request,version,cancellation,
-                static row=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(row,ManagementJson.Options)))) with{KeyMembers=[]};
+            return NativeRuntime.ReadRows(rows,new(Json,Json,static row=>Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(row,ManagementJson.Options))),
+                RuntimeValueJson.Columns(typeof(T)),[]),null,request,version,cancellation);
+            static JsonElement Json(T row)=>JsonSerializer.SerializeToElement(row,ManagementJson.Options);
         }
     }
 

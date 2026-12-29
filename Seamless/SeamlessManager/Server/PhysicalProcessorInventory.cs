@@ -84,7 +84,7 @@ internal static class PhysicalProcessorInventory{
             foreach(var entry in Directory.EnumerateDirectories(cache,"index*")){
                 var level=File.ReadAllText(Path.Combine(entry,"level")).Trim();
                 var kind=File.ReadAllText(Path.Combine(entry,"type")).Trim();
-                var size=File.ReadAllText(Path.Combine(entry,"size")).Trim();
+                var size=LinuxCacheBytes(File.ReadAllText(Path.Combine(entry,"size")).Trim());
                 var list=File.ReadAllText(Path.Combine(entry,"shared_cpu_list")).Trim();
                 var processors=LinuxProcessors(list);
                 if(processors.Length>0&&int.TryParse(level,out var number)){
@@ -94,6 +94,14 @@ internal static class PhysicalProcessorInventory{
         }
         return [..cores.Values.Where(processors=>processors.Length>0).Select((processors,index)=>Core(index,processors,"Linux sysfs")),
             ..caches.Values.Select((cache,index)=>SharedCache(index,cache.Level,cache.Kind,cache.Size,cache.Processors,"Linux sysfs"))];
+    }
+
+    /// <summary>sysfs の "32K" や "8M" を、Windows と同じバイト数にする。読めない表記は空にする。</summary>
+    internal static string LinuxCacheBytes(string size){
+        var scale=size.Length==0?1L:size[^1] switch{'K'=>1L<<10,'M'=>1L<<20,'G'=>1L<<30,_=>1L};
+        var digits=scale==1?size:size[..^1];
+        if(!long.TryParse(digits,System.Globalization.NumberStyles.None,System.Globalization.CultureInfo.InvariantCulture,out var value)||value<=0||value>long.MaxValue/scale){return "";}
+        return (value*scale).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private static string[] LinuxProcessors(string ranges){

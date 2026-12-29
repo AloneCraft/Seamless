@@ -35,6 +35,9 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private SeamlessDbAppBridge bridge;
     private FileSystemWatcher running;
     private readonly System.Windows.Threading.DispatcherTimer changed=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(300)};
+    // 保存された C# と .rel。続けて保存したときは、最後の1回だけ調べる。
+    private readonly List<FileSystemWatcher> sources=new List<FileSystemWatcher>();
+    private readonly System.Windows.Threading.DispatcherTimer saved=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};
     private string root;
     private Tuple<string,object,string> requested;
     // 作るために閉じて開き直す間は、ソリューションの出入りに反応しない。
@@ -57,6 +60,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         SolutionEvents.OnAfterCloseFolder+=this.OnSolutionChanged;
         VSColorTheme.ThemeChanged+=this.OnThemeChanged;
         this.changed.Tick+=this.OnRunningChanged;
+        this.saved.Tick+=this.OnSourceSaved;
         KnownUIContexts.DebuggingContext.UIContextChanged+=this.OnDebuggingChanged;
         this.Reload();
     }
@@ -86,6 +90,25 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         // Server は、別の名前で書き終えてから、この名前へ変える。
         this.running.Renamed+=(_,args)=>restart(_,args);
         this.running.EnableRaisingEvents=true;
+        if(SeamlessDbAppBridge.SchemaFolder(folder) is not{} schema){return;}
+        // 保存した C# と DB の違いを、一覧の印へ映す。ビルドが作るファイルでは調べない。
+        FileSystemEventHandler edited=(_,args)=>{
+            var first=args.Name?.Split(Path.DirectorySeparatorChar)[0];
+            if(first=="obj"||first=="bin"){return;}
+            this.saved.Dispatcher.BeginInvoke(new Action(()=>{
+                this.saved.Stop();
+                this.saved.Start();
+            }));
+        };
+        foreach(var filter in new[]{"*.cs","*.rel"}){
+            var watcher=new FileSystemWatcher(schema,filter){IncludeSubdirectories=true};
+            watcher.Created+=edited;
+            watcher.Changed+=edited;
+            watcher.Deleted+=edited;
+            watcher.Renamed+=(_,args)=>edited(_,args);
+            watcher.EnableRaisingEvents=true;
+            this.sources.Add(watcher);
+        }
     }
     // デバッグを止めた Server は強制終了になり、接続用のファイルが残る。終了そのものでも読み直す。
     private void OnDebuggingChanged(object sender,UIContextChangedEventArgs args){
@@ -96,6 +119,10 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private void OnRunningChanged(object sender,EventArgs args){
         this.changed.Stop();
         this.bridge?.Refresh();
+    }
+    private void OnSourceSaved(object sender,EventArgs args){
+        this.saved.Stop();
+        this.bridge?.SourceChanged();
     }
     private void OnThemeChanged(ThemeChangedEventArgs args){
         if(this.view?.CoreWebView2 is{} core){
@@ -232,6 +259,9 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private void CloseView(){
         this.running?.Dispose();
         this.running=null;
+        this.sources.ForEach(watcher=>watcher.Dispose());
+        this.sources.Clear();
+        this.saved.Stop();
         this.changed.Stop();
         this.bridge?.Dispose();
         this.bridge=null;
@@ -286,6 +316,14 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         return DataProtection.DecryptString(this.connections[index].EncryptedConnectionString);
     }
     void ISeamlessDbHost.Copy(string text)=>Clipboard.SetDataObject(text,true);
+    int? ISeamlessDbHost.ShowError(string text,string[] actions){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var dialog=new SeamlessDbErrorWindow(text,actions);
+        dialog.ShowModal();
+        // 閉じた後に、直す欄へそのまま入力できるようにする。
+        this.view?.Focus();
+        return dialog.Chosen;
+    }
     string ISeamlessDbHost.SelectFolder(string title){
         using var dialog=new System.Windows.Forms.FolderBrowserDialog{Description=title,ShowNewFolderButton=true,SelectedPath=this.root};
         return dialog.ShowDialog()==System.Windows.Forms.DialogResult.OK?dialog.SelectedPath:null;
@@ -381,14 +419,25 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         return VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,text,"SeamlessDB",
             OLEMSGICON.OLEMSGICON_QUERY,OLEMSGBUTTON.OLEMSGBUTTON_YESNO,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_SECOND)==yes;
     }
-    void ISeamlessDbHost.OpenDocument(string path,int start,int length){
+    void ISeamlessDbHost.ShowUnsaved(int count)=>this.Caption=(count>0?"● ":"")+"SeamlessDB";
+    void ISeamlessDbHost.OpenDocument(string path,int start,int length,string find,int line,int column){
         ThreadHelper.ThrowIfNotOnUIThread();
         VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider,path,VSConstants.LOGVIEWID_Code,out _,out _,out IVsWindowFrame frame);
         ErrorHandler.ThrowOnFailure(frame.Show());
-        if(length>0&&VsShellUtilities.GetTextView(frame) is{} text&&
-            ErrorHandler.Succeeded(text.GetLineAndColumn(start,out var line,out var column))&&ErrorHandler.Succeeded(text.GetLineAndColumn(start+length,out var lastLine,out var lastColumn))){
-            text.SetSelection(line,column,lastLine,lastColumn);
-            text.EnsureSpanVisible(new TextSpan{iStartLine=line,iStartIndex=column,iEndLine=lastLine,iEndIndex=lastColumn});
+        if(VsShellUtilities.GetTextView(frame) is not{} text){return;}
+        if(line>0){
+            text.SetCaretPos(line-1,column-1);
+            text.EnsureSpanVisible(new TextSpan{iStartLine=line-1,iStartIndex=column-1,iEndLine=line-1,iEndIndex=column-1});
+            return;
+        }
+        if(find!=null&&ErrorHandler.Succeeded(text.GetBuffer(out var buffer))&&ErrorHandler.Succeeded(buffer.GetLastLineIndex(out var endLine,out var endColumn))&&
+            ErrorHandler.Succeeded(buffer.GetLineText(0,0,endLine,endColumn,out var content))){
+            (start,length)=SeamlessDbAppBridge.Locate(content,start,length,find);
+        }
+        if(length>0&&
+            ErrorHandler.Succeeded(text.GetLineAndColumn(start,out var firstLine,out var firstColumn))&&ErrorHandler.Succeeded(text.GetLineAndColumn(start+length,out var lastLine,out var lastColumn))){
+            text.SetSelection(firstLine,firstColumn,lastLine,lastColumn);
+            text.EnsureSpanVisible(new TextSpan{iStartLine=firstLine,iStartIndex=firstColumn,iEndLine=lastLine,iEndIndex=lastColumn});
         }
     }
 }

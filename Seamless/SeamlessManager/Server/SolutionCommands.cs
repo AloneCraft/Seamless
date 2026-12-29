@@ -18,10 +18,20 @@ internal static class SolutionCommands{
             await process.WaitForExitAsync(cancellation).ConfigureAwait(false);
             var text=await output.ConfigureAwait(false)+await error.ConfigureAwait(false);
             if(process.ExitCode!=0){
-                var problems=text.Split('\n').Select(line=>line.Trim()).Where(line=>line.Contains("error",StringComparison.OrdinalIgnoreCase)).Distinct().Take(10).ToArray();
-                throw new ManagementException("BuildFailed",failure+Environment.NewLine+(problems.Length==0?text.Trim():string.Join(Environment.NewLine,problems)));
+                throw new ManagementException("BuildFailed",failure+Environment.NewLine+DescribeProblems(text));
             }
         }catch(OperationCanceledException){process.Kill(true);throw;}
+    }
+    /// <summary>ビルドの出力から誤りの行だけを選ぶ。警告の文に error という語があっても誤りとは数えない。</summary>
+    internal static string DescribeProblems(string output){
+        const int shown=10;
+        // 例: C:\Shop\Schema.cs(3,5): error CS1002: ; が必要です [C:\Shop\Shop.Schema.csproj]
+        var problems=output.Split('\n').Select(static line=>line.Trim())
+            .Where(static line=>System.Text.RegularExpressions.Regex.IsMatch(line,@"(^|:)\s*(\w+\s+)?error(\s+[A-Za-z]+[0-9]+)?\s*:",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+            .Select(static line=>System.Text.RegularExpressions.Regex.Replace(line,@"\s+\[[^\[\]]+proj(::[^\[\]]*)?\]$","")).Distinct().ToArray();
+        if(problems.Length==0){return output.Trim();}
+        var text=string.Join(Environment.NewLine,problems.Take(shown));
+        return problems.Length>shown?text+Environment.NewLine+"ほかに "+(problems.Length-shown)+" 件あります。":text;
     }
     /// <summary>ビルド済みの Server に1つの処理をさせ、結果を受け取る。失敗は例外にする。</summary>
     internal static async Task<ReleaseOutcome> RunServerAsync(DevelopmentProjects projects,string configuration,string action,string? approval,string? source,Action<string>? phase,CancellationToken cancellation){

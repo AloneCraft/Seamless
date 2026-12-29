@@ -60,6 +60,10 @@ public sealed class DatabaseQuery{
     public Type ResultType{get;}
     public IReadOnlyList<DatabaseQueryParameter> Parameters{get;}
 
+    /// <summary>結果を JSON へ書く、生成した処理。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public QueryValues? Values{get;init;}
+
     /// <summary>生成された段階比較用の読み取り口を一度だけ開く。</summary>
     [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
     public Func<DatabaseContainer,CancellationToken,DatabaseQueryStageSession>? OpenStageSession{get;init;}
@@ -80,7 +84,14 @@ public sealed class DatabaseQuery{
     }
 }
 
-public sealed record DatabaseQueryParameter(string Name,Type Type);
+public sealed record DatabaseQueryParameter(string Name,Type Type){
+    /// <summary>JSON の引数を読む、生成した処理。無いときは、名前だけが分かる型(関係言語の引数など)。</summary>
+    [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]
+    public Func<global::System.Text.Json.JsonElement,object?>? Read{get;init;}
+    /// <summary>名前と型で比べる。読む処理は、引数の意味に入らない。</summary>
+    public bool Equals(DatabaseQueryParameter? other)=>other is not null&&this.Name==other.Name&&this.Type==other.Type;
+    public override int GetHashCode()=>HashCode.Combine(this.Name,this.Type);
+}
 
 /// <summary>一回の段階比較で読み取り時点を保持する。各結果の列挙は破棄前に完了する。</summary>
 [global::System.ComponentModel.EditorBrowsable(global::System.ComponentModel.EditorBrowsableState.Never)]

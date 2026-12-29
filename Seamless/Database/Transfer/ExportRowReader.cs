@@ -9,13 +9,13 @@ namespace Seamless.Database.Transfer;
 internal sealed class ExportRowReader(IEnumerable source,IReadOnlyList<ExportColumn> columns,IProgress<GeneratedTableLoadProgress>? progress,string name):DbDataReader{
     private readonly IEnumerator rows=source.GetEnumerator();
     private readonly object?[] values=new object?[columns.Count];
-    private PropertyInfo[]? properties;
+    private Func<object,object?>[]? getters;
     public long Count{get;private set;}
     public override bool Read(){
         if(!this.rows.MoveNext()){return false;}
         var row=this.rows.Current!;
-        this.properties??=columns.Select(column=>row.GetType().GetProperty(column.PropertyName,BindingFlags.Public|BindingFlags.Instance)!).ToArray();
-        for(var index=0;index<this.values.Length;index++){this.values[index]=Value(this.properties[index].GetValue(row));}
+        this.getters??=[..columns.Select(column=>RowGetters.Of(row.GetType(),column.PropertyName))];
+        for(var index=0;index<this.values.Length;index++){this.values[index]=Value(this.getters[index](row));}
         this.Count++;
         if(progress is not null&&this.Count%10_000==0){progress.Report(new(name,this.Count,false));}
         return true;

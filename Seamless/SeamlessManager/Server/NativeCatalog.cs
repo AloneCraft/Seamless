@@ -151,6 +151,15 @@ internal static class NativeCatalog{
     // Tables と [Key] で書いた行の生成された Key(IRecord<キーの型> の Key)は列ではない(キーの型の列は行の同じ名前の列として並ぶ)。
     // 手で書いた IRecord<TKey> の行(取引を通さない表の行など)の Key は本物の列なので残す(判定は値の JSON 化と同じ)。
     private static bool IsRecordKey(Type type,PropertyInfo property)=>property.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(type);
-    private static CatalogField[] Fields(Type type)=>type.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.GetIndexParameters().Length==0&&!IsRecordKey(type,property)).Select(property=>new CatalogField(property.Name,Display(property.PropertyType))).Concat(type.GetFields(BindingFlags.Public|BindingFlags.Instance).Select(field=>new CatalogField(field.Name,Display(field.FieldType)))).ToArray();
+    // 空の値を持てるかは、値の JSON 化(RuntimeValueJson)と同じ規則で決める。
+    private static CatalogField[] Fields(Type type){
+        var nullability=new NullabilityInfoContext();
+        return type.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(property=>property.GetIndexParameters().Length==0&&!IsRecordKey(type,property))
+            .Select(property=>Field(property.Name,property.PropertyType,()=>nullability.Create(property)))
+            .Concat(type.GetFields(BindingFlags.Public|BindingFlags.Instance).Select(field=>Field(field.Name,field.FieldType,()=>nullability.Create(field)))).ToArray();
+        static CatalogField Field(string name,Type type,Func<System.Reflection.NullabilityInfo> read)=>new(name,Display(type)){
+            IsNullable=type.IsValueType?Nullable.GetUnderlyingType(type) is not null:read().ReadState!=NullabilityState.NotNull
+        };
+    }
     private static string Display(Type type)=>type.FullName??type.ToString();
 }

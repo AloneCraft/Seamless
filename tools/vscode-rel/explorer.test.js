@@ -14,7 +14,9 @@ function fakeVscode(folders) {
         ThemeIcon: class { constructor(id) { this.id = id; } },
         TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
         debug: { onDidTerminateDebugSession(run) { this.terminated = run; return { dispose() { } }; } },
+        Uri: { from: parts => parts },
         workspace: {
+            onDidSaveTextDocument(run) { this.saved = run; return { dispose() { } }; },
             workspaceFolders: folders, getWorkspaceFolder: () => folders[0],
             createFileSystemWatcher(pattern) {
                 const watcher = { pattern, dispose() { } };
@@ -97,6 +99,8 @@ test('止まっている運用用は開かず、開発用だけを読む', async
     assert.equal(query.view, 'クエリ');
     // DB の中の関数は物の一覧にも出るので、2つ並べない。
     const [table, view, method, ...rest] = await provider.getChildren(schema);
+    assert.deepEqual([table.icon, view.icon, method.icon], ['table', 'eye', 'plug']);
+    assert.equal(view.tooltip, 'ビュー dbo.Big');
     assert.deepEqual(rest, []);
     assert.deepEqual(table.args, { 名: 'dbo.Orders', id: 'dbo.Orders', 種類: 'Table' });
     assert.deepEqual([table.view, view.view, method.view], ['表', '対象', '関数']);
@@ -136,7 +140,7 @@ test('エディターからのクエリは、選択範囲を開発用で実行�
     const vscode = fakeVscode([folder]);
     vscode.commands = { registerCommand: (id, run) => handlers.set(id, run) };
     vscode.window = {
-        createTreeView() { },
+        createTreeView() { }, registerFileDecorationProvider: () => ({ dispose() { } }),
         activeTextEditor: { selection: { isEmpty: false }, document: { languageId: 'csharp', uri: folder.uri, getText: range => range ? 'q.Orders' : '全文' } }
     };
     const provider = register(vscode, fakeContext(), 'Server.dll', (...values) => opened.push(values.slice(3, 5)));
@@ -153,7 +157,7 @@ test('エディターからのクエリは、選択範囲を開発用で実行�
 test('Server が起動または停止したら、続けて起きた分をまとめて一覧を1回だけ読み直す', async () => {
     const vscode = fakeVscode([folder]);
     vscode.commands = { registerCommand() { } };
-    vscode.window = { createTreeView() { } };
+    vscode.window = { createTreeView() { }, registerFileDecorationProvider: () => ({ dispose() { } }) };
     const context = fakeContext();
     const provider = register(vscode, context, 'Server.dll', () => { });
     let refreshed = 0;
@@ -169,7 +173,7 @@ test('Server が起動または停止したら、続けて起きた分をまと�
 test('デバッグが終わったら、接続用のファイルが残っていても一覧を読み直す', async () => {
     const vscode = fakeVscode([folder]);
     vscode.commands = { registerCommand() { } };
-    vscode.window = { createTreeView() { } };
+    vscode.window = { createTreeView() { }, registerFileDecorationProvider: () => ({ dispose() { } }) };
     const provider = register(vscode, fakeContext(), 'Server.dll', () => { });
     let refreshed = 0;
     provider.refresh = () => refreshed++;
@@ -275,7 +279,7 @@ test('開いた直後に、空の場所なら画面を1回出し、関係のな�
         const root = path.join(base, name);
         const vscode = fakeVscode([{ name, uri: { scheme: 'file', fsPath: root } }]);
         vscode.commands = { registerCommand() { } };
-        vscode.window = { createTreeView() { } };
+        vscode.window = { createTreeView() { }, registerFileDecorationProvider: () => ({ dispose() { } }) };
         const opened = [];
         register(vscode, fakeContext(), 'Server.dll', (...values) => opened.push(values[3]));
         await new Promise(resolve => setImmediate(resolve));
@@ -308,4 +312,47 @@ test('接続の文は製品ごとに作り、パスワードを入れない', as
     assert.equal(make('Oracle', ' [::1]:1522 ', { service: ' orcl ', encryption: 'none' }).connectionString, 'Data Source="[::1]:1522/orcl";User Id="sa";Encrypt=False');
     // 画面の初期値は、証明書まで確かめる。Oracle は、サーバー側の準備が要るので、暗号化だけを必ずする。
     assert.deepEqual(Object.entries(接続の形).map(([製品, 形]) => [製品, 形.暗号化[0][0]]), [['SqlServer', 'verify'], ['PostgreSql', 'verify'], ['MySql', 'verify'], ['Oracle', 'trust']]);
+});
+
+test('C# の変更は印で示し、誤りがある間は場所を出す。保存すると調べ直す', async () => {
+    let changes = { files: ['Items.cs'], problems: [], objects: [{ id: 'dbo.Orders', name: 'Orders', kind: 'Table', state: 'Changed' }, { id: 'dbo.Stock', name: 'Stock', kind: 'Table', state: 'Added' }, { id: 'procedure:P.Add/1', name: 'Add', kind: 'StoredProcedure', state: 'Removed' }] };
+    const provider = create([folder], {
+        applicationStatus: { production: null, development: { exists: true, running: true } },
+        sourceChanges: () => changes,
+        databases: { items: [{ id: 'db:1', name: 'Shop', definitionId: 'db-1' }] },
+        schemas: { items: [{ name: 'dbo' }] },
+        objects: { items: [{ id: 'dbo.Add', name: 'Add', schema: 'dbo', kind: 'StoredProcedure' }, { id: 'dbo.Orders', name: 'Orders', schema: 'dbo', kind: 'Table' }, { id: 'dbo.Same', name: 'Same', schema: 'dbo', kind: 'View' }] },
+        functions: { items: [] },
+        objectDetails: { columns: [{ name: 'Id', type: 'System.Int32' }, { name: 'ShopId', type: 'System.Int32', isNullable: true }], keyMembers: [{ name: 'Id' }], foreignKeys: [{ name: 'FK', referencedTable: 'dbo.Shops', columns: ['ShopId'], referencedColumns: ['Id'] }], constraints: [{ name: 'PK_Orders', kind: 'PRIMARY KEY' }, { name: 'FK', kind: 'FOREIGN KEY' }, { name: 'CK_Count', kind: 'CHECK' }, { name: 'UQ_Code', kind: 'UNIQUE', isDisabled: true }] },
+        sourceLocation: ({ objectId }) => ({ file: 'Tables/' + objectId + '.cs', line: 3, column: 5 })
+    });
+    const settle = () => new Promise(resolve => setTimeout(resolve, 20));
+    const development = async () => (await provider.getChildren((await provider.getChildren())[0]))[1];
+    await development();
+    await settle();
+    const node = await development();
+    assert.equal(node.description, '稼働中・C# に変更あり（追加 1・変更 1・削除 1）');
+    const [, added, schema] = await provider.getChildren(node);
+    assert.deepEqual((await provider.getChildren(added)).map(({ label, change }) => [label, change]), [['Stock', 'Added']]);
+    const [procedure, orders, same] = await provider.getChildren(schema);
+    assert.deepEqual([procedure.change, orders.change, same.change], ['Removed', 'Changed', undefined]);
+    assert.match(orders.tooltip, /^表 dbo\.Orders\nC# で変更されました.*\n.*F5/s);
+    assert.equal(provider.getTreeItem(orders).resourceUri.query, 'Changed');
+    assert.deepEqual((await provider.getChildren(orders)).map(({ label, description, icon }) => [label, description, icon]), [['Id', 'int', 'key'], ['ShopId', 'int?', 'references'], ['CK_Count', '値の検査', 'shield'], ['UQ_Code', '重複なし・無効', 'shield']]);
+    const opened = [];
+    await provider.openDefinition(orders, (...given) => opened.push(given));
+    assert.deepEqual(opened, [[orders.solutionRoot, { file: 'Tables/dbo.Orders.cs', line: 3, column: 5 }]]);
+    provider.emitter.fired = false;
+    changes = { files: ['Items.cs'], problems: [{ file: 'Items.cs', line: 3, column: 9, message: '; が必要です' }], objects: [] };
+    await provider.sourceSaved('G:\\Shop' + path.sep + 'Items.cs');
+    assert.equal(provider.emitter.fired, true);
+    const [, problems] = await provider.getChildren(await development());
+    const [problem] = await provider.getChildren(problems);
+    assert.deepEqual([problem.label, problem.description, problem.command.arguments], ['; が必要です', 'Items.cs 3 行', ['G:\\Shop', { file: 'Items.cs', line: 3, column: 9 }]]);
+    // 変わっていなければ、描き直しを繰り返さない。
+    await settle();
+    provider.emitter.fired = false;
+    await development();
+    await settle();
+    assert.equal(provider.emitter.fired, false);
 });

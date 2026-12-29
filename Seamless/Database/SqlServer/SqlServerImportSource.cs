@@ -62,12 +62,7 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
         if(!this.rowsReadByTable.TryAdd(table.ObjectName,0)) {
             throw new InvalidOperationException($"SQL Server table '{table.ObjectName}' was read more than once during one import.");
         }
-        // [行の作り方] 生成した行は、生成コンストラクターの列名の一覧から作る(キーの型とキー以外の列を受け取る)。手書きの行は列と同じ数の引数のコンストラクター。
-        var shape=global::Seamless.Database.GeneratedRecordShape.TryCreate(typeof(TRecord));
-        global::System.Reflection.ConstructorInfo? constructor=null;Type[] targetTypes;
-        var ordinals=table.Columns.Select(static(column,index)=>(column.PropertyName,index)).ToDictionary(static item=>item.PropertyName,static item=>item.index,StringComparer.Ordinal);
-        if(shape is null){constructor=FindConstructor<TRecord>(table.Columns.Count);targetTypes=constructor.GetParameters().Select(static parameter=>parameter.ParameterType).ToArray();}
-        else{targetTypes=table.Columns.Select(column=>typeof(TRecord).GetProperty(column.PropertyName)?.PropertyType??throw new InvalidOperationException($"Record type '{typeof(TRecord)}' has no column '{column.PropertyName}'.")).ToArray();}
+        var rows=new ImportedRows<TRecord>(table);
         using var command=this.connection.CreateCommand();
         command.Transaction=this.completed?null:this.transaction;
         if(this.staged is not null&&!this.staged.ContainsKey((table.SourceSchema,table.SourceTable))){yield break;}
@@ -92,19 +87,17 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
                     values[index]=null;
                     continue;
                 }
-                var value=reader.GetValue(readerIndex);
-                try {
-                    values[index]=ConvertValue(value,targetTypes[index]);
-                } catch(Exception exception) when(exception is InvalidCastException or FormatException or OverflowException) {
-                    throw new InvalidOperationException(
-                        $"SQL Server value '{table.SourceSchema}.{table.SourceTable}.{table.Columns[index].SourceName}' "
-                        +$"could not be converted from '{value.GetType()}' to '{targetTypes[index]}'.",
-                        exception);
-                }
+                values[index]=reader.GetValue(readerIndex);
             }
             TRecord record;
-            if(shape is null){record=(TRecord)constructor!.Invoke(values);}
-            else{record=(TRecord)shape.Create(name=>values[ordinals[name]]);}
+            try{record=rows.Create(values);}
+            catch(ImportedValueException error)when(error.InnerException is InvalidCastException or FormatException or OverflowException){
+                throw new InvalidOperationException(
+                    $"SQL Server value '{table.SourceSchema}.{table.SourceTable}.{error.Column.SourceName}' could not be converted from '{error.Value?.GetType()}'.",error.InnerException);
+            }catch(ImportedValueException error){
+                global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error.InnerException!);
+                throw;
+            }
             this.RowsRead++;
             this.rowsReadByTable[table.ObjectName]++;
             yield return record;
@@ -220,13 +213,6 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
         while(reader.Read()){var row=new object?[reader.FieldCount];for(var i=0;i<row.Length;i++){if(!reader.IsDBNull(i)){row[i]=reader.GetValue(i);}}yield return row;}
     }
 
-    private static ConstructorInfo FindConstructor<TRecord>(int parameterCount) {
-        var constructors=typeof(TRecord).GetConstructors(BindingFlags.Instance|BindingFlags.Public);
-        return constructors.SingleOrDefault(constructor=>constructor.GetParameters().Length==parameterCount)
-            ??throw new InvalidOperationException(
-                $"Record type '{typeof(TRecord)}' does not have one public constructor with {parameterCount} parameters.");
-    }
-
     internal static IsolationLevel SelectIsolationLevel(bool containsMemoryOptimizedTables)=>
         containsMemoryOptimizedTables?IsolationLevel.ReadCommitted:IsolationLevel.Snapshot;
 
@@ -291,14 +277,14 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
 
     private static string Quote(string value)=>$"[{value.Replace("]","]]",StringComparison.Ordinal)}]";
 
-    /// <summary>行の型の値を、SQL の処理が扱う基本の型の値にする。<see cref="ConvertValue"/> の逆。</summary>
+    /// <summary>行の型の値を、SQL の処理が扱う基本の型の値にする。<see cref="SqlRowValues"/> の逆。</summary>
     internal static object? ToSqlValue(object? value){
         if(value is SqlXmlValue xml){return xml.ToString();}
         if(value is ISchemaXmlValue typedXml){return typedXml.Value.ToString();}
         if(value is Types.Money money){return (decimal)money;}
         if(value is Types.SmallMoney smallMoney){return (decimal)smallMoney;}
         if(value is Types.IFixedDecimal fixedDecimal){return fixedDecimal.Value;}
-        if(value?.GetType().FullName=="Seamless.Database.SqlServer.Types.Bit"){return Convert.ToByte(value.GetType().GetProperty("Value")!.GetValue(value))!=0;}
+        if(value is Types.Bit bit){return bit.Value!=0;}
         if(value is Microsoft.SqlServer.Types.SqlHierarchyId or Microsoft.SqlServer.Types.SqlGeometry or Microsoft.SqlServer.Types.SqlGeography){
             return Functions.SqlServerUdtBinary.ToBinary(value);
         }
@@ -311,29 +297,6 @@ public sealed class SqlServerImportSource:Transfer.IExternalImportSource {
         if(type==typeof(SqlXmlValue)||SchemaXml.Binding(type) is not null){return typeof(string);}
         if(type==typeof(Types.Bit)){return typeof(bool);}
         return Functions.SqlServerUdtBinary.IsUdt(type)?typeof(byte[]):null;
-    }
-
-    internal static object ConvertValue(object value,Type destinationType) {
-        var type=Nullable.GetUnderlyingType(destinationType)??destinationType;
-        if(type.IsInstanceOfType(value)) {
-            return value;
-        }
-        if(Functions.SqlServerUdtBinary.IsUdt(type)&&value is byte[] bytes){
-            return Functions.SqlServerUdtBinary.FromBinary(type,bytes);
-        }
-        if(type==typeof(SqlXmlValue)&&value is string xml){return new SqlXmlValue(xml);}
-        if(value is string xmlText&&SchemaXml.Binding(type) is not null){return SchemaXml.Parse(type,xmlText);}
-        if(type==typeof(Types.Money)){return new Types.Money(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
-        if(type==typeof(Types.SmallMoney)){return new Types.SmallMoney(Convert.ToDecimal(value,global::System.Globalization.CultureInfo.InvariantCulture));}
-        if(Types.FixedDecimal.IsType(type)){return Types.FixedDecimal.FromValue(type,value);}
-        if(type==typeof(global::Seamless.Database.SqlServer.Types.Bit)){return new global::Seamless.Database.SqlServer.Types.Bit(Convert.ToInt32(value,global::System.Globalization.CultureInfo.InvariantCulture));}
-        if(type==typeof(DateOnly)&&value is DateTime dateTime) {
-            return DateOnly.FromDateTime(dateTime);
-        }
-        if(type==typeof(TimeOnly)&&value is TimeSpan timeSpan) {
-            return TimeOnly.FromTimeSpan(timeSpan);
-        }
-        return Convert.ChangeType(value,type,global::System.Globalization.CultureInfo.InvariantCulture);
     }
 
     public void Complete(){ObjectDisposedException.ThrowIf(this.disposed,this);if(this.completed){throw new InvalidOperationException("The source transaction is already complete.");}this.transaction.Commit();this.completed=true;}

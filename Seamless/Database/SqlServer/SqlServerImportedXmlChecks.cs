@@ -30,17 +30,17 @@ internal static class SqlServerImportedXmlChecks{
     }
 
     internal static class For<TRow>{
-        private static readonly (PropertyInfo Property,SqlColumnDefinition Column,Type? SchemaType)[] Columns=typeof(TRow)
+        private static readonly (string Name,Func<TRow,object?> Read,SqlColumnDefinition Column,Type? SchemaType)[] Columns=typeof(TRow)
             .GetProperties(BindingFlags.Public|BindingFlags.Instance)
             .Select(static property=>(Property:property,Column:SqlColumnDeclarations.Read(property)))
             .Where(static entry=>entry.Column?.XmlSchemaCollectionName is not null)
-            .Select(static entry=>(entry.Property,entry.Column!,SchemaXml.Binding(entry.Property.PropertyType)?.Schema)).ToArray();
+            .Select(static entry=>(DatabaseNames.Of(entry.Property),RowGetters<TRow>.Of(entry.Property.Name),entry.Column!,SchemaXml.Binding(entry.Property.PropertyType)?.Schema)).ToArray();
 
         internal static Action<TRow>? Connect(string tableName,Action<TRow>? checks){
             if(Columns.Length==0){return checks;}
             return row=>{
-                foreach(var (property,column,schemaType) in Columns){
-                    var value=property.GetValue(row);
+                foreach(var (name,read,column,schemaType) in Columns){
+                    var value=read(row);
                     if(value is null){continue;}
                     var schema=column.XmlSchemaCollectionSchema??"dbo";
                     var collection=column.XmlSchemaCollectionName!;
@@ -54,7 +54,7 @@ internal static class SqlServerImportedXmlChecks{
                         };
                         Validate(xml,set.Value,column.IsXmlDocument);
                     }catch(Exception error)when(error is XmlException or XmlSchemaException){
-                        throw new SqlQueryException($"{tableName}.{DatabaseNames.Of(property)}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");
+                        throw new SqlQueryException($"{tableName}.{name}: XML スキーマ {schema}.{collection} による検証に失敗しました。{error.Message}");
                     }
                 }
                 checks?.Invoke(row);

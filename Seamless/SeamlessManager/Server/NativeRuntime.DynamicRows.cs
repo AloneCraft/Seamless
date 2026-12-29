@@ -58,9 +58,8 @@ internal sealed partial class NativeRuntime{
             keyed=rows.Where(row=>row.RowId==id).ToArray();
         }
         var fields=RuntimeFields(table);
-        return ReadRows(rows,row=>row.RowId,keyed,typeof(long),request,version,cancellation,
-            row=>RuntimeStamp(table,row,revision),row=>RuntimeValues(table,row),fields)
-            with{RuntimeSchemaRevision=revision,KeyMembers=RuntimeKeyFields(table,fields)};
+        return ReadRows(rows,new(static row=>JsonSerializer.SerializeToElement(row.RowId),row=>RuntimeValues(table,row),row=>RuntimeStamp(table,row,revision),
+            fields,RuntimeKeyFields(table,fields)),keyed,request,version,cancellation) with{RuntimeSchemaRevision=revision};
     }
 
     private static JsonElement RuntimeValues(RuntimeSqlTable table,RuntimeSqlRow row)=>

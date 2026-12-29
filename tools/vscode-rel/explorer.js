@@ -2,11 +2,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ManagementBridgeClient } = require('./managementBridge');
-const { openApp, refreshApps } = require('./appPanel');
+const { openApp, openSource, refreshApps } = require('./appPanel');
 const { chooseFolder, createHere, isEmptyPlace, resume } = require('./newSolution');
 
 const targets = [{ target: 'development', label: '開発用', icon: 'beaker' }, { target: 'production', label: '運用用', icon: 'server-environment' }];
-const objectIcons = { Table: 'table', View: 'eye' };
+const catalog = () => import('./ui/catalog.js');
+const failed = error => ({ label: '読み込めませんでした（押すと読み直します）', description: error.message, tooltip: error.message, icon: 'error', command: { command: 'seamless.refreshExplorer', title: '読み直す' } });
 
 /** ソリューション名.Schema / .Server / .Client / .Migration の4つがそろったフォルダーかを調べる。 */
 function isSeamlessSolutionFolder(folderPath) {
@@ -44,6 +45,8 @@ class SeamlessDbExplorerProvider {
         this.emitter = new vscode.EventEmitter();
         this.onDidChangeTreeData = this.emitter.event;
         this.clients = new Map();
+        // DB と C# の違い。場所と対象ごとに、最後に調べた結果を持つ。
+        this.changes = new Map();
     }
     getSolutionFolders() {
         return (this.vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file' && this.isSolution(folder.uri.fsPath));
@@ -59,6 +62,33 @@ class SeamlessDbExplorerProvider {
     refresh() {
         this.emitter.fire(undefined);
     }
+    getChanges(solutionRoot, target) {
+        return this.changes.get(solutionRoot + '|' + target);
+    }
+    /** 動いている DB と今の C# の違いを調べる。前と変わったときだけ、一覧を描き直す。 */
+    async readChanges(solutionRoot, target) {
+        const key = solutionRoot + '|' + target;
+        let found;
+        try {
+            found = await this.getClient(solutionRoot).request('sourceChanges', undefined, target);
+        } catch (error) {
+            // 起動や停止の途中では読めない。前の印を残すと誤解させるので消し、理由は一覧の行に出す。
+            found = { files: [], problems: [], objects: [], failure: error.message };
+        }
+        if (JSON.stringify(found) !== JSON.stringify(this.changes.get(key))) {
+            this.changes.set(key, found);
+            this.refresh();
+        }
+    }
+    /** 保存したソースのある場所だけ、違いを調べ直す。 */
+    async sourceSaved(file) {
+        const folder = this.getSolutionFolders().find(({ uri }) => file.startsWith(uri.fsPath + path.sep));
+        if (folder) {
+            for (const { target } of targets.filter(({ target }) => this.changes.has(folder.uri.fsPath + '|' + target))) {
+                await this.readChanges(folder.uri.fsPath, target);
+            }
+        }
+    }
     getTreeItem(element) {
         const states = this.vscode.TreeItemCollapsibleState;
         const item = new this.vscode.TreeItem(element.label, element.children ? (element.open ? states.Expanded : states.Collapsed) : states.None);
@@ -71,6 +101,10 @@ class SeamlessDbExplorerProvider {
         if (element.command) {
             item.command = element.command;
         }
+        if (element.change) {
+            // 印(A・M・D)と色は、この目印を見て付ける。
+            item.resourceUri = this.vscode.Uri.from({ scheme: 'seamlessdb', path: '/' + element.label, query: element.change });
+        }
         if (element.view) {
             item.command = { command: 'seamless.open', title: '開く', arguments: [element] };
         }
@@ -80,7 +114,7 @@ class SeamlessDbExplorerProvider {
         try {
             return await (element ? element.children() : this.getSolutions());
         } catch (error) {
-            return [{ label: '読み込めませんでした', description: error.message, tooltip: error.message, icon: 'error' }];
+            return [failed(error)];
         }
     }
     getSolutions() {
@@ -115,7 +149,7 @@ class SeamlessDbExplorerProvider {
         try {
             databases = await this.getTargets(solutionRoot);
         } catch (error) {
-            databases = [{ label: '読み込めませんでした', description: error.message, tooltip: error.message, icon: 'error' }];
+            databases = [failed(error)];
         }
         return [
             screen('ホーム', 主な画面.ホーム, 'home'),
@@ -133,6 +167,7 @@ class SeamlessDbExplorerProvider {
         ];
     }
     async getTargets(solutionRoot) {
+        const { 変更の文, 反映の仕方 } = await catalog();
         const status = await this.getClient(solutionRoot).request('applicationStatus');
         return targets.map(({ target, label, icon }) => {
             const info = status[target];
@@ -144,20 +179,48 @@ class SeamlessDbExplorerProvider {
             node.description = info.generation ? `版 ${info.generation}・${state}` : state;
             // 運用用は、止まっている間は開かない。読むだけでもファイルを書き換えることがあるため。
             if (target === 'production' && !info.running) {
+                node.tooltip = '運用用は止まっています。読むだけでもファイルが変わることがあるため、止まっている間は中を開きません。「運用へ公開」の画面で起動できます。';
                 return node;
             }
-            const query = { solutionRoot, target, label: 'クエリ', icon: 'play', view: 'クエリ' };
-            return { ...node, open: target === 'development', children: async () => [query, ...await this.getSchemas(solutionRoot, target)] };
+            const query = { solutionRoot, target, label: 'クエリ', icon: 'play', view: 'クエリ', tooltip: label + 'の DB で C# か .rel のクエリを実行します' };
+            const change = 変更の文(this.getChanges(solutionRoot, target));
+            if (change) {
+                node.description += '・' + change;
+                node.tooltip = change + '\n' + 反映の仕方[target];
+            }
+            this.readChanges(solutionRoot, target);
+            return { ...node, open: target === 'development', children: async () => [query, ...await this.getSourceItems(solutionRoot, target), ...await this.getSchemas(solutionRoot, target)] };
         });
     }
+    /** C# の誤りと、まだ DB にない物。どちらも、押すとソースを開く。 */
+    async getSourceItems(solutionRoot, target) {
+        const { 種類, 追加された物, 変更の印, 反映の仕方 } = await catalog();
+        const changes = this.getChanges(solutionRoot, target);
+        const open = params => ({ command: 'seamless.openSource', title: 'ソースを開く', arguments: [solutionRoot, params] });
+        const items = [];
+        if (changes?.failure) {
+            items.push({ label: 'C# との違いを調べられませんでした', description: changes.failure, tooltip: changes.failure, icon: 'info' });
+        }
+        if (changes?.problems.length > 0) {
+            items.push({ label: 'C# に誤りがあります', description: String(changes.problems.length), icon: 'error', open: true, tooltip: '直すまで、DB の違いは表示できません。',
+                children: () => changes.problems.map(({ file, line, column, message }) => ({ label: message, description: `${file} ${line} 行`, tooltip: `${file}(${line},${column}): ${message}`, icon: 'error', command: open({ file, line, column }) })) });
+        }
+        const added = changes ? 追加された物(changes) : [];
+        if (added.length > 0) {
+            items.push({ label: 'まだ DB にない物', description: String(added.length), icon: 'diff-added', open: true, tooltip: 変更の印.Added.文 + '\n' + 反映の仕方[target],
+                children: () => added.map(item => ({ label: item.name, icon: 種類(item.kind).icon, change: 'Added', tooltip: `${種類(item.kind).名} ${item.id}\n${変更の印.Added.文}`, command: { command: 'seamless.openDefinition', title: 'C# の定義を開く', arguments: [{ solutionRoot, target, objectId: item.id }] } })) });
+        }
+        return items;
+    }
     async getSchemas(solutionRoot, target, system = false) {
+        const { 全部読む } = await catalog();
         const client = this.getClient(solutionRoot);
         const databases = (await client.request('databases', undefined, target)).items.filter(item => !item.isSystem && item.definitionId);
         if (databases.length !== 1) {
             throw new Error('対象の DB を1つに決められません。');
         }
         const databaseId = databases[0].id;
-        const items = (await client.request('schemas', { databaseId }, target)).items.filter(schema => (schema.name === 'System') === system);
+        const items = (await 全部読む(condition => client.request('schemas', condition, target), { databaseId })).filter(schema => (schema.name === 'System') === system);
         // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
         if (items.length === 1 && !items[0].name) {
             return this.getObjects(solutionRoot, target, { databaseId, schema: items[0].name });
@@ -169,23 +232,44 @@ class SeamlessDbExplorerProvider {
     }
     async getObjects(solutionRoot, target, condition) {
         const client = this.getClient(solutionRoot);
-        const objects = await client.request('objects', condition, target);
-        const functions = await client.request('functions', condition, target);
+        const { 中身を読む, 種類, 開く先, 完全名, 変更を引く, 変更の印, 反映の仕方 } = await catalog();
+        const { 物々, 関数 } = await 中身を読む((method, params) => client.request(method, params, target), condition);
+        const stateOf = 変更を引く(this.getChanges(solutionRoot, target));
         const node = { solutionRoot, target };
         return [
-            ...objects.items.map(item => {
-                const name = item.schema ? item.schema + '.' + item.name : item.name;
+            ...物々.map(item => {
+                const { 画面, 引数 } = 開く先(item);
+                const change = stateOf(item);
+                const label = 種類(item.kind);
                 return {
-                    ...node, label: item.name, tooltip: name, icon: objectIcons[item.kind] ?? 'symbol-method',
-                    contextValue: item.kind === 'Table' ? 'seamlessTable' : 'seamlessObject',
-                    view: item.kind === 'Table' ? '表' : '対象', args: { 名: name, id: item.id, 種類: item.kind }
+                    ...node, label: item.name, icon: label.icon, change,
+                    tooltip: `${label.名} ${完全名(item)}` + (change ? `\n${変更の印[change].文}\n${反映の仕方[target]}` : ''),
+                    contextValue: item.kind === 'Table' ? 'seamlessTable' : item.schema === 'System' ? 'seamlessSystem' : 'seamlessObject', view: 画面, args: 引数, objectId: item.id, databaseId: condition.databaseId,
+                    children: item.kind === 'ScalarFunction' || item.kind === 'StoredProcedure' ? undefined : () => this.getColumns(solutionRoot, target, condition.databaseId, item.id)
                 };
             }),
-            // DB の中の関数(origin が 0)は、上の物の一覧にもう出ている。別に登録した関数だけを足す。
-            ...functions.items.filter(item => item.target.origin !== 0).map(item => ({
-                ...node, label: item.name + '()', icon: 'symbol-method', contextValue: 'seamlessFunction', view: '関数', args: { 名: item.name, target: item.target }
+            ...関数.map(item => ({
+                ...node, label: item.name + '()', icon: 種類('Function').icon, tooltip: 種類('Function').名 + ' ' + item.name, contextValue: 'seamlessFunction', view: '関数', args: { 名: item.name, target: item.target }
             }))
         ];
+    }
+    /** 表やビューの列。主キーと、ほかの表を指す列には印を付ける。 */
+    async getColumns(solutionRoot, target, databaseId, objectId) {
+        const { 短い型, 制約々 } = await catalog();
+        const details = await this.getClient(solutionRoot).request('objectDetails', { databaseId, objectId }, target);
+        const keys = new Set(details.keyMembers.map(({ name }) => name));
+        return [...details.columns.map(column => {
+            const type = 短い型(column);
+            const references = (details.foreignKeys ?? []).filter(({ columns }) => columns.includes(column.clrMemberName ?? column.name));
+            return {
+                label: column.displayName ?? column.name, description: type, icon: keys.has(column.name) ? 'key' : references.length > 0 ? 'references' : 'symbol-field',
+                tooltip: [`${column.displayName ?? column.name}: ${type}`, keys.has(column.name) && '主キー', ...references.map(({ name, referencedTable }) => `${referencedTable} を参照（${name}）`)].filter(Boolean).join('\n')
+            };
+        }), ...制約々(details).map(({ 名, 文 }) => ({ label: 名, description: 文, icon: 'shield', tooltip: `${名}: ${文}` }))];
+    }
+    /** 物の C# の定義を開く。 */
+    async openDefinition({ solutionRoot, target, objectId }, open) {
+        await open(solutionRoot, await this.getClient(solutionRoot).request('sourceLocation', { objectId }, target));
     }
     dispose() {
         for (const client of this.clients.values()) {
@@ -222,7 +306,33 @@ function register(vscode, context, serverDll, open = openApp) {
             show(root, { view, target: element?.target ?? target });
         }
     });
-    command('seamless.refreshExplorer', () => provider.refresh());
+    command('seamless.refreshExplorer', () => {
+        provider.refresh();
+        refreshApps();
+    });
+    const showSource = (root, params) => openSource(vscode, root, params);
+    const report = run => async (...given) => {
+        try {
+            await run(...given);
+        } catch (error) {
+            vscode.window.showErrorMessage(error.message);
+        }
+    };
+    command('seamless.openSource', report(showSource));
+    command('seamless.openDefinition', report(element => provider.openDefinition(element, showSource)));
+    context.subscriptions.push(vscode.window.registerFileDecorationProvider({
+        async provideFileDecoration(uri) {
+            if (uri.scheme !== 'seamlessdb') {
+                return undefined;
+            }
+            const { badge, 文, 色 } = (await catalog()).変更の印[uri.query];
+            return { badge, tooltip: 文, color: new vscode.ThemeColor(色) };
+        }
+    }), vscode.workspace.onDidSaveTextDocument(({ fileName }) => {
+        if (/\.(cs|rel)$/i.test(fileName)) {
+            provider.sourceSaved(fileName);
+        }
+    }));
     const connect = async (root, use) => {
         const client = new ManagementBridgeClient(serverDll, root);
         try {

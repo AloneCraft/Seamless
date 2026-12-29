@@ -35,11 +35,23 @@ class ManagementBridgeClient {
         });
         this.process = child;
         child.stdout.setEncoding('utf8');
+        this.buffer = '';
+        // 起動できないときの理由は、標準エラーに出る。最後の部分だけを取っておく。
+        let reason = '';
+        child.stderr?.setEncoding('utf8');
+        child.stderr?.on('data', text => { reason = (reason + text).slice(-2000); });
         child.stdout.on('data', chunk => this.onData(chunk));
-        child.on('error', error => this.failAll(error));
-        child.on('exit', code => {
-            this.process = null;
-            this.failAll(new Error(`ide-management-bridge が終了しました (code=${code ?? 'unknown'})。`));
+        // 終わった後は、次の要求で起動し直す。
+        const stopped = error => {
+            if (this.process === child) {
+                this.process = null;
+                this.failAll(error);
+            }
+        };
+        child.on('error', error => stopped(error.code === 'ENOENT' ? new Error('dotnet を起動できません。.NET 10 SDK が入っているか確かめてください。') : error));
+        // 標準エラーを読み終えてから知らせる。
+        child.on('close', code => {
+            stopped(new Error(`DB の管理プログラムが終了しました (code=${code ?? 'unknown'})。${reason.trim()}`));
         });
     }
     onData(chunk) {

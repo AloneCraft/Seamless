@@ -58,12 +58,18 @@ public sealed partial class InProcessDatabaseAdapter{
                 var definitions=IndexDefinitions(table).OrderBy(static index=>index.Name,StringComparer.Ordinal).ToArray();
                 if(definitions.Length==0){continue;}
                 var binding=this.tables[new TableMetadata(schema.Name,table.Name,[]).IdentifierKey];
-                var stored=binding.GetTable(this.database);
-                var method=stored.GetType().GetGenericTypeDefinition()==typeof(StoredTable<>)
-                    ?nameof(RegisterFullRowEqualityIndexes):nameof(RegisterEqualityIndexes);
-                typeof(InProcessDatabaseAdapter).GetMethod(method,BindingFlags.Static|BindingFlags.NonPublic)!
-                    .MakeGenericMethod(stored.GetType().GetGenericArguments()).Invoke(null,[this,stored,binding,definitions,catalog.DefaultCollation]);
+                ((IStoredTable)binding.GetTable(this.database)).Accept(new EqualityIndexRegistration(this,binding,definitions,catalog.DefaultCollation));
             }
+        }
+    }
+    private sealed class EqualityIndexRegistration(InProcessDatabaseAdapter adapter,TableBinding binding,EqualityDefinition[] definitions,string? defaultCollation):IStoredTableVisitor<bool>{
+        public bool Keyed<TKey,TRow>(StoredTable<TKey,TRow> table) where TKey:struct where TRow:struct{
+            RegisterEqualityIndexes(adapter,table,binding,definitions,defaultCollation);
+            return true;
+        }
+        public bool FullRow<TRow>(StoredTable<TRow> table) where TRow:struct{
+            RegisterFullRowEqualityIndexes(adapter,table,binding,definitions,defaultCollation);
+            return true;
         }
     }
 

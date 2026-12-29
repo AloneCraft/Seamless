@@ -73,7 +73,7 @@ async function 取り込みを描く(場所, 引数, 文脈) {
     let 状態;
     // 取り込めないソリューションでは、接続を入力する前に理由と次の操作を出す。
     async function 可否を調べる() {
-        状態 = await 作業.実行('取り込めるかを確認しています。', () => 文脈.要求('applicationStatus'));
+        状態 = await 作業.実行('取り込めるかを確認しています。', () => 文脈.要求('applicationStatus'), { 読み: true });
         入力欄.hidden = !状態?.emptySchema;
         if (!状態) {
             入れ替え(案内, ボタン('もう一度確認する', 可否を調べる));
@@ -126,14 +126,14 @@ async function 取り込みを描く(場所, 引数, 文脈) {
         const 行の違い = 行 => 受けた.issues.filter(違い => 違い.kind === 行.kind && 違い.schema === 行.schema && 違い.name === 行.name && !違い.column);
         const 行数 = 受けた.tables.reduce((合計, 表) => 合計 + 表.rows, 0);
         入れ替え(下, 要素('p', {}, `${受けた.sourceDatabase} → ${受けた.targetDatabase}：表 ${数(受けた.tables.length)} 件、行 ${数(行数)} 件、ビュー ${数(受けた.views.length)} 件、ルーチン ${数(受けた.routines.length)} 件`),
+            要素('div.道具', {}, !状態?.production && ボタン('定義と行を取り込む', () => 取り込む(true)), ボタン('定義だけ取り込む', () => 取り込む(false), '控えめ')),
             受けた.issues.length > 0 && 要素('details', { open: true }, 要素('summary.注意', {}, `元の DB と同じ動きにならない所が ${受けた.issues.length} 件あります`), 違いの表(受けた.issues)),
             要素('details', {}, 要素('summary', {}, '取り込む表'), 一覧([{ 名: '表', 値: 行 => 行.schema + '.' + 行.name }, { 名: '行', 値: 行 => 行.rows }], 受けた.tables)),
             受けた.views.length > 0 && 要素('details', {}, 要素('summary', {}, 'ビュー'), 一覧([{ 名: 'ビュー', 値: 行 => 行.schema + '.' + 行.name }, { 名: '扱い', 値: 行 => 行.state === 'NotImported' ? '取り込みません' : 'C# に訳します' }], 受けた.views)),
             受けた.routines.length > 0 && 要素('details', {}, 要素('summary', {}, `ルーチン（実行できないもの ${数(受けた.routines.filter(行 => !行.hasExecutableCSharp).length)} 件）`), 一覧([
                 { 名: '名前', 値: 行 => 行.schema + '.' + 行.name }, { 名: '種類', 値: 行 => 行.kind }, { 名: '実行', 値: 行 => 行.hasExecutableCSharp ? 'できます' : 'できません' },
                 { 名: '理由', 組: '折り返し', 値: 行 => 行の違い(行).map(違い => 違い.difference).join(' ') },
-                { 名: '代わりの方法', 組: '折り返し', 値: 行 => 行の違い(行).flatMap(違い => 違い.workarounds.map(案 => 案.description)).join(' / ') }], 受けた.routines)),
-            要素('div.道具', {}, !状態?.production && ボタン('定義と行を取り込む', () => 取り込む(true)), ボタン('定義だけ取り込む', () => 取り込む(false), '控えめ')));
+                { 名: '代わりの方法', 組: '折り返し', 値: 行 => 行の違い(行).flatMap(違い => 違い.workarounds.map(案 => 案.description)).join(' / ') }], 受けた.routines)));
     }
     await 可否を調べる();
     // DB を選んでから作ったソリューションでは、選んだ所の続きから始める。
@@ -157,7 +157,7 @@ async function 書き出しを描く(場所, 引数, 文脈) {
     const 方法 = 要素('select', { 'aria-label': '出力方法', onchange: () => { 外部.hidden = 方法.value !== 'db'; 消す(); } }, 要素('option', { value: 'db' }, '新しい DB へ'),
         接続.製品々.map(({ id, name }) => 要素('option', { value: id }, `${name} 用の SQL ファイルへ`)));
     const 行も = 要素('input', { type: 'checkbox', checked: true, onchange: 消す });
-    入れ替え(場所, 要素('div.欄', {}, 要素('label', {}, '出力方法'), 方法), 外部, 要素('label', {}, 行も, ' 行データも書き出す'), 要素('div.道具', {}, ボタン('内容を確認', 下見)), 作業.場所, 下);
+    入れ替え(場所, 要素('div.欄', {}, 要素('label', {}, '出力方法'), 方法), 外部, 要素('div.道具', {}, ボタン('内容を確認', 下見), 要素('label', {}, 行も, '行データも書き出す')), 作業.場所, 下);
     async function 下見() {
         // 画面を開いた後に起動や公開をすると版が変わるので、確かめるたびに読み直す。
         const DB = await 作業.実行('今の版を確認しています。', () => 文脈.DB());
@@ -188,11 +188,14 @@ async function 書き出しを描く(場所, 引数, 文脈) {
         const 表以外 = [['ビュー', ['View']], ['手続き', ['StoredProcedure']], ['関数', ['ScalarFunction', 'TableFunction']]]
             .map(([題, 種類]) => [題, (受けた.objects ?? []).filter(({ kind }) => 種類.includes(kind)).map(({ name }) => name)])
             .filter(([, 名々]) => 名々.length > 0);
-        入れ替え(下, 名の一覧('表', 受けた.tables), 表以外.map(([題, 名々]) => 名の一覧(題, 名々)),
-            受けた.canExport && 要素('p.注意', {}, '元のアクセス制限は移しません。書き出した後に、使う人の権限を決めてください。'),
-            受けた.issues?.length > 0 && 要素('details', { open: true }, 要素('summary.注意', {}, `SeamlessDB と同じ動きにならない所が ${受けた.issues.length} 件あります`), 違いの表(受けた.issues)),
+        入れ替え(下,
+            // 除く物の確認が要るときは、確認の欄を実行の前に置く。
             受けた.notices.length > 0 && [一覧([{ 名: '対象', 値: 行 => 行.object }, { 名: '理由', 組: '折り返し', 値: 行 => 行.reason }, { 名: '扱い', 値: 行 => 行.canOmit ? '除いて書き出せます' : '書き出せません' }], 受けた.notices),
-                受けた.canExport && 要素('label', {}, 了解, ' 書き出さない項目を確認しました')], 要素('div.道具', {}, 実行));
+                受けた.canExport && 要素('label', {}, 了解, ' 書き出さない項目を確認しました')],
+            要素('div.道具', {}, 実行),
+            名の一覧('表', 受けた.tables), 表以外.map(([題, 名々]) => 名の一覧(題, 名々)),
+            受けた.canExport && 要素('p.注意', {}, '元のアクセス制限は移しません。書き出した後に、使う人の権限を決めてください。'),
+            受けた.issues?.length > 0 && 要素('details', { open: true }, 要素('summary.注意', {}, `SeamlessDB と同じ動きにならない所が ${受けた.issues.length} 件あります`), 違いの表(受けた.issues)));
     }
 }
 export const 画面 = {

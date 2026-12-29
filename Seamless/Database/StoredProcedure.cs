@@ -16,7 +16,20 @@ public sealed class StoredProcedure<TResult> {
 }
 
 /// <summary>固定個数の結果セットと SQL の整数終了コードを返すプロシージャの戻り値。</summary>
-public readonly record struct ProcedureResult<TResult>(TResult Results,int ReturnStatus);
+public readonly record struct ProcedureResult<TResult>(TResult Results,int ReturnStatus):IProcedureResult{
+    object? IProcedureResult.Results=>this.Results;
+}
+
+/// <summary>結果の型を知らない所で <see cref="ProcedureResult{TResult}"/> を読む。</summary>
+internal interface IProcedureResult{
+    object? Results{get;}
+    int ReturnStatus{get;}
+}
+
+/// <summary>行の型を知らない所で <see cref="ResultSet{TRow}"/> を書き出す。</summary>
+internal interface ITypedResultSet{
+    void WriteTo(IProcedureOutput output);
+}
 
 /// <summary>C# の拡張メソッドを SQL のストアドプロシージャとして公開する。</summary>
 [AttributeUsage(AttributeTargets.Method,Inherited=false)]
@@ -25,7 +38,8 @@ public sealed class ProcedureAttribute:Attribute;
 /// <summary>
 /// 結果の行を、その型のまま返す。列の名前は、行の型のプロパティか、<see cref="ResultSet.Of"/> に渡した列で決まる。
 /// </summary>
-public sealed record ResultSet<TRow>(IEnumerable<TRow> Rows){
+public sealed record ResultSet<TRow>(IEnumerable<TRow> Rows):ITypedResultSet{
+    void ITypedResultSet.WriteTo(IProcedureOutput output)=>output.Write(this);
     /// <summary>行が値の組か1つの値のときの、列の名前と型。名前付きのプロパティを持つ行では null。</summary>
     public IReadOnlyList<ResultColumn>? Columns{get;internal init;}
     internal bool SuppressRowCountNotification{get;init;}

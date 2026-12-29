@@ -45,8 +45,8 @@ internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
         }
     }
     // timestamp は、時差の無い時刻として渡ってくる。接続の時間帯は UTC に決めてある。
-    protected override object? ToRowValue(object value,DatabaseType type,Type target)=>SqlServerImportSource.ConvertValue(
-        type.SqlTypeName=="datetimeoffset"?new DateTimeOffset(DateTime.SpecifyKind((DateTime)value,DateTimeKind.Utc)):value,target);
+    protected override object? ToRowValue(object value,DatabaseType type)=>
+        type.SqlTypeName=="datetimeoffset"?new DateTimeOffset(DateTime.SpecifyKind((DateTime)value,DateTimeKind.Utc)):value;
     protected override void EndRead()=>this.Execute("COMMIT",this.cancellationToken);
     protected override void Close()=>this.connection.Dispose();
 

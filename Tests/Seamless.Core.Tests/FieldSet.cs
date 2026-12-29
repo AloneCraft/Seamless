@@ -327,6 +327,22 @@ public partial class FieldSet{
             Assert.Equal(rows,global::Seamless.Collections.FieldSet.Create<double,Priced>([new(2,0m,0f),new(0.0,1.1m,float.NaN),new(-0.0,1.10m,float.NaN)]));
         }
     }
+    /// <summary>構造体のすき間に残ったバイトは、集合のバイトに出ない。出ると、入れた値を探しても見つからない。</summary>
+    [Fact,Trait("Category","Unit")]public void GapsDoNotDependOnTheStack(){
+        var time=new DateTimeOffset(2026,12,26,1,2,3,TimeSpan.FromHours(9));
+        FieldSet<DateTimeOffset> expected=[time];
+        for(var i=0;i<300;i++){
+            Dirty((byte)(i+1));
+            FieldSet<DateTimeOffset> made=[time];
+            Assert.Equal(expected,made);
+            Dirty((byte)(i+7));
+            Assert.True(made.Contains(time));
+        }
+        [MethodImpl(MethodImplOptions.NoInlining)]static void Dirty(byte value){
+            Span<byte> stack=stackalloc byte[2048];
+            stack.Fill(value);
+        }
+    }
     [Fact,Trait("Category","Unit")]public void NormalizedTimes(){
         var time=new DateTime(2026,12,26,1,2,3,DateTimeKind.Unspecified);
         {

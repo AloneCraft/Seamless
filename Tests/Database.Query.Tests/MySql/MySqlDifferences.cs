@@ -53,7 +53,7 @@ public sealed class MySqlDifferences(ITestOutputHelper output){
             var table=tables.Single(table=>table.ObjectName==key.Name);
             var names=table.Columns.ToDictionary(static column=>column.PropertyName,static column=>column.SourceName);
             foreach(var row in values.GetValueOrDefault(table.SourceTable)??[]){
-                yield return (TRecord)shape.Create(name=>row[names[name]] is{} value?SqlServerImportSource.ConvertValue(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
+                yield return (TRecord)shape.Create(name=>row[names[name]] is{} value?Seamless.Database.SqlRowValues.Convert(value,typeof(TRecord).GetProperty(name)!.PropertyType):null);
             }
         }
     }

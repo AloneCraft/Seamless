@@ -180,11 +180,13 @@ internal static class SqlServerImportedAfterTriggers{
         internal void CaptureRow(object? inserted,object? deleted){
             if((inserted??deleted) is not{} row){return;}
             if(this.rows is null){
-                var type=typeof(StatementRows<>).MakeGenericType(row.GetType());
-                this.rows=(StatementRows)Activator.CreateInstance(type,BindingFlags.Instance|BindingFlags.NonPublic,null,
-                    [this.resources??=this.database.ExecutionResources.CreateChild()],CultureInfo.InvariantCulture)!;
+                this.rows=RowMembers.Of(row.GetType()).Accept(new RowsFactory(this.resources??=this.database.ExecutionResources.CreateChild()));
             }
             this.rows.Add(inserted,deleted);
+        }
+
+        private sealed class RowsFactory(ExecutionScope resources):IRowTypeVisitor<StatementRows>{
+            public StatementRows Row<TRow>(RowMembers<TRow> members)=>new StatementRows<TRow>(resources);
         }
 
         internal RowChanges<TRow> Changes<TRow>()=>this.rows is null?new([],[]):((StatementRows<TRow>)this.rows).Changes;
@@ -211,13 +213,21 @@ internal static class SqlServerImportedAfterTriggers{
 
     internal sealed record ErrorProcedure(SqlServerTriggerProgram.Relation Routine,Exception Error,bool AfterRollback);
 
+    // 取り込んだ既定値の読み取り。列ごとに1回だけ選び、行ごとには直接呼ぶ。
+    private abstract class DefaultReader{
+        internal abstract object? Read(string column);
+    }
+    private sealed class DefaultReader<TRow,TValue>:DefaultReader{
+        internal override object? Read(string column)=>GeneratedSqlTableDefaults<TRow>.Read<TValue>(column);
+    }
+
     private sealed class Metadata{
         internal SeamlessCatalog Catalog{get;}
         internal Dictionary<string,DatabaseTableDeclaration> Declarations{get;}
         internal Dictionary<(string Schema,string Name),HashSet<TriggerActionType>> Events{get;}=[];
         private readonly Dictionary<(string Schema,string Name),(MethodInfo Method,SqlType SqlType)> scalars=[];
         private readonly Dictionary<(string Schema,string Name),(MethodInfo Method,SqlRoutineSignature? Signature)> errorProcedures=[];
-        private readonly Dictionary<(string Schema,string Table,string Column),(ColumnCatalog Column,Type Row,Type Field)> columns=[];
+        private readonly Dictionary<(string Schema,string Table,string Column),(ColumnCatalog Column,Lazy<DefaultReader> Default)> columns=[];
         private readonly ConstructorInfo? transaction;
         private readonly MethodInfo? procedureReceiver;
 
@@ -235,7 +245,7 @@ internal static class SqlServerImportedAfterTriggers{
                     foreach(var column in table.Columns){
                         var property=export.Columns.SingleOrDefault(item=>item.Name==column.Name);
                         if(property is not null&&row.GetProperty(property.PropertyName) is{} field){
-                            this.columns.Add((schema.Name,table.Name,column.Name),(column,row,field.PropertyType));
+                            this.columns.Add((schema.Name,table.Name,column.Name),(column,new(()=>(DefaultReader)Activator.CreateInstance(typeof(DefaultReader<,>).MakeGenericType(row,field.PropertyType))!)));
                         }
                     }
                     foreach(var trigger in table.Triggers){
@@ -285,10 +295,10 @@ internal static class SqlServerImportedAfterTriggers{
         internal SqlRoutine? FindRoutine(DatabaseContainer db,TransactionScope scope,SqlObjectName name){
             if(this.transaction is null||!this.scalars.TryGetValue((name.Schema,name.Name),out var found)){return null;}
             return new(name,null,new([],found.SqlType,true,_=>{
-                var outer=this.transaction.Invoke([db,scope]);
+                var outer=CompiledCall.Invoke(this.transaction,null,db,scope)!;
                 var receiverType=found.Method.GetParameters()[0].ParameterType;
                 var property=outer.GetType().GetProperties().Single(item=>receiverType.IsAssignableFrom(item.PropertyType));
-                return found.Method.Invoke(null,BindingFlags.DoNotWrapExceptions,null,[property.GetValue(outer)],CultureInfo.InvariantCulture);
+                return CompiledCall.Invoke(found.Method,null,RowGetters.Of(outer.GetType(),property.Name)(outer));
             }));
         }
 
@@ -401,10 +411,10 @@ internal static class SqlServerImportedAfterTriggers{
                     else if(routine.Signature?.ParameterDefaults.SingleOrDefault(item=>item.Ordinal==index-2) is{} declared){arguments[index]=declared.Value;}
                     else{throw new SqlQueryException($"Trigger procedure {schema}.{procedure} requires parameter {parameter.Name}.",201);}
                 }
-                arguments[0]=open.Invoke(database,BindingFlags.DoNotWrapExceptions,null,[parameters[0].ParameterType,scope,demand],CultureInfo.InvariantCulture);
+                arguments[0]=CompiledCall.Invoke(open,database,parameters[0].ParameterType,scope,demand);
                 arguments[1]=this;
                 this.depth++;
-                try{method.Invoke(null,BindingFlags.DoNotWrapExceptions,null,arguments,CultureInfo.InvariantCulture);}
+                try{CompiledCall.Invoke(method,null,arguments);}
                 finally{this.depth--;}
             }
 
@@ -432,8 +442,7 @@ internal static class SqlServerImportedAfterTriggers{
                 return database.ReserveImportedTriggerIdentity(tables.Scope,table,omitted.Column,()=>tables.ReadIdentityBoundary(table,omitted.Column));
             }
             if(SqlServerImportedDefaults.CanApply(omitted.Column)){
-                var method=typeof(GeneratedSqlTableDefaults<>).MakeGenericType(omitted.Row).GetMethod("Read")!.MakeGenericMethod(omitted.Field);
-                return method.Invoke(null,BindingFlags.DoNotWrapExceptions,null,[name],CultureInfo.InvariantCulture);
+                return omitted.Default.Value.Read(name);
             }
             if(omitted.Column.DefaultExpression is not null){
                 throw new SqlQueryException("The imported SQL default for a trigger insert is unavailable: "+table.Name+"."+name,40515);

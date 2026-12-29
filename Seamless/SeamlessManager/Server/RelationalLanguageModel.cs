@@ -106,7 +106,12 @@ internal sealed partial class RelationalLanguageModel{
                 if(this.parsed.File.Database is not{} database||database.Text==name||database.Text==type.Identifier.ValueText){candidates.Add(name);}
             }
         }
-        if(candidates.Count!=1){throw new ArgumentException("同じ DB の C# 定義から DatabaseContainer を一つ特定できません。");}
+        if(candidates.Count>1){throw new ArgumentException("C# に DB のクラスが複数あります。このファイルで使う DB の名前を database で指定してください。");}
+        if(candidates.Count==0){
+            var problem=SourceChanges.ReadProblems(source).FirstOrDefault();
+            throw new ArgumentException(problem is null?"C# に、このファイルで使う DB のクラス（DatabaseContainer を継承したクラス）が見つかりません。":
+                $"C# に誤りがあるため、DB の定義を読めません。{problem.File}({problem.Line},{problem.Column}): {problem.Message}");
+        }
         var entry=candidates.Single();
         // 製品生成器の AssignRelationalFiles と同じく、同じ DB に複数の .rel がある場合は部分的な変更を出さない。
         if(related is not null){

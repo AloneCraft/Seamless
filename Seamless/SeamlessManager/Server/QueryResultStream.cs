@@ -32,7 +32,7 @@ public sealed class QueryResultStream<T>:IEnumerable<T>,IDisposable{
             BinaryPrimitives.WriteInt32LittleEndian(prefix,length);
             this.storage.Position=start;this.storage.Write(prefix);this.storage.Position=end;
             // 呼出元へ返す型と一行分の読取枠を、書込取引の確定前に検査する。
-            using(var memory=this.ReserveRead(length)){_=RuntimeValueJson.Deserialize(value,typeof(T));}
+            using(var memory=this.ReserveRead(length)){_=RuntimeValueJson.Deserialize<T>(value);}
             this.Count++;
         }
     }
@@ -56,7 +56,7 @@ public sealed class QueryResultStream<T>:IEnumerable<T>,IDisposable{
                 // 上で符号化領域と復元領域をまとめて予約したため、二重に会計しない。
                 var bytes=new byte[length];this.storage.ReadExactly(bytes);
                 using var document=JsonDocument.Parse(bytes);
-                value=(T)RuntimeValueJson.Deserialize(document.RootElement,typeof(T))!;
+                value=RuntimeValueJson.Deserialize<T>(document.RootElement);
                 this.read++;return true;
             }catch{this.Dispose();throw;}
         }

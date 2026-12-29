@@ -8,9 +8,10 @@ namespace Seamless.Database;
 /// </summary>
 public sealed class StoredTable<TRecord>:Table<TRecord>,
     global::Seamless.Collections.ISet<TRecord>,
-    IDisposable,IGatewayTruncatableTable
+    IDisposable,IGatewayTruncatableTable,IStoredTable
     where TRecord:notnull {
     private readonly DatabaseContainer database;
+    TResult IStoredTable.Accept<TResult>(IStoredTableVisitor<TResult> visitor)=>FullRowDispatch<TRecord>.Current.Accept(this,visitor);
     internal DatabaseContainer Database=>this.database;
     internal Func<TRecord,TRecord>? GatewayNormalize{get;set;}
     internal Action<TRecord>? GatewayInserted{get;set;}

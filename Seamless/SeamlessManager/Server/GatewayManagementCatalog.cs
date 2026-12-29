@@ -95,7 +95,7 @@ internal sealed class GatewayManagementCatalog(GatewayTransactionManager transac
             using var session=new SessionContext(0,source.Name){CancellationToken=operation.CancellationToken};
             using var context=DatabaseRegistry.EnterSqlSession(session);
             using var read=transactions.AcquireRead(session,source.Adapter);
-            return NativeRuntime.ReadPublishedTable(source.Adapter.Database,DatabaseTableDeclaration.Read(source.DatabaseType),rows,source.Epoch,operation.CancellationToken);
+            return NativeRuntime.ReadPublishedTable(source.Adapter.Database,rows,source.Epoch,operation.CancellationToken);
         }
         var stamp=transactions.WalId.ToString("N")+"/"+operation.Snapshot.PolicyVersion+"/"+
             string.Join("/",visible.Select(db=>db.Id+"-"+db.Epoch+"-"+db.Hash));

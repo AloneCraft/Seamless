@@ -1,20 +1,58 @@
-import { 要素, ボタン, 入れ替え, 作業欄, 確認 } from '../dom.js';
+import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー } from '../dom.js';
 import { 表, 一覧 } from '../grid.js';
-import { 行の変更, TSVから行 } from '../rows.js';
+import { 行の変更, 入力値, 表示値 } from '../rows.js';
+import { IDE } from '../host.js';
+import { アイコン } from '../icons.js';
+import { 種類, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
-const 種類名 = { Table: '表', View: 'ビュー', TableFunction: '表を返す関数', ScalarFunction: '値を返す関数', StoredProcedure: '手続き' };
-const 完全名 = 物 => 物.schema ? 物.schema + '.' + 物.name : 物.name;
-
-/** 案内に出す、スキーマごとの表・ビュー・関数。 */
-/** 表の一覧。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
+/** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
 export async function ツリー(文脈, システム = false) {
     const DB = await 文脈.DB();
-    const items = (await 文脈.要求('schemas', { databaseId: DB.id })).items.filter(スキーマ => (スキーマ.name === 'System') === システム);
+    const items = (await 全部読む(条件 => 文脈.要求('schemas', 条件), { databaseId: DB.id })).filter(スキーマ => (スキーマ.name === 'System') === システム);
     // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
     const 段なし = items.length === 1 && !items[0].name;
-    return items.map((スキーマ, 位置) => {
+    const 状態 = 変更を引く(文脈.変更?.());
+    const 定義の釦 = 物 => 物.schema !== 'System' && ボタン('C# の定義を開く', () => 定義へ(文脈, 物.id).catch(誤り => エラー('C# の定義を開けません。\n' + 誤り.message)), '行の操作');
+    // 開いている所は、中身がそろってから渡す。先に空で出すと、読み直すたびに位置が動く。
+    const 初めの読み = [];
+    // 開閉は、読み直しても、利用者が決めたままにする。
+    const 開く枠 = (鍵, 初め, 題, ...中身) => {
+        const 名 = 文脈.対象 + '|' + 鍵;
+        const 枠 = 要素('details', { open: 文脈.開閉?.get(名) ?? 初め, ontoggle: () => 文脈.開閉?.set(名, 枠.open) }, 題, 中身);
+        return 枠;
+    };
+    /** 1つの物。左の三角で列を出し、名前を押すと開く。 */
+    const 項目 = 物 => {
+        const { 名, 印 } = 種類(物.kind);
+        const 変更 = 変更の印[状態(物)];
+        const { 画面, 引数 } = 開く先(物);
+        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), 物.name, 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
+        if (物.kind === 'ScalarFunction' || 物.kind === 'StoredProcedure') {
+            return 要素('div.行', {}, 釦, 定義の釦(物));
+        }
+        const 列々 = 要素('div');
+        const 枠 = 開く枠('物 ' + 物.id, false, 要素('summary.物', {}, 釦, 定義の釦(物)), 列々);
+        const 読む = async () => {
+            if (!枠.open || 列々.読んだ) {
+                return;
+            }
+            列々.読んだ = true;
+            try {
+                const 詳細 = await 文脈.要求('objectDetails', { databaseId: DB.id, objectId: 物.id });
+                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 列.displayName ?? 列.name, 要素('span.薄い', {}, ' ' + 短い型(列)))),
+                    制約々(詳細).map(({ 名, 文 }) => 要素('p.枝.列', { title: `${名}: ${文}` }, 要素('span.印', {}, アイコン('確認')), 名, 要素('span.薄い', {}, ' ' + 文))));
+            } catch (誤り) {
+                列々.読んだ = false;
+                入れ替え(列々, 要素('p.誤り', {}, 誤り.message));
+            }
+        };
+        枠.addEventListener('toggle', 読む);
+        初めの読み.push(読む());
+        return 枠;
+    };
+    const 枠々 = items.map((スキーマ, 位置) => {
         const 中 = 要素('div');
-        const 枠 = 段なし ? 中 : 要素('details', { open: items.length === 1 || 位置 === 0 }, 要素('summary', {}, スキーマ.name || '（スキーマなし）'), 中);
+        const 枠 = 段なし ? 中 : 開く枠('スキーマ ' + スキーマ.name, items.length === 1 || 位置 === 0, 要素('summary', {}, スキーマ.name || '（スキーマなし）'), 中);
         let 読んだ = false;
         const 読む = async () => {
             if (読んだ || (!段なし && !枠.open)) {
@@ -23,89 +61,212 @@ export async function ツリー(文脈, システム = false) {
             読んだ = true;
             try {
                 const 条件 = { databaseId: DB.id, schema: スキーマ.name };
-                const 物々 = await 文脈.要求('objects', 条件);
-                const 関数 = await 文脈.要求('functions', 条件);
-                // DB の中の関数(origin が 0)は、物の一覧にもう出ている。別に登録した関数だけを足す。
-                入れ替え(中, 物々.items.map(物 => 要素('button', { type: 'button', title: (種類名[物.kind] ?? 物.kind) + ' ' + 完全名(物), onclick: () => 文脈.開く(物.kind === 'Table' ? '表' : '対象', { 名: 完全名(物), id: 物.id, 種類: 物.kind }) }, 物.name)),
-                    関数.items.filter(物 => 物.target.origin !== 0).map(物 => 要素('button', { type: 'button', title: '関数 ' + 物.name, onclick: () => 文脈.開く('関数', { 名: 物.name, target: 物.target }) }, 物.name + '()')));
+                const { 物々, 関数 } = await 中身を読む(文脈.要求, 条件);
+                入れ替え(中, 物々.map(項目),
+                    関数.map(物 => 要素('button', { type: 'button', 'data-key': 文脈.鍵?.('関数', { 名: 物.name, target: 物.target }), title: 種類('Function').名 + ' ' + 物.name, onclick: () => 文脈.開く('関数', { 名: 物.name, target: 物.target }) }, アイコン(種類('Function').印), 物.name + '()')));
+                文脈.選択を示す?.();
             } catch (誤り) {
                 読んだ = false;
-                入れ替え(中, 要素('p.誤り', {}, 誤り.message));
+                入れ替え(中, 要素('p.誤り', {}, 誤り.message), ボタン('もう一度読み込む', 読む, '控えめ'));
             }
         };
         枠.addEventListener('toggle', 読む);
-        読む();
+        初めの読み.push(読む());
         return 枠;
     });
+    // スキーマを読む間に、開いている物の列の読みが加わる。
+    for (let 数 = 0; 数 < 初めの読み.length; 数++) {
+        await 初めの読み[数];
+    }
+    return 枠々;
+}
+/** 今の C# の中の、宣言の場所を開く。 */
+const 定義へ = async (文脈, id) => IDE('openSource', await 文脈.要求('sourceLocation', { objectId: id }));
+/** 列ごとに、主キーかどうかと、指している外部キーをまとめる。 */
+function 列の説明({ columns, keyMembers, foreignKeys }) {
+    const 主キー = new Set(keyMembers.map(({ name }) => name));
+    return columns.map(列 => ({ 列, 主キー: 主キー.has(列.name), 参照: (foreignKeys ?? []).filter(関係 => 関係.columns.includes(列.clrMemberName ?? 列.name)) }));
 }
 
-async function 表を描く(場所, { 名 }, 文脈) {
-    const DB = await 文脈.DB();
+// サーバーが書き込みを断ったと分かる誤り。これ以外では、保存できたかどうかが分からない。
+const 断られた = /^(Validation|Constraint|RowConflict|SchemaMismatch|Conflict|InvalidRequest|Unsupported|NotFound|Limit|Stopped|Forbidden|Unauthorized|AccessDenied)$/;
+const 一度に読む行数 = 200;
+/** id は C# での経路。SQL の名前(名)とは違うことがあるので、サーバーへは id を送る。 */
+async function 表を描く(場所, { 名, id = 名 }, 文脈) {
+    let DB = await 文脈.DB();
     const 作業 = 作業欄();
     const 枠 = 要素('div');
-    const 貼付 = 要素('textarea.コード', { placeholder: 'タブ区切りの行を貼り付けてください。NULL は NULL と書きます。', 'aria-label': '貼り付ける行' });
-    const 貼付欄 = 要素('details', {}, 要素('summary', {}, '行をまとめて貼り付ける'), 貼付, ボタン('追加行にする', () => {
-        変更.足す.unshift(...TSVから行(貼付.value, 結果.columns));
-        貼付.value = '';
-        貼付欄.open = false;
-        格子.描く();
-        数える();
-    }, '控えめ'));
+    const 競合欄 = 要素('div');
     let 結果;
     let 変更;
     let 格子;
-    const 前 = [];
-    let 今 = null;
+    let 結果不明 = false;
     const 保存 = ボタン('変更を保存', 保存する);
-    const 追加 = ボタン('行を追加', () => { 変更.足す.unshift(Object.fromEntries(結果.columns.map(列 => [列.name, null]))); 格子.描く(); 数える(); }, '控えめ');
-    const 前へ = ボタン('前のページ', () => 移る(() => 読む(前.pop() ?? null)), '控えめ');
-    const 次へ = ボタン('次のページ', () => 移る(() => { 前.push(今); return 読む(結果.nextCursor); }), '控えめ');
-    const 案内 = 要素('span.薄い', {}, 'Ctrl+0 で NULL');
-    入れ替え(場所, 要素('div.道具', {}, 追加, 保存, 前へ, 次へ, ボタン('読み直す', () => 移る(() => { 前.length = 0; return 読む(null); }), '控えめ'), ボタン('列と定義', () => 文脈.開く('対象', { 名, 種類: 'Table', id: 名 }), '控えめ'), 案内), 作業.場所, 貼付欄, 枠);
+    const 元に戻す = ボタン('元に戻す', () => 出す(結果, new 行の変更(結果.rows, 結果.columns)), '控えめ');
+    // 絞り込み・コピー・件数も、操作の列に並べる。
+    const 絞り = 要素('span.道具の組');
+    const 変えた数 = 要素('span.注意');
+    const 続きを読むボタン = ボタン('続きの行を読み込む', 続きを読む, '控えめ');
+    const 案内 = 要素('p.薄い', { hidden: true }, '末尾の ＊ の行に書くと追加。矢印・Enter・Tab で移動、F2 で文字の編集、Alt+Enter で改行、Esc で取り消し、Alt+Delete で行の削除、Ctrl+S で保存。行番号で行を選んで Ctrl+C、＊ の行に Ctrl+V で複数行を追加。');
+    const 注意 = 要素('p.注意', { hidden: true }, '取引を通さない表です。保存の途中で失敗しても、それまでの書き込みは取り消せません。同時に行われた他の変更も、見つけられないことがあります。');
+    入れ替え(場所, 要素('div.道具', {}, 保存, 元に戻す, ボタン('読み直す', 読み直す, '控えめ'), ボタン('使い方', () => { 案内.hidden = !案内.hidden; }, '控えめ'), 絞り, 変えた数), 案内, 注意, 作業.場所, 競合欄, 枠, 続きを読むボタン);
 
     function 数える() {
-        作業.消す();
-        保存.disabled = 変更.件数 === 0;
-        保存.textContent = 変更.件数 === 0 ? '変更を保存' : `変更を保存（${変更.件数} 行）`;
-    }
-    async function 移る(処理) {
-        if (変更?.件数 > 0 && !await 確認('保存していない変更があります', 要素('p', {}, `${変更.件数} 行の変更を捨てて移りますか？`), [{ 文: '変更を捨てる', 値: true, 組: '危険' }], 文脈.対象名)) {
-            return;
+        if (!結果不明) {
+            作業.消す();
         }
-        await 処理();
+        文脈.未保存?.(変更.件数);
+        // 押す直前にボタンの位置がずれないように、出したり消したりせず、数も文に入れない。
+        保存.disabled = 元に戻す.disabled = 変更.件数 === 0 || 結果不明;
+        変えた数.textContent = 変更.件数 > 0 ? `変更 ${変更.件数} 行` : '';
     }
-    async function 読む(位置) {
-        const 受けた = await 作業.実行('読み込んでいます。', 残り => 文脈.要求('readRows', { database: DB.name, table: 名, limit: 200, ...(位置 ? { cursor: 位置, expectedVersion: 結果.version } : {}) }, 残り));
+    const 頼む = (条件, 残り) => 文脈.要求('readRows', { database: DB.name, table: id, ...条件 }, 残り);
+    const 版の条件 = 元 => ({ expectedVersion: 元.version, ...元.runtimeSchemaRevision === undefined ? {} : { runtimeSchemaRevision: 元.runtimeSchemaRevision } });
+    /** 先頭から、今までに出していた件数まで読む。 */
+    async function 先頭から(件数, 残り) {
+        const 受けた = await 頼む({ limit: 一度に読む行数 }, 残り);
+        while (受けた.hasMore && 受けた.rows.length < 件数) {
+            const 次 = await 頼む({ limit: 一度に読む行数, cursor: 受けた.nextCursor, ...版の条件(受けた) }, 残り);
+            受けた.rows.push(...次.rows);
+            受けた.hasMore = 次.hasMore;
+            受けた.nextCursor = 次.nextCursor;
+        }
+        受けた.columns ??= Object.keys(受けた.rows[0]?.values ?? {}).map(name => ({ name }));
+        return 受けた;
+    }
+    function 出す(受けた, 新しい変更) {
+        結果 = 受けた;
+        変更 = 新しい変更;
+        結果不明 = false;
+        注意.hidden = !結果.valueComparisonOnly;
+        格子 = 表(結果.columns, 変更.値, { 変更, 変わった: 数える, 保存: () => { if (!保存.disabled) { 保存する(); } }, 主キー: new Set((結果.keyMembers ?? []).map(({ name }) => name)), 補足: 結果.hasMore ? '（続きあり）' : '' });
+        入れ替え(枠, 格子.場所);
+        入れ替え(絞り, 格子.道具);
+        続きを読むボタン.hidden = !結果.hasMore;
+        数える();
+        競合を見せる();
+    }
+    async function 読む() {
+        const 受けた = await 作業.実行('読み込んでいます。', 残り => 先頭から(変更?.元.length ?? 0, 残り), { 読み: true });
+        if (受けた) {
+            出す(受けた, new 行の変更(受けた.rows, 受けた.columns));
+        }
+        return Boolean(受けた);
+    }
+    async function 入力を残して読む() {
+        const 受けた = await 作業.実行('入力を残して読み直しています。', async 残り => {
+            const 新しい = await 先頭から(変更.元.length, 残り);
+            for (const key of 変更.足りないキー(新しい.rows)) {
+                if (新しい.hasMore) {
+                    const { rows } = await 頼む({ limit: 1, key, ...版の条件(新しい) }, 残り);
+                    新しい.rows.push(...rows);
+                }
+            }
+            return { 新しい, 変更: 変更.引き継ぐ(新しい.rows, 新しい.columns) };
+        });
+        if (受けた) {
+            出す(受けた.新しい, 受けた.変更);
+            作業.知らせる(変更.競合.length > 0 ? `入力を残して読み直しました。DB と食い違う所が ${変更.競合.length} か所あります。` : '入力を残して読み直しました。値を確かめてから保存してください。', 変更.競合.length > 0 ? '注意' : '良好');
+        }
+    }
+    async function 読み直す() {
+        const 答え = 変更?.件数 > 0 ? await 確認('保存していない変更があります', 要素('p', {}, `${変更.件数} 行の変更があります。`), [{ 文: '入力を残して読み直す', 値: '残す' }, { 文: '変更を捨てて読み直す', 値: '捨てる', 組: '危険' }], 文脈.対象名) : '捨てる';
+        if (答え === '残す') {
+            await 入力を残して読む();
+        } else if (答え === '捨てる') {
+            await 読む();
+        }
+    }
+    async function 続きを読む() {
+        続きを読むボタン.disabled = true;
+        const 受けた = await 作業.実行('続きの行を読み込んでいます。', 残り => 頼む({ limit: 一度に読む行数, cursor: 結果.nextCursor, ...版の条件(結果) }, 残り), { 失敗: やり直し });
+        続きを読むボタン.disabled = false;
         if (!受けた) {
             return;
         }
-        結果 = 受けた;
-        今 = 位置;
-        結果.columns ??= Object.keys(結果.rows[0]?.values ?? {}).map(name => ({ name }));
-        変更 = new 行の変更(結果.rows, 結果.columns);
-        格子 = 表(結果.columns, 結果.rows.map(行 => 行.values), { 変更, 変わった: 数える, 補足: 結果.hasMore ? '（続きあり）' : '' });
-        入れ替え(枠, 格子.場所);
-        次へ.disabled = !結果.hasMore;
-        前へ.disabled = 位置 === null;
-        数える();
+        // 主キーで1行ずつ読んだ行は、続きにもう一度出てくる。
+        const ある = new Set(変更.元.map(行 => JSON.stringify(行.key)));
+        変更.続ける(受けた.rows.filter(行 => !ある.has(JSON.stringify(行.key))));
+        結果.hasMore = 受けた.hasMore;
+        結果.nextCursor = 受けた.nextCursor;
+        続きを読むボタン.hidden = !結果.hasMore;
+        格子.補足を変える(結果.hasMore ? '（続きあり）' : '');
+        格子.描く();
+    }
+    const 残して読み直す = [{ 文: '入力を残して読み直す', 処理: 入力を残して読む }];
+    const やり直し = 誤り => /^(RowConflict|SchemaMismatch|Conflict)$/.test(誤り.code) ? { 操作々: 残して読み直す } : {};
+    function 競合を見せる() {
+        const 選ぶ = (項目, 自分を使う) => {
+            変更.解決(項目, 自分を使う);
+            格子.描く();
+            数える();
+            競合を見せる();
+        };
+        const 文 = 値 => 値 === null || 値 === undefined ? 'NULL' : 表示値(値);
+        const 説明 = { 行が消えた: '直した行が、DB で削除されました', 消す行が変わった: '削除する行が、DB で変更されました' };
+        const 選び方 = { 値: ['自分の値', 'DB の値'], 行が消えた: ['新しい行として残す', '入力を捨てる'], 消す行が変わった: ['それでも削除する', '削除をやめる'] };
+        入れ替え(競合欄, 変更.競合.length > 0 && [要素('h2.注意', {}, 'DB と食い違う変更'),
+            一覧([{ 名: '行', 値: ({ キー }) => 文(キー) }, { 名: '列', 値: ({ 列 }) => 列 ?? '' },
+                { 名: '内容', 値: 項目 => 項目.種類 === '値' ? `読んだとき「${文(項目.元)}」→ 自分「${文(変更.値[項目.位置][項目.列])}」、DB「${文(項目.DB)}」` : 説明[項目.種類] },
+                { 名: '使う方', 値: 項目 => 要素('div.道具', {}, 選び方[項目.種類].map((名前, 番号) => ボタン(名前, () => 選ぶ(項目, 番号 === 0), '控えめ'))) }], 変更.競合)]);
     }
     async function 保存する() {
+        if (枠.inert) {
+            return;
+        }
+        const 位置 = 格子.今のセル();
         const 問題 = 変更.問題();
         if (問題) {
-            作業.知らせる(問題, '誤り');
+            await 作業.知らせる(問題, '誤り');
+            // 直す欄へ戻す。絞り込みで隠れているときは、元の所へ戻す。
+            格子.誤りへ() || 格子.セルへ(位置);
             return;
         }
-        if (文脈.対象 === 'production' && !await 確認('運用用の行を変更します', 要素('p', {}, `${名} の ${変更.件数} 行を変更します。運用中のデータです。`), [{ 文: '運用用に保存', 値: true, 組: '危険' }], 文脈.対象名)) {
+        if (文脈.対象 === 'production' && !await 確認('運用用の行を変更します', 要素('p', {}, `${名} の ${変更.件数} 行を変更します（削除 ${変更.消す.size} 行）。運用中のデータです。`), [{ 文: '運用用に保存', 値: true, 組: '危険' }], 文脈.対象名)) {
+            格子.セルへ(位置);
             return;
         }
-        const 済み = await 作業.実行('保存しています。', () => 文脈.要求('commitRows', { database: DB.name, expectedVersion: 結果.version, operationId: crypto.randomUUID(), changes: 変更.要求(名) }));
+        // 保存の間に書いた値は、読み直しで消える。終わるまで入力を止める。
+        枠.inert = true;
+        const 済み = await 作業.実行('保存しています。', () => 文脈.要求('commitRows', { database: DB.name, expectedVersion: 結果.version, operationId: crypto.randomUUID(), changes: 変更.要求(id, 結果.runtimeSchemaRevision) }), {
+            失敗: 誤り => {
+                if (断られた.test(誤り.code)) {
+                    return やり直し(誤り);
+                }
+                結果不明 = true;
+                保存.disabled = true;
+                return { 補足: '保存できたかどうかを確かめられませんでした。読み直して、DB の値を確かめてください。', 操作々: 残して読み直す };
+            }
+        });
         if (済み) {
-            await 読む(今);
-            作業.知らせる(`${済み.changedRows} 行を保存しました。`, '良好');
+            // 保存した入力は、読み直しに失敗しても、もう一度送らない。
+            変更 = new 行の変更(変更.元, 変更.列々);
+            const 読めたか = await 読む();
+            if (読めたか) {
+                作業.知らせる(`${済み.changedRows} 行を保存しました。`, '良好');
+            } else {
+                結果不明 = true;
+                保存.disabled = true;
+                作業.知らせる(`${済み.changedRows} 行を保存しましたが、読み直せませんでした。「読み直す」を押してください。`, '注意');
+            }
+        }
+        枠.inert = false;
+        格子.セルへ(位置);
+    }
+    await 読む();
+    /** DB が起動し直されたら、行を読み直す。入力の途中なら、消さずに知らせるだけにする。 */
+    async function 状態が変わった() {
+        if (作業.実行中) {
+            return;
+        }
+        DB = await 文脈.DB();
+        if (変更?.件数 > 0) {
+            作業.知らせる('DB が起動し直されました。保存する前に、読み直して値を確かめてください。', '注意', 残して読み直す);
+        } else {
+            await 読む();
         }
     }
-    await 読む(null);
-    return { 閉じてよいか: () => {
+    return { 状態が変わった, 閉じてよいか: () => {
         if (!変更 || 変更.件数 === 0 || 変更.捨てる) {
             return true;
         }
@@ -115,46 +276,64 @@ async function 表を描く(場所, { 名 }, 文脈) {
     } };
 }
 
-const 欄々 = [{ 名: '名前', 値: 列 => 列.displayName ?? 列.name }, { 名: '型', 値: 列 => 列.type.replaceAll('global::', '') }, { 名: 'NULL', 値: 列 => 列.isNullable === false ? '不可' : 列.isNullable ? '可' : '' }];
+const 欄々 = [{ 名: '名前', 値: 列 => 列.displayName ?? 列.name }, { 名: '型', 値: 短い型 }];
 async function 対象を描く(場所, { 名, id, 種類 }, 文脈) {
-    const DB = await 文脈.DB();
+    let DB = await 文脈.DB();
     const 作業 = 作業欄();
     const 下 = 要素('div');
     const 引数欄 = new Map();
     入れ替え(場所, 作業.場所, 下);
-    const 詳細 = await 作業.実行('定義を読んでいます。', 残り => 文脈.要求('objectDetails', { databaseId: DB.id, objectId: id }, 残り));
-    if (!詳細) {
-        return undefined;
-    }
-    const 結果 = 要素('div');
-    async function 実行() {
-        const 受けた = await 作業.実行('実行しています。', 残り => 文脈.要求('executeObject', { database: DB.name, objectId: id, limit: 1000, expectedVersion: DB.version, arguments: 引数を読む(引数欄, 詳細.parameters) }, { ...残り, 長い: true }), { 中止できる: true });
-        if (受けた) {
-            入れ替え(結果, 実行結果(受けた));
+    await 定義を描く();
+    async function 定義を描く() {
+        引数欄.clear();
+        const 詳細 = await 作業.実行('定義を読んでいます。', 残り => 文脈.要求('objectDetails', { databaseId: DB.id, objectId: id }, 残り), { 読み: true });
+        if (!詳細) {
+            return false;
         }
+        const 結果 = 要素('div');
+        async function 実行() {
+            const 受けた = await 作業.実行('実行しています。', 残り => 文脈.要求('executeObject', { database: DB.name, objectId: id, limit: 1000, expectedVersion: DB.version, arguments: 引数を読む(引数欄, 詳細.parameters) }, { ...残り, 長い: true }), { 中止できる: true });
+            if (受けた) {
+                入れ替え(結果, 実行結果(受けた));
+            }
+        }
+        const 元 = 詳細.viewSource;
+        const 手続きか = 種類 === 'StoredProcedure';
+        入れ替え(下,
+            // 列とキーと制約は、左の一覧で見せる。ここでは繰り返さない。
+            要素('div.道具', {}, !手続きか && ボタン('実行', 実行), !String(id).startsWith('System.') && ボタン('C# の定義を開く', () => 作業.実行('C# の定義を探しています。', () => 定義へ(文脈, id)), '控えめ')),
+            引数の入力(手続きか ? [] : 詳細.parameters, 引数欄),
+            手続きか && [
+                要素('p', {}, '手続きは、この画面からは実行できません。'),
+                要素('h2', {}, '引数'), 一覧(欄々, 詳細.parameters),
+                要素('h2', {}, '戻り値'), 要素('p', {}, 詳細.returnType ? 短い型({ type: 詳細.returnType }) : 'なし')
+            ],
+            結果,
+            元 && [['元の C#', 元.originalCSharp], ['最適化後の C#', 元.optimizedCSharp], ['取り込み元の SQL', 元.importedSql]].filter(([, 文]) => 文).map(([題, 文], 位置) => 要素('details', { open: 手続きか && 位置 === 0 }, 要素('summary', {}, 題), 要素('pre', {}, 文))));
+        // 引数のない物は、開いたらすぐ中身を出す。
+        if (!手続きか && 詳細.parameters.length === 0) {
+            await 実行();
+        }
+        return true;
     }
-    const 元 = 詳細.viewSource;
-    入れ替え(下,
-        種類 === 'StoredProcedure' && [
-            要素('p', {}, '手続きは、この画面からは実行できません。'),
-            要素('h2', {}, '引数'), 一覧(欄々.slice(0, 2), 詳細.parameters),
-            要素('h2', {}, '戻り値'), 要素('p', {}, 詳細.returnType ?? 'なし')
-        ],
-        種類 !== 'Table' && 種類 !== 'StoredProcedure' && [引数の入力(詳細.parameters, 引数欄), 要素('div.道具', {}, ボタン('実行', 実行)), 結果],
-        種類 !== 'StoredProcedure' && [要素('h2', {}, '列'), 一覧(欄々, 詳細.columns)],
-        詳細.keyMembers.length > 0 && [要素('h2', {}, '主キー'), 要素('p', {}, 詳細.keyMembers.map(列 => 列.displayName ?? 列.name).join('、'))],
-        詳細.foreignKeys?.length > 0 && [要素('h2', {}, '外部キー'), 一覧(Object.keys(詳細.foreignKeys[0]).map(名前 => ({ 名: 名前, 値: 行 => typeof 行[名前] === 'object' ? JSON.stringify(行[名前]) : String(行[名前] ?? '') })), 詳細.foreignKeys)],
-        元 && [['元の C#', 元.originalCSharp], ['最適化後の C#', 元.optimizedCSharp], ['取り込み元の SQL', 元.importedSql]].filter(([, 文]) => 文).map(([題, 文], 位置) => 要素('details', { open: 位置 === 0 }, 要素('summary', {}, 題), 要素('pre', {}, 文))));
-    return undefined;
+    return { 状態が変わった: async () => {
+        if (!作業.実行中) {
+            DB = await 文脈.DB();
+            await 定義を描く();
+        }
+    } };
 }
 export function 引数の入力(引数々, 欄々) {
     return 引数々.length > 0 && 要素('div.欄', {}, 引数々.map(引数 => {
-        const 欄 = 要素('input', { 'aria-label': 引数.name, placeholder: 引数.type.replaceAll('global::', '') });
+        const 欄 = 要素('input', { 'aria-label': 引数.name, placeholder: 短い型(引数) });
         欄々.set(引数.name, 欄);
         return [要素('label', {}, 引数.displayName ?? 引数.name), 欄];
     }));
 }
-export const 引数を読む = (欄々, 引数々) => 引数々.map(引数 => TSVから行((欄々.get(引数.name).value || 'NULL') + '\t', [引数])[0]?.[引数.name] ?? null);
+export const 引数を読む = (欄々, 引数々) => 引数々.map(引数 => {
+    const 文 = 欄々.get(引数.name).value;
+    return 文 === '' || 文 === 'NULL' ? null : 入力値(文, 引数);
+});
 /** 値1つ、または行の並び。どちらの結果も表示する。 */
 export function 実行結果(結果) {
     if (!結果.isSequence) {
@@ -168,7 +347,7 @@ async function 関数を描く(場所, { target }, 文脈) {
     const 作業 = 作業欄();
     const 下 = 要素('div');
     入れ替え(場所, 作業.場所, 下);
-    const 詳細 = await 作業.実行('引数を読んでいます。', 残り => 文脈.管理('functionDetails', target, 残り));
+    const 詳細 = await 作業.実行('引数を読んでいます。', 残り => 文脈.管理('functionDetails', target, 残り), { 読み: true });
     if (!詳細) {
         return undefined;
     }
@@ -183,7 +362,7 @@ async function 関数を描く(場所, { target }, 文脈) {
     return undefined;
 }
 export const 画面 = {
-    表: { 題: ({ 名 }) => 名, 描く: 表を描く },
-    対象: { 題: ({ 名, 種類 }) => 名 + (種類 === 'Table' ? ' の定義' : ''), 描く: 対象を描く },
+    表: { 題: ({ 名 }) => 名, 鍵: ({ 名, id = 名 }) => id, 描く: 表を描く },
+    対象: { 鍵: ({ 名, id = 名 }) => id, 題: ({ 名, 種類 }) => 名 + (種類 === 'Table' ? ' の定義' : ''), 描く: 対象を描く },
     関数: { 題: ({ 名 }) => 名 + '()', 描く: 関数を描く }
 };

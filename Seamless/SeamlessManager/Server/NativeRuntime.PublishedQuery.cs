@@ -36,25 +36,24 @@ internal sealed partial class NativeRuntime{
                 ||!MatchesPublishedResult(query.ResultType,request)){
                 throw new ManagementException("SchemaMismatch","接続先の公開クエリが Client の契約と一致しません: "+request.ObjectId);
             }
-            var arguments=query.Parameters.Select((parameter,index)=>RuntimeValueJson.ReadArgument(parameter.Name,request.Arguments[index],parameter.Type)).ToArray();
+            var arguments=ReadArguments(query,request.Arguments);
             cancellation.ThrowIfCancellationRequested();
             using var result=query.Execute(database,arguments);
             if(query.Kind==DatabaseObjectKind.ScalarFunction){
                 cancellation.ThrowIfCancellationRequested();
-                yield return new(RuntimeValueJson.Serialize(result.Value));
+                yield return new(WriteResult(query,result.Value));
                 yield break;
             }
             if(result.Value is not IEnumerable rows){throw new ManagementException("Validation","問い合わせの戻り値を列挙できません。");}
-            var iterator=global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(rows).GetEnumerator();
-            try{
+            using(var reader=OpenResult(query,global::Seamless.Database.SqlServer.Functions.SqlProjection.ReadSqlRows(rows))){
                 var remaining=request.MaximumRows??long.MaxValue;
                 while(remaining-->0){
                     cancellation.ThrowIfCancellationRequested();
-                    if(!iterator.MoveNext()){break;}
+                    if(!reader.MoveNext()){break;}
                     cancellation.ThrowIfCancellationRequested();
-                    yield return new(RuntimeValueJson.Serialize(iterator.Current));
+                    yield return new(RuntimeValueJson.Encode(reader.Write));
                 }
-            }finally{(iterator as IDisposable)?.Dispose();}
+            }
         }finally{gate.Release();}
     }
     private static bool MatchesPublishedResult(Type type,PublishedQueryRequest request){

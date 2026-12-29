@@ -24,7 +24,7 @@ async function 描く(場所, 引数, 文脈) {
     入れ替え(場所, 作業.場所, 中);
 
     async function 更新() {
-        const 状態 = await 作業.実行('状態を確認しています。', () => 文脈.要求('applicationStatus'));
+        const 状態 = await 作業.実行('状態を確認しています。', () => 文脈.要求('applicationStatus'), { 読み: true });
         if (!状態) {
             return;
         }

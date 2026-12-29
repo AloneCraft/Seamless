@@ -43,13 +43,18 @@ public abstract partial class DatabaseContainer{
 
     private sealed record RelationValidator(string Constraint,string Child,string Parent,bool ChecksExistingRows,Action<DatabaseContainer,TransactionScope?,DatabaseTransactionState?,Dictionary<object,ChildScan>?> Validate,
         Action<Func<string,IEnumerable>,Func<string,object,bool>,CancellationToken> ValidateProjected);
-    private sealed record ChildScan(IEnumerable Rows,List<Action<object>> Checks);
+    private abstract class ChildScan{internal abstract void Run();}
+    /// <summary>同じ子の表を調べる検査を、1回の走査にまとめる。</summary>
+    private sealed class ChildScan<TChild>(IEnumerable<TChild> rows):ChildScan{
+        internal List<Action<TChild>> Checks{get;}=[];
+        internal override void Run(){foreach(var row in rows){foreach(var check in this.Checks){check(row);}}}
+    }
     private RelationValidator[]? relationValidators;
     internal Action<RelationValidationWork>? ObserveRelationValidation{get;set;}
-    private RelationValidator[] RelationValidators=>this.relationValidators??=BuildRelationValidators(this.GetType(),this.Options.GatewayProfile is null);
+    private RelationValidator[] RelationValidators=>this.relationValidators??=BuildRelationValidators(this.GetType(),this.Options.GatewayProfile is null,ReferenceKey.Of(this.GetType()));
     public static void ValidateRelationDeclarations(Type databaseType){_ = BuildRelationValidators(databaseType);}
     // Gateway は規則の一覧(ForeignKeyRules)を自分で検査し、連鎖動作も行う。ここでは属性だけを見る。
-    private static RelationValidator[] BuildRelationValidators(Type databaseType,bool includeRules=true){
+    private static RelationValidator[] BuildRelationValidators(Type databaseType,bool includeRules=true,IReadOnlyList<ReferenceKey>? references=null){
         var tables=DatabaseTableDeclaration.Read(databaseType);var result=new List<RelationValidator>();var names=new global::System.Collections.Generic.HashSet<string>(StringComparer.Ordinal);
         // [外部キー/宣言] 子の行型の列に付けた [ForeignKey<参照先>] から読む。参照先の表は、行型が参照先の型である表。
         foreach(var child in tables){
@@ -75,11 +80,11 @@ public abstract partial class DatabaseContainer{
                 result.Add(Create(child,parents[0],rule.Name,rule.Columns.Select(static pair=>pair.Column).ToArray(),rule.Columns.Select(static pair=>pair.ReferencedColumn).ToArray(),!rule.IsNotTrusted));
             }
         }return result.ToArray();
-        static RelationValidator Create(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string name,string[] columns,string[] referencedColumns,bool checksExistingRows){
+        RelationValidator Create(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string name,string[] columns,string[] referencedColumns,bool checksExistingRows){
             var childTypes=child.Property.PropertyType.GenericTypeArguments;
             var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
             var method=typeof(DatabaseContainer).GetMethod(nameof(CreateRelationValidator),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(childTypes[0],childTypes[1],parentTypes[0],parentTypes[1]);
-            try{return (RelationValidator)method.Invoke(null,[child,parent,name,columns,referencedColumns,checksExistingRows])!;}
+            try{return (RelationValidator)method.Invoke(null,[references,child,parent,name,columns,referencedColumns,checksExistingRows])!;}
             catch(TargetInvocationException error)when(error.InnerException is not null){global::System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error.InnerException).Throw();throw;}
         }
     }
@@ -100,24 +105,17 @@ public abstract partial class DatabaseContainer{
     }
     // 覚える参照先の上限。超えたら忘れて覚え直すので、メモリは増え続けない。
     private const int ConfirmedReferenceLimit=1<<16;
-    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns,bool checksExistingRows)
+    private static RelationValidator CreateRelationValidator<TChildKey,TChild,TParentKey,TParent>(IReadOnlyList<ReferenceKey>? references,DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string relationName,string[] relationColumns,string[] referencedColumns,bool checksExistingRows)
         where TChildKey:struct where TChild:struct where TParentKey:struct where TParent:struct{
         var keyFields=typeof(TParentKey).GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0).ToArray();
         if(relationColumns.Length==0||relationColumns.Length!=referencedColumns.Length||relationColumns.Distinct().Count()!=relationColumns.Length||referencedColumns.Length!=keyFields.Length||referencedColumns.Distinct().Count()!=keyFields.Length||!keyFields.All(field=>referencedColumns.Contains(field.Name,StringComparer.Ordinal))){throw new InvalidOperationException("Foreign key must reference the complete primary key: "+relationName);}
         var fields=relationColumns.Select(name=>typeof(TChild).GetProperty(name)??throw new InvalidOperationException("Foreign key column not found: "+name)).ToArray();
-        // 通常のビルドで生成したキーのコンストラクターは引数名が value0… なので、列名は生成器が付ける GeneratedRecordConstructorAttribute から読む。
-        static IReadOnlyList<string> Members(ConstructorInfo item)=>item.GetCustomAttribute<GeneratedRecordConstructorAttribute>()?.Members??(IReadOnlyList<string>)item.GetParameters().Select(parameter=>parameter.Name??"").ToArray();
-        var constructor=typeof(TParentKey).GetConstructors().SingleOrDefault(item=>item.GetParameters().Length==keyFields.Length&&Members(item).All(member=>keyFields.Any(field=>field.Name.Equals(member,StringComparison.OrdinalIgnoreCase))))??throw new NotSupportedException("Primary key constructor not found: "+parent.Path);
-        var positions=Members(constructor).Select(member=>Array.FindIndex(referencedColumns,name=>name.Equals(member,StringComparison.OrdinalIgnoreCase))).ToArray();
         foreach(var field in keyFields){var index=Array.IndexOf(referencedColumns,field.Name);if((Nullable.GetUnderlyingType(fields[index].PropertyType)??fields[index].PropertyType)!=field.PropertyType){throw new InvalidOperationException("Foreign key types differ: "+relationName);}}
-        TParentKey? Reference(TChild row){
-            var values=new object?[positions.Length];
-            for(var i=0;i<values.Length;i++){
-                values[i]=fields[positions[i]].GetValue(row);
-                if(values[i] is null){return null;}
-            }
-            return (TParentKey)constructor.Invoke(values);
-        }
+        // 宣言だけを確かめるとき(references が null)は、行を読まない。
+        var read=references?.OfType<ReferenceKey<TChild,TParentKey>>().FirstOrDefault(item=>item.Matches(child.Path,parent.Path,relationColumns,referencedColumns))?.Read;
+        // 生成器を使わずに手で書いた DB では、関係ごとに1回だけ作る。
+        if(read is null&&references is not null){read=ReferenceKey.Compile<TChild,TParentKey>(fields,referencedColumns,parent.Path);}
+        TParentKey? Reference(TChild row)=>read!(row);
         ForeignKeyViolationException Violation()=>new(relationName,$"外部キー「{relationName}」に反します。{child.Path} の行が、{parent.Path} にない行を参照しています。");
         // 子の全行を確かめる。親の表がメモリに載らないと、探すたびにディスクを読む。同じ参照先を何度も探さないよう、確かめたものを覚える。
         void CheckAll(IEnumerable<TChild> rows,Func<TParentKey,bool> contains,IEqualityComparer<TParentKey>? comparer,CancellationToken cancellation=default){
@@ -164,12 +162,12 @@ public abstract partial class DatabaseContainer{
                 if(!contains(key)){throw Violation();}
             }
             if(deleted.Count==0){return;}
-            if(!scans.TryGetValue(childTable,out var scan)){scans.Add(childTable,scan=new(rows,[]));}
-            scan.Checks.Add(row=>{if(Reference((TChild)row) is{} key&&deleted.Contains(key)){throw Violation();}});
+            if(!scans.TryGetValue(childTable,out var scan)){scans.Add(childTable,scan=new ChildScan<TChild>(rows));}
+            ((ChildScan<TChild>)scan).Checks.Add(row=>{if(Reference(row) is{} key&&deleted.Contains(key)){throw Violation();}});
         },(rows,contains,cancellation)=>CheckAll(rows(child.Path).Cast<TChild>(),key=>contains(parent.Path,key),null,cancellation));
     }
     internal static Action<string> ProjectedRelationValidation(Type databaseType,Func<string,IEnumerable> rows,Func<string,object,bool> contains,CancellationToken cancellation){
-        var validators=BuildRelationValidators(databaseType);
+        var validators=BuildRelationValidators(databaseType,references:ReferenceKey.Of(databaseType));
         var checkedRelations=new global::System.Collections.Generic.HashSet<RelationValidator>();
         return table=>{
             foreach(var relation in validators){
@@ -319,7 +317,7 @@ public abstract partial class DatabaseContainer{
         }
         foreach(var scan in scans.Values){
             this.ObserveRelationValidation?.Invoke(RelationValidationWork.ChildScan);
-            foreach(var row in scan.Rows){foreach(var check in scan.Checks){check(row!);}}
+            scan.Run();
         }
     }
     private IEnumerable<string> RelationDependencies(global::System.Collections.Generic.HashSet<string> writing){

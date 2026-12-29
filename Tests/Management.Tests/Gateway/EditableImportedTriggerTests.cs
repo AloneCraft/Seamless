@@ -190,7 +190,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
     private static object Key(Type table,object value){
         var key=table.GenericTypeArguments[0];
         var constructor=key.GetConstructors().Single(item=>item.GetParameters().Length==1);
-        return constructor.Invoke([Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,constructor.GetParameters()[0].ParameterType)]);
+        return constructor.Invoke([Seamless.Database.SqlRowValues.Convert(value,constructor.GetParameters()[0].ParameterType)]);
     }
     private static object? CallKey(object table,string name,object value){
         var type=table.GetType();
@@ -204,7 +204,7 @@ public sealed class EditableImportedTriggerTests(ITestOutputHelper output){
         var key=Key(type,id);
         var values=columns.ToDictionary(column=>column.Name,column=>column.Value,StringComparer.OrdinalIgnoreCase);
         var arguments=constructor.GetParameters().Select(parameter=>parameter.ParameterType==key.GetType()?key:
-            values.TryGetValue(parameter.Name!,out var value)?value is null?null:Seamless.Database.SqlServer.SqlServerImportSource.ConvertValue(value,parameter.ParameterType):parameter.ParameterType.IsValueType?Activator.CreateInstance(parameter.ParameterType):null).ToArray();
+            values.TryGetValue(parameter.Name!,out var value)?value is null?null:Seamless.Database.SqlRowValues.Convert(value,parameter.ParameterType):parameter.ParameterType.IsValueType?Activator.CreateInstance(parameter.ParameterType):null).ToArray();
         type.GetMethod("Insert",[row])!.Invoke(table,BindingFlags.DoNotWrapExceptions,null,[constructor.Invoke(arguments)],CultureInfo.InvariantCulture);
     }
 

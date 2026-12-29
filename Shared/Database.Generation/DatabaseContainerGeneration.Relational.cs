@@ -113,7 +113,7 @@ internal sealed partial class DatabaseContainerGeneration{
             var item=new ObjectDeclaration(kind,declaration.QualifiedName,resultType,null,location,null);
             var prefix=string.IsNullOrEmpty(declaration.Schema)?"":declaration.Schema+".";
             entries.Add(item.WithQuery(new(NamespaceName(database.ContainingNamespace),declaration.Name,kind=="View",
-                [..declaration.Parameters.Select(static parameter=>(parameter.Name,parameter.Type.Name,parameter.Type.Name))],
+                [..declaration.Parameters.Select(static parameter=>(parameter.Name,parameter.Type.Name,parameter.Type.Name,(ITypeSymbol?)null))],
                 prefix,null,resultType)));
         }
         var target=new RelationalCSharpTarget(databaseNamespace,databaseType,extensionClass,
@@ -140,7 +140,9 @@ internal sealed partial class DatabaseContainerGeneration{
     // 見出しは行型のインスタンスのプロパティの宣言順(DatabaseSqlNames と同じ数え方)。
     internal static RelationalHeading RelationalHeadingOf(INamedTypeSymbol row,bool hasGeneratedKey=false){
         var columns=row.GetMembers().OfType<IPropertySymbol>().Where(property=>!property.IsStatic&&!property.IsIndexer&&
-            property.PartialDefinitionPart is null&&(!hasGeneratedKey||property.Name!="Key"))
+            property.PartialDefinitionPart is null&&(!hasGeneratedKey||property.Name!="Key")&&
+            // record の行に C# が足す、列ではないプロパティ。
+            !(row.IsRecord&&property.Name=="EqualityContract"))
             .Select(static property=>new RelationalColumn(property.Name,RelationalTypeOf(property.Type)));
         return new RelationalHeading(columns.ToImmutableArray());
     }

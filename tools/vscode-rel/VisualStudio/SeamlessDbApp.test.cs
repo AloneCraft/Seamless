@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using Microsoft.Web.WebView2.Wpf;
 using Newtonsoft.Json.Linq;
@@ -16,11 +17,14 @@ internal static class SeamlessDbAppTests{
         public string[] ConnectionNames()=>new[]{"社内の DB"};
         public string ConnectionString(int index)=>index==0?"Data Source=.;Password=秘密":throw new InvalidOperationException("範囲外");
         public void Copy(string text){}
+        internal string Error;
+        public int? ShowError(string text,string[] actions){this.Error=text+"|"+string.Join(",",actions);return actions.Length>0?0:(int?)null;}
         public string SelectFolder(string title)=>null;
         public string SelectFile(string title)=>null;
         public string SaveFile(string name,string filter,string extension)=>this.Saved;
         public void ShowInFolder(string path)=>this.Opened=path;
-        public void OpenDocument(string path,int start,int length)=>this.Opened=path+"|"+start+"|"+length;
+        public void OpenDocument(string path,int start,int length,string find,int line,int column)=>this.Opened=path+"|"+start+"|"+length;
+        public void ShowUnsaved(int count){}
         public void StartDevelopment(){}
         public void NewSolution(){}
         internal string Created;
@@ -50,7 +54,7 @@ internal static class SeamlessDbAppTests{
             File.WriteAllText(Path.Combine(root,"Shop.Schema","Views.cs"),"");
             BridgeAsync(root).GetAwaiter().GetResult();
             Exception failure=null;
-            var thread=new Thread(()=>{try{Page(root);}catch(Exception error){failure=error;}});
+            var thread=new Thread(()=>{try{ErrorWindow();Page(root);}catch(Exception error){failure=error;}});
             thread.SetApartmentState(ApartmentState.STA);
             thread.Start();
             thread.Join();
@@ -96,6 +100,9 @@ internal static class SeamlessDbAppTests{
         }
         var connections=await Host("{type:'host',id:3,action:'connections'}");
         Check(connections["result"][0].Value<string>("name")=="社内の DB"&&!connections.ToString().Contains("秘密"),"接続文字列を画面へ渡しました。");
+        var shown=await Host("{type:'host',id:10,action:'showError',params:{text:'整数を入力してください。',actions:['読み直す']}}");
+        Check(shown.Value<int>("result")==0&&host.Error=="整数を入力してください。|読み直す","エラーの窓へ文と操作を渡せません。");
+        Check((await Host("{type:'host',id:11,action:'showError',params:{text:'x'}}"))["result"].Type==JTokenType.Null,"閉じただけのときに、操作を選んだことにしました。");
         host.Saved=Path.Combine(root,"check.pub");
         const string save="{type:'host',id:4,action:'saveBytes',params:{name:'check.pub',filter:'f',extension:'pub',base64:'AAH/'}}";
         Check((await Host(save)).Value<bool>("ok")&&File.ReadAllBytes(host.Saved).SequenceEqual(new byte[]{0,1,255}),"確認ファイルを保存できません。");
@@ -107,6 +114,43 @@ internal static class SeamlessDbAppTests{
         var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:false,rename:true,then:{view:'取り込み'}}}");
         Check(made.Value<string>("result")=="reopening"&&host.Created=="A|False|True|取り込み","作る操作を渡せません。");
         Console.WriteLine("PASS: page protocol, cancellation, registered connections and files");
+    }
+    // エラーの窓を画面の外に出し、文・ボタン・押した結果を確かめる。
+    private static void ErrorWindow(){
+        int? chosen=-1;
+        Window Show(string text,params string[] actions){
+            Window window=null;
+            window=new Window{
+                Content=new SeamlessDbErrorPanel(text,actions,value=>{chosen=value;window.Close();}),SizeToContent=SizeToContent.WidthAndHeight,Left=-20000,Top=-20000,
+                ShowActivated=false,ShowInTaskbar=false,WindowStartupLocation=WindowStartupLocation.Manual
+            };
+            window.Show();
+            window.UpdateLayout();
+            return window;
+        }
+        T[] Find<T>(DependencyObject parent) where T:DependencyObject=>Enumerable.Range(0,System.Windows.Media.VisualTreeHelper.GetChildrenCount(parent))
+            .Select(index=>System.Windows.Media.VisualTreeHelper.GetChild(parent,index)).SelectMany(child=>(child is T found?new[]{found}:new T[0]).Concat(Find<T>(child))).ToArray();
+        void Press(Button button)=>button.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+        var error=Show("列「Id」の「ｇｇ」: 整数を入力してください。","入力を残して読み直す");
+        var content=(FrameworkElement)error.Content;
+        var buttons=Find<Button>(content).Where(button=>button.Content is string).ToArray();
+        Check(Find<TextBox>(content).Single().Text.Contains("整数を入力")&&buttons.Select(button=>(string)button.Content).SequenceEqual(new[]{"入力を残して読み直す","閉じる"}),"エラーの窓の内容が違います。");
+        if(Environment.GetEnvironmentVariable("SEAMLESS_ERROR_IMAGE") is{Length:>0} image){
+            var picture=new System.Windows.Media.Imaging.RenderTargetBitmap((int)error.ActualWidth,(int)error.ActualHeight,96,96,System.Windows.Media.PixelFormats.Pbgra32);
+            picture.Render(error);
+            var encoder=new System.Windows.Media.Imaging.PngBitmapEncoder();
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(picture));
+            using var file=File.Create(image);
+            encoder.Save(file);
+        }
+        Press(buttons[0]);
+        Check(chosen==0,"押した操作の番号が違います。");
+        Press(Find<Button>((FrameworkElement)Show("閉じるだけ").Content).Single(button=>button.IsCancel));
+        Check(chosen==null,"閉じただけなのに、操作を選んだことにしました。");
+        var tall=Show(string.Join("\n",Enumerable.Repeat("とても長い誤りの行です。",400)));
+        Check(tall.ActualHeight<600&&Find<Button>((FrameworkElement)tall.Content).Single(button=>button.IsCancel).TranslatePoint(new Point(0,0),tall).Y<tall.ActualHeight-20,"長い文で、ボタンが窓の外へ出ました。");
+        tall.Close();
+        Console.WriteLine("PASS: native error window");
     }
     // 実際の WebView2 に本物の画面を読ませ、最初の要求と返事を確かめる。窓は画面の外に置き、前に出さない。
     private static void Page(string root){

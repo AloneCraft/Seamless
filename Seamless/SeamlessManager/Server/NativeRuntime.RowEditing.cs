@@ -1,9 +1,8 @@
-using System.Reflection;
+using System.Buffers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Seamless.Database;
-using Seamless.Execution.Codecs;
 using Seamless.Transactions;
 
 namespace Seamless.Management.Server;
@@ -24,14 +23,12 @@ internal sealed partial class NativeRuntime{
             authorize?.Invoke();
             var database=this.Open(version).Database;
             readVersion=version;
-            var tables=DatabaseTableDeclaration.Read(database.GetType());
-            if(!tables.Any(item=>item.Path==request.Table)&&DatabaseTableDeclaration.ReadDirectSets(database.GetType()).SingleOrDefault(item=>item.Path==request.Table) is{} direct){
+            if(!IsRuntimeTable(request.Table)&&FindRowTable(database,request.Table).IsDirectSet){
                 // 取引を通さない表は取引を開かずに読む(他のスレッドの書き込みと並んで動く)。
-                var readSet=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(direct,DirectSetHandler(direct,nameof(ReadDirectSetRows),nameof(ReadDirectSetRowsKeyless)));
-                var rows=readSet(direct.GetTable(database),request,version.Version,cancellation);authorize?.Invoke();return rows;
+                var rows=ReadPublishedTable(database,request,version.Version,cancellation);authorize?.Invoke();return rows;
             }
             using var snapshot=database.BeginReadSession(cancellation);
-            var result=ReadPublishedTable(database,tables,request,version.Version,cancellation);authorize?.Invoke();return result;
+            var result=ReadPublishedTable(database,request,version.Version,cancellation);authorize?.Invoke();return result;
         }catch(Exception error){
             if(readVersion is{} version){this.RecordDatabaseReadError(version,"表 "+request.Table,error);}
             throw;
@@ -43,13 +40,11 @@ internal sealed partial class NativeRuntime{
             throw new ManagementException("InvalidRequest","表と1〜1000行の表示上限を指定してください。");
         }
     }
-    internal static TableRows ReadPublishedTable(DatabaseContainer database,DatabaseTableDeclaration[] tables,TableRowsRequest request,long version,CancellationToken cancellation){
+    internal static TableRows ReadPublishedTable(DatabaseContainer database,TableRowsRequest request,long version,CancellationToken cancellation){
         if(database is global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime&&IsRuntimeTable(request.Table)){
             return ReadRuntimeRows(runtime.RuntimeSql,request,version,cancellation);
         }
-        var declaration=FindRowTable(tables,request.Table);
-        var read=RowHandler<Func<object,TableRowsRequest,long,CancellationToken,TableRows>>(declaration,nameof(ReadTypedRows));
-        return read(declaration.GetTable(database),request,version,cancellation);
+        return FindRowTable(database,request.Table).Accept(database,new RowReading(request,version,cancellation));
     }
 
     internal async Task<TableRowCommit> CommitRowsAsync(TableRowBatch request,string admittedId,UserAccount user,CancellationToken cancellation){
@@ -64,25 +59,21 @@ internal sealed partial class NativeRuntime{
         try{
             var version=this.RowEditingVersion(request.Database,request.ExpectedVersion,admittedId);
             var database=this.Open(version).Database;
-            var directSets=DatabaseTableDeclaration.ReadDirectSets(database.GetType());
             var targets=request.Changes.Select(change=>change.Table).Distinct(StringComparer.Ordinal).ToArray();
-            if(targets.Length>1&&directSets.Any(item=>targets.Contains(item.Path,StringComparer.Ordinal))){
+            var directSets=database.__TableAccess.Where(item=>item.IsDirectSet&&targets.Contains(item.Path,StringComparer.Ordinal)).ToArray();
+            if(targets.Length>1&&directSets.Length>0){
                 throw new ManagementException("InvalidRequest","取引を通さない表は、複数テーブルと一緒に保存できません。");
             }
-            if(targets.Length==1&&directSets.SingleOrDefault(item=>item.Path==targets[0]) is{} direct){
+            if(directSets is [var direct]){
                 // 全行を先に照合する。書き始めた後は取り消せない。
-                var prepare=RowHandler<Func<object,IEnumerable<TableRowChange>,CancellationToken,Action>>(direct,DirectSetHandler(direct,nameof(PrepareDirectSetRows),nameof(PrepareDirectSetRowsKeyless)));
-                var write=prepare(direct.GetTable(database),request.Changes,cancellation);
+                var write=direct.Accept(database,new RowWriting(null,request.Changes,cancellation));
                 cancellation.ThrowIfCancellationRequested();
                 write();
                 return new(version.Version,request.OperationId,request.Changes.Length);
             }
-            var declarations=DatabaseTableDeclaration.Read(database.GetType());
             var hasRuntime=targets.Any(IsRuntimeTable);
-            var tableChanges=request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal).Select(group=>{
-                var declaration=FindRowTable(declarations,group.Key);
-                return (Rows:group,Declaration:declaration,Table:declaration.GetTable(database));
-            }).ToArray();
+            var tableChanges=request.Changes.Where(change=>!IsRuntimeTable(change.Table)).GroupBy(change=>change.Table,StringComparer.Ordinal)
+                .Select(group=>(Rows:group,Table:FindRowTable(database,group.Key))).ToArray();
             if(hasRuntime){
                 if(database is not global::Seamless.Database.Query.RuntimeSqlDatabaseContainer runtime){
                     throw new ManagementException("SchemaMismatch","現在のDBでは動的表を開けません。");
@@ -104,7 +95,7 @@ internal sealed partial class NativeRuntime{
             }
 
             // 手書きのトリガーは他の表にアクセスできるため、対象表だけの取引では実行できない。
-            await using var transaction=await (tableChanges.Any(change=>change.Table is ILegacyRowTriggerTable{HasDmlTriggers:true})
+            await using var transaction=await (tableChanges.Any(change=>change.Table.Accept(database,RowTriggers.Instance))
                 ?database.BeginTransactionScopeAsync(cancellation)
                 :database.BeginPlannedRowTransactionAsync(targets,cancellation)).ConfigureAwait(false);
             ApplyDeclaredRows(transaction);
@@ -124,8 +115,7 @@ internal sealed partial class NativeRuntime{
                 null,version.ArtifactHash,transactionId,"Committed");
             void ApplyDeclaredRows(TransactionScope scope){
                 foreach(var change in tableChanges){
-                    var apply=RowHandler<Action<object,TransactionScope,IEnumerable<TableRowChange>,CancellationToken>>(change.Declaration,nameof(ApplyTypedRows));
-                    apply(change.Table,scope,change.Rows,cancellation);
+                    change.Table.Accept(database,new RowWriting(scope,change.Rows,cancellation))();
                 }
             }
         }finally{gate.Release();}
@@ -137,56 +127,77 @@ internal sealed partial class NativeRuntime{
         return version;
     }
 
-    private static DatabaseTableDeclaration FindRowTable(DatabaseTableDeclaration[] declarations,string path){
-        var declaration=declarations.SingleOrDefault(item=>item.Path==path)??throw new ManagementException("NotFound","表がありません: "+path);
-        var definition=declaration.Property.PropertyType.GetGenericTypeDefinition();
-        if(definition!=typeof(Table<,>)&&definition!=typeof(Relation<,>)){throw new ManagementException("Unsupported","主キー付きの表を指定してください。");}
-        return declaration;
+    private static TableAccess FindRowTable(DatabaseContainer database,string path)=>
+        database.__TableAccess.SingleOrDefault(item=>item.Path==path)??throw new ManagementException("NotFound","表がありません: "+path);
+    private static ManagementException KeyRequired()=>new("Unsupported","主キー付きの表を指定してください。");
+
+    // ---- 値の読み書き。TIO は生成器が表ごとに作る。 ----
+    private static T ReadValue<T,TIO>(JsonElement value) where TIO:struct,IRowIO<T>{
+        try{return TIO.Read(value);}
+        catch(Exception error)when(error is RowValueException or RowShapeException){throw new ManagementException("Validation",error.Message);}
+    }
+    private static JsonElement WriteValue<T,TIO>(T value) where TIO:struct,IRowIO<T>{
+        var buffer=new ArrayBufferWriter<byte>();
+        using(var writer=new Utf8JsonWriter(buffer)){WriteRow<T,TIO>(writer,value);}
+        return RuntimeValueJson.Parse(buffer.WrittenSpan);
+    }
+    private static void WriteRow<T,TIO>(Utf8JsonWriter writer,T value) where TIO:struct,IRowIO<T>{
+        try{TIO.Write(writer,value);}
+        catch(RowValueException error){throw new ManagementException("ResultLimit",error.Message);}
+    }
+    private static string RowStamp<T,TIO>(T value) where TIO:struct,IRowIO<T>{
+        var buffer=new ArrayBufferWriter<byte>();
+        using(var writer=new Utf8JsonWriter(buffer)){TIO.WriteStamp(writer,value);}
+        return Convert.ToHexString(SHA256.HashData(buffer.WrittenSpan));
+    }
+    internal static CatalogField[] Fields(RowFieldInfo[] columns)=>
+        [..columns.Select(static column=>new CatalogField(column.Name,column.Type){DisplayName=column.DisplayName,IsNullable=column.IsNullable})];
+
+    /// <summary>行を画面へ渡す形に変える処理。</summary>
+    internal sealed record RowOutput<TRecord>(Func<TRecord,JsonElement> Key,Func<TRecord,JsonElement> Values,Func<TRecord,string> Stamp,CatalogField[] Columns,CatalogField[] KeyMembers);
+
+    private sealed class RowReading(TableRowsRequest request,long version,CancellationToken cancellation):ITableVisitor<TableRows>{
+        public TableRows Table<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,StoredTable<TKey,TRecord> table)
+            where TKey:struct where TRecord:struct where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord>{
+            TRecord[]? keyed=null;
+            if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();keyed=table.TryGetValue(ReadValue<TKey,TKeyIO>(key),out var record)?[record]:[];}
+            return this.Read<TKey,TRecord,TKeyIO,TRecordIO>(access,table,table.RecordKey,keyed);
+        }
+        public TableRows Table<TRecord,TRecordIO>(TableAccess access,StoredTable<TRecord> table) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord> =>throw KeyRequired();
+        public TableRows Set<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,Set<TKey,TRecord> set)
+            where TRecord:global::Seamless.Collections.IRecord<TKey> where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord>{
+            TRecord[]? keyed=null;
+            if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();keyed=set.TryGetValue(ReadValue<TKey,TKeyIO>(key),out var record)?[record]:[];}
+            return this.Read<TKey,TRecord,TKeyIO,TRecordIO>(access,set,static record=>record.Key,keyed) with{ValueComparisonOnly=true};
+        }
+        // キー無しの表は行そのものがキー。
+        public TableRows Set<TRecord,TRecordIO>(TableAccess access,Set<TRecord> set) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord>{
+            TRecord[]? keyed=null;
+            if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();var record=ReadValue<TRecord,TRecordIO>(key);keyed=set.Contains(record)?[record]:[];}
+            return this.Read<TRecord,TRecord,TRecordIO,TRecordIO>(access,set,static record=>record,keyed) with{ValueComparisonOnly=true};
+        }
+        private TableRows Read<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,IEnumerable<TRecord> rows,Func<TRecord,TKey> key,TRecord[]? keyed)
+            where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord> =>
+            ReadRows(rows,new(record=>WriteValue<TKey,TKeyIO>(key(record)),WriteValue<TRecord,TRecordIO>,RowStamp<TRecord,TRecordIO>,Fields(access.Columns),Fields(access.KeyColumns)),
+                keyed,request,version,cancellation);
     }
 
-    private static TDelegate RowHandler<TDelegate>(DatabaseTableDeclaration declaration,string method) where TDelegate:Delegate=>
-        typeof(NativeRuntime).GetMethod(method,BindingFlags.NonPublic|BindingFlags.Static)!
-            .MakeGenericMethod(declaration.Property.PropertyType.GenericTypeArguments).CreateDelegate<TDelegate>();
-
-    private static TableRows ReadTypedRows<TKey,TRecord>(object source,TableRowsRequest request,long version,CancellationToken cancellation)
-        where TKey:struct where TRecord:struct{
-        var table=(StoredTable<TKey,TRecord>)source;
-        TRecord[]? keyed=null;
-        if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();keyed=table.TryGetValue((TKey)Materialize(key,typeof(TKey)),out var record)?[record]:[];}
-        return ReadRows(table,record=>table.RecordKey(record),keyed,typeof(TKey),request,version,cancellation);
+    private sealed class RowTriggers:ITableVisitor<bool>{
+        internal static RowTriggers Instance{get;}=new();
+        public bool Table<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,StoredTable<TKey,TRecord> table)
+            where TKey:struct where TRecord:struct where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord> =>((ILegacyRowTriggerTable)table).HasDmlTriggers;
+        public bool Table<TRecord,TRecordIO>(TableAccess access,StoredTable<TRecord> table) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord> =>false;
+        public bool Set<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,Set<TKey,TRecord> set)
+            where TRecord:global::Seamless.Collections.IRecord<TKey> where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord> =>false;
+        public bool Set<TRecord,TRecordIO>(TableAccess access,Set<TRecord> set) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord> =>false;
     }
 
-    // 取引を通さない表の名前で、キー付き(Set<TKey,TRecord>)とキー無し(Set<TRecord>)の処理を選ぶ。
-    private static string DirectSetHandler(DatabaseTableDeclaration declaration,string keyed,string keyless)=>
-        declaration.Property.PropertyType.GetGenericTypeDefinition()==typeof(Set<,>)?keyed:keyless;
-
-    private static TableRows ReadDirectSetRows<TKey,TRecord>(object source,TableRowsRequest request,long version,CancellationToken cancellation)
-        where TRecord:global::Seamless.Collections.IRecord<TKey>{
-        var set=(Set<TKey,TRecord>)source;
-        TRecord[]? keyed=null;
-        if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();keyed=set.TryGetValue((TKey)Materialize(key,typeof(TKey)),out var record)?[record]:[];}
-        return ReadRows(set,static record=>record.Key,keyed,typeof(TKey),request,version,cancellation) with{ValueComparisonOnly=true};
-    }
-
-    // キー無しの表は行そのものがキー。
-    private static TableRows ReadDirectSetRowsKeyless<TRecord>(object source,TableRowsRequest request,long version,CancellationToken cancellation)
-        where TRecord:notnull{
-        var set=(Set<TRecord>)source;
-        TRecord[]? keyed=null;
-        if(request.Key is{} key){cancellation.ThrowIfCancellationRequested();var record=(TRecord)Materialize(key,typeof(TRecord));keyed=set.Contains(record)?[record]:[];}
-        return ReadRows(set,static record=>record,keyed,typeof(TRecord),request,version,cancellation) with{ValueComparisonOnly=true};
-    }
-
-    internal static TableRows ReadRows<TRecord>(IEnumerable<TRecord> source,Func<TRecord,object?> recordKey,TRecord[]? keyed,Type keyType,TableRowsRequest request,long version,CancellationToken cancellation,Func<TRecord,string>? stamp=null,
-        Func<TRecord,JsonElement>? project=null,CatalogField[]? fields=null){
-        stamp??=RowStamp;
+    internal static TableRows ReadRows<TRecord>(IEnumerable<TRecord> source,RowOutput<TRecord> output,TRecord[]? keyed,TableRowsRequest request,long version,CancellationToken cancellation){
         var rows=new List<TableRowSnapshot>();
-        var columns=fields??RuntimeValueJson.Columns(typeof(TRecord));
-        var keyMembers=RuntimeValueJson.Columns(keyType);
         var bytes=0;
         if(keyed is not null){
             foreach(var record in keyed){Add(record);}
-            return new(version,rows.ToArray(),false,columns){KeyMembers=keyMembers};
+            return new(version,rows.ToArray(),false,output.Columns){KeyMembers=output.KeyMembers};
         }
         // ページ間にDBロックや列挙子を残さず、既読部分を照合して更新による重複・欠落を検出する。
         // 列挙元の再開カーソルがないため既読部分を再走査する。メモリ使用量は1ページに限定する。
@@ -196,7 +207,7 @@ internal sealed partial class NativeRuntime{
         foreach(var record in source){
             cancellation.ThrowIfCancellationRequested();
             if(request.Cursor is{} continuation&&offset<continuation.Offset){
-                prefix.AppendData(Encoding.ASCII.GetBytes(stamp(record)));offset++;
+                prefix.AppendData(Encoding.ASCII.GetBytes(output.Stamp(record)));offset++;
                 if(offset==continuation.Offset&&Convert.ToHexString(prefix.GetCurrentHash())!=continuation.PrefixHash){
                     throw new ManagementException("RowConflict","読み込み済みの行が変更されています。編集内容を確認して再読込してください。");
                 }
@@ -210,26 +221,38 @@ internal sealed partial class NativeRuntime{
 
         TableRows Finish(bool more){
             TableRowCursor? next=null;if(more){next=new(offset,Convert.ToHexString(prefix.GetCurrentHash()));}
-            return new(version,rows.ToArray(),more,columns){KeyMembers=keyMembers,NextCursor=next};
+            return new(version,rows.ToArray(),more,output.Columns){KeyMembers=output.KeyMembers,NextCursor=next};
         }
 
         bool Add(TRecord record){
-            var key=RuntimeValueJson.Serialize(recordKey(record));
-            var values=project is null?RuntimeValueJson.Serialize(record):project(record);
+            var key=output.Key(record);
+            var values=output.Values(record);
             var size=(long)Encoding.UTF8.GetByteCount(key.GetRawText())+Encoding.UTF8.GetByteCount(values.GetRawText())+256;
             if(size>MaximumRowResponseBytes-bytes){
                 if(rows.Count==0){throw new ManagementException("Limit","1行の表示データが応答上限を超えています。");}
                 return false;
             }
-            rows.Add(new(key,values,stamp(record)));
+            rows.Add(new(key,values,output.Stamp(record)));
             bytes+=(int)size;
             return true;
         }
     }
 
-    private static void ApplyTypedRows<TKey,TRecord>(object source,TransactionScope scope,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
-        where TKey:struct where TRecord:struct{
-        var stored=(StoredTable<TKey,TRecord>)source;
+    /// <summary>変更をすべて照合し、書き込む処理を返す。取引を通さない表では scope は null。</summary>
+    private sealed class RowWriting(TransactionScope? scope,IEnumerable<TableRowChange> changes,CancellationToken cancellation):ITableVisitor<Action>{
+        public Action Table<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,StoredTable<TKey,TRecord> table)
+            where TKey:struct where TRecord:struct where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord> =>
+            ()=>ApplyRows<TKey,TRecord,TKeyIO,TRecordIO>(table,scope!,changes,cancellation);
+        public Action Table<TRecord,TRecordIO>(TableAccess access,StoredTable<TRecord> table) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord> =>throw KeyRequired();
+        public Action Set<TKey,TRecord,TKeyIO,TRecordIO>(TableAccess access,Set<TKey,TRecord> set)
+            where TRecord:global::Seamless.Collections.IRecord<TKey> where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord> =>
+            PrepareSetRows<TKey,TRecord,TKeyIO,TRecordIO>(set,changes,cancellation);
+        public Action Set<TRecord,TRecordIO>(TableAccess access,Set<TRecord> set) where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord> =>
+            PrepareSetRows<TRecord,TRecordIO>(set,changes,cancellation);
+    }
+
+    private static void ApplyRows<TKey,TRecord,TKeyIO,TRecordIO>(StoredTable<TKey,TRecord> stored,TransactionScope scope,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
+        where TKey:struct where TRecord:struct where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord>{
         var table=stored.Database.GetTransactionCollection(scope,stored);
         var comparer=stored.GatewayKeyComparer??stored.Database.ExecutionResources.Codecs.GetEqualityComparer<TKey>();
         var selectedKeys=new HashSet<TKey>(comparer);
@@ -240,10 +263,10 @@ internal sealed partial class NativeRuntime{
             cancellation.ThrowIfCancellationRequested();
             switch(change.Kind){
                 case TableRowChangeKind.Insert when change.Key is null&&change.ExpectedStamp is null&&change.Values is{} inserted:
-                    additions.Add((TRecord)Materialize(inserted,typeof(TRecord)));
+                    additions.Add(ReadValue<TRecord,TRecordIO>(inserted));
                     break;
                 case TableRowChangeKind.Replace when change.Values is{} replacement:
-                    replacements.Add(RequireCurrent(change),(TRecord)Materialize(replacement,typeof(TRecord)));
+                    replacements.Add(RequireCurrent(change),ReadValue<TRecord,TRecordIO>(replacement));
                     break;
                 case TableRowChangeKind.Delete when change.Values is null:
                     removals.Add(RequireCurrent(change));
@@ -270,9 +293,9 @@ internal sealed partial class NativeRuntime{
             if(change.Key is not{} input||change.ExpectedStamp is not{Length:64} stamp){
                 throw new ManagementException("InvalidRequest","更新・削除には取得時の主キーと行識別値が必要です。");
             }
-            var key=(TKey)Materialize(input,typeof(TKey));
+            var key=ReadValue<TKey,TKeyIO>(input);
             if(!selectedKeys.Add(key)){throw new ManagementException("InvalidRequest","同じ行が複数回指定されています。");}
-            if(!table.TryGetValue(key,out var current)||RowStamp(current)!=stamp){
+            if(!table.TryGetValue(key,out var current)||RowStamp<TRecord,TRecordIO>(current)!=stamp){
                 throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);
             }
             return key;
@@ -287,18 +310,17 @@ internal sealed partial class NativeRuntime{
     }
 
     // 取引を通さない表の変更を照合し、書き込む処理を返す。照合はすべて書き込みの前に行う(値の比較だけ。照合から書き込みまでの他者の書き込みは見つけられない)。
-    private static Action PrepareDirectSetRows<TKey,TRecord>(object source,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
-        where TRecord:global::Seamless.Collections.IRecord<TKey>{
-        var set=(Set<TKey,TRecord>)source;
+    private static Action PrepareSetRows<TKey,TRecord,TKeyIO,TRecordIO>(Set<TKey,TRecord> set,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
+        where TRecord:global::Seamless.Collections.IRecord<TKey> where TKeyIO:struct,IRowIO<TKey> where TRecordIO:struct,IRowIO<TRecord>{
         var removals=new HashSet<TKey>();
         var additions=new List<TRecord>();
         foreach(var change in changes){
             cancellation.ThrowIfCancellationRequested();
             switch(change.Kind){
                 case TableRowChangeKind.Insert when change.Key is null&&change.ExpectedStamp is null&&change.Values is{} inserted:
-                    additions.Add((TRecord)Materialize(inserted,typeof(TRecord)));break;
+                    additions.Add(ReadValue<TRecord,TRecordIO>(inserted));break;
                 case TableRowChangeKind.Replace when change.Values is{} replacement:
-                    RequireCurrent(change);additions.Add((TRecord)Materialize(replacement,typeof(TRecord)));break;
+                    RequireCurrent(change);additions.Add(ReadValue<TRecord,TRecordIO>(replacement));break;
                 case TableRowChangeKind.Delete when change.Values is null:
                     RequireCurrent(change);break;
                 default:throw new ManagementException("InvalidRequest","行変更の種類と値が一致しません: "+change.Table);
@@ -315,25 +337,24 @@ internal sealed partial class NativeRuntime{
 
         void RequireCurrent(TableRowChange change){
             if(change.Key is not{} input||change.ExpectedStamp is not{Length:64} stamp){throw new ManagementException("InvalidRequest","更新・削除には取得時の主キーと行識別値が必要です。");}
-            var key=(TKey)Materialize(input,typeof(TKey));
+            var key=ReadValue<TKey,TKeyIO>(input);
             if(!removals.Add(key)){throw new ManagementException("InvalidRequest","同じ行が複数回指定されています。");}
-            if(!set.TryGetValue(key,out var current)||RowStamp(current)!=stamp){throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);}
+            if(!set.TryGetValue(key,out var current)||RowStamp<TRecord,TRecordIO>(current)!=stamp){throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);}
         }
     }
 
     // キー無しの表は行そのものがキー。更新は古い行を消して新しい行を足す。
-    private static Action PrepareDirectSetRowsKeyless<TRecord>(object source,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
-        where TRecord:notnull{
-        var set=(Set<TRecord>)source;
+    private static Action PrepareSetRows<TRecord,TRecordIO>(Set<TRecord> set,IEnumerable<TableRowChange> changes,CancellationToken cancellation)
+        where TRecord:notnull where TRecordIO:struct,IRowIO<TRecord>{
         var removals=new HashSet<TRecord>();
         var additions=new List<TRecord>();
         foreach(var change in changes){
             cancellation.ThrowIfCancellationRequested();
             switch(change.Kind){
                 case TableRowChangeKind.Insert when change.Key is null&&change.ExpectedStamp is null&&change.Values is{} inserted:
-                    additions.Add((TRecord)Materialize(inserted,typeof(TRecord)));break;
+                    additions.Add(ReadValue<TRecord,TRecordIO>(inserted));break;
                 case TableRowChangeKind.Replace when change.Values is{} replacement:
-                    RequireCurrent(change);additions.Add((TRecord)Materialize(replacement,typeof(TRecord)));break;
+                    RequireCurrent(change);additions.Add(ReadValue<TRecord,TRecordIO>(replacement));break;
                 case TableRowChangeKind.Delete when change.Values is null:
                     RequireCurrent(change);break;
                 default:throw new ManagementException("InvalidRequest","行変更の種類と値が一致しません: "+change.Table);
@@ -350,11 +371,9 @@ internal sealed partial class NativeRuntime{
 
         void RequireCurrent(TableRowChange change){
             if(change.Key is not{} input||change.ExpectedStamp is not{Length:64} stamp){throw new ManagementException("InvalidRequest","更新・削除には取得時の行と行識別値が必要です。");}
-            var record=(TRecord)Materialize(input,typeof(TRecord));
+            var record=ReadValue<TRecord,TRecordIO>(input);
             if(!removals.Add(record)){throw new ManagementException("InvalidRequest","同じ行が複数回指定されています。");}
-            if(!set.Contains(record)||RowStamp(record)!=stamp){throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);}
+            if(!set.Contains(record)||RowStamp<TRecord,TRecordIO>(record)!=stamp){throw new ManagementException("RowConflict","取得後に行が変更されました: "+change.Table);}
         }
     }
-
-    private static string RowStamp<TRecord>(TRecord value)=>Convert.ToHexString(SHA256.HashData(CanonicalSerializer<TRecord>.Serialize(ref value)));
 }

@@ -15,12 +15,17 @@ internal interface ISeamlessDbHost{
     string[] ConnectionNames();
     string ConnectionString(int index);
     void Copy(string text);
+    /// <summary>エラーを独立した窓で出し、閉じるまで待つ。押した操作の番号を返し、閉じただけなら null。</summary>
+    int? ShowError(string text,string[] actions);
     string SelectFolder(string title);
     string SelectFile(string title);
     string SaveFile(string name,string filter,string extension);
     void ShowInFolder(string path);
-    void OpenDocument(string path,int start,int length);
+    /// <summary>find があり、その位置の文字と違うときは、近い所の同じ名前を選ぶ。line は1から数え、0なら start を使う。</summary>
+    void OpenDocument(string path,int start,int length,string find=null,int line=0,int column=1);
     void StartDevelopment();
+    /// <summary>保存していない行の数を、画面の題に示す。</summary>
+    void ShowUnsaved(int count);
     void NewSolution();
     /// <summary>開いている場所に作る。閉じて開き直すので、返事を待たない。then は開き直した後に出す画面。</summary>
     void CreateHere(string name,bool sample,bool rename,JObject then);
@@ -63,9 +68,13 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
     public void Refresh(){
         if(this.ready){this.Post(new JObject{["type"]="refresh"});}
     }
+    /// <summary>C# や .rel の保存を知らせる。画面は、DB との違いの印だけを付け直す。</summary>
+    public void SourceChanged(){
+        if(this.ready){this.Post(new JObject{["type"]="sourceChanged"});}
+    }
     /// <summary>画面から届いた1件を処理する。UI スレッドから呼ぶ。</summary>
     public async Task ReceiveAsync(string json){
-        var message=JObject.Parse(json);
+        var message=SeamlessDbBridgeClient.Parse(json);
         var id=message.Value<long?>("id")??0;
         switch(message.Value<string>("type")){
             case "ready":
@@ -80,7 +89,12 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                 await this.AnswerAsync(id,()=>this.RequestAsync(id,message));
                 break;
             case "host":
-                await this.AnswerAsync(id,()=>Task.FromResult(this.Host(message.Value<string>("action"),message["params"] as JObject??new JObject())));
+                await this.AnswerAsync(id,async()=>{
+                    var action=message.Value<string>("action");
+                    // 窓を開いている間は返らない。画面から届いた知らせの処理を終えてから開く。
+                    if(action=="showError"){await Task.Yield();}
+                    return this.Host(action,message["params"] as JObject??new JObject());
+                });
                 break;
         }
     }
@@ -139,6 +153,8 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             case "copy":
                 this.host.Copy(Text("text"));
                 return true;
+            case "showError":
+                return this.host.ShowError(Text("text"),(parameters["actions"] as JArray??new JArray()).Select(item=>item.Value<string>()).ToArray());
             case "connections":
                 return new JArray(this.host.ConnectionNames().Select(name=>new JObject{["name"]=name}));
             case "selectFolder":
@@ -175,7 +191,11 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                 this.host.OpenDocument(Path.Combine(this.ProjectFolder("Server"),"Program.cs"),0,0);
                 return true;
             case "openSource":
-                this.host.OpenDocument(this.SourceFile(parameters.Value<string>("project")??"Schema",Text("file")),parameters.Value<int?>("start")??0,parameters.Value<int?>("length")??0);
+                this.host.OpenDocument(this.SourceFile(parameters.Value<string>("project")??"Schema",Text("file")),parameters.Value<int?>("start")??0,parameters.Value<int?>("length")??0,
+                    parameters.Value<string>("find"),parameters.Value<int?>("line")??0,parameters.Value<int?>("column")??1);
+                return true;
+            case "unsaved":
+                this.host.ShowUnsaved(parameters.Value<int>("count"));
                 return true;
             default:
                 throw new NotSupportedException("この IDE で使えない操作です: "+action);
@@ -188,6 +208,15 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
         var full=Path.GetFullPath(Path.Combine(root,file));
         if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase)||!File.Exists(full)){throw new FileNotFoundException("ソースが見つかりません: "+file);}
         return full;
+    }
+    /// <summary>表の定義を書くプロジェクトのフォルダー。無ければ null。</summary>
+    internal static string SchemaFolder(string root)=>FindProjectFolder(root,"Schema");
+    /// <summary>前に調べた位置に、その名前がまだあるか。ソースが変わって動いていたら、近い所の同じ名前を探す。</summary>
+    internal static (int Start,int Length) Locate(string text,int start,int length,string find){
+        if(start+length<=text.Length&&text.Substring(start,length)==find){return(start,length);}
+        var places=System.Text.RegularExpressions.Regex.Matches(text,@"(?<![\w])"+System.Text.RegularExpressions.Regex.Escape(find)+@"(?![\w])")
+            .Cast<System.Text.RegularExpressions.Match>().Select(match=>match.Index).OrderBy(place=>Math.Abs(place-start)).ToArray();
+        return places.Length==0?(0,0):(places[0],find.Length);
     }
     private static string FindProjectFolder(string root,string role){
         return FindSolution(root) is{} found?Path.Combine(root,found.Item1+"."+role):null;

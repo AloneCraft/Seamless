@@ -16,6 +16,8 @@
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseAnalysisCompilation.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseSqlNames.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)DatabaseRowCollections.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)DatabaseRowAccessGeneration.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)DatabaseContainerGeneration.RowAccess.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalToken.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalLexer.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Relational\RelationalSyntax.cs" />

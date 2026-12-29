@@ -99,12 +99,16 @@ public sealed class SchemaRelationsTests{
             ("Conflict",new(current,"Children",Add:Relation with{Name="FK_Other"})),
             ("Validation",new(current,"Children",Add:new("FK_Type","Parents",["Name"],["Id"]))),
             ("Validation",new(current,"Children",Add:new("FK_Missing","Nothing",["ParentId"],["Id"]))),
+            ("Validation",new(current,"Children",Add:new(" ","Parents",["Id"],["Id"]))),
+            ("Validation",new(current,"Children",Rename:new(name," "))),
+            ("NotFound",new(current,"Children",Rename:new("FK_Nothing","FK_New"))),
             ("Validation",new(current,"Parents",Move:[-1,2])),
             ("NotFound",new(current,"Children",Remove:"FK_Nothing")),
             ("NotFound",new(current,"Nothing",Remove:name)),
             // 変更が無い、または2つある。
             ("InvalidRequest",new(current,"Children")),
             ("InvalidRequest",new(current,"Children",Remove:name,Move:[1,2])),
+            ("InvalidRequest",new(current,"Children",Remove:name,Rename:new(name,"FK_New"))),
             ("InvalidRequest",new(current,"Children",Move:[1]))
         }){
             var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,edit,CancellationToken.None));
@@ -126,6 +130,73 @@ public sealed class SchemaRelationsTests{
         var text=Encoding.UTF8.GetString(Read(folder)["Children.cs"]);
         Assert.DoesNotContain("ForeignKey",text,StringComparison.Ordinal);
         Assert.Contains("public partial int ParentId{get;}",text,StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RenamingARelationChangesOnlyItsName(){
+        var (projects,folder)=Create(Children);
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        var added=await SchemaRelations.EditAsync(projects,new(opened.Revision,"Children",Add:Relation),CancellationToken.None);
+        var second=await SchemaRelations.EditAsync(projects,new(added.Revision,"Children",Add:new("FK_Second","Parents",["Id"],["Id"])),CancellationToken.None);
+        var before=Read(folder);
+        var name=Table(second,"Children").Relations.Single(static relation=>relation.Columns is ["ParentId"]).Name;
+        var renamed=await SchemaRelations.EditAsync(projects,new(second.Revision,"Children",Rename:new(name,"FK_New")),CancellationToken.None);
+        Assert.Equal(["Id:FK_Second","ParentId:FK_New"],Table(renamed,"Children").Relations.Select(static relation=>relation.Columns[0]+":"+relation.Name).Order(StringComparer.Ordinal));
+        var after=Read(folder);
+        Assert.Equal(["Children.cs"],after.Where(file=>!file.Value.AsSpan().SequenceEqual(before[file.Key])).Select(static file=>file.Key));
+        Assert.Contains("// 親の番号",Encoding.UTF8.GetString(after["Children.cs"]),StringComparison.Ordinal);
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,new(renamed.Revision,"Children",Rename:new("FK_New","FK_Second")),CancellationToken.None));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Equal(after["Children.cs"],Read(folder)["Children.cs"]);
+    }
+
+    // 規則の一覧の外部キーは、名前だけを安全に書き換える手段が無いので断る。設定を消してまで書き換えない。
+    [Fact]
+    public async Task RenamingAnImportedRuleIsRefused(){
+        var (projects,folder)=Create(Imported);
+        var before=Read(folder);
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,new(opened.Revision,"Children",Rename:new("FK_Import","FK_New")),CancellationToken.None));
+        Assert.Equal("Unsupported",error.Code);
+        Assert.Equal(before["Children.cs"],Read(folder)["Children.cs"]);
+    }
+
+    [Fact]
+    public async Task TheDiagramTellsWhereEachTableIsDeclared(){
+        var (projects,_)=Create(Children);
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        Assert.Empty(opened.Errors);
+        Assert.Equal(new SchemaPosition("Db.cs",4,29),opened.Source);
+        Assert.Equal(new SchemaPosition("Children.cs",4,23),Table(opened,"Children").Source);
+        Assert.Equal(new SchemaPosition("Parents.cs",4,23),Table(opened,"Parents").Source);
+    }
+
+    // 構文の誤りで表や列を読み落としたまま、図を完全な物として見せたり、ソースを書き換えたりしない。
+    [Fact]
+    public async Task SyntaxErrorsAreListedAndStopEveryEdit(){
+        var (projects,folder)=Create(Children.Replace("ParentId{get;}","ParentId{get}",StringComparison.Ordinal));
+        var before=Read(folder);
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        Assert.NotEmpty(opened.Errors);
+        Assert.All(opened.Errors,static item=>Assert.Equal(("Children.cs",7),(item.File,item.Line)));
+        Assert.All(opened.Errors,static item=>Assert.False(string.IsNullOrWhiteSpace(item.Message)));
+        Assert.Contains(opened.Tables,static table=>table.Path=="Parents");
+        foreach(var edit in new SchemaDiagramEdit[]{new(opened.Revision,"Children",Add:Relation),new(opened.Revision,"Parents",Move:[1,2]),new(opened.Revision,"Children",Remove:"FK")}){
+            var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,edit,CancellationToken.None));
+            Assert.Equal("Validation",error.Code);
+            Assert.Contains("Children.cs(7,",error.Message,StringComparison.Ordinal);
+        }
+        Assert.All(Read(folder),file=>Assert.Equal(before[file.Key],file.Value));
+    }
+
+    // DB クラスそのものを読めないときも、読めない理由として誤りの場所を返す。
+    [Fact]
+    public async Task ABrokenDatabaseClassStillReportsTheErrors(){
+        var (projects,folder)=Create(Children);
+        File.WriteAllText(Path.Combine(folder,"Db.cs"),"namespace Shop;\npublic sealed partial class");
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        Assert.Empty(opened.Tables);
+        Assert.Contains(opened.Errors,static item=>item is{File:"Db.cs",Line:2});
     }
 
     // 参照先の表のファイルを消した後は、図を開かず、どの表が無いかを知らせる。

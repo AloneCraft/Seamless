@@ -102,7 +102,7 @@ internal sealed class CrossProductCSharp:IDisposable{
         new([..set.Columns!.Select(static column=>Column(column.Name,column.Type))],true,[..set.Rows.Select(static row=>Texts(RowValues<TRow>.Read(row)))]);
     private static CrossResultColumn Column(string name,Type type)=>new(name,Neutral(type),"",true);
     private static string?[] Texts(IEnumerable<object?> values)=>[..values.Select(static value=>SqlServerImportSource.ToSqlValue(value) is{} plain?CrossValue.Text(plain,Neutral(plain.GetType())):null)];
-    private static object? Value(string? text,Type type)=>text is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(text,Neutral(type))!,type);
+    private static object? Value(string? text,Type type)=>text is null?null:Seamless.Database.SqlRowValues.Convert(CrossValue.Parse(text,Neutral(type))!,type);
     private static string Neutral(Type type){
         type=Nullable.GetUnderlyingType(type)??type;
         type=SqlServerImportSource.SqlValueType(type)??type;
@@ -134,7 +134,7 @@ internal sealed class CrossProductCSharp:IDisposable{
                     var property=typeof(TRecord).GetProperty(name)!;
                     var index=Array.FindIndex(table.Columns,column=>column.Name==DatabaseNames.Of(property));
                     var type=property.PropertyType;
-                    return row[index] is null?null:SqlServerImportSource.ConvertValue(CrossValue.Parse(row[index],table.Columns[index].Type)!,type);
+                    return row[index] is null?null:Seamless.Database.SqlRowValues.Convert(CrossValue.Parse(row[index],table.Columns[index].Type)!,type);
                 });
             }
         }
