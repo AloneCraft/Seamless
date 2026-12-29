@@ -67,7 +67,7 @@ public sealed class ExecutionHistoryIntegrity{
         var changed=row.Payload.ToArray();changed[^1]^=0x5a;
         Assert.Throws<InvalidDataException>(()=>ExecutionHistoryPeriods.Decode(row with{Payload=changed}));
     }
-    [Theory][InlineData("data")][InlineData("checkpoint")][InlineData("seal")]
+    [Theory][InlineData("data")][InlineData("list")][InlineData("seal")]
     public void CorruptPeriodIsRejectedBeforeNativeRecoveryAndOtherPeriodsStayReadable(string corruption){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"integrity-"+Guid.NewGuid().ToString("N"));
         var budget=new ResourceBudget(64L<<20,128L<<20);var periods=new ExecutionHistoryPeriods(root,budget);
@@ -76,8 +76,8 @@ public sealed class ExecutionHistoryIntegrity{
         var bad=periods.Write(Enumerable.Range(1,32).Select(index=>entry with{Sequence=index,Observation=observation with{ExecutionId=Guid.NewGuid()}}).ToArray());
         var good=periods.Write([entry with{Sequence=33,Observation=observation with{ExecutionId=Guid.NewGuid()}}]);
         string target;
-        if(corruption=="data"){target=Directory.EnumerateFiles(bad,"hlog.*",SearchOption.AllDirectories).First(path=>new FileInfo(path).Length>0);}
-        else if(corruption=="checkpoint"){target=Directory.EnumerateFiles(bad,"snapshot.dat.*",SearchOption.AllDirectories).First();}
+        if(corruption=="data"){target=Directory.EnumerateFiles(bad,"rows-*",SearchOption.AllDirectories).First(path=>new FileInfo(path).Length>0);}
+        else if(corruption=="list"){target=Directory.EnumerateFiles(bad,"list-*",SearchOption.AllDirectories).First();}
         else{target=Path.Combine(bad,"period.seal");}
         using(var file=new FileStream(target,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){var offset=file.Length/2;file.Position=offset;var value=file.ReadByte();Assert.True(value>=0);file.Position=offset;file.WriteByte((byte)(value^0x5a));file.Flush(true);}
         Assert.Throws<InvalidDataException>(()=>periods.Read(bad,CancellationToken.None));Assert.Single(periods.Read(good,CancellationToken.None));Assert.Equal(0,budget.MemoryBytes);

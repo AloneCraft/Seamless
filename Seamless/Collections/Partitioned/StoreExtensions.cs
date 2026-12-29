@@ -71,6 +71,9 @@ public static class StoreExtensions{
         StoredValue<TRow>.ThrowIfRefused();
         SavedForm<TKey>.ThrowIfRefused();
         SavedForm<TRow>.ThrowIfRefused();
+        // MemoryPack で書く型は、黙って中身が消えるものを断る
+        MemoryPackShape.ThrowIfTruncated<TKey>();
+        MemoryPackShape.ThrowIfTruncated<TRow>();
         if(!Enum.IsDefined(index)){
             throw new ArgumentOutOfRangeException(nameof(index));
         }else if(index!=IndexPlacement.Memory&&TLock.IsShared){

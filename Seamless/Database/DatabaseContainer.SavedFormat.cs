@@ -20,7 +20,10 @@ public abstract partial class DatabaseContainer{
         let state=ExecutionStore.ReadSavedState(Path.Combine(root,name))
         where state is not null
         from reason in SavedFormat.FindMigrationReasons(state.Value.Saved)
-        select $"{name}: {reason}"
+        select $"{name}: {reason}",
+        ..from name in LegacyDirectSetDirectoryNames
+        where Directory.Exists(Path.Combine(root,name))
+        select $"{name}: 取引を通さない表が古い形式で保存されています。"
     ];
     /// <summary>正しく閉じた DB なら、どれも 0 になる。ファイルには触らない。</summary>
     /// <param name="root">DB のデータのフォルダー。</param>
@@ -133,11 +136,14 @@ public abstract partial class DatabaseContainer{
         var definition=table.GetGenericTypeDefinition();
         var types=table.GetGenericArguments();
         if(definition==typeof(Set<,>)||definition==typeof(Set<>)){
-            return (RowShape)typeof(RowShape).GetMethod(nameof(RowShape.Of),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,null,null)!;
+            return (RowShape)typeof(DatabaseContainer).GetMethod(nameof(DirectShape),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,null,null)!;
         }else{
             return (RowShape)typeof(DatabaseContainer).GetMethod(nameof(TableShape),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[typeof(DatabaseRecordSerialization),typeof(bool)],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,[serialization,versioned],null)!;
         }
     }
+    /// <summary>取引を通さない表の形。</summary>
+    private static RowShape DirectShape<TKey,TRecord>() where TRecord:global::Seamless.Collections.IRecord<TKey> =>global::Seamless.Collections.Partitioned.RecordRow<TKey,TRecord>.Describe();
+    private static RowShape DirectShape<TRecord>()=>global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>.Describe();
     private RowShape TableShape<TKey,TRecord>()=>TableShape<TKey,TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
     private RowShape TableShape<TRecord>()=>TableShape<TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
     private static RowShape TableShape<TKey,TRecord>(DatabaseRecordSerialization serialization,bool versioned)=>serialization switch{

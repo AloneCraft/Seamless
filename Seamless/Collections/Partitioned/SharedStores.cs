@@ -5,6 +5,8 @@ namespace Seamless.Collections.Partitioned;
 public sealed class HashSetStore<T,TLock>:IContainerTable,IDisposable where TLock:struct,ILockStrategy{
     private readonly RowTable<T,T,T,WholeKeyRow<T>,TLock> table;
     internal HashSetStore(RowTable<T,T,T,WholeKeyRow<T>,TLock> table)=>this.table=table;
+    /// <summary>取引を通さない表は、使用区間のオブジェクトを作らずに、表を直接使う。</summary>
+    internal RowTable<T,T,T,WholeKeyRow<T>,TLock> Table=>this.table;
     TableUse IContainerTable.Rent(bool writes,bool whole)=>RowTable<T,T,T,WholeKeyRow<T>,TLock>.Usage.Rent(this.table,writes,whole);
     bool IContainerTable.UsesRanges=>TLock.Ranges!=0;
     IMemorySharer IContainerTable.Memory=>this.table;
@@ -31,6 +33,8 @@ public sealed class HashSetStore<T,TLock>:IContainerTable,IDisposable where TLoc
 public sealed class SetStore<TKey,TRecord,TLock>:IContainerTable,IDisposable where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy{
     private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table;
     internal SetStore(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table)=>this.table=table;
+    /// <summary>取引を通さない表は、使用区間のオブジェクトを作らずに、表を直接使う。</summary>
+    internal RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Table=>this.table;
     TableUse IContainerTable.Rent(bool writes,bool whole)=>RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage.Rent(this.table,writes,whole);
     bool IContainerTable.UsesRanges=>TLock.Ranges!=0;
     IMemorySharer IContainerTable.Memory=>this.table;

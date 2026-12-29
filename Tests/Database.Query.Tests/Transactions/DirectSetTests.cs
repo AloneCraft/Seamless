@@ -53,7 +53,7 @@ public sealed class DirectSetTests{
             update.Accounts.Insert(new(1,100));
             await update.CommitAsync();
         }
-        Assert.True(Directory.Exists(Path.Combine(path,"direct-v2")));
+        Assert.True(Directory.Exists(Path.Combine(path,"direct-v3")));
         using(var database=new DirectSetDatabase(Options(path))){
             Assert.Equal(["kept"],database.Tags.ToArray());
             Assert.True(database.Logs.TryGetValue(7,out var row));
@@ -72,7 +72,7 @@ public sealed class DirectSetTests{
         Assert.Contains("自動では読み替えません",error.Message);
     }
 
-    // 複数のスレッドから同時に書ける(常に開いた並列区間とスレッドごとの置き場)。ログが満杯・件数の見込み超えで止めて広げても、行は欠けない。
+    // 複数のスレッドから同時に書ける。索引を広げながら書いても、行は欠けない。
     [Fact]
     public async Task DirectSetsAcceptConcurrentWritersAndGrowWithoutLosingRows(){
         using var database=new DirectSetDatabase(Options());
@@ -91,7 +91,7 @@ public sealed class DirectSetTests{
         Assert.Equal(threads*perThread,database.Logs.Count());
     }
 
-    // 走査の中で同じ表を読める(入れ子)。走査は破棄までそのスレッドの置き場を使用中にする。
+    // 走査の中で同じ表を読める(入れ子)。
     [Fact]
     public void DirectSetsCanBeReadInsideTheirOwnEnumeration(){
         using var database=new DirectSetDatabase(Options());
@@ -118,27 +118,48 @@ public sealed class DirectSetTests{
         Assert.Equal(0,database.Tags.Count);
     }
 
-    // 広げるときに、他のスレッドが走査を開いたままなら上限までしか待たず、広げるのをやめて書き込みを続ける(互いに待ち合って止まらない)。
-    // 走査が終われば、次の確かめのときに実際に止めて広げる。
+    // 列挙は始めた時点の行を返し、列挙を開いたままでも、ほかのスレッドは書き続けられる。
     [Fact]
-    public async Task GrowingWaitsOnlyUpToTheLimitWhileAnotherThreadKeepsAnEnumerationOpen(){
-        var previous=DirectSetCore<global::Seamless.Collections.Tsavorite.ParallelSet<int,AccessLogEntry>>.MaintenanceWaitLimit;
-        DirectSetCore<global::Seamless.Collections.Tsavorite.ParallelSet<int,AccessLogEntry>>.MaintenanceWaitLimit=TimeSpan.FromMilliseconds(200);
+    public async Task AnOpenEnumerationKeepsItsRowsAndDoesNotStopWriters(){
+        using var database=new DirectSetDatabase(Options());
+        database.Logs.Add(new(-1,"held"));
+        using var opened=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
+        var holder=Task.Run(()=>{
+            using var enumerator=database.Logs.GetEnumerator();
+            var seen=0;
+            opened.Set();
+            release.Wait();
+            while(enumerator.MoveNext()){seen++;}
+            return seen;
+        });
+        opened.Wait();
         try{
-            using var database=new DirectSetDatabase(Options());
-            database.Logs.Add(new(-1,"held"));
-            using var opened=new ManualResetEventSlim();using var release=new ManualResetEventSlim();
-            var holder=Task.Run(()=>{using var enumerator=database.Logs.GetEnumerator();enumerator.MoveNext();opened.Set();release.Wait();});
-            opened.Wait();
-            try{
-                // 区間を開いたときの見込み(1024件)を超えて書く。広げようとしても走査が開いたままなので、上限で諦めて続ける。
-                for(var key=0;key<10_000;key++){Assert.True(database.Logs.Add(new(key,"while-held")));}
-                Assert.Equal(0,database.Logs.MaintenanceCount);
-            }finally{release.Set();await holder;}
-            for(var key=10_000;key<20_000;key++){Assert.True(database.Logs.Add(new(key,"after")));}
-            Assert.True(database.Logs.MaintenanceCount>0);
-            Assert.Equal(20_001,database.Logs.LongCount);
-            for(var key=0;key<20_000;key++){Assert.True(database.Logs.ContainsKey(key));}
-        }finally{DirectSetCore<global::Seamless.Collections.Tsavorite.ParallelSet<int,AccessLogEntry>>.MaintenanceWaitLimit=previous;}
+            for(var key=0;key<10_000;key++){Assert.True(database.Logs.Add(new(key,"while-held")));}
+        }finally{release.Set();await holder;}
+        Assert.Equal(1,holder.Result);
+        Assert.Equal(10_001,database.Logs.LongCount);
+    }
+
+    // 列挙の中で、同じ表と別の表へ書ける。
+    [Fact]
+    public void DirectSetsCanBeWrittenInsideAnEnumeration(){
+        using var database=new DirectSetDatabase(Options());
+        for(var key=0;key<100;key++){database.Logs.Add(new(key,"x"));}
+        foreach(var row in database.Logs){
+            Assert.True(database.Logs.RemoveKey(row.Key));
+            database.Tags.Add("t"+row.Key);
+        }
+        Assert.Equal(0,database.Logs.Count);
+        Assert.Equal(100,database.Tags.Count);
+    }
+
+    [Fact]
+    public void DirectSetRemovesARowOnlyWhenTheValuesMatch(){
+        using var database=new DirectSetDatabase(Options());
+        database.Logs.Add(new(1,"first"));
+        Assert.False(database.Logs.Remove(new AccessLogEntry(1,"other")));
+        Assert.True(database.Logs.Contains(new AccessLogEntry(1,"first")));
+        Assert.True(database.Logs.Remove(new AccessLogEntry(1,"first")));
+        Assert.False(database.Logs.ContainsKey(1));
     }
 }
