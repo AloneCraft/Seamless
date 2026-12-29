@@ -16,28 +16,43 @@ try {
     $env:DOTNET_GENERATE_ASPNET_CERTIFICATE='false'
     $env:NUGET_PACKAGES="$root\packages"
     $env:PATH="C:\Program Files\dotnet;$env:PATH"
-    function Install-Prerequisite($file,$options) {
+    function Install-Prerequisite($file,$options,$log) {
         if(!$InstallPrerequisites){throw "必要なソフトを導入してください: $file"}
         $path=Join-Path $PSScriptRoot $file
         $signature=Get-AuthenticodeSignature $path
         if($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation,'){throw "署名を確認できません: $file"}
         $process=Start-Process -FilePath $path -ArgumentList $options -Wait -PassThru
-        if($process.ExitCode -ne 0){throw "$file exit=$($process.ExitCode)"}
+        if($process.ExitCode -ne 0){
+            if($log -and (Test-Path -LiteralPath $log)){
+                Write-Host "導入の記録の末尾: $log"
+                Get-Content -LiteralPath $log -Tail 30 | ForEach-Object { Write-Host $_ }
+            }
+            throw "$file exit=$($process.ExitCode)"
+        }
     }
     if(!(Test-Path 'C:\Program Files\dotnet\sdk\10.0.405\dotnet.dll')){
         Install-Prerequisite 'sdk.exe' '/install /passive /norestart'
     }
     function Find-Code {
-        foreach($path in "$env:LOCALAPPDATA\Programs\Microsoft VS Code\bin\code.cmd","$env:ProgramFiles\Microsoft VS Code\bin\code.cmd"){
+        $folders=@("$env:LOCALAPPDATA\Programs\Microsoft VS Code","$env:ProgramFiles\Microsoft VS Code")
+        # 決まった場所に無くても、Windows の登録情報に導入先があれば使う(二重に導入しない)。
+        $keys='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        $folders+=Get-ItemProperty $keys -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -like 'Microsoft Visual Studio Code*' -and $_.InstallLocation } |
+            ForEach-Object { $_.InstallLocation.TrimEnd('\') }
+        foreach($folder in $folders){
+            $path=Join-Path $folder 'bin\code.cmd'
             if(Test-Path -LiteralPath $path){return $path}
         }
     }
     $code=Find-Code
     if(!$code){
-        Install-Prerequisite 'VSCodeSetup.exe' '/SILENT /NORESTART /MERGETASKS=!runcode'
+        $log="$root\vscode.log"
+        Install-Prerequisite 'VSCodeSetup.exe' "/SILENT /NORESTART /MERGETASKS=!runcode /LOG=`"$log`"" $log
         $code=Find-Code
         if(!$code){throw 'VS Code が見つかりません'}
     }
+    Write-Host "VS Code: $code"
     function Invoke-Dotnet {
         & dotnet @args
         if($LASTEXITCODE){throw "dotnet $args exit=$LASTEXITCODE"}
@@ -79,11 +94,25 @@ try {
     $info.Arguments='Shop.Server\bin\Release\net10.0\Shop.Server.dll 0'
     $info.UseShellExecute=$false
     $info.RedirectStandardOutput=$true
+    $info.RedirectStandardError=$true
     $info.CreateNoWindow=$true
+    $watch=[Diagnostics.Stopwatch]::StartNew()
     $server=[Diagnostics.Process]::Start($info)
     try{
+        $errors=$server.StandardError.ReadToEndAsync()
         $line=$server.StandardOutput.ReadLineAsync()
-        if(!$line.Wait(60000) -or $line.Result -notmatch '^SeamlessDB listening on 127\.0\.0\.1:(\d+)$'){throw 'Server 起動失敗'}
+        # 合格は 60 秒以内。超えた場合も、遅いのか止まったのかを区別できるように 300 秒まで様子を見る。
+        $ready=$line.Wait(300000)
+        $seconds=[math]::Round($watch.Elapsed.TotalSeconds,1)
+        "Server 起動 $seconds 秒"
+        if(!$ready -or $seconds -gt 60 -or $line.Result -notmatch '^SeamlessDB listening on 127\.0\.0\.1:(\d+)$'){
+            $first='(出力なし)';if($ready){$first=$line.Result}
+            "Server 1行目: $first"
+            "Server 終了済み: $($server.HasExited)"
+            if(!$server.HasExited){$server.Kill();$server.WaitForExit()}
+            if($errors.Wait(10000)){"Server エラー出力: $($errors.Result)"}
+            throw 'Server 起動失敗'
+        }
         $result=Invoke-Dotnet Shop.Client\bin\Release\net10.0\Shop.Client.dll $Matches[1]
         if($result -notcontains 'PASS: Count, FindByPrice, AddItem, SetPrice, DeleteItem'){throw 'CRUD 未完了'}
         $result
