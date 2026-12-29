@@ -194,6 +194,11 @@
       "parent": "main",
       "forkPoint": "28feb6f2b59f53896e5d0585c0ebaba5aee04937",
       "purpose": "Tsavorite を使わない、表専用の保存先を試作して現行と比べる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
+    },
+    "表の保存先をPartitionedへ差し替える": {
+      "parent": "main",
+      "forkPoint": "1a19cc539c3e5603995061f46f47e9c84ab05257",
+      "purpose": "表の保存先を Tsavorite から Seamless.Collections.Partitioned へ差し替え、最後に Tsavorite を削除する(2026-12-29)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

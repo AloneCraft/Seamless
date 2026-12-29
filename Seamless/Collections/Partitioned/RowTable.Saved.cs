@@ -241,6 +241,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             if(committed){
                 job.Writer?.Dispose();
+                if(job.Written.Count!=0){
+                    // まだ誰もこのファイルを読んでいないうちに、開き直す
+                    job.Save!.Files[job.Save.Number].Seal();
+                }else{
+                }
             }else{
                 job.Writer?.Discard();
             }

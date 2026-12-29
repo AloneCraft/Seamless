@@ -14,6 +14,7 @@ internal sealed class RowsFile:IDisposable{
     private readonly string path;
     private readonly ResourceReservation disk;
     private SafeFileHandle? handle;
+    private bool writable;
     internal long Number{get;}
     /// <summary>書いた量。次の塊を置く位置でもある。</summary>
     internal long Length{get;private set;}
@@ -32,6 +33,7 @@ internal sealed class RowsFile:IDisposable{
         try{
             file.disk.Add(HeaderBytes);
             file.handle=File.OpenHandle(path,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read|FileShare.Delete);
+            file.writable=true;
             RandomAccess.Write(file.handle,HeaderOf(table,number),0);
             file.Length=HeaderBytes;
             return file;
@@ -101,6 +103,19 @@ internal sealed class RowsFile:IDisposable{
     }
     /// <summary>電源が落ちても残るように書き出す。</summary>
     internal void Sync()=>RandomAccess.FlushToDisk(this.handle!);
+    /// <summary>
+    /// 書き終えた後は、読むだけの形で開き直す。Windows では、書ける形で開いたままにすると、ほかのプログラムが普通の読み方で開けない。
+    /// </summary>
+    internal void Seal(){
+        if(this.writable){
+            // 開けなければ前のまま使えるように、新しく開いてから前のものを閉じる
+            var read=File.OpenHandle(this.path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete,FileOptions.RandomAccess);
+            this.handle!.Dispose();
+            this.handle=read;
+            this.writable=false;
+        }else{
+        }
+    }
     /// <summary>閉じて消す。ほかのプログラムが開いていて消せなければ false。</summary>
     internal bool TryDelete(){
         this.handle?.Dispose();
