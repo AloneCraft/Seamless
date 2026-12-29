@@ -7,7 +7,8 @@ SDK とテンプレートのパッケージを作り、dotnet new・Visual Studi
 #>
 [CmdletBinding()]
 param(
-    [string]$Feed=(Join-Path $PSScriptRoot '../Work/SeamlessDB/feed'),
+    # 省くと、リポジトリの Work/SeamlessDB/feed。
+    [string]$Feed,
     # 版。省くと、入れるときは新しい版を作り、-BuildOnly では nuspec の版を使う。
     [string]$Version,
     # パッケージとテンプレートの VSIX を作るだけで、何も登録しない (配布用)。
@@ -16,6 +17,8 @@ param(
     [switch]$SkipVSCode
 )
 $ErrorActionPreference='Stop'
+# 既定値は param に書かない。Windows PowerShell 5.1 は powershell -File で呼ぶと、param の中の $PSScriptRoot が空になる。
+if(!$Feed){$Feed=Join-Path $PSScriptRoot '../Work/SeamlessDB/feed'}
 $repository=(Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $null=& (Join-Path $repository 'TestSeamless/Invoke-LocalProcess.ps1') -InitializeOnly -MaxLogicalProcessors 2
 # 開いている Visual Studio には拡張を入れられない。作業中の画面を勝手に閉じないよう、何もする前に止める。
