@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
@@ -18,6 +19,8 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
     private readonly object writing=new object();
     private readonly StringBuilder reason=new StringBuilder();
     private Process process;
+    // 走っている要求の間に割り込んで送った要求。返事は、走っている要求の読み取りが受け取る。
+    private readonly ConcurrentDictionary<string,TaskCompletionSource<JToken>> aside=new ConcurrentDictionary<string,TaskCompletionSource<JToken>>();
     private int sequence;
     private bool disposed;
 
@@ -60,12 +63,14 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
     public Task<JToken> RequestAsync(string method,object parameters=null,CancellationToken cancellationToken=default,string target=null,Action<string> progress=null){
         if(string.IsNullOrWhiteSpace(method)){throw new ArgumentException("method が必要です。",nameof(method));}
         cancellationToken.ThrowIfCancellationRequested();
+        if(method=="externalImportStatus"||method=="externalImportDecision"){return this.InterruptAsync(method,parameters,target);}
         return Task.Run(()=>{
             lock(this.gate){
                 cancellationToken.ThrowIfCancellationRequested();
                 this.EnsureStarted();
                 var id=this.NextId();
                 this.Write(id,method,parameters,target);
+                try{
                 using(cancellationToken.Register(()=>this.Write(this.NextId(),"cancel",new{id},null))){
                     while(true){
                         var line=this.process.StandardOutput.ReadLine();
@@ -78,8 +83,11 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
                             throw new IOException("DB の管理プログラムが終了しました。"+reason);
                         }
                         var response=Parse(line);
-                        // 取り消しの受付の返事など、この要求以外の行は読み飛ばす。
-                        if(response.Value<string>("id")!=id){continue;}
+                        // 取り消しの受付の返事など、この要求以外の行は読み飛ばす。割り込んだ要求の返事は、待っている側へ渡す。
+                        if(response.Value<string>("id")!=id){
+                            if(response.Value<string>("id") is string other&&this.aside.TryRemove(other,out var waiting)){Complete(waiting,response);}
+                            continue;
+                        }
                         if(response["progress"]!=null){
                             progress?.Invoke(response.Value<string>("progress"));
                             continue;
@@ -90,8 +98,34 @@ internal sealed class SeamlessDbBridgeClient:IDisposable{
                         throw new SeamlessDbBridgeException(code,response.Value<string>("message")??code);
                     }
                 }
+                }finally{
+                    // 読み手がいなくなるので、残った割り込みは返事なしで終える。
+                    foreach(var key in this.aside.Keys){
+                        if(this.aside.TryRemove(key,out var waiting)){waiting.TrySetResult(JValue.CreateNull());}
+                    }
+                }
             }
         });
+    }
+
+    /// <summary>取り込みの状況と判断は、走っている取り込みと同じプロセスへ送る。走っている要求がなければ、送らない。</summary>
+    private Task<JToken> InterruptAsync(string method,object parameters,string target){
+        if(Monitor.TryEnter(this.gate)){
+            Monitor.Exit(this.gate);
+            if(method=="externalImportStatus"){return Task.FromResult<JToken>(JValue.CreateNull());}
+            throw new SeamlessDbBridgeException("Conflict","取り込みは動いていません。");
+        }
+        var id=this.NextId();
+        var waiting=new TaskCompletionSource<JToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        this.aside[id]=waiting;
+        this.Write(id,method,parameters,target);
+        return waiting.Task;
+    }
+
+    private static void Complete(TaskCompletionSource<JToken> waiting,JObject response){
+        if(response.Value<bool>("ok")){waiting.TrySetResult(response["result"]??JValue.CreateNull());return;}
+        var code=response.Value<string>("errorCode")??"Error";
+        waiting.TrySetException(new SeamlessDbBridgeException(code,response.Value<string>("message")??code));
     }
 
     /// <summary>日付に見える文字の値を、日付へ読み替えて書式や時差を変えてしまわないように読む。</summary>

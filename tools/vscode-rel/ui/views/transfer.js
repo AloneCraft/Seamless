@@ -1,4 +1,4 @@
-import { 要素, ボタン, 入れ替え, 作業欄, 確認, 数 } from '../dom.js';
+import { 要素, ボタン, 入れ替え, 作業欄, 確認, 数, 工程を示す, エラー } from '../dom.js';
 import { 一覧 } from '../grid.js';
 import { IDE } from '../host.js';
 import { 接続の形, 接続の要求, 画面に出さない製品 } from '../connection.js';
@@ -59,6 +59,59 @@ export async function 接続欄(文脈, 変わった, 元, 用途 = '取り込�
         製品の名: () => 選択.value === '' ? 製品.selectedOptions[0].textContent : 'SQL Server'
     };
 }
+// Server の ImportDecision と同じ順の番号。
+const 判断 = { 止める: 0, 行を残す: 1, 定義だけ: 2, 外部キーを無効: 3 };
+const 途中で止められる段階 = new Set(['Reading', 'Capturing', 'SizingInterruptible', 'WaitingToBuildInterruptible', 'PreparingBuildInterruptible', 'BuildingInterruptible', 'InspectingBuildInterruptible', 'PreparingStorageInterruptible', 'LoadingInterruptible']);
+
+/** 取り込みの今の表と行数、工程。止まったときは、次をどうするかのボタンを出す。 */
+export function 取り込みの状況(状況, 決める) {
+    const 釦 = (文, 値, 組 = '') => ボタン(文, () => 決める(値), 組);
+    const 行 = 状況.table ? `${状況.table}（${数(状況.rows)} 行）` : null;
+    const 止まっている = 状況.phase === 'Paused';
+    const 壊れている = 状況.phase === 'ForeignKeyViolations';
+    return [状況.timeline && 要素('div.道具', {}, 工程を示す(状況.timeline)),
+        行 && 要素('p.薄い', {}, 行 + (状況.processedRows !== null && 状況.processedRows !== undefined ? `・この工程の合計 ${数(状況.processedRows)} 行` : '')),
+        途中で止められる段階.has(状況.phase) && 要素('div.道具', {}, 釦('ここで読むのを止める', 判断.止める, '控えめ')),
+        (止まっている || 壊れている) && 要素('p.注意', {}, `ここまでに取り込んだ行：${数(状況.totalRows)} 行`),
+        壊れている && [要素('p', {}, '取り込んだ行の中に、外部キーの相手がない行があります。'),
+            一覧([{ 名: '表', 値: 違反 => 違反.schema + '.' + 違反.table }, { 名: '外部キー', 値: 違反 => 違反.name }, { 名: '相手がない行', 値: 違反 => 違反.rows }], 状況.violations)],
+        (止まっている || 壊れている) && 要素('div.道具', {},
+            止まっている ? 釦('ここまでの行を取り込む', 判断.行を残す) : 釦('表の外部キーだけを無効にして取り込む', 判断.外部キーを無効),
+            釦('定義だけ取り込む', 判断.定義だけ, '控えめ'))];
+}
+function 取り込みを見張る(文脈) {
+    const 場所 = 要素('div', { role: 'status' });
+    let 前 = '';
+    let 読んでいる = false;
+    let 終わった = false;
+    const 見張り = { 場所, 定義だけ: false, 止める: () => { 終わった = true; clearInterval(刻み); 入れ替え(場所); } };
+    const 描く = 状況 => {
+        const 今 = JSON.stringify(状況);
+        // 変わらないときは描き直さない。押そうとしているボタンが入れ替わらないようにする。
+        if (!終わった && 状況 && 今 !== 前) {
+            前 = 今;
+            入れ替え(場所, 取り込みの状況(状況, 決める));
+        }
+    };
+    async function 決める(値) {
+        try {
+            描く(await 文脈.要求('externalImportDecision', { decision: 値 }, { 長い: true }));
+            見張り.定義だけ ||= 値 === 判断.定義だけ;
+        } catch (誤り) {
+            await エラー(誤り.message);
+        }
+    }
+    const 刻み = setInterval(async () => {
+        if (読んでいる) {
+            return;
+        }
+        読んでいる = true;
+        // 読めなくても取り込みは続くので、次の回にもう一度読む。
+        描く(await 文脈.要求('externalImportStatus', undefined, { 長い: true }).catch(() => null));
+        読んでいる = false;
+    }, 1000);
+    return 見張り;
+}
 const 違いの表 = 項目々 => 一覧([{ 名: '対象', 値: 行 => [行.schema, 行.name, 行.column].filter(Boolean).join('.') }, { 名: '違い', 値: 行 => 行.difference, 組: '折り返し' }, { 名: '対応', 組: '折り返し', 値: 行 => 行.workarounds.map(案 => 案.description).join(' / ') }], 項目々);
 
 async function 取り込みを描く(場所, 引数, 文脈) {
@@ -117,10 +170,14 @@ async function 取り込みを描く(場所, 引数, 文脈) {
                     return;
                 }
             }
+            // 行を取り込む間は、状況を見て、途中で止めるかを選べる。
+            const 見張り = includeRows ? 取り込みを見張る(文脈) : null;
+            入れ替え(下, 見張り?.場所);
             const 済み = await 作業.実行('取り込んでいます。', 残り => 文脈.要求('importSchema', { ...内容, previewToken: 受けた.token, includeRows }, { ...残り, 長い: true }), { 中止できる: true });
+            見張り?.止める();
             文脈.更新();
             if (済み) {
-                入れ替え(下, 要素('p.良好', {}, includeRows ? '取り込みました。行は運用用（版 1）に入り、同じ写しを開発用に置きました。' : '定義を Imported.cs に取り込みました。F5 で空の開発用 DB を作れます。'), ボタン('ホームを開く', () => 文脈.開く('ホーム'), '控えめ'));
+                入れ替え(下, 要素('p.良好', {}, 見張り?.定義だけ ? '定義だけを取り込みました。行は入れていません。' : includeRows ? '取り込みました。行は運用用（版 1）に入り、同じ写しを開発用に置きました。' : '定義を Imported.cs に取り込みました。F5 で空の開発用 DB を作れます。'), ボタン('ホームを開く', () => 文脈.開く('ホーム'), '控えめ'));
             }
         };
         const 行の違い = 行 => 受けた.issues.filter(違い => 違い.kind === 行.kind && 違い.schema === 行.schema && 違い.name === 行.name && !違い.column);

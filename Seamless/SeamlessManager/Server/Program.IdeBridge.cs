@@ -80,6 +80,14 @@ public static partial class Program{
                 await WriteAsync(new IdeBridgeResponse(request.Id,true,new{cancelled=found})).ConfigureAwait(false);
                 continue;
             }
+            // 取り込みの状況と判断は、走っている取り込みの後ろに並ぶと届かないので、中止と同じくすぐに答える。
+            if(request.Method is "externalImportStatus" or "externalImportDecision"){
+                IdeBridgeResponse answer;
+                try{answer=ControlImport(request);}
+                catch(ManagementException error){answer=new(request.Id,false,ErrorCode:error.Code,Message:error.Message);}
+                await WriteAsync(answer).ConfigureAwait(false);
+                continue;
+            }
             var source=new CancellationTokenSource();
             pending[request.Id??""]=source;
             last=RunAsync(last,request,source);
@@ -272,6 +280,16 @@ public static partial class Program{
         }
         return new(request.Id,false,ErrorCode:"Unsupported",Message:"未対応の要求です: "+request.Method);
     }
+    /// <summary>行を取り込んでいる間だけある。判断を渡せば伝え、今の状況を返す。</summary>
+    private static volatile Func<ImportDecision?,ExternalTransferStatus>? activeImport;
+    private sealed record IdeImportDecision(ImportDecision Decision);
+    private static IdeBridgeResponse ControlImport(IdeBridgeRequest request){
+        var import=activeImport;
+        if(request.Method=="externalImportStatus"){return new(request.Id,true,import?.Invoke(null));}
+        var decision=request.Read<IdeImportDecision>()??throw new ManagementException("InvalidRequest","params.decision を指定してください。");
+        if(import is null){throw new ManagementException("Conflict","取り込みは動いていません。");}
+        return new(request.Id,true,import(decision.Decision));
+    }
     private sealed record IdeSchemaRequest(ExternalConnectionRequest Connection,string SourceDatabase,string? PreviewToken,bool IncludeRows=false);
     private sealed record IdeStoreStatus(bool Exists,bool Running,int? ProcessId,int? Generation);
     private static IdeStoreStatus ReadStoreStatus(string root,int? generation){
@@ -379,18 +397,28 @@ public static partial class Program{
                         "SeamlessDB の外部 DB 取込領域です。取込の間だけ使います。取込が終わったか失敗したことを確認した後は、このフォルダー全体を削除できます。");
                     var importer=new ExternalTransferService(service,null,new WindowsCredentialStore());
                     var owner=LocalOwnerIdentity.Capture().Account();
-                    var status=importer.Start(owner,new(new(input.Connection,input.SourceDatabase,name),preview.Token,null,false,id));
+                    // 途中で止めて、そこまでの行を取り込めるようにする。
+                    var status=importer.Start(owner,new ExternalImportRequest(new(input.Connection,input.SourceDatabase,name),preview.Token,null,false,id){AllowPartialImport=true});
                     using var cancel=token.Register(()=>importer.Cancel(owner,id));
                     var reported="";
-                    while(status.State=="Running"){
-                        var state=status.Table is null?"取り込みを準備しています。":status.Table+" を取り込んでいます（全体 "+status.Rows+"/"+status.TotalRows+" 行）。";
-                        if(state!=reported){progress(reported=state);}
-                        await Task.Delay(100,CancellationToken.None).ConfigureAwait(false);
-                        status=importer.Status(id);
-                    }
+                    activeImport=decision=>{
+                        if(decision is{} chosen){importer.Decide(owner,new(id,chosen));}
+                        return importer.Status(id);
+                    };
+                    try{
+                        while(status.State=="Running"){
+                            var state=status.Table is null?"取り込みを準備しています。":status.Table+" を取り込んでいます（全体 "+status.Rows+"/"+status.TotalRows+" 行）。";
+                            if(state!=reported){progress(reported=state);}
+                            await Task.Delay(100,CancellationToken.None).ConfigureAwait(false);
+                            status=importer.Status(id);
+                        }
+                    }finally{activeImport=null;}
                     if(status.State!="Succeeded"){throw new ManagementException(status.State,status.Error is{} reason?"行を取り込めませんでした: "+reason:"行の取り込みを途中で止めました。");}
                     var published=store.DatabaseDefinition(name);
-                    if(!source.EndsWith(published.Definition.Source.Files.Single().Text,StringComparison.Ordinal)){
+                    if(status.Report?.DisabledForeignKeys.Length>0){
+                        // 外部キーを無効にして取り込むと定義が変わるので、公開した定義を書き出す。
+                        await File.WriteAllTextAsync(temp,source[..(source.IndexOf('\n')+1)]+published.Definition.Source.Files.Single().Text,token).ConfigureAwait(false);
+                    }else if(!source.EndsWith(published.Definition.Source.Files.Single().Text,StringComparison.Ordinal)){
                         throw new ManagementException("Conflict","取り込んだ DB の定義が、確かめた内容と違います。取り込む内容をもう一度確かめてください。");
                     }
                 }

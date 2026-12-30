@@ -388,3 +388,24 @@ test('長い処理は、Server の工程から割合と残り時間を出す', a
     assert.match(画面.文, /残り約 30 秒/);
     assert.equal(工程を示す({ at: 時(1), steps: [] }), null);
 });
+
+test('取り込みは、途中で止める操作と、止まった後の選び方を段階に合わせて出す', async () => {
+    const { 取り込みの状況 } = await import('./ui/views/transfer.js');
+    const 選んだ = [];
+    const 出す = 状況 => {
+        const 画面 = new 仮の要素('div');
+        画面.append(...取り込みの状況({ table: null, rows: 0, totalRows: 7, violations: [], ...状況 }, 値 => 選んだ.push(値)).flat().filter(Boolean));
+        return 画面;
+    };
+    const 釦々 = 画面 => 画面.全部.filter(子 => 子.種類 === 'button');
+    assert.deepEqual(釦々(出す({ phase: 'Capturing' })).map(釦 => 釦.文), ['ここで読むのを止める']);
+    assert.equal(釦々(出す({ phase: 'Publishing' })).length, 0);
+    const 止まった = 出す({ phase: 'Paused' });
+    assert.match(止まった.文, /ここまでに取り込んだ行：7 行/);
+    const 壊れた = 出す({ phase: 'ForeignKeyViolations', violations: [{ schema: 'dbo', table: 'T', name: 'FK_T', rows: 3 }] });
+    assert.match(壊れた.文, /FK_T/);
+    for (const 釦 of [...釦々(止まった), ...釦々(壊れた)]) {
+        釦.処理.click?.({ currentTarget: 釦, preventDefault() { }, stopPropagation() { } });
+    }
+    assert.deepEqual(選んだ, [1, 2, 3, 2]);
+});
