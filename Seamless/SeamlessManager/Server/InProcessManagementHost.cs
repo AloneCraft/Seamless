@@ -21,10 +21,11 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
     internal ManagementServerSettings? SettingsDefaults{get;private set;}
     internal ManagementServerSettings? RunningSettings{get;private set;}
 
-    private InProcessManagementHost(string root,bool create,int queueCapacity,ManagementServerSettings? defaults=null,bool configured=false){
+    private InProcessManagementHost(string root,bool create,int queueCapacity,ManagementServerSettings? defaults=null,bool configured=false,FileStream? exclusiveOwner=null){
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         this.execution=new(queueCapacity,()=>{
             if(create){this.store=ManagementStore.Initialize(root,"local-owner",Convert.ToHexString(RandomNumberGenerator.GetBytes(32)));}
+            else if(exclusiveOwner is not null){this.store=new(root,exclusiveOwner);}
             else{this.store=new(root);}
             if(configured){
                 this.SettingsDefaults=(defaults??new(){ReadAuditEnabled=true}).Validate();
@@ -43,6 +44,9 @@ public sealed partial class InProcessManagementHost:IDisposable,IManagementOpera
 
     public static InProcessManagementHost Create(string root,int queueCapacity=64)=>new(root,true,queueCapacity);
     public static InProcessManagementHost Open(string root,int queueCapacity=64)=>new(root,false,queueCapacity);
+    /// <summary>ほかの読み手が短い間だけつかんでいるときは、放すのを待って開く。</summary>
+    internal static async Task<InProcessManagementHost> OpenWhenFreeAsync(string root,TimeSpan limit,CancellationToken cancellation)=>
+        new(root,false,64,exclusiveOwner:await ManagementStore.WaitForExclusiveLockAsync(root,limit,cancellation).ConfigureAwait(false));
     internal static InProcessManagementHost OpenConfigured(string root,bool create,ManagementServerSettings? defaults,int queueCapacity)=>new(root,create,queueCapacity,defaults,true);
     public ServerInfo Info=>this.Invoke(static(service,_)=>OwnerInfo(service.Info));
     public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>

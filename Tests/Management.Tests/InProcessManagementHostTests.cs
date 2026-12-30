@@ -31,6 +31,44 @@ public sealed class InProcessManagementHostTests{
         Assert.True(Assert.Single((await operations.DatabasesAsync()).Items).IsSystem);
     }
 
+    [Fact]public async Task ContinuousReadsShareOneOpenStoreAndLetItGoSoonAfter(){
+        string first=Root(),second=Root();
+        InProcessManagementHost.Create(first).Dispose();
+        InProcessManagementHost.Create(second).Dispose();
+        static Task<IManagementOperations> Read(string root)=>StoppedStore.UseAsync(root,async operations=>{
+            Assert.True(Assert.Single((await operations.DatabasesAsync()).Items).IsSystem);
+            return operations;
+        },default);
+        try{
+            var opened=await Read(first);
+            Assert.Same(opened,await Read(first));
+            await Assert.ThrowsAsync<ManagementException>(()=>StoppedStore.UseAsync<int>(first,static _=>throw new ManagementException("Conflict","断り"),default));
+            Assert.Same(opened,await Read(first));
+            // 起動する Server は、少し待てば開ける。
+            using(await ManagementStore.WaitForExclusiveLockAsync(first,TimeSpan.FromSeconds(30),default)){}
+            var again=await Read(first);
+            Assert.NotSame(opened,again);
+            // 別の DB を読むとき、失敗したとき、ほかの操作をするときは、待たずに放す。
+            await Read(second);
+            using(ManagementStore.OpenExclusiveLock(first)){}
+            await Assert.ThrowsAsync<InvalidOperationException>(()=>StoppedStore.UseAsync<int>(second,static _=>throw new InvalidOperationException(),default));
+            using(ManagementStore.OpenExclusiveLock(second)){}
+            await Read(second);
+            StoppedStore.Release();
+            using(ManagementStore.OpenExclusiveLock(second)){}
+        }finally{StoppedStore.Release();}
+    }
+    [Fact]public async Task AReadWaitsForAnotherShortRead(){
+        var root=Root();
+        InProcessManagementHost.Create(root).Dispose();
+        var other=ManagementStore.OpenExclusiveLock(root);
+        var reading=InProcessManagementHost.OpenWhenFreeAsync(root,TimeSpan.FromSeconds(30),default);
+        await Task.Delay(200);
+        Assert.False(reading.IsCompleted);
+        other.Dispose();
+        using(await reading){await Assert.ThrowsAsync<IOException>(()=>InProcessManagementHost.OpenWhenFreeAsync(root,TimeSpan.Zero,default));}
+    }
+
     [Fact]public Task TheSameListContractUsesExistingTlsAndLocalPipe()=>ManagementTransport.WithServerCertificate(async certificate=>{
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store);

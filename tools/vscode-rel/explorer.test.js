@@ -142,7 +142,7 @@ test('入れ直した後で未起動の開発用は、失敗ではなく起動�
     const read = (target, message) => provider.getChildren({ target, children: async () => { throw new Error(message); } });
     const mismatch = '現在のホストの共有依存DLLが成果物のビルド時と一致しません: Client';
     const [guide] = await read('development', mismatch);
-    assert.match(guide.label, /開発用を一度起動すると、一覧が出ます/);
+    assert.match(guide.label, /^開発用を起動すると一覧が出ます/);
     assert.equal(guide.icon, 'info');
     for (const [target, message] of [['production', mismatch], ['development', '読めません']]) {
         const [item] = await read(target, message);
@@ -347,6 +347,28 @@ test('接続の文は製品ごとに作り、パスワードを入れない', as
     assert.equal(make('Oracle', ' [::1]:1522 ', { service: ' orcl ', encryption: 'none' }).connectionString, 'Data Source="[::1]:1522/orcl";User Id="sa";Encrypt=False');
     // 画面の初期値は、証明書まで確かめる。Oracle は、サーバー側の準備が要るので、暗号化だけを必ずする。
     assert.deepEqual(Object.entries(接続の形).map(([製品, 形]) => [製品, 形.暗号化[0][0]]), [['SqlServer', 'verify'], ['PostgreSql', 'verify'], ['MySql', 'verify'], ['Oracle', 'trust']]);
+});
+
+test('一覧を読み終えてから、時間のかかる C# の違いを調べる', async () => {
+    for (const schema of ['', 'dbo']) {
+        const calls = [];
+        const provider = create([folder], {
+            applicationStatus: { production: { exists: true, running: true }, development: { exists: true, running: false } },
+            sourceChanges: { files: [], problems: [], objects: [] },
+            databases: { items: [{ id: 'db:1', name: 'Shop', definitionId: 'db-1' }] },
+            schemas: { items: [{ name: schema }] },
+            objects: { items: [{ id: 'Items', name: 'Items', schema, kind: 'Table' }] },
+            functions: { items: [] }
+        }, calls);
+        const [, development] = await provider.getChildren((await provider.getChildren())[0]);
+        await provider.getChildren(development);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        const names = calls.map(([method]) => method);
+        assert.ok(names.includes('objects'));
+        assert.ok(names.indexOf('sourceChanges') > Math.max(names.lastIndexOf('objects'), names.lastIndexOf('functions')), names.join());
+        assert.deepEqual(calls.filter(([method]) => method === 'sourceChanges').map(([, target]) => target).sort(), ['development', 'production']);
+        assert.equal(names.filter(name => name === 'databases').length, 1, '同じ一覧を二度読まない');
+    }
 });
 
 test('C# の変更は印で示し、誤りがある間は場所を出す。保存すると調べ直す', async () => {

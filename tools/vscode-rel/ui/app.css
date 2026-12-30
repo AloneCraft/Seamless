@@ -196,6 +196,7 @@ tr.選択 td { background: var(--選択); color: var(--選択文字); }
 .見本 button.控えめ { color: inherit; border-style: dashed; font-style: italic; }
 progress { width: 160px; }
 dialog { color: var(--文字); background: var(--背景); border: 1px solid var(--枠); border-top: 3px solid var(--対象色, var(--強調)); padding: 16px 20px; max-width: min(640px, 90vw); }
+dialog p { word-break: auto-phrase; }
 dialog::backdrop { background: #0007; }
 dialog .道具 { justify-content: flex-end; margin: 14px 0 0; }
 svg { display: block; max-width: 100%; }

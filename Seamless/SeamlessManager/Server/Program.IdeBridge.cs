@@ -85,6 +85,7 @@ public static partial class Program{
             last=RunAsync(last,request,source);
         }
         await last.ConfigureAwait(false);
+        StoppedStore.Release();
         return 0;
     }
     private static async Task<IdeBridgeResponse> DispatchIdeBridgeRequestAsync(IdeBridgeRequest request,string? solutionArg,string? rootArg,Action<string> progress,CancellationToken cancellation){
@@ -104,6 +105,8 @@ public static partial class Program{
             return new(request.Id,true,new{database=await SolutionScaffold.CreateAsync(OpenedFolder(solutionArg),create.Name,create.Sample,cancellation).ConfigureAwait(false)});
         }
         var (solutionRoot,serverRoot)=ResolveIdeBridgeSolution(solutionArg,rootArg);
+        // 読むだけの要求のほかは、管理領域を自分で開いたり、作り直したりする。
+        if(!StoppedStore.CanKeep(request.Method)){StoppedStore.Release();}
         if(request.Target is "production"){
             var generations=new SolutionGenerations(solutionRoot);
             serverRoot=generations.StoreOf(generations.Current??throw new ManagementException("NotFound","運用用の版がまだありません。"));
@@ -452,7 +455,10 @@ public static partial class Program{
         if(!Directory.Exists(serverRoot)||ManagementStore.CanInitialize(serverRoot)){
             throw new ManagementException("NotFound","対象のローカルServerが起動しておらず、管理領域も見つかりません。");
         }
-        using var host=InProcessManagementHost.Open(serverRoot);
-        return await action(host).ConfigureAwait(false);
+        try{return await StoppedStore.UseAsync(serverRoot,action,cancellation).ConfigureAwait(false);}
+        catch(IOException)when(ReadValidatedLocalConnection(serverRoot) is not null){
+            // 開くのを待つ間に Server が起動した。そちらへつなぐ。
+            return await WithIdeOperationsAsync(serverRoot,target,action,cancellation).ConfigureAwait(false);
+        }
     }
 }
