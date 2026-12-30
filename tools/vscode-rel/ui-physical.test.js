@@ -297,7 +297,9 @@ test('操作の失敗は窓で出し、読みの失敗は、中身があると�
     ソースの開き方(undefined);
 });
 
-test('まとめて測る: 書く場所を確かめてから順に測り、混んでいる間は待つか選べ、中止した続きから再開する', async () => {
+test('まとめて測る: 書く場所を確かめてから順に測り、混んでいる間は待つか選べ、中止した続きから再開する', async t => {
+    // 途中で不合格になっても、空くのを待つ繰り返しを残さない。
+    t.after(() => { 混雑 = 0; });
     const 値 = value => ({ value, minimum: value, maximum: value, samples: 5, variationPercent: 1 });
     let 混雑 = Infinity;
     let 止める = true;
@@ -328,8 +330,9 @@ test('まとめて測る: 書く場所を確かめてから順に測り、混ん
     await 待つ(50);
     assert.match(場所.文, /CPU を 22% 使っています。15% 以下になるのを待っています/);
     assert.ok(!記録.some(([名, 値]) => 名 === 'measurePhysicalDisk' && 値.run), '混んでいる間は進まない');
+    assert.doesNotMatch(場所.文, /メモリの速さを測っています/, '待っている間は、測っているとは出さない');
     // 空くまで待てない PC でも、選べば先へ進める。
-    await 押す(場所, '待たずに測る（結果は「暫定」になります）');
+    await 押す(場所, '待たずに測る（混んでいる間の値は「暫定」）');
     await 待つ(1700);
     assert.doesNotMatch(場所.文, /待っています/);
     assert.deepEqual(記録.filter(([名]) => 名 === 'measurePhysicalMemory').map(([, 値]) => 値.lowLoadOnly), [true, false]);

@@ -15,6 +15,9 @@ export const 種類々 = {
     SystemView: { 名: 'System のビュー', icon: 'eye', 印: 'ビュー' },
     SystemProperty: { 名: 'System の値', icon: 'symbol-property', 印: '型' }
 };
+/** SeamlessDB を入れ直した後、まだ起動していない開発用の一覧は読めない。失敗ではなく、次にすることとして伝える。 */
+export const 起動し直す案内 = (target, message) => target === 'development' && message?.startsWith('現在のホストの共有依存DLL')
+    ? 'SeamlessDB の版が変わりました。開発用を一度起動すると、一覧が出ます。' : null;
 export const 種類 = kind => 種類々[kind] ?? { 名: kind, icon: 'symbol-misc', 印: '型' };
 /** .rel で読み書きする物は、同じ種類でも名前と印を分ける。 */
 const 関係の種類 = {

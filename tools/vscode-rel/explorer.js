@@ -114,7 +114,8 @@ class SeamlessDbExplorerProvider {
         try {
             return await (element ? element.children() : this.getSolutions());
         } catch (error) {
-            return [failed(error)];
+            const guide = (await catalog()).起動し直す案内(element?.target, error.message);
+            return [guide ? { label: guide, tooltip: error.message, icon: 'info' } : failed(error)];
         }
     }
     getSolutions() {
@@ -351,6 +352,7 @@ function register(vscode, context, serverDll, open = openApp) {
         const result = await createHere(vscode, context.globalState, connect, root, request);
         if (result === 'created') {
             await vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', true);
+            await vscode.commands.executeCommand('setContext', 'seamless.hasNoDatabaseProject', false);
         }
         return result;
     });

@@ -22,7 +22,12 @@ async function activate(context) {
         require('./attach').register(vscode, context, dll);
     }
     const explorer = require('./explorer').register(vscode, context, dll);
-    const showQueryMenu = () => vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', explorer.getSolutionFolders().length > 0);
+    // 「開かれていません」の案内は、無いと分かってから出す。調べ終わる前に出すと、開いていても一瞬見えてしまう。
+    const showQueryMenu = async () => {
+        const found = explorer.getSolutionFolders().length > 0;
+        await vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', found);
+        await vscode.commands.executeCommand('setContext', 'seamless.hasNoDatabaseProject', !found);
+    };
     context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(showQueryMenu));
     await showQueryMenu();
     if (!installed) {

@@ -62,6 +62,7 @@ test('同じ名前の4プロジェクトがそろったソリューションだ�
 test('対象のソリューションがないときは、一覧を空にして作る・開くの案内を出す', async () => {
     assert.deepEqual(await create([{ name: 'Other', uri: { scheme: 'file', fsPath: 'G:\\Other' } }], {}).getChildren(), []);
     const [welcome] = require('./package.json').contributes.viewsWelcome;
+    assert.equal(welcome.when, 'seamless.hasNoDatabaseProject', '調べ終わる前には案内を出さない');
     assert.match(welcome.contents, /command:seamless\.newSolution[\s\S]*command:seamless\.browseSolution/);
 });
 
@@ -134,6 +135,20 @@ test('見出しは決まった順に並び、.rel の物を分け、知らない
     assert.deepEqual(分類する([]), []);
     assert.deepEqual([['Property', 'System.Decimal'], ['Property', 'Shop.Total'], ['ScalarFunction', 'System.Int32'], ['View', 'System.Int32']].map(([kind, recordType]) => 値だけ({ kind, recordType })), [true, false, true, false]);
     assert.deepEqual([30, 31].map(数 => 分類する(Array.from({ length: 数 }, () => 物('表', 'Table')))[0].開く), [true, false]);
+});
+
+test('入れ直した後で未起動の開発用は、失敗ではなく起動の案内を出す', async () => {
+    const provider = create([folder], {});
+    const read = (target, message) => provider.getChildren({ target, children: async () => { throw new Error(message); } });
+    const mismatch = '現在のホストの共有依存DLLが成果物のビルド時と一致しません: Client';
+    const [guide] = await read('development', mismatch);
+    assert.match(guide.label, /開発用を一度起動すると、一覧が出ます/);
+    assert.equal(guide.icon, 'info');
+    for (const [target, message] of [['production', mismatch], ['development', '読めません']]) {
+        const [item] = await read(target, message);
+        assert.equal(item.icon, 'error', '別の失敗は隠さない');
+        assert.equal(item.description, message);
+    }
 });
 
 test('以前の17画面は、新しいメニューから全部開ける', async () => {

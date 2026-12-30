@@ -245,6 +245,7 @@
     "viewsWelcome": [
       {
         "view": "seamlessDbExplorer",
+        "when": "seamless.hasNoDatabaseProject",
         "contents": "SeamlessDB のソリューションが開かれていません。\n[新しく作る](command:seamless.newSolution)\n[フォルダーを開く](command:seamless.browseSolution)\nソリューション (.slnx) のあるフォルダーを開くと、ここに DB が出ます。"
       }
     ]

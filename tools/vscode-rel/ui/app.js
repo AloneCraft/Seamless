@@ -1,7 +1,7 @@
 import { 要素, ボタン, 入れ替え, ソースの開き方, エラーの出し方, エラー } from './dom.js';
 import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである } from './host.js';
 import { アイコン } from './icons.js';
-import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方 } from './catalog.js';
+import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
 import { 主な画面, 組々 } from './menu.js';
 import * as ホーム from './views/home.js';
 import * as 作成 from './views/create.js';
@@ -395,7 +395,9 @@ async function 案内を描く() {
                 案内.scrollTop = 位置;
             }
         } catch (誤り) {
-            入れ替え(ツリー, 要素('p.誤り', { title: 誤り.message }, 誤り.message), ボタン('もう一度読み込む', () => 案内を更新(), '控えめ'));
+            const 起動の案内 = 起動し直す案内(対象, 誤り.message);
+            入れ替え(ツリー, 起動の案内 ? 要素('p.薄い.枝', { title: 誤り.message }, 起動の案内)
+                : [要素('p.誤り', { title: 誤り.message }, 誤り.message), ボタン('もう一度読み込む', () => 案内を更新(), '控えめ')]);
         }
     } else {
         入れ替え(ツリー, 要素('p.薄い.枝', {}, 情報?.exists ? '運用用は止まっています。「運用へ公開」の画面で起動すると表示します。' : 'DB はまだありません'));

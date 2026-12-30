@@ -94,7 +94,10 @@ nav details button, nav details .枝 { padding-left: 16px; }
 nav details .枝.列 { padding-left: 4px; }
 nav summary.物 > button:first-child { flex: 1; min-width: 0; padding: 0; }
 nav button.小さい { display: inline-block; width: auto; padding: 0 4px; }
-nav p.枝 { margin: 0; }
+/* 文は切らずに折り返す。長いパスも幅に収める。 */
+nav p { margin: 4px 0; padding: 0 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+nav p.枝 { margin: 0; white-space: normal; }
+nav p.誤り + button { width: auto; margin-left: 8px; padding: 2px 6px; border: 1px solid var(--枠); }
 .アイコン { display: inline-block; width: 1.15em; height: 1.15em; flex: none; vertical-align: -.2em; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 button:not(.絵だけ) > .アイコン { margin-right: 5px; }
 button.絵だけ { padding: 3px 5px; }

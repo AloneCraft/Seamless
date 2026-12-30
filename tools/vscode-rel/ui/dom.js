@@ -126,13 +126,14 @@ export function 作業欄() {
         const 中止 = new AbortController();
         const 進み = 要素('span', {}, 文);
         const 時計 = 要素('span.薄い');
+        const 選べる物 = 要素('span');
         const 開始 = Date.now();
         const 刻み = setInterval(() => { 時計.textContent = Math.floor((Date.now() - 開始) / 1000) + ' 秒'; }, 1000);
-        const 止める = 中止できる && ボタン('中止', () => { 止める.disabled = true; 進み.textContent = '中止しています。後片付けが終わるまでお待ちください。'; 中止.abort(); }, '控えめ');
-        入れ替え(場所, 要素('div.道具.浮く', {}, 要素('progress'), 進み, 時計, 止める));
+        const 止める = 中止できる && ボタン('中止', () => { 止める.disabled = true; 入れ替え(進み, '中止しています。後片付けが終わるまでお待ちください。'); 入れ替え(選べる物); 中止.abort(); }, '控えめ');
+        入れ替え(場所, 要素('div.道具.浮く', {}, 要素('progress'), 進み, 時計, 選べる物, 止める));
         let 誤り;
         try {
-            const 結果 = await 処理({ 進捗: 文章 => { if (!中止.signal.aborted) { 進み.textContent = 文章; } }, 中止: 中止.signal });
+            const 結果 = await 処理({ 進捗: (文章, ...釦々) => { if (!中止.signal.aborted) { 入れ替え(進み, 文章); 入れ替え(選べる物, 釦々); } }, 中止: 中止.signal });
             入れ替え(場所);
             読めた ||= 読み;
             return 結果;
