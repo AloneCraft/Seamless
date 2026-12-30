@@ -61,25 +61,13 @@ public sealed class StoredEntryLimits{
                         snapshot.Insert(db.dbo.Item,new Tables.dbo.Item(new("a"),TooLargeBody));
                         snapshot.Complete();
                     }
-                    // 版の履歴を持つ保存だけは、長さの上限がある
-                    Snapshot(Versions,"1022",new(new(TooLongKey),""));
+                    // 版の履歴を持つ保存でも、長いキーと行を持てる
                     using var versions=new Catalog(Versions);
                     using var fill=versions.BeginUnpublishedSnapshot();
-                    fill.Insert(versions.dbo.Item,new Tables.dbo.Item(new(LongestKey),""));
+                    fill.Insert(versions.dbo.Item,new Tables.dbo.Item(new(TooLongKey),""));
+                    // ページ（4096バイト）より長い行。メモリの上限を超える行は、上限で止まる。
+                    fill.Insert(versions.dbo.Item,new Tables.dbo.Item(new("a"),new('x',100_000)));
                     fill.Complete();
-                }
-                private static void Snapshot(DatabaseContainerOptions options,string limit,Tables.dbo.Item row){
-                    using var db=new Catalog(options);
-                    using var snapshot=db.BeginUnpublishedSnapshot();
-                    Fails("dbo.Item: ",()=>snapshot.Insert(db.dbo.Item,row));
-                }
-                private static void Fails(string text,Action write){
-                    try{write();}
-                    catch(Exception error){
-                        for(var cause=error;cause is not null;cause=cause.InnerException!){if(cause.Message.Contains(text,StringComparison.Ordinal)&&cause.Message.Contains("バイトまで",StringComparison.Ordinal)){return;}}
-                        throw new InvalidOperationException("違う理由で止まりました: "+error,error);
-                    }
-                    throw new InvalidOperationException("止まりませんでした: "+text);
                 }
                 private static void Same<T>(T actual,T expected){if(!Equals(actual,expected)){throw new InvalidOperationException($"{actual} は {expected} ではありません。");}}
             }

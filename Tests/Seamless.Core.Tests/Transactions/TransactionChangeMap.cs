@@ -1,4 +1,3 @@
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
 using Row=(int Id,long Value,string Name);
@@ -73,7 +72,7 @@ public sealed class TransactionChangeMap{
                 History=new(){MaxRetainedMemoryBytes=4<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=4<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=64<<10,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
             var tables=new ITransactionalTable<int,Row>[3];var copies=new CopiedTable[3];
             for(var id=0;id<3;id++){
-                var history=store.CreateTsavoriteHistory("undo-"+id,new(){IndexSize=64,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16},VersionedTransactionalTable<int,Row>.StorageIdentity("undo-"+id,VersionedRecordEncoding.Canonical));
+                var history=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHistory(store,"undo-"+id,VersionedTransactionalTable<int,Row>.StorageIdentity("undo-"+id,VersionedRecordEncoding.Canonical));
                 tables[id]=new VersionedTransactionalTable<int,Row>(0,id,"undo-"+id,history,resources,limit,static row=>row.Id);
                 copies[id]=new CopiedVersions(id+10,resources,limit);
                 owner.Register(tables[id]);owner.Register(copies[id]);

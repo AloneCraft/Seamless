@@ -67,7 +67,6 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
         catch(NotSupportedException error){failures.Add(new(null,error.Message));}
         // 行を全部読むのは、形の問題が無くなってからにする。
         if(!options.SchemaOnly&&failures.Count==0){
-            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
                     foreach(var problem in new PostgreSqlExportRows(target,table).Problems(read,[..script.WideKeys.Where(key=>key.Table==table.Schema+"."+table.Name).Select(static key=>(key.Name,key.Columns))],token)){failures.Add(new(table.Schema+"."+table.Name,problem));}
@@ -140,7 +139,6 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
             foreach(var statement in plan.Before){await RunAsync(connection,statement,token).ConfigureAwait(false);}
             var rows=new Dictionary<string,long>(StringComparer.Ordinal);
             if(!options.SchemaOnly){
-                using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
                 using(var read=ExportRowReader.BeginRead(database,token)){
                     foreach(var table in plan.Tables){
                         token.ThrowIfCancellationRequested();
@@ -213,7 +211,6 @@ internal sealed class PostgreSqlExporter:DatabaseExporter{
                     """)).ConfigureAwait(false);
                 foreach(var statement in session.Concat(plan.Before.Select(static item=>item.Sql))){await Line(statement).ConfigureAwait(false);}
                 if(!options.SchemaOnly){
-                    using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
                     using(var read=ExportRowReader.BeginRead(database,token)){
                         foreach(var table in plan.Tables){
                             var source=new PostgreSqlExportRows(plan.Target,table);

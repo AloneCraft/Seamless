@@ -352,7 +352,6 @@ public sealed class AdHocQueries{
                 await using var update=await owner.BeginAsync();
                 Assert.True(table.For(update).Replace(80,(80,200L)));
                 await update.CommitAsync();
-                firstData.Store.Log.FlushAndEvict(wait:true);
             }
             await using var read=await owner.BeginReadOnlyAsync();
             object?[] inputs=other is null?[table.For(read).Rows]:[table.For(read).Rows,other.For(read).Rows];
@@ -382,12 +381,10 @@ public sealed class AdHocQueries{
                     Assert.Equal("Indexed",scan.Kind);
                     Assert.True(scan.RecordsEmitted>0);
                     Assert.NotEmpty(scan.EmissionTicks!);
-                    Assert.Contains(scan.Events,eventRecord=>eventRecord.Kind=="WaitCompleted");
-                    Assert.All(scan.Events.Where(entry=>entry.EndTicks.HasValue),wait=>
-                        Assert.DoesNotContain(scan.EmissionTicks!,tick=>wait.Ticks<tick&&tick<wait.EndTicks));
+                    // 独自の保存先にはページ読みがないので、出来事は記録しない
+                    Assert.Empty(scan.Events);
                 });
                 Assert.Equal(240,replay.Scans.Sum(scan=>scan.EmissionTicks!.Length));
-                Assert.InRange(replay.Scans.Sum(scan=>scan.Events.Length),1,512);
             }else{
                 Assert.Equal(expectedReads.Length,ordinaryReplay.Scans.Length);
                 Assert.Equal(expectedReads.Length,replay.Scans.Length);
@@ -398,13 +395,10 @@ public sealed class AdHocQueries{
                     Assert.Equal(new QueryScanReceiver(QueryVisualizationData.PlanKey(plan),receivers[label].Id,label),observed.Receiver);
                     foreach(var scan in new[]{ordinary,observed}){
                         Assert.Null(scan.Worker);
-                        Assert.Equal(indexed&&label!="Join 右入力"?"Indexed":null,scan.Kind);
+                        Assert.Null(scan.Kind);
                         Assert.Equal(records,scan.RecordsEmitted);
-                        Assert.Contains(scan.Events,entry=>entry.Kind=="ReadRequested");
-                        Assert.Contains(scan.Events,entry=>entry.Kind=="ReadCompleted");
                         Assert.Equal(records,scan.EmissionTicks!.Length);
-                        Assert.All(scan.Events.Where(entry=>entry.EndTicks.HasValue),wait=>
-                            Assert.DoesNotContain(scan.EmissionTicks,tick=>wait.Ticks<tick&&tick<wait.EndTicks));
+                        Assert.Empty(scan.Events);
                     }
                 }
             }
@@ -438,11 +432,9 @@ public sealed class AdHocQueries{
             }
 
             (global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int Id,long Balance)> Table,
-                global::Seamless.Collections.Tsavorite.HistoryStore Data) CreateTable(int id){
+                global::Seamless.Collections.Partitioned.HistoryStore Data) CreateTable(int id){
                 var name="scan"+id;
-                var data=TsavoriteStores.CreateTsavoriteHistory(store,"rows"+id,
-                    new(){IndexSize=parallel?1<<17:64,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16},
-                    global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int,long)>.StorageIdentity(
+                var data=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHistory(store,"rows"+id,global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int,long)>.StorageIdentity(
                         name,global::Seamless.Transactions.Collections.VersionedRecordEncoding.Canonical));
                 var created=new global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int Id,long Balance)>(
                     0,id,name,data,resources,1024,static row=>row.Id);
@@ -450,14 +442,12 @@ public sealed class AdHocQueries{
             }
 
             void Seed(global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int Id,long Balance)> target,
-                global::Seamless.Collections.Tsavorite.HistoryStore data,int count){
+                global::Seamless.Collections.Partitioned.HistoryStore data,int count){
                 owner.Register(target);
                 using(var snapshot=target.BeginUnpublishedSnapshot()){
                     for(var key=1;key<=count;key++){Assert.True(snapshot.Add((key,100L)));}
                     snapshot.Complete();
                 }
-                data.Store.Log.FlushAndEvict(wait:true);
-                Assert.True(data.Store.Log.HeadAddress>data.Store.Log.BeginAddress);
             }
         }finally{artifactContext.Unload();}
     }
@@ -546,7 +536,8 @@ public sealed class AdHocQueries{
                 var started=System.Diagnostics.Stopwatch.GetTimestamp();
                 object?[] arguments=[leftRows,inner,limit];
                 var result=Assert.IsType<int[]>(CompiledFixtureCall.Invoke(measured,null,arguments));
-                Assert.Equal(expected,result);
+                // 辞書の読み順は決まっていないので、並べ直して比べる
+                Assert.Equal(expected,result.Order().ToArray());
                 foreach(var row in result){capture.Output(started);}
                 var replay=capture.Complete(started,System.Diagnostics.Stopwatch.GetElapsedTime(started),result.Length,true);
                 Assert.Equal(result,Assert.IsType<int[]>(CompiledFixtureCall.Invoke(steps.GetMethod("Final")!,null,arguments)));
@@ -557,9 +548,7 @@ public sealed class AdHocQueries{
                 System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(value,ManagementJson.Options);
             global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int Id,long Balance)> CreateTable(int id,Func<(int Id,long Balance),int> selector){
                 var name="adaptive"+id;
-                var data=TsavoriteStores.CreateTsavoriteHistory(store,name,
-                    new(){IndexSize=128,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16},
-                    global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int,long)>.StorageIdentity(
+                var data=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHistory(store,name,global::Seamless.Transactions.Collections.VersionedTransactionalTable<int,(int,long)>.StorageIdentity(
                         name,global::Seamless.Transactions.Collections.VersionedRecordEncoding.Canonical));
                 return new(0,id,name,data,resources,1024,selector);
             }

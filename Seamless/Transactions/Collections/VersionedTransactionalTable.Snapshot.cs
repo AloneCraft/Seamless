@@ -5,7 +5,7 @@ using System.Linq;
 using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 namespace Seamless.Transactions.Collections;
 
@@ -37,13 +37,10 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
         private readonly VersionedTransactionalTable<TKey,TRecord> owner;
         private readonly long baseVersion;
         private readonly ResourceReservation working;
-        private HistoryAccessor? access;
         private bool completed,disposed;
-        private bool replacedRow;
         private long rowCount;
         internal UnpublishedSnapshot(VersionedTransactionalTable<TKey,TRecord> owner,long baseVersion){
             this.owner=owner;this.baseVersion=baseVersion;this.working=owner.resources.Budget.ReserveMemory(checked(owner.data.PageBytes*4+512));
-            try{this.access=owner.Access();}catch{this.working.Dispose();throw;}
         }
         public long RowCount=>Interlocked.Read(ref this.rowCount);
         public bool Add(TRecord row)=>this.Write(row,false);
@@ -51,7 +48,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
         internal bool TryGetValue(TKey key,out TRecord row){
             lock(this.owner.snapshotGate){
                 this.Check();
-                var stored=this.owner.ReadStored(this.access!,key);
+                var stored=this.owner.ReadStored(this.owner.Access(),key);
                 row=stored is{} record?this.owner.DecodeStoreRow(record.Row):default!;
                 return stored.HasValue;
             }
@@ -60,11 +57,12 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             lock(this.owner.snapshotGate){
                 this.Check();
                 try{
-                    row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.access!,key).HasValue;if(exists&&!overwrite){return false;}
+                    row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);var key=this.owner.keyOf(row);var exists=this.owner.ReadStored(this.owner.Access(),key).HasValue;if(exists&&!overwrite){return false;}
                     // 基準版の行はまだ他取引へ公開しない。旧版保持の予約ではなく、単行のnative容量を予約する。
                     using var capacity=this.owner.data.ReserveAppend(this.owner.EstimateAppend(key,row,false));
-                    this.owner.Append(this.access!,key,row,this.baseVersion,false);
-                    if(exists){this.replacedRow=true;}else{this.rowCount=checked(this.rowCount+1);}
+                    capacity.Dispose();
+                    this.owner.Append(this.owner.Access(),key,row,this.baseVersion,false);
+                    if(!exists){this.rowCount=checked(this.rowCount+1);}
                     return true;
                 }catch{this.owner.snapshotState=3;throw;}
             }
@@ -74,7 +72,6 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 this.Check();
                 try{
                     this.Close();
-                    if(!this.replacedRow){this.owner.data.RecordUniqueInitialLog(this.baseVersion);}
                     this.completed=true;this.owner.snapshotState=1;
                 }
                 catch{this.owner.snapshotState=3;throw;}
@@ -85,7 +82,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             ObjectDisposedException.ThrowIf(this.disposed||this.completed,this);
             if(this.owner.snapshotState!=2||!ReferenceEquals(this.owner.snapshot,this)){throw new InvalidOperationException("The unpublished table snapshot is no longer writable.");}
         }
-        private void Close(){try{this.access?.Dispose();}finally{this.access=null;this.working.Dispose();}}
+        private void Close()=>this.working.Dispose();
         public void Dispose(){
             lock(this.owner.snapshotGate){
                 if(this.disposed){return;}this.disposed=true;

@@ -42,22 +42,10 @@ public sealed partial class VersionedTableTests{
             Assert.DoesNotContain(true,order);
             Assert.Equal(128,rows.GetLongCount());
         }
-        Assert.Equal(observationAfter+(interval==0?1:2),order.Count);
-        Assert.All(order.SkipLast(1),candidate=>Assert.False(candidate));
-        Assert.Equal(interval!=0,order[^1]);
-        if(interval==0){Assert.Empty(decisions);}
-        else{
-            Assert.Equal(2,decisions.Count);
-            Assert.Equal("CandidateReady",decisions[0].GetTagItem("numa.count.outcome"));
-            var measured=decisions[1];
-            Assert.Contains(Assert.IsType<string>(measured.GetTagItem("numa.count.outcome")),
-                new[]{"Learning","NoImprovement","InsufficientImprovement"});
-            Assert.Equal(fixture.Left.TableId,measured.GetTagItem("numa.count.table_id"));
-            Assert.Equal(2,measured.GetTagItem("numa.count.baseline_workers"));
-            Assert.InRange(Assert.IsType<int>(measured.GetTagItem("numa.count.candidate_workers")),1,2);
-            Assert.True(Assert.IsType<double>(measured.GetTagItem("numa.count.baseline_ms"))>0);
-            Assert.True(Assert.IsType<double>(measured.GetTagItem("numa.count.candidate_ms"))>0);
-        }
+        // 索引の置き場所は調べないので、固定する配置は選ばない
+        Assert.Equal(observationAfter+1,order.Count);
+        Assert.DoesNotContain(true,order);
+        Assert.All(decisions,decision=>Assert.Equal("IndexLocationUnavailable",decision.GetTagItem("numa.count.outcome")));
         order.Clear();
         await using(var write=await fixture.Owner.BeginAsync()){
             var table=fixture.Left.For(write);

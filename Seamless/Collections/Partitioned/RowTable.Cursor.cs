@@ -119,6 +119,18 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             TStrategy.Merge(ref strategy,in partial);
         }
     }
+    /// <summary>使用区間の外で、同じ時点の全件を、区画を分けた <paramref name="count"/> 個の列挙にする。範囲の錠か表の錠を持つ表だけで使う。</summary>
+    internal IEnumerator<TItem>[] GetSnapshotParts(int count){
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        ObjectDisposedException.ThrowIf(this.IsDisposed,this);
+        count=Math.Min(count,PartitionCount);
+        var parts=new CopyCursor<TItem,ItemReader>[count];
+        for(var i=0;i<count;i++){
+            parts[i]=new(this,null,default,PartitionCount*i/count,PartitionCount*(i+1)/count);
+        }
+        this.StartTogether<TItem,ItemReader>(parts);
+        return parts;
+    }
     /// <summary>仲間の列挙を、同じ時点から始める。塊を写す置き場の分を、先に借りる。</summary>
     private void StartTogether<TOut,TReader>(ReadOnlySpan<CopyCursor<TOut,TReader>> parts) where TReader:struct,ICursorReader<TOut>{
         parts[0].Leave();

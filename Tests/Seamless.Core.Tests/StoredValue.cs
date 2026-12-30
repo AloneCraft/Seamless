@@ -410,6 +410,7 @@ public sealed class StoredValue{
             ["Database/CanonicalKeyComparer.cs"]=3,
             ["Database/DatabaseContainer.FullText.cs"]=2,
             ["Database/DatabaseStorePlacementBenchmark.cs"]=2,
+            ["Database/PartitionedTableStorage.cs"]=2,
             ["Database/DatabaseTransaction.cs"]=4,
             ["Database/FullTextPostingQuery.cs"]=1,
             ["Database/WorkRowBuffer.cs"]=4,

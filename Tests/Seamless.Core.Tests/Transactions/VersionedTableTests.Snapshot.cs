@@ -1,4 +1,5 @@
 using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Collections.Iteration;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
@@ -7,13 +8,13 @@ namespace Seamless.Transactions.Tests;
 
 public sealed partial class VersionedTableTests{
     [Fact]
-    public async Task EvictedInitialRowsStayVisibleAcrossUpdateDeleteAndReinsert(){
+    public async Task InitialRowsStayVisibleAcrossUpdateDeleteAndReinsert(){
         var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!;
         var path=Path.Combine(root,"initial-log-"+Guid.NewGuid().ToString("N"));
         using var resources=new ExecutionScope(new(){MemoryLimitBytes=32L<<20,TemporaryStorageLimitBytes=16L<<20,TemporaryDirectory=path});
         using var store=Store.Open(path,new(){MemoryBytes=24L<<20,DiskBytes=16L<<20},parentBudget:resources.Budget);
         var identity=VersionedTransactionalTable<int,(int,long)>.StorageIdentity("initial-log",VersionedRecordEncoding.Canonical);
-        var data=store.CreateTsavoriteHistory("rows",TuningForMutableRows(),identity);
+        var data=store.CreatePartitionedHistory("rows",identity);
         using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"initial-log",data,resources,1024,static row=>row.Id);
         await using var owner=new TransactionCoordinator(null,null,null,new(){Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=resources.Budget,
             History=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=64<<10,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}});
@@ -24,19 +25,10 @@ public sealed partial class VersionedTableTests{
             Assert.False(initial.Add((1,999)));
             initial.Complete();
         }
-        data.Store.Log.FlushAndEvict(true);
-        Assert.True(data.Store.Log.HeadAddress>data.Store.Log.BeginAddress);
-
         await using var old=await owner.BeginReadOnlyAsync();
         var visible=table.For(old);
-        using(var profile=QueryProfiler.Begin()){
-            Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
-            var sum=new Sum();visible.Rows.Iterate(ref sum);Assert.Equal(3,sum.Count);Assert.Equal(600,sum.Value);
-            var record=Assert.IsType<OptimizationDecisionSnapshot>(profile.Complete().OptimizationDecisions);
-            Assert.Equal(0,record.DroppedDecisions);
-            Assert.Equal(2,record.Decisions.Length);
-            Assert.All(record.Decisions,decision=>VerifyScan(decision,"InitialLog","UniqueInitialLogOnDevice"));
-        }
+        Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
+        var sum=new Sum();visible.Rows.Iterate(ref sum);Assert.Equal(3,sum.Count);Assert.Equal(600,sum.Value);
 
         using(var iterator=visible.GetEnumerator()){
             Assert.True(iterator.MoveNext());
@@ -47,31 +39,18 @@ public sealed partial class VersionedTableTests{
                 installing.SetResult();
                 await tx.CommitAsync();
             });
-            try{await installing.Task.WaitAsync(TimeSpan.FromSeconds(5));Assert.False(writer.IsCompleted);}
-            finally{iterator.Dispose();await writer.WaitAsync(TimeSpan.FromSeconds(5));}
+            // 読み手は書く人を止めないので、列挙を開いたまま確定できる
+            await installing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await writer.WaitAsync(TimeSpan.FromSeconds(5));
         }
         await OutsideCurrent(async()=>{
             await using var tx=await owner.BeginAsync();Assert.True(table.For(tx).Add((2,250)));await tx.CommitAsync();
         });
-        using(var profile=QueryProfiler.Begin()){
-            Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
-            var record=Assert.IsType<OptimizationDecisionSnapshot>(profile.Complete().OptimizationDecisions);
-            VerifyScan(Assert.Single(record.Decisions),"HashIndex","InitialLogChanged");
-        }
+        Assert.Equal(initialRows,visible.OrderBy(static row=>row.Id));
         await OutsideCurrent(async()=>{
             await using var current=await owner.BeginReadOnlyAsync();
             Assert.Equal(new (int,long)[]{(1,110),(2,250)},table.For(current).OrderBy(static row=>row.Id));
         });
-
-        void VerifyScan(OptimizationDecision decision,string route,string reason){
-            Assert.Equal(("HistoryScan",route,reason),(decision.Kind,decision.ActualRoute,decision.Reason));
-            Assert.Equal(0,decision.Partition);
-            Assert.Equal(table.TableId,decision.TableId);
-            Assert.Equal(1L,decision.ReadVersion);
-            Assert.Null(decision.Calibration);
-            Assert.Equal(new[]{"InitialLog","HashIndex"},decision.Candidates.Select(candidate=>candidate.Route));
-            Assert.Equal(route,Assert.Single(decision.Candidates,candidate=>candidate.Status=="Selected").Route);
-        }
     }
 
     [Theory]
@@ -124,8 +103,8 @@ public sealed partial class VersionedTableTests{
     public void EmptyRecoveredTableCannotAcceptAnInitialSnapshot(){
         var path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"empty-snapshot-"+Guid.NewGuid().ToString("N"));
         using var resources=new ExecutionScope(new(){MemoryLimitBytes=32<<20,TemporaryStorageLimitBytes=1<<20,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
-        var tuning=new TsavoriteTuning{IndexSize=64,PageSize=4096,SegmentSize=65536,LogMemorySize=65536};var identity=VersionedTransactionalTable<int,(int,long)>.StorageIdentity("empty",VersionedRecordEncoding.Canonical);
-        using(var store=Store.Open(path,parentBudget:resources.Budget)){var data=store.CreateTsavoriteHistory("empty",tuning,identity);using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"empty",data,resources,1024,static row=>row.Id);table.CloseForMaintenance();store.Save();}
-        using(var store=Store.Open(path,parentBudget:resources.Budget)){var data=store.CreateTsavoriteHistory("empty",tuning,identity);Assert.True(data.HasRecoveredCheckpoint);Assert.Equal(0,data.MaximumCommittedVersion);using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"empty",data,resources,1024,static row=>row.Id);Assert.Throws<InvalidOperationException>(()=>table.BeginUnpublishedSnapshot());}
+        var identity=VersionedTransactionalTable<int,(int,long)>.StorageIdentity("empty",VersionedRecordEncoding.Canonical);
+        using(var store=Store.Open(path,parentBudget:resources.Budget)){var data=store.CreatePartitionedHistory("empty",identity);using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"empty",data,resources,1024,static row=>row.Id);table.CloseForMaintenance();store.Save();}
+        using(var store=Store.Open(path,parentBudget:resources.Budget)){var data=store.CreatePartitionedHistory("empty",identity);Assert.True(data.HasRecoveredCheckpoint);Assert.Equal(0,data.MaximumCommittedVersion);using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,"empty",data,resources,1024,static row=>row.Id);Assert.Throws<InvalidOperationException>(()=>table.BeginUnpublishedSnapshot());}
     }
 }

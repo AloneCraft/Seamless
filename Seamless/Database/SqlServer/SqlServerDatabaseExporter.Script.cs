@@ -36,7 +36,6 @@ public static partial class SqlServerDatabaseExporter{
                     await Batch(statement).ConfigureAwait(false);
                 }
                 if(!options.SchemaOnly){
-                    using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
                     using(var read=ExportRowReader.BeginRead(database,cancellationToken)){
                         foreach(var table in plan.Tables){
                             var relation=SqlServerSchemaScript.Quote(table.Schema)+"."+SqlServerSchemaScript.Quote(table.Name);

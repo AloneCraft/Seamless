@@ -1,6 +1,6 @@
 using System.Reflection;
 using System.Runtime.Loader;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions;
 using Seamless.Transactions.Collections;
@@ -53,7 +53,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             using var resources=new ExecutionScope(new(){MemoryLimitBytes=32L<<20,TemporaryStorageLimitBytes=16L<<20,TemporaryDirectory=directory});
             using var store=Store.CreateMemory(new(){MemoryBytes=24L<<20,DiskBytes=0},parentBudget:resources.Budget);
             const string codec="escaping-groups";
-            var data=store.CreateTsavoriteHistory("rows",new TsavoriteTuning{IndexSize=32768,PageSize=4096,SegmentSize=65536,LogMemorySize=8L<<20,Growth=new global::Seamless.Execution.Growth.Policy<global::Seamless.Execution.Growth.Fixed>()},VersionedTransactionalTable<int,(int,long)>.StorageIdentity(codec,VersionedRecordEncoding.Canonical));
+            var data=store.CreatePartitionedHistory("rows",VersionedTransactionalTable<int,(int,long)>.StorageIdentity(codec,VersionedRecordEncoding.Canonical));
             using var table=new VersionedTransactionalTable<int,(int Id,long Balance)>(0,1,codec,data,resources,64<<10,static row=>row.Id);
             await using var owner=new TransactionCoordinator(null,null,null,new(){Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=resources.Budget,
                 History=new(){MaxRetainedMemoryBytes=8L<<20,MaxRetainedStorageBytes=0,MaxMetadataBytes=2L<<20,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}});owner.Register(table);

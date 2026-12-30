@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions;
 using Seamless.Transactions.Collections;
@@ -47,7 +48,7 @@ public sealed class VersionedTpcDomain:IDisposable{
         try{
             configure?.Invoke(child.Codecs);
             var identity=name+"|"+child.Codecs.Get<TKey>().FormatId+"|"+child.Codecs.Get<TRow>().FormatId;
-            var data=this.store.CreateTsavoriteHistory(name,tuning,VersionedTransactionalTable<TKey,TRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical));
+            var data=this.store.CreatePartitionedHistory(name,VersionedTransactionalTable<TKey,TRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical),checked((int)tuning.PageSize));
             participant=new(0,checked(++this.nextId),identity,data,child,changeMemoryLimit,keyOf);
             this.Coordinator.Register(participant);this.handles.Add((participant.CloseForMaintenance,participant.ReopenAfterMaintenance));this.participantResources.Add(child);return participant;
         }catch{participant?.Dispose();child.Dispose();throw;}

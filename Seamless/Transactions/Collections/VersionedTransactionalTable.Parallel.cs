@@ -9,10 +9,8 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using Seamless.Collections.Iteration;
-using Seamless.Collections.Tsavorite;
-using Seamless.Collections.Tsavorite.Scans;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
-using Tsavorite.core;
 namespace Seamless.Transactions.Collections;
 
 public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey:notnull{
@@ -52,8 +50,9 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             }
             this.context.ObserveTableRead(this.table);
             using var working=this.table.resources.Budget.ReserveMemory(checked(this.table.data.PageBytes*4));
-            using var access=this.table.Access();using var scan=access.OpenSnapshot(this.context.ReadVersion);
-            var count=Math.Min(this.table.resources.MaximumQueryWorkers,Math.Min(scheduler.Usage.Capacity,scan.AvailablePartitions));
+            var data=this.table.Access();
+            var available=(int)Math.Clamp(data.LatestCount,1,256);
+            var count=Math.Min(this.table.resources.MaximumQueryWorkers,Math.Min(scheduler.Usage.Capacity,available));
             if(numa is not null){count=Math.Min(count,numa.Capacity);}
             // worker数に比例した予約だけを取り、全行の配列や全rangeのqueueは作らない。
             ResourceReservation? reservation=null;
@@ -62,11 +61,10 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 catch(ResourceLimitException error)when(error.Kind==ResourceLimitKind.Memory){count/=2;}
             }
             if(count<=1){
-                if(!compare){scan.Dispose();access.Dispose();working.Dispose();this.Iterate(ref strategy,input);}
+                if(!compare){working.Dispose();this.Iterate(ref strategy,input);}
                 return null;
             }
             using var workerMemory=reservation!;
-            using var replay=input is {} target?new WorkerScanReplay(target):null;
             if(compare){
                 if(candidateWorkers>count){return null;}
                 return Compare(ref strategy,numa!.Assign(candidateWorkers??count),candidateFirst);
@@ -74,35 +72,24 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             if(adaptiveCount&&this.table.numaCountPolicy is{} policy&&this.table.resources.AdaptiveNumaCountPlacement is{} adaptive&&
                 adaptive.Capacity>=count&&!this.table.resources.Codecs.HasCustomCodecs&&
                 this.table.data.MaximumCommittedVersion is var tableVersion&&this.context.ReadVersion>=tableVersion){
-                var shape=new NumaCountPolicy.Shape(tableVersion,scan.LogHeadAddress,scan.AvailablePartitions,count);
+                var shape=new NumaCountPolicy.Shape(tableVersion,0,available,count);
                 var choice=policy.Select(shape,scheduler.Usage.Outstanding==0);
                 if(choice.ShapeReverted){RecordDecision(new(NumaCountPolicy.Outcome.ShapeChanged,true));}
                 try{
                     if(choice.Plan==NumaCountPolicy.Plan.Candidate){
                         var masks=choice.Masks!;
-                        this.RunParallelWorkers(ref strategy,scan,masks.Length,masks,replay:replay);
+                        this.RunParallelWorkers(ref strategy,masks.Length,masks,input:input);
                         RecordPlacement("NumaPinned","PreviouslyAdopted",masks.Length,choice.Calibration,compared:false);
                         return null;
                     }
                     if(choice.Plan==NumaCountPolicy.Plan.ObserveSource){
-                        if(HasObservedIndexLocation()){
-                            var samples=new IndexedScanNumaSamples(trackReadSource:true);
-                            this.RunParallelWorkers(ref strategy,scan,count,null,sourceSamples:samples,replay:replay);
-                            if(scan.LogHeadAddress!=shape.LogHead){RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.LogHeadChanged));}
-                            else if(samples.MayHaveReadFromDisk){RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.DiskReadPossible));}
-                            else{
-                                var masks=samples.HasObservedMemoryOnly?
-                                    adaptive.Assign(count,samples.MemoryNodeSamples,samples.SampledReads,choice.PreferReduced):null;
-                                RecordDecision(policy.ObserveSource(choice,masks),candidateWorkers:masks?.Length);
-                            }
-                            return null;
-                        }
+                        // 索引の置き場所は調べないので、固定する配置は選ばない
                         RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.IndexLocationUnavailable));
                     }
                     if(choice.Plan==NumaCountPolicy.Plan.Compare){
                         var observation=Compare(ref strategy,choice.Masks!,choice.CandidateFirst,measureOnly:true);
                         var decision=policy.Observe(choice,EqualityComparer<TStrategy>.Default.Equals(observation.Baseline,observation.Candidate),
-                            observation.BaselineElapsed,observation.CandidateElapsed,scan.LogHeadAddress==shape.LogHead);
+                            observation.BaselineElapsed,observation.CandidateElapsed,true);
                         RecordDecision(decision,observation.CandidateWorkers,observation);
                         RecordPlacement("Unpinned",decision.Outcome.ToString(),observation.CandidateWorkers,
                             new(observation.BaselineElapsed,observation.CandidateElapsed),compared:true);
@@ -110,9 +97,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                         return null;
                     }
                 }catch(NumaPlacementUnavailableException){
-                    replay?.Discard();
                     RecordDecision(policy.Reject(choice,NumaCountPolicy.Outcome.PlacementUnavailable),choice.Masks?.Length);
-                    scan.RewindParallelRanges();
                 }catch{
                     if(choice.Plan is NumaCountPolicy.Plan.ObserveSource or NumaCountPolicy.Plan.Compare){policy.Reject(choice);}
                     throw;
@@ -153,15 +138,8 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                     }
                 }
             }
-            this.RunParallelWorkers(ref strategy,scan,count,numa?.Assign(count),replay:replay);
+            this.RunParallelWorkers(ref strategy,count,numa?.Assign(count),input:input);
             return null;
-
-            bool HasObservedIndexLocation(){
-                Span<int> nodes=stackalloc int[8];
-                if(!scan.TrySamplePrimaryNuma(nodes,out var sampled,out _)){return false;}
-                foreach(var node in nodes[..sampled]){if(node>=0){return true;}}
-                return false;
-            }
 
             NumaScanComparison<TStrategy> Compare(ref TStrategy seed,nuint[] masks,bool first,bool measureOnly=false){
                 var baseline=seed;
@@ -169,147 +147,111 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                 TimeSpan baselineTime,candidateTime;
                 if(first){
                     candidateTime=Measure(ref candidate,masks);
-                    scan.RewindParallelRanges();
                     baselineTime=Measure(ref baseline,null);
                 }else{
                     baselineTime=Measure(ref baseline,null);
-                    scan.RewindParallelRanges();
                     candidateTime=Measure(ref candidate,masks);
                 }
                 return new(this.context.ReadVersion,count,masks.Length,baseline,candidate,baselineTime,candidateTime);
 
                 TimeSpan Measure(ref TStrategy value,nuint[]? placement){
                     var start=Stopwatch.GetTimestamp();
-                    // 比較で比較元を返す間は、その走査の記録を結果と対応させる。
-                    this.RunParallelWorkers(ref value,scan,placement?.Length??count,placement,measureOnly,
-                        replay:placement is null?replay:null);
+                    // 比較で比較元を返す間は、その読み取りの記録を結果と対応させる
+                    this.RunParallelWorkers(ref value,placement?.Length??count,placement,measureOnly,placement is null?input:null);
                     return Stopwatch.GetElapsedTime(start);
                 }
             }
         }
 
-        private void RunParallelWorkers<TStrategy>(ref TStrategy strategy,HistorySnapshotCursor scan,int count,nuint[]? masks,
-            bool measureOnly=false,IndexedScanNumaSamples? sourceSamples=null,WorkerScanReplay? replay=null)
+        private void RunParallelWorkers<TStrategy>(ref TStrategy strategy,int count,nuint[]? masks,bool measureOnly=false,QueryScanInput? input=null)
             where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             var scheduler=CpuScheduler.Shared;
             using var observation=ParallelScanActivities.Source.StartActivity("Parallel snapshot scan");
-            var numaSamples=sourceSamples;
-            if(observation is{IsAllDataRequested:true}){
+            if(observation is{IsAllDataRequested:true}&&!measureOnly){
                 observation.SetTag("scan.workers",count);
                 observation.SetTag("scan.numa_candidate",masks is not null);
-                if(!measureOnly){
-                    SamplePrimaryIndex(scan,observation);
-                    numaSamples??=new();
-                }
             }
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(this.table.resources.CancellationToken);
-            var timelines=replay?.Open(count);
-            var tasks=new Task<TStrategy>[count];var seed=strategy;
+            // 同じ時点から、区画を分けて読む
+            var parts=this.table.Access().OpenParts(count);
+            var tasks=new Task<TStrategy>[parts.Length];var seed=strategy;
+            var timelines=new ScanTimeline?[parts.Length];
+            if(input is not null){
+                for(var worker=0;worker<timelines.Length;worker++){timelines[worker]=ScanTimeline.Create(input,worker+1);}
+            }
             ExceptionDispatchInfo? failure=null,placementFailure=null;
             var started=0;
             try{
-                for(;started<count;started++){
-                    var worker=started;
-                    tasks[started]=Task.Run(async()=>{
-                        try{
-                            var partial=TStrategy.CreatePartial(in seed);var overlay=new ParallelOverlay<TStrategy>(this,partial,stop.Token);
-                            bool IterateRange(){
-                                this.context.ThrowIfUnavailable();stop.Token.ThrowIfCancellationRequested();
-                                return scan.IterateNextRange(ref overlay,numaSamples,workerTimeline:timelines?[worker]);
+                try{
+                    for(;started<parts.Length;started++){
+                        var worker=started;
+                        tasks[started]=Task.Run(async()=>{
+                            try{
+                                var partial=TStrategy.CreatePartial(in seed);var overlay=new ParallelOverlay<TStrategy>(this,partial,stop.Token,timelines[worker]);
+                                var part=parts[worker];
+                                bool IterateRange(){
+                                    this.context.ThrowIfUnavailable();stop.Token.ThrowIfCancellationRequested();
+                                    for(var row=0;row<RowsPerTurn;row++){
+                                        if(!part.MoveNext()){return false;}
+                                        overlay.Visit(part.Current);
+                                    }
+                                    return true;
+                                }
+                                Func<bool> iterate=IterateRange;
+                                bool RunRange(){
+                                    if(masks is null){return iterate();}
+                                    return NumaScanPlacement.RunOnNode(masks[worker],iterate);
+                                }
+                                Func<bool> run=RunRange;
+                                while(await scheduler.RunAsync(run,stop.Token).ConfigureAwait(false)){
+                                    await Task.Yield();
+                                }
+                                return overlay.Strategy;
+                            }catch(NumaPlacementUnavailableException error){
+                                Interlocked.CompareExchange(ref placementFailure,ExceptionDispatchInfo.Capture(error),null);
+                                stop.Cancel();
+                                throw;
+                            }catch(Exception error){
+                                if(error is not OperationCanceledException||!stop.IsCancellationRequested){
+                                    Interlocked.CompareExchange(ref failure,ExceptionDispatchInfo.Capture(error),null);
+                                }
+                                stop.Cancel();
+                                throw;
                             }
-                            Func<bool> iterate=IterateRange;
-                            bool RunRange(){
-                                if(masks is null){return iterate();}
-                                return NumaScanPlacement.RunOnNode(masks[worker],iterate);
-                            }
-                            Func<bool> run=RunRange;
-                            while(await scheduler.RunAsync(run,stop.Token).ConfigureAwait(false)){
-                                await Task.Yield();
-                            }
-                            return overlay.Strategy;
-                        }catch(NumaPlacementUnavailableException error){
-                            Interlocked.CompareExchange(ref placementFailure,ExceptionDispatchInfo.Capture(error),null);
-                            stop.Cancel();
-                            throw;
-                        }catch(Exception error){
-                            if(error is not OperationCanceledException||!stop.IsCancellationRequested){
-                                Interlocked.CompareExchange(ref failure,ExceptionDispatchInfo.Capture(error),null);
-                            }
-                            stop.Cancel();
-                            throw;
-                        }
-                    });
+                        });
+                    }
+                }catch{
+                    stop.Cancel();
+                    try{Task.WhenAll(tasks.Take(started)).GetAwaiter().GetResult();}catch{}
+                    throw;
                 }
-            }catch{
-                stop.Cancel();
-                try{Task.WhenAll(tasks.Take(started)).GetAwaiter().GetResult();}catch{}
-                throw;
-            }
-            TStrategy[] parts;
-            try{parts=Task.WhenAll(tasks).GetAwaiter().GetResult();}
-            catch{failure?.Throw();placementFailure?.Throw();throw;}
-            this.context.ThrowIfUnavailable();
-            foreach(var part in parts){TStrategy.Merge(ref strategy,in part);}
-            if(observation is{IsAllDataRequested:true}&&!measureOnly){numaSamples?.SetTags(observation);}
-            // usingの走査保護・native参照・予約は全workerが停止した後に返す。
-        }
-
-        private sealed class WorkerScanReplay(QueryScanInput input):IDisposable{
-            private IndexedScanPageTimeline?[]? timelines;
-
-            internal IndexedScanPageTimeline?[] Open(int count){
-                Debug.Assert(this.timelines is null);
-                using var binding=input.Open();
-                var opened=new IndexedScanPageTimeline?[count];
-                this.timelines=opened;
-                for(var worker=0;worker<count;worker++){opened[worker]=IndexedScanPageTimeline.Create(worker+1);}
-                return opened;
-            }
-
-            internal void Discard(){
-                if(this.timelines is {} opened){
-                    this.timelines=null;
-                    foreach(var timeline in opened){timeline?.Discard();}
-                }
-            }
-
-            public void Dispose(){
-                if(this.timelines is {} opened){
-                    this.timelines=null;
-                    foreach(var timeline in opened){timeline?.Dispose();}
-                }
+                TStrategy[] results;
+                try{results=Task.WhenAll(tasks).GetAwaiter().GetResult();}
+                catch{failure?.Throw();placementFailure?.Throw();throw;}
+                this.context.ThrowIfUnavailable();
+                foreach(var result in results){TStrategy.Merge(ref strategy,in result);}
+                foreach(var timeline in timelines){timeline?.Dispose();}
+            }finally{
+                // 全workerが止まった後に返す
+                foreach(var part in parts){part.Dispose();}
+                // 失敗してやり直す読み取りの記録は出さない
+                foreach(var timeline in timelines){timeline?.Discard();}
             }
         }
-        private static void SamplePrimaryIndex(HistorySnapshotCursor scan,Activity observation){
-            Span<int> nodes=stackalloc int[64];
-            var started=Stopwatch.GetTimestamp();
-            var available=scan.TrySamplePrimaryNuma(nodes,out var sampled,out var total);
-            observation.SetTag("scan.index_numa.probe_ms",Stopwatch.GetElapsedTime(started).TotalMilliseconds);
-            if(!available){
-                observation.SetTag("scan.index_numa.available",false);
-                return;
-            }
-            var histogram=new int[64];
-            var resident=0;
-            foreach(var node in nodes[..sampled]){
-                if(node>=0){histogram[node]++;resident++;}
-            }
-            observation.SetTag("scan.index_numa.available",true);
-            observation.SetTag("scan.index_numa.total_pages",total);
-            observation.SetTag("scan.index_numa.sampled_pages",sampled);
-            observation.SetTag("scan.index_numa.observed_pages",resident);
-            observation.SetTag("scan.index_numa.node_samples",string.Join(',',Enumerable.Range(0,histogram.Length).Where(node=>histogram[node]>0)
-                .Select(node=>FormattableString.Invariant($"{node}={histogram[node]}"))));
-        }
-        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation):IHistoryStrategy<ParallelOverlay<TStrategy>> where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
+        private const int RowsPerTurn=1024;
+
+        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation,ScanTimeline? timeline) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             private readonly Changes owner=owner;
             private readonly CancellationToken cancellation=cancellation;
+            private readonly ScanTimeline? timeline=timeline;
             internal TStrategy Strategy=strategy;
-            public static bool Invoke(ref ParallelOverlay<TStrategy> self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
-                self.owner.context.ThrowIfUnavailable();self.cancellation.ThrowIfCancellationRequested();if(deleted){return true;}
-                var value=self.owner.table.DecodeStoreRow(row);
-                if(!TStrategy.Invoke(ref self.Strategy,value)){throw new InvalidOperationException("A parallel full-scan strategy must not request early termination.");}
-                self.owner.context.ThrowIfUnavailable();self.cancellation.ThrowIfCancellationRequested();return true;
+            internal void Visit(KeyValuePair<byte[],byte[]> item){
+                this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
+                if(this.owner.table.data.VisibleRecord(item,this.owner.context.ReadVersion) is not{Deleted:false} record){return;}
+                this.timeline?.Emit();
+                var value=this.owner.table.DecodeStoreRow(record.Row);
+                if(!TStrategy.Invoke(ref this.Strategy,value)){throw new InvalidOperationException("A parallel full-scan strategy must not request early termination.");}
+                this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
             }
         }
     }

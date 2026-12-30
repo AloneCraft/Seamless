@@ -1,4 +1,4 @@
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
 using Store=Seamless.Execution.Store;
@@ -202,7 +202,7 @@ public sealed class ParticipantGroupTests{
             if(checkpoint is not null){this.Owner.ConfigureMaintenance(checkpoint);}
         }
         internal VersionedTransactionalTable<int,(int Id,long Balance)> Create(VersionedTransactionParticipantGroup group,int tableId,string codec,byte[] prefix){
-            var data=this.store.CreateTsavoriteHistory(codec,new(){IndexSize=64,PageSize=4096,SegmentSize=65536,LogMemorySize=65536},VersionedTransactionalTable<int,(int,long)>.StorageIdentity(codec,VersionedRecordEncoding.Canonical));
+            var data=this.store.CreatePartitionedHistory(codec,VersionedTransactionalTable<int,(int,long)>.StorageIdentity(codec,VersionedRecordEncoding.Canonical));
             return new(group.Partition,tableId,codec,data,this.resources,1024,static row=>row.Id,VersionedRecordEncoding.Canonical,new(group,prefix));
         }
         internal async Task Seed(){await using var tx=await this.Owner.BeginAsync();this.First.For(tx).Add((1,100));this.Next.For(tx).Add((1,100));this.Other.For(tx).Add((1,100));await tx.CommitAsync();}
