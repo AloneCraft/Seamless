@@ -1,6 +1,62 @@
 {
   "schemaVersion": 1,
   "initialForkRef": "v0.1.0",
+  "formerNames": {
+    "claude/brave-lamport-1og88w": "Oracle対応の下調べと設計",
+    "claude/flinq-hoist-test": "FLinqの回帰試験の期待を今の仕様に合わせる",
+    "claude/friendly-lovelace-5iawax": "SQL_Server手続き変換の設計",
+    "claude/jolly-tesla-8myp58": "LIKEの付く文字の数え方を実物で確かめる",
+    "claude/management-ci": "管理の自動試験の設定を直して分ける",
+    "claude/nice-cray-2go5iu": "ビューと関数の戻り値の型を重複の有無で分ける",
+    "claude/practical-pascal-mv67x5": "PostgreSQL対応",
+    "claude/practical-turing-a4qblj": "SQL_Server手続き変換の2段目",
+    "claude/quirky-knuth-dcoory": "作業ブランチを分岐元へ戻す規則を加える",
+    "claude/sleepy-cannon-jpp9i4": "文字列の列の上限を宣言できるようにする",
+    "claude/sleepy-pascal-3ym5dn": "MySQL対応",
+    "claude/gracious-carson-suewht": "表専用の保存先の試作の控え",
+    "db/root": "4つのDB対応",
+    "claude/merge-into-main-20261112": "mainを取り込んで一時フォルダの片付けを直す",
+    "claude/relaxed-cannon-f5276b": "TPC-Cの区画並列の前提を実測する",
+    "codex/backup-calibration-before-split-20261205": "校正の作業を分ける前の控え",
+    "codex/backup-main-before-calibration-resplit-20261206": "校正を分け直す前のmainの控え",
+    "codex/byte-array-record-hash": "バイト配列のハッシュ計算を短縮する",
+    "codex/expose-tree-rename-shortcut": "左ツリーに改名キーを表示する",
+    "codex/fix-tree-menu-structure-copy": "左ツリーから表の構造をコピーする",
+    "codex/integrate-parent-verified-20261030": "最適化の子ブランチを親へ取り込む",
+    "codex/keyed-set-add-conflict": "キー付き集合で同じキーの異なる行を拒否する",
+    "codex/persisted-append": "永続コレクションの追記をAppendに統一する",
+    "codex/preserve-owned-view-row-on-rename": "ビューの改名で行型への参照を保つ",
+    "codex/preserve-renamed-database-on-restart": "改名したDBの名前を再起動後も保つ",
+    "codex/preserve-seamless-work": "以前の作業の退避",
+    "codex/preserve-windows-apphost-notices": "起動ファイルの公式通知の改行を保つ",
+    "codex/product-eight-20261118": "製品を8プロジェクトに統合する",
+    "codex/project-reduction-20261117": "試験と支援用のプロジェクトを統合する",
+    "codex/read-current-drafts-in-system-view": "下書き一覧を現行ファイルから読む",
+    "codex/restore-manager-server-build": "管理サーバーのビルドエラーを直す",
+    "codex/seamless-argon-unified-20261026": "Argonの作業を1つにまとめる",
+    "codex/seamless-optimization-baseline-20261025": "最適化の基準と作業メモをまとめる",
+    "codex/seamless-ui-worker-integration-20261029": "計測画面とWorkerの作業を取り込む",
+    "codex/spill-lookup-on-shared-budget-pressure": "メモリ予算の不足時に検索結果を退避する",
+    "codex/table-expression-warning": "表の関係式の隠蔽警告を解消する",
+    "codex/table-relation-distribution": "発行済みのDLLから正式配布を作る",
+    "codex/table-relation-manager-regression": "管理画面の表示順と監査移行を直す",
+    "codex/table-relation-writing-contract": "表の行操作と集合代入を分ける",
+    "codex/verified-table-relation-merge": "管理サーバーと回帰試験の修正を取り込む",
+    "docs/product-guide": "図で分かるSeamlessを追加する",
+    "flinq-query-syntax": "FLinqのクエリ式の変換を直す",
+    "manager-alignment": "Managerの設計と実装を照合する",
+    "manager-rel-catalog": "relから訳した物を目録で分ける",
+    "manager-rel-tree": "ツリーを2段にしてリレーションを追加する",
+    "migration-notes": "移行の速さの記録",
+    "optimization-names": "最適化の名前とクエリ校正",
+    "rdbms-transfer": "外部DBの取り込みと書き出し",
+    "rel-dsl": "関係代数言語",
+    "relational-assignment": "関係代入",
+    "scan-liveness-batch": "全件読みの最新版の確認をまとめる",
+    "sql-translation": "T-SQLの翻訳",
+    "tpcc-benchmark": "TPC-Cベンチマーク",
+    "worktree-wf_54218454-e2d-1": "TPC-Eの模擬ベンチの土台"
+  },
   "branches": {
     "版が変わったときのDB移行をmainに取り込む": {
       "parent": "main",
@@ -10,12 +66,12 @@
     "main": {
       "parent": null
     },
-    "codex/project-reduction-20261117": {
+    "試験と支援用のプロジェクトを統合する": {
       "parent": "main",
       "forkPoint": "2f5f7acb185f971b2c9fd807b350eb23e7219aea",
       "purpose": "保証目的を維持したテスト・比較環境のプロジェクト統合"
     },
-    "flinq-query-syntax": {
+    "FLinqのクエリ式の変換を直す": {
       "parent": "main",
       "forkPoint": "55d4ef13",
       "purpose": "FLinq のクエリ式が拡張メソッドへ正しく変換・最適化されるかの試験と、見つかった不具合の修正（2026-11-25）"
@@ -26,76 +82,76 @@
     "0.1.0": {
       "parent": "0.1"
     },
-    "manager-alignment": {
+    "Managerの設計と実装を照合する": {
       "parent": "main",
       "forkPoint": "649e8907",
       "purpose": "Manager の設計・仕様と実装の照合（2026-11-15）に基づく8段階の実装"
     },
-    "relational-assignment": {
+    "関係代入": {
       "parent": "main",
       "forkPoint": "356f67bf"
     },
-    "rdbms-transfer": {
-      "parent": "manager-alignment",
+    "外部DBの取り込みと書き出し": {
+      "parent": "Managerの設計と実装を照合する",
       "forkPoint": "9f2d28c2",
       "purpose": "Manager からの SQL Server・CSV の取り込みと書き出し、T-SQL 翻訳器の段階4（2026-11-17）"
     },
-    "codex/product-eight-20261118": {
+    "製品を8プロジェクトに統合する": {
       "parent": "main",
       "forkPoint": "0d7ce62cf319981bb201f855c7ef173480662142",
       "purpose": "製品8プロジェクトへの統合、階層配置、単一EXEの検証"
     },
-    "codex/table-expression-warning": {
+    "表の関係式の隠蔽警告を解消する": {
       "parent": "main",
       "forkPoint": "11db391845ea6fde3440d19665448c71b8635b61",
       "purpose": "表の関係式のメンバー隠蔽警告を解消する"
     },
-    "codex/byte-array-record-hash": {
+    "バイト配列のハッシュ計算を短縮する": {
       "parent": "main",
       "forkPoint": "5e21942c3cb806a0ffd6428fcc967c145cf924e0",
       "purpose": "バイト配列のハッシュ互換性を維持して計算を短縮する"
     },
-    "codex/persisted-append": {
+    "永続コレクションの追記をAppendに統一する": {
       "parent": "main",
       "forkPoint": "af726b17ab8b0eacdb4eefc0454e91fd666e8070",
       "purpose": "永続コレクションの追記 API を Append に統一する"
     },
-    "codex/restore-manager-server-build": {
+    "管理サーバーのビルドエラーを直す": {
       "parent": "main",
       "forkPoint": "ca2e812d6f6520e5171af6953ec56bb98c92a3c9",
       "purpose": "管理サーバーの既存呼び出しに必要な内部メンバーをそろえる"
     },
-    "codex/preserve-renamed-database-on-restart": {
+    "改名したDBの名前を再起動後も保つ": {
       "parent": "main",
       "forkPoint": "667458211e5abb5613c613218d1cfdd770c7db47",
       "purpose": "名前付き公開世代で確定したDB名を再起動後も維持する"
     },
-    "codex/keyed-set-add-conflict": {
+    "キー付き集合で同じキーの異なる行を拒否する": {
       "parent": "main",
       "forkPoint": "5c81adeb918be100b7eba4947cf80ec47983a32d",
       "purpose": "キー付きSetで同じキーの異なる行を例外にする"
     },
-    "codex/fix-tree-menu-structure-copy": {
+    "左ツリーから表の構造をコピーする": {
       "parent": "main",
       "forkPoint": "632e7945b4103bd1c1cbc6fd1c639659421531e2",
       "purpose": "Managerの左ツリーから表の構造コピーを実行できるようにする"
     },
-    "codex/expose-tree-rename-shortcut": {
+    "左ツリーに改名キーを表示する": {
       "parent": "main",
       "forkPoint": "41730c61dcc2032c80e2c52399ebb654fc75ec63",
       "purpose": "Managerの改名用ショートカットを実行可能な行に示す"
     },
-    "codex/preserve-owned-view-row-on-rename": {
+    "ビューの改名で行型への参照を保つ": {
       "parent": "main",
       "forkPoint": "efe55123fb4c883804aff2b37051b20815887c9a",
       "purpose": "ビューの改名時に所有する行型への参照を追従させる"
     },
-    "codex/spill-lookup-on-shared-budget-pressure": {
+    "メモリ予算の不足時に検索結果を退避する": {
       "parent": "main",
       "forkPoint": "28648432b8bd6b5467b1a631fdb20d39dbcdc821",
       "purpose": "共有メモリ予算の空きが足りないときに検索結果を作業領域へ退避する"
     },
-    "codex/read-current-drafts-in-system-view": {
+    "下書き一覧を現行ファイルから読む": {
       "parent": "main",
       "forkPoint": "79d384f627036ad79f15e9f780d91876fc202178",
       "purpose": "公開システムビューの下書き一覧を現行ファイルから読む"
@@ -105,22 +161,22 @@
       "forkPoint": "192f72c8d193e4bf96e68e0aee0836b05c0974e0",
       "purpose": "名前を識別子から決め、SQL名が違うときだけ SqlName 属性で持つ。スキーマ型・表・Relation・ビュー・関数の入口を自動宣言する（設計 Document/refactoring-designs/20261205-識別子から決まる名前と入口の自動宣言.md）"
     },
-    "rel-dsl": {
+    "関係代数言語": {
       "parent": "main",
       "forkPoint": "96198fbf36afb152b8c3f08b482d7afa29460e85",
       "purpose": "関係代数言語(.rel)の解析器と生成器(2026-12-06 段階1から)"
     },
-    "manager-rel-catalog": {
+    "relから訳した物を目録で分ける": {
       "parent": "main",
       "forkPoint": "c238db279125f8fdbfef2876c361b20a67993f7f",
       "purpose": "Manager 設計の段階8のうち、.rel から訳したビュー・関数の印の属性と、公開済みの目録・ツリーの分類(2026-12-08)"
     },
-    "manager-rel-tree": {
+    "ツリーを2段にしてリレーションを追加する": {
       "parent": "main",
       "forkPoint": "18d2e8ee3178781ae41fac62e0c20f2808c46882",
       "purpose": "Manager のツリーの2段化(C#・関係代数言語(仮))とリレーションを追加(RelationとManagerの設計の段階7、2026-12-07)"
     },
-    "db/root": {
+    "4つのDB対応": {
       "parent": "main",
       "forkPoint": "e4b3ded284e2a024603ed2dc267e04a5b64e5c91",
       "purpose": "SQL Server・PostgreSQL・MySQL・Oracle のどれとも、取り込みと書き出しができるようにする(2026-12-25)。製品ごとの作業はクラウドの枝 claude/* で行い、ここへ戻す"
@@ -131,27 +187,27 @@
       "purpose": "チャットの作業ブランチを分岐元へ戻してから完了とする規則を加える"
     },
     "Oracle対応の下調べと設計": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "Oracle 対応の下調べと設計(2026-12-25)。指示書の db/oracle に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
     "MySQL対応": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "325b0d363e3f1fb78597449dcb882d62f8853828",
       "purpose": "MySQL への対応。第1段の下調べと設計(2026-12-24)"
     },
     "文字列の列の上限を宣言できるようにする": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "ad60a6793861b62c41f83d132201d8c3294eb345",
       "purpose": "文字列の列の上限を [MaxLength] で宣言できるようにする(2026-12-25)。同じ名前の前の作業(接続パネルの手続きの一覧と FLinq の直し、分岐元は main の e4b3ded284e2a024603ed2dc267e04a5b64e5c91)は db/root へ戻し済み"
     },
     "PostgreSQL対応": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "fccc8dc65fdfddfc0aabc5fa8e41c44ca6ff593d",
       "purpose": "PostgreSQL への対応。書き出しの書き手と、共通の正解を実物で確かめる試験から始める(2026-12-24)。指示書の db/postgresql に当たる。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
     "SQL_Server手続き変換の2段目": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "d9841fc036b12f1bd782d3f998359831a3569d0a",
       "purpose": "SQL Server への対応。手続き変換の2段目を、前の担当の claude/friendly-lovelace-5iawax から引き継ぐ(2026-12-24)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
@@ -181,7 +237,7 @@
       "purpose": "内部構造と比較の文書の図も、画面の下に浮かぶ1枚の板で操作する(2026-12-26)"
     },
     "LIKEの付く文字の数え方を実物で確かめる": {
-      "parent": "db/root",
+      "parent": "4つのDB対応",
       "forkPoint": "3f8363dbc9d760602f6ea380724dc12d08a312f8",
       "purpose": "LIKE で、前の文字に付く文字(別の文字として書いたアクセントや濁点)の数え方を4つの DB の実物で確かめる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
