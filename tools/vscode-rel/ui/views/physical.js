@@ -114,7 +114,7 @@ async function 描く(場所, 引数, 文脈) {
     }
     const 能力 = (文, 使えない, 処理, 組 = '控えめ') => Object.assign(ボタン(文, 処理, 組), { disabled: 使えない || 測り.実行中 });
     // 測るたびに描き直しても、開いた説明を閉じないように、同じ要素を使う。
-    const 図の説明 = 説明('図の見方', '実線は OS の報告、破線は実測からの推定です。OS から取れない物は「取れません」と書き、推定では埋めません。', '線は、太いほど1秒に送れる量が多い所です。動く点は、遅いほど待つ時間が長い所です。', '「確定」は、ばらつきが小さく、2つの測り方が一致した値です。それ以外は「暫定」、足りないときは「測定不足」です。', '▲ は、OS の報告と推定が違う所です。枠の入れ子はどちらの図も OS の情報で、共有しているかどうかは測っていません。', 'Ctrl＋ホイールで拡大し、背景を引いて動かします。左右の図は一緒に動きます。');
+    const 図の説明 = 説明('図の見方', '実線は OS の報告、破線は実測からの推定です。OS から取れない物は「取れません」と書き、推定では埋めません。', 'CPU の間の曲線は、測った組です。線は、太いほど1秒に送れる量が多い所です。動く点は、遅いほど待つ時間が長い所です。', '「確定」は、ばらつきが小さく、2つの測り方が一致した値です。それ以外は「暫定」、足りないときは「測定不足」です。', '▲ は、OS の報告と推定が違う所です。枠の入れ子はどちらの図も OS の情報で、共有しているかどうかは測っていません。', 'Ctrl＋ホイールで拡大し、背景を引いて動かします。左右の図は一緒に動きます。');
     const 装置の説明 = 説明('この値について', '時間には、メモリの場所を調べる時間も含まれます。「全部のコア」は、コアごとに1つずつ同時に読んだ合計です。', 'ディスクは、一時ファイルを Windows の一時保存を通さずに読んだ値です。書いた直後に読むので、ディスクの中の一時保存で速く出ることがあります。', '同時に動いているほかの処理の影響を受けます。混んでいたときと、ばらつきが 20% を超えたときは「暫定」です。');
     const 間の説明 = 説明('この値について', '往復の時間は、16 往復をまとめた値の中央値です。', '「参考」の組は、PC が混んでいたか試料が少ないため、確かな値ではありません。');
     const 容量の説明 = 説明('この値について', '読む範囲を広げて、時間が急に増えた所を2つの測り方で探しました。両方で一致した範囲が「確定」、片方だけなら「暫定」です。', '同じ種類と大きさのキャッシュは、代表の1つで調べます。');
@@ -132,8 +132,6 @@ async function 描く(場所, 引数, 文脈) {
     function 推定を集める(組々) {
         const 容量々 = 容量の推定();
         const 名々 = new Map(組々.filter(組 => 組.組々?.length > 1).flatMap(組 => 組.組々).flatMap((番号々, 順) => 番号々.map(番号 => [番号, String.fromCharCode(65 + 順 % 26)])));
-        const 結果々 = [...間の結果.values()].filter(値 => 選ばれた.length > 0 && (選ばれた.includes(値.sourceProcessor) || 選ばれた.includes(値.destinationProcessor)));
-        const 最大 = Math.max(...[...間の結果.values()].map(値 => 値.transferBytesPerSecond));
         // 図のメモリは1つなので、いちばん速く読めたコアの値を出す。
         const 記 = [...メモリの結果.values()].sort((左, 右) => 右.singleBytesPerSecond.value - 左.singleBytesPerSecond.value)[0];
         return {
@@ -149,10 +147,16 @@ async function 描く(場所, 引数, 文脈) {
             ディスク: 根 => {
                 const 値 = ディスクの結果.get(根);
                 return 値 && { 続けて: 値.sequentialBytesPerSecond, 一回: 値.randomNanoseconds, 詳しく: `${根} で測りました。${日時(値.observedAt)}\n確かさ: ${値の確かさ(値.sequentialBytesPerSecond, 値.hostCpuPercent)}` };
-            },
-            結び々: 結果々.map(値 => ({ 一: 値.sourceProcessor, 二: 値.destinationProcessor, 組: 遅さの組(値), 太さ: 1 + 5 * 値.transferBytesPerSecond / 最大, 札: Math.round(値.roundTripNanoseconds) + ' ns',
-                文: `${値.sourceProcessor} と ${値.destinationProcessor}: 往復 ${小数(値.roundTripNanoseconds)} ns・${大きさ(値.transferBytesPerSecond)}/秒` }))
+            }
         };
+    }
+    /** 測った組を結ぶ線。太さは送れる量、色は往復の遅さ。CPU を選んだときは、その CPU の線だけにする。 */
+    function 結びを集める() {
+        const 最大 = Math.max(...[...間の結果.values()].map(値 => 値.transferBytesPerSecond ?? 0));
+        return [...間の結果.values()]
+            .filter(値 => 選ばれた.length === 0 || 選ばれた.includes(値.sourceProcessor) || 選ばれた.includes(値.destinationProcessor))
+            .map(値 => ({ 一: 値.sourceProcessor, 二: 値.destinationProcessor, 組: 遅さの組(値) + (選ばれた.length === 0 ? ' 全部' : ''), 太さ: 値.transferBytesPerSecond > 0 ? 2 + 7 * 値.transferBytesPerSecond / 最大 : 1.5, 札: Math.round(値.roundTripNanoseconds) + ' ns',
+                文: `${値.sourceProcessor} と ${値.destinationProcessor}: 往復 ${小数(値.roundTripNanoseconds)} ns・${大きさ(値.transferBytesPerSecond)}/秒` }));
     }
     /** 広ければ2つの図を並べ、狭ければ選んだ方だけを出す。 */
     function 並べ方を決める() {
@@ -184,7 +188,7 @@ async function 描く(場所, 引数, 文脈) {
         構成 = 構成を作る(今);
         const 押した番号 = 図々.flatMap(図 => [...図.釦 ?? []]).find(([, 札]) => 札 === document.activeElement)?.[0];
         for (const 図 of 図々) {
-            const { 絵々, 幅, 高さ, 釦 } = 図の中身(構成, { 推定: 図.名 === 'OS' ? null : 推定を集める(今の組々()), 選ばれた, 選ぶ: 番号 => { 選ばれた = 選ばれた.includes(番号) ? 選ばれた.filter(別 => 別 !== 番号) : [...選ばれた.slice(-1), 番号]; 核を描く(); } });
+            const { 絵々, 幅, 高さ, 釦 } = 図の中身(構成, { 推定: 図.名 === 'OS' ? null : 推定を集める(今の組々()), 結び々: 結びを集める(), 選ばれた, 選ぶ: 番号 => { 選ばれた = 選ばれた.includes(番号) ? 選ばれた.filter(別 => 別 !== 番号) : [...選ばれた.slice(-1), 番号]; 核を描く(); } });
             図.釦 = 釦;
             図.絵.setAttribute('viewBox', `-10 -10 ${幅 + 20} ${高さ + 20}`);
             入れ替え(図.絵, 絵々);
@@ -370,7 +374,7 @@ async function 描く(場所, 引数, 文脈) {
         const 行々 = [...間の結果.values()].sort((左, 右) => 左.roundTripNanoseconds - 右.roundTripNanoseconds);
         入れ替え(間の場所, 行々.length > 0 && [要素('h2', {}, 'CPU の間の速さ（実測）'),
             要素('div.道具', {}, 能力('CPU の間の結果を消す', false, () => { 間の結果.clear(); 核を描く(); })),
-            要素('p.薄い', {}, 'CPU を選ぶと、推定の図に線が出ます。太いほど送れる量が多く、緑・黄・赤の順に往復が遅い組です。'),
+            要素('p.薄い', {}, '測った組は、図の CPU の間に線で出ます。太いほど送れる量が多く、緑・黄・赤の順に往復が遅い組です。CPU を選ぶと、その CPU の線と往復の時間だけを出します。'),
             一覧([{ 名: '組', 値: 行 => `${行.sourceProcessor} と ${行.destinationProcessor}` }, { 名: '往復 (ns)', 値: 行 => 行.roundTripNanoseconds }, { 名: '送れる量', 値: 行 => 大きさ(行.transferBytesPerSecond) + '/秒' }, { 名: 'ばらつき (%)', 値: 行 => 行.latencyWindow?.batchVariationPercent ?? '' },
                 { 名: '計測 (ms)', 値: 行 => 行.latencyWindow?.elapsedMilliseconds ?? '' }, { 名: 'PC 全体の CPU (%)', 値: 行 => 行.latencyWindow?.hostCpuPercent ?? '' }, { 名: '確かさ', 値: 行 => 行.latencyWindow?.provisional || 行.bandwidthWindow?.provisional ? '参考' : '' }, { 名: '測った時刻', 値: 行 => 日時(行.observedAt) }], 行々), 間の説明]);
     }

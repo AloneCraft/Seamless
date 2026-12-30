@@ -225,6 +225,8 @@ svg text.副 { fill: var(--薄い); font-size: 12px; }
 .再生 { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
 .再生 input { flex: 1; }
 .結び { fill: none; stroke-opacity: 0.75; pointer-events: stroke; }
+.結び.全部 { stroke-opacity: 0.4; }
+.結び.全部:hover { stroke-opacity: 1; }
 .結び.速い { stroke: #2b8a57; } .結び.中ほど { stroke: #b8860b; } .結び.遅い { stroke: #c23b5e; }
 .棒表 { display: grid; grid-template-columns: max-content minmax(80px, 420px) max-content; gap: 0 10px; align-items: center; margin: 6px 0; }
 .棒表 > div { height: 12px; min-width: 2px; background: var(--強調); }
@@ -303,5 +305,3 @@ svg text.副 { fill: var(--薄い); font-size: 12px; }
 .流れる点 { fill: none; stroke: var(--注意); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 0 44; animation: 流れ 1s linear infinite; }
 @keyframes 流れ { to { stroke-dashoffset: -44; } }
 @media (prefers-reduced-motion: reduce) { .流れる点 { display: none; } }
-.小さい図 { width: 100%; max-width: 560px; cursor: pointer; border: 1px solid var(--枠); margin: 8px 0; }
-.小さい図:hover, .小さい図:focus-visible { border-color: var(--強調); outline: none; }

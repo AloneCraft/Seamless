@@ -163,10 +163,23 @@ test('線の値は、選んだ CPU ではなく相手の CPU の近くに置く'
     const { 今 } = 構成々[1];
     const 札の横 = 結び => {
         const 図 = new 仮の要素('svg');
-        図.append(...図の中身(構成を作る(今), { 選ばれた: ['0,0'], 選ぶ() { }, 推定: { キャッシュ: () => ({ 文: '', 短い: '', 詳しく: '' }), 組: () => undefined, ディスク: () => undefined, 結び々: [{ ...結び, 組: '速い', 太さ: 1, 札: '目印', 文: '' }] } }).絵々.flat(Infinity).filter(Boolean));
+        図.append(...図の中身(構成を作る(今), { 選ばれた: ['0,0'], 選ぶ() { }, 結び々: [{ ...結び, 組: '速い', 太さ: 1, 札: '目印', 文: '' }] }).絵々.flat(Infinity).filter(Boolean));
         return Number(図.全部.find(子 => 子.種類 === 'text' && 子.文 === '目印').属性.x);
     };
     // 向きを入れ替えて測った組でも、同じ場所に出る。
     assert.ok(Math.abs(札の横({ 一: '0,0', 二: '0,6' }) - 札の横({ 一: '0,6', 二: '0,0' })) < 1);
     assert.ok(札の横({ 一: '0,0', 二: '0,6' }) > 札の横({ 一: '0,0', 二: '0,2' }) + 50);
+});
+
+test('測った CPU の間の線は OS の図にも出し、選んでいないときは値を書かない', async () => {
+    const { 構成を作る, 図の中身 } = await import('./ui/hardware.js');
+    const 描く = 選ばれた => {
+        const 図 = new 仮の要素('svg');
+        図.append(...図の中身(構成を作る(構成々[1].今), { 選ばれた, 選ぶ() { }, 結び々: [{ 一: '0,0', 二: '0,6', 組: '速い', 太さ: 9, 札: '目印', 文: '' }] }).絵々.flat(Infinity).filter(Boolean));
+        return { 線々: 図.全部.filter(子 => 子.種類 === 'path' && String(子.属性.class).startsWith('結び')), 値: 図.全部.some(子 => 子.種類 === 'text' && 子.文 === '目印') };
+    };
+    assert.equal(描く([]).線々.length, 1);
+    assert.equal(Number(描く([]).線々[0].属性['stroke-width']), 9);
+    assert.equal(描く([]).値, false);
+    assert.equal(描く(['0,0']).値, true);
 });
