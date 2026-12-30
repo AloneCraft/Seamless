@@ -52,7 +52,7 @@ internal sealed class PhysicalInterferenceSurvey{
         try{
         for(var step=0;step<request.Steps;step++){
             token.ThrowIfCancellationRequested();
-            if(load is not {} percent||percent>15){state="低負荷待ち";break;}
+            if(load is not {} percent||PhysicalCoreProbe.IsBusy(percent)){state="低負荷待ち";break;}
             var unprofiled=this.cpus.FirstOrDefault(cpu=>this.profiles.All(profile=>profile.Processor!=cpu));
             if(unprofiled is not null){
                 this.profiles.Add(PhysicalCoreProbe.ProfileCpu(unprofiled,token));

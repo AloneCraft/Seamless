@@ -16,9 +16,50 @@ export const 種類々 = {
     SystemProperty: { 名: 'System の値', icon: 'symbol-property', 印: '型' }
 };
 export const 種類 = kind => 種類々[kind] ?? { 名: kind, icon: 'symbol-misc', 印: '型' };
+/** .rel で読み書きする物は、同じ種類でも名前と印を分ける。 */
+const 関係の種類 = {
+    Table: { 名: 'リレーション', icon: 'symbol-structure', 印: 'リレーション' },
+    View: { 名: '.rel のビュー', icon: 'filter', 印: 'クエリ' },
+    TableFunction: { 名: '.rel の表を返す関数', icon: 'symbol-operator', 印: 'クエリ' },
+    ScalarFunction: { 名: '.rel の値を返す関数', icon: 'symbol-method', 印: '関数' }
+};
+export const 物の種類 = 物 => ({ ...種類(物.kind), ...(物.usesRelation ? 関係の種類[物.kind] : undefined) });
+
+/** 値を1つだけ返す物。一覧の下に並べる列が無い。 */
+export const 値だけ = ({ kind, recordType }) => kind === 'ScalarFunction' || kind === 'StoredProcedure' || kind === 'Property' && /^System\.[^.]+$/.test(recordType ?? '');
+
+/** 一覧の見出し。この順に並べ、中身のある見出しだけを出す。 */
+const 分類々 = [
+    { 鍵: 'Table', 名: 'テーブル', icon: 'table', 印: 'テーブル' },
+    { 鍵: 'Set', 名: '取引を通さない表', icon: 'list-flat', 印: 'テーブル' },
+    { 鍵: 'View', 名: 'ビュー', icon: 'eye', 印: 'ビュー' },
+    { 鍵: 'Function', 名: '関数', icon: 'symbol-method', 印: '関数' },
+    { 鍵: 'Property', 名: 'プロパティ', icon: 'symbol-property', 印: '型' },
+    { 鍵: 'StoredProcedure', 名: '手続き', icon: 'symbol-event', 印: '手続き' },
+    { 鍵: 'Relation', 名: 'リレーション', icon: 'symbol-structure', 印: 'リレーション', 文: '.rel から読む入れ物' },
+    { 鍵: 'RelationQuery', 名: 'クエリ', icon: 'filter', 印: 'クエリ', 文: '.rel で書いたビューと関数' },
+    { 鍵: 'SystemTable', 名: '表', icon: 'table', 印: 'テーブル' },
+    { 鍵: 'SystemView', 名: 'システムビュー', icon: 'eye', 印: 'ビュー' }
+];
+const 分類の鍵 = ({ kind, usesRelation }) => {
+    const 鍵 = { ScalarFunction: 'Function', TableFunction: 'Function', SystemProperty: 'SystemView' }[kind] ?? kind;
+    return !usesRelation ? 鍵 : 鍵 === 'Table' ? 'Relation' : ['View', 'Function', 'Property'].includes(鍵) ? 'RelationQuery' : 鍵;
+};
+/** 物を見出しごとに分ける。中の順は宣言の順のまま。知らない種類も、最後に見出しを作って必ず出す。 */
+export function 分類する(物々) {
+    const 組々 = new Map(分類々.map(({ 鍵 }) => [鍵, []]));
+    for (const 物 of 物々) {
+        const 鍵 = 分類の鍵(物);
+        組々.set(鍵, [...(組々.get(鍵) ?? []), 物]);
+    }
+    return [...組々].filter(([, 中]) => 中.length > 0).map(([鍵, 中]) => ({
+        // 多い見出しは閉じておき、一覧の先を見えるようにする。
+        ...(分類々.find(項目 => 項目.鍵 === 鍵) ?? { 鍵, ...種類(鍵) }), 物々: 中, 開く: 中.length <= 30
+    }));
+}
 export const 完全名 = 物 => 物.schema ? 物.schema + '.' + 物.name : 物.name;
 /** 一覧の項目を開く画面と引数。 */
-export const 開く先 = 物 => ({ 画面: 種類(物.kind).画面 ?? '対象', 引数: { 名: 完全名(物), id: 物.id, 種類: 物.kind } });
+export const 開く先 = 物 => 物.kind === 'Function' ? { 画面: '関数', 引数: { 名: 物.name, target: 物.target } } : ({ 画面: 種類(物.kind).画面 ?? '対象', 引数: { 名: 完全名(物), id: 物.id, 種類: 物.kind } });
 
 const 別名 = { Int32: 'int', Int64: 'long', Int16: 'short', Byte: 'byte', SByte: 'sbyte', UInt16: 'ushort', UInt32: 'uint', UInt64: 'ulong', Boolean: 'bool', String: 'string', Decimal: 'decimal', Double: 'double', Single: 'float', Char: 'char', Object: 'object', 'Byte[]': 'byte[]' };
 /** C# で書くときの短い型。NULL を許す列には ? を付ける。 */
@@ -43,11 +84,11 @@ export async function 全部読む(読む, 条件) {
         続き = { cursor: nextCursor, versionToken };
     }
 }
-/** スキーマ1つの中身。DB の中の関数(origin が 0)は物の一覧に出ているので、別に登録した関数だけを足す。 */
+/** スキーマ1つの中身を、見出しごとに分けて返す。DB の中の関数(origin が 0)は物の一覧に出ているので、別に登録した関数だけを足す。 */
 export async function 中身を読む(要求, 条件) {
     const 物々 = await 全部読む(条件 => 要求('objects', 条件), 条件);
     const 関数 = await 全部読む(条件 => 要求('functions', 条件), 条件);
-    return { 物々, 関数: 関数.filter(物 => 物.target.origin !== 0) };
+    return 分類する([...物々, ...関数.filter(物 => 物.target.origin !== 0).map(物 => ({ ...物, kind: 'Function' }))]);
 }
 
 /** C# と DB の違いの印。badge は VS Code の印。 */

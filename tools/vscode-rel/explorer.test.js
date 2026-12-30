@@ -98,7 +98,9 @@ test('止まっている運用用は開かず、開発用だけを読む', async
     const [query, schema] = await provider.getChildren(development);
     assert.equal(query.view, 'クエリ');
     // DB の中の関数は物の一覧にも出るので、2つ並べない。
-    const [table, view, method, ...rest] = await provider.getChildren(schema);
+    const headings = await provider.getChildren(schema);
+    assert.deepEqual(headings.map(({ label, description, open }) => [label, description, open]), [['テーブル', '1', true], ['ビュー', '1', true], ['関数', '1', true]]);
+    const [table, view, method, ...rest] = (await Promise.all(headings.map(heading => provider.getChildren(heading)))).flat();
     assert.deepEqual([table.icon, view.icon, method.icon], ['table', 'eye', 'plug']);
     assert.equal(view.tooltip, 'ビュー dbo.Big');
     assert.deepEqual(rest, []);
@@ -114,6 +116,24 @@ test('読めないときは理由を出す', async () => {
     const [solution] = await provider.getChildren();
     const [, problem] = await provider.getChildren(solution);
     assert.equal(problem.description, '接続できません');
+});
+
+test('見出しは決まった順に並び、.rel の物を分け、知らない種類も落とさない', async () => {
+    const { 分類する, 物の種類, 値だけ } = await import('./ui/catalog.js');
+    const 物 = (name, kind, usesRelation) => ({ name, kind, usesRelation });
+    const 組々 = 分類する([
+        物('合計', 'View', true), 物('税込', 'ScalarFunction', true), 物('顧客', 'Table', true), 物('件数', 'Property'), 物('一覧', 'View'),
+        物('値', 'ScalarFunction'), 物('絞る', 'TableFunction'), 物('記録', 'Set'), 物('品物', 'Table'), 物('新種', 'Unknown'), 物('追加', 'StoredProcedure'),
+        物('登録', 'Function'), 物('sys', 'SystemView'), 物('版', 'SystemProperty')
+    ]);
+    assert.deepEqual(組々.map(({ 名, 物々 }) => [名, 物々.map(({ name }) => name).join()]), [
+        ['テーブル', '品物'], ['取引を通さない表', '記録'], ['ビュー', '一覧'], ['関数', '値,絞る,登録'], ['プロパティ', '件数'], ['手続き', '追加'],
+        ['リレーション', '顧客'], ['クエリ', '合計,税込'], ['システムビュー', 'sys,版'], ['Unknown', '新種']]);
+    assert.deepEqual([物の種類(物('合計', 'View', true)).名, 物の種類(物('一覧', 'View')).名], ['.rel のビュー', 'ビュー']);
+    assert.notEqual(物の種類(物('合計', 'View', true)).icon, 物の種類(物('一覧', 'View')).icon);
+    assert.deepEqual(分類する([]), []);
+    assert.deepEqual([['Property', 'System.Decimal'], ['Property', 'Shop.Total'], ['ScalarFunction', 'System.Int32'], ['View', 'System.Int32']].map(([kind, recordType]) => 値だけ({ kind, recordType })), [true, false, true, false]);
+    assert.deepEqual([30, 31].map(数 => 分類する(Array.from({ length: 数 }, () => 物('表', 'Table')))[0].開く), [true, false]);
 });
 
 test('以前の17画面は、新しいメニューから全部開ける', async () => {
@@ -315,7 +335,7 @@ test('接続の文は製品ごとに作り、パスワードを入れない', as
 });
 
 test('C# の変更は印で示し、誤りがある間は場所を出す。保存すると調べ直す', async () => {
-    let changes = { files: ['Items.cs'], problems: [], objects: [{ id: 'dbo.Orders', name: 'Orders', kind: 'Table', state: 'Changed' }, { id: 'dbo.Stock', name: 'Stock', kind: 'Table', state: 'Added' }, { id: 'procedure:P.Add/1', name: 'Add', kind: 'StoredProcedure', state: 'Removed' }] };
+    let changes = { files: ['Items.cs'], problems: [], objects: [{ id: 'dbo.Orders', name: 'Orders', kind: 'Table', state: 'Changed' }, { id: 'dbo.Stock', name: 'Stock', kind: 'Table', state: 'Added', usesRelation: true }, { id: 'procedure:P.Add/1', name: 'Add', kind: 'StoredProcedure', state: 'Removed' }] };
     const provider = create([folder], {
         applicationStatus: { production: null, development: { exists: true, running: true } },
         sourceChanges: () => changes,
@@ -334,7 +354,8 @@ test('C# の変更は印で示し、誤りがある間は場所を出す。保�
     assert.equal(node.description, '稼働中・C# に変更あり（追加 1・変更 1・削除 1）');
     const [, added, schema] = await provider.getChildren(node);
     assert.deepEqual((await provider.getChildren(added)).map(({ label, change }) => [label, change]), [['Stock', 'Added']]);
-    const [procedure, orders, same] = await provider.getChildren(schema);
+    assert.match((await provider.getChildren(added))[0].tooltip, /^リレーション dbo\.Stock/);
+    const [orders, same, procedure] = (await Promise.all((await provider.getChildren(schema)).map(heading => provider.getChildren(heading)))).flat();
     assert.deepEqual([procedure.change, orders.change, same.change], ['Removed', 'Changed', undefined]);
     assert.match(orders.tooltip, /^表 dbo\.Orders\nC# で変更されました.*\n.*F5/s);
     assert.equal(provider.getTreeItem(orders).resourceUri.query, 'Changed');

@@ -5,6 +5,9 @@
     <PackageId>$(MSBuildProjectName)</PackageId>
     <WarningsAsErrors>$(WarningsAsErrors);FLINQ002</WarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <AdditionalFiles Include="**/*.rel" />
+  </ItemGroup>
   <ItemGroup Condition="Exists('Imported.cs')">
     <Compile Remove="EmptyDatabase.cs" />
   </ItemGroup>

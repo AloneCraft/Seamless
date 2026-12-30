@@ -138,6 +138,7 @@ public sealed partial class ManagementStore{
                 }catch(IOException){}catch(UnauthorizedAccessException){}
             }
             var storageTopology=PhysicalStorageTopology.Read(volumes,diagnostics,token);
+            var hardware=PhysicalHardwareInventory.Read(storageTopology,diagnostics,token);
             token.ThrowIfCancellationRequested();
             var getLocations=prepareLocations(diagnostics);
             lock(this.Gate){
@@ -164,7 +165,7 @@ public sealed partial class ManagementStore{
                     diagnostics.ToArray(),locations.Select(item=>item.Location)
                         .Where(location=>location.Role is not ("Generation" or "Data"))
                         .Select(location=>location with{Volume=MatchingVolume(location.Path)?.Root}).ToArray(),
-                    volumes.ToArray(),PhysicalCoreProbe.AllowedProcessors());
+                    volumes.ToArray(),PhysicalCoreProbe.AllowedProcessors()){Hardware=hardware};
                 var saved=this.SavePhysicalObservation(reading,paths.Values.ToArray(),()=>{
                     token.ThrowIfCancellationRequested();
                     authorize();

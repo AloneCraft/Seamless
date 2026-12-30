@@ -168,6 +168,7 @@ class SeamlessDbExplorerProvider {
     }
     async getTargets(solutionRoot) {
         const { 変更の文, 反映の仕方 } = await catalog();
+        const { 主な画面 } = await import('./ui/menu.js');
         const status = await this.getClient(solutionRoot).request('applicationStatus');
         return targets.map(({ target, label, icon }) => {
             const info = status[target];
@@ -182,7 +183,7 @@ class SeamlessDbExplorerProvider {
                 node.tooltip = '運用用は止まっています。読むだけでもファイルが変わることがあるため、止まっている間は中を開きません。「運用へ公開」の画面で起動できます。';
                 return node;
             }
-            const query = { solutionRoot, target, label: 'クエリ', icon: 'play', view: 'クエリ', tooltip: label + 'の DB で C# か .rel のクエリを実行します' };
+            const query = { solutionRoot, target, label: 主な画面.クエリ, icon: 'play', view: 'クエリ', tooltip: label + 'の DB で C# か .rel のクエリを実行します' };
             const change = 変更の文(this.getChanges(solutionRoot, target));
             if (change) {
                 node.description += '・' + change;
@@ -194,7 +195,7 @@ class SeamlessDbExplorerProvider {
     }
     /** C# の誤りと、まだ DB にない物。どちらも、押すとソースを開く。 */
     async getSourceItems(solutionRoot, target) {
-        const { 種類, 追加された物, 変更の印, 反映の仕方 } = await catalog();
+        const { 物の種類, 追加された物, 変更の印, 反映の仕方 } = await catalog();
         const changes = this.getChanges(solutionRoot, target);
         const open = params => ({ command: 'seamless.openSource', title: 'ソースを開く', arguments: [solutionRoot, params] });
         const items = [];
@@ -208,7 +209,7 @@ class SeamlessDbExplorerProvider {
         const added = changes ? 追加された物(changes) : [];
         if (added.length > 0) {
             items.push({ label: 'まだ DB にない物', description: String(added.length), icon: 'diff-added', open: true, tooltip: 変更の印.Added.文 + '\n' + 反映の仕方[target],
-                children: () => added.map(item => ({ label: item.name, icon: 種類(item.kind).icon, change: 'Added', tooltip: `${種類(item.kind).名} ${item.id}\n${変更の印.Added.文}`, command: { command: 'seamless.openDefinition', title: 'C# の定義を開く', arguments: [{ solutionRoot, target, objectId: item.id }] } })) });
+                children: () => added.map(item => ({ label: item.name, icon: 物の種類(item).icon, change: 'Added', tooltip: `${物の種類(item).名} ${item.id}\n${変更の印.Added.文}`, command: { command: 'seamless.openDefinition', title: 'C# の定義を開く', arguments: [{ solutionRoot, target, objectId: item.id }] } })) });
         }
         return items;
     }
@@ -232,26 +233,27 @@ class SeamlessDbExplorerProvider {
     }
     async getObjects(solutionRoot, target, condition) {
         const client = this.getClient(solutionRoot);
-        const { 中身を読む, 種類, 開く先, 完全名, 変更を引く, 変更の印, 反映の仕方 } = await catalog();
-        const { 物々, 関数 } = await 中身を読む((method, params) => client.request(method, params, target), condition);
+        const { 中身を読む, 物の種類, 値だけ, 開く先, 完全名, 変更を引く, 変更の印, 反映の仕方 } = await catalog();
+        const 見出し々 = await 中身を読む((method, params) => client.request(method, params, target), condition);
         const stateOf = 変更を引く(this.getChanges(solutionRoot, target));
         const node = { solutionRoot, target };
-        return [
-            ...物々.map(item => {
-                const { 画面, 引数 } = 開く先(item);
-                const change = stateOf(item);
-                const label = 種類(item.kind);
-                return {
-                    ...node, label: item.name, icon: label.icon, change,
-                    tooltip: `${label.名} ${完全名(item)}` + (change ? `\n${変更の印[change].文}\n${反映の仕方[target]}` : ''),
-                    contextValue: item.kind === 'Table' ? 'seamlessTable' : item.schema === 'System' ? 'seamlessSystem' : 'seamlessObject', view: 画面, args: 引数, objectId: item.id, databaseId: condition.databaseId,
-                    children: item.kind === 'ScalarFunction' || item.kind === 'StoredProcedure' ? undefined : () => this.getColumns(solutionRoot, target, condition.databaseId, item.id)
-                };
-            }),
-            ...関数.map(item => ({
-                ...node, label: item.name + '()', icon: 種類('Function').icon, tooltip: 種類('Function').名 + ' ' + item.name, contextValue: 'seamlessFunction', view: '関数', args: { 名: item.name, target: item.target }
-            }))
-        ];
+        const toItem = item => {
+            const { 画面, 引数 } = 開く先(item);
+            const label = 物の種類(item);
+            if (item.kind === 'Function') {
+                return { ...node, label: item.name + '()', icon: label.icon, tooltip: label.名 + ' ' + item.name, contextValue: 'seamlessFunction', view: 画面, args: 引数 };
+            }
+            const change = stateOf(item);
+            return {
+                ...node, label: item.name, icon: label.icon, change,
+                tooltip: `${label.名} ${完全名(item)}` + (change ? `\n${変更の印[change].文}\n${反映の仕方[target]}` : ''),
+                contextValue: item.kind === 'Table' ? 'seamlessTable' : item.schema === 'System' ? 'seamlessSystem' : 'seamlessObject', view: 画面, args: 引数, objectId: item.id, databaseId: condition.databaseId,
+                children: 値だけ(item) ? undefined : () => this.getColumns(solutionRoot, target, condition.databaseId, item.id)
+            };
+        };
+        return 見出し々.map(({ 名, 文, icon, 物々, 開く }) => ({
+            label: 名, description: String(物々.length), icon, tooltip: 文, open: 開く, children: () => 物々.map(toItem)
+        }));
     }
     /** 表やビューの列。主キーと、ほかの表を指す列には印を付ける。 */
     async getColumns(solutionRoot, target, databaseId, objectId) {
@@ -267,7 +269,7 @@ class SeamlessDbExplorerProvider {
             };
         }), ...制約々(details).map(({ 名, 文 }) => ({ label: 名, description: 文, icon: 'shield', tooltip: `${名}: ${文}` }))];
     }
-    /** 物の C# の定義を開く。 */
+    /** 物の定義(C# か .rel)を開く。 */
     async openDefinition({ solutionRoot, target, objectId }, open) {
         await open(solutionRoot, await this.getClient(solutionRoot).request('sourceLocation', { objectId }, target));
     }

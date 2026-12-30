@@ -28,7 +28,7 @@ internal static partial class PhysicalCoreProbe{
         var observer=ProcessorNumber(request.Processor);
         var peer=request.PressureProcessor is {} peerId?ProcessorNumber(peerId):-1;
         var load=ReadHostLoad(cancellation);
-        if(request.LowLoadOnly&&(!(load is {} percent)||percent>15)){
+        if(request.LowLoadOnly&&IsBusy(load)){
             return Result("HostLoad");
         }
         try{
@@ -124,7 +124,7 @@ internal static partial class PhysicalCoreProbe{
                     }
                     var variation=median>0?100*(samples[(samples.Count-1)*9/10]-samples[(samples.Count-1)/10])/median:0;
                     var window=new PhysicalCoreWindow(started,elapsed,iterations,request.Bytes+(long)request.PressureBytes,variation,load,
-                        samples.Count<(peer>=0&&request.Instructions?1:4)||variation>30||elapsed>milliseconds+2);
+                        IsBusy(load)||samples.Count<(peer>=0&&request.Instructions?1:4)||variation>30||elapsed>milliseconds+2);
                     if(request.Instructions&&peer<0&&median>0){bandwidth=1e9/median;}
                     return Result("Measured",median,window) with{EffectiveBytesPerSecond=bandwidth,AccessBytes=accessed,TargetAccessBytes=target};
                 }finally{SetThreadAffinityMask(GetCurrentThread(),prior);}

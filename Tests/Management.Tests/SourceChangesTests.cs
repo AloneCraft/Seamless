@@ -53,6 +53,12 @@ public sealed class SourceChangesTests{
         Assert.Equal(["Table","Table","ScalarFunction"],list.Objects.Select(static item=>item.Kind));
     }
     [Fact]
+    public void ANewRelationIsToldApartFromATable(){
+        var list=SourceChanges.Compare(Base,Source(("Db.cs",Database.Replace("DatabaseContainer(options);","DatabaseContainer(options){public partial Relation<Keys.Customer,Relations.Customer> Customers{get;set;}}")),
+            ("Items.cs",Items),("Views.cs",Views),("Customer.cs","using Seamless.Database;namespace Shop.Relations;public partial struct Customer{[Key] public partial int Id{get;} public partial string Name{get;}}")));
+        Assert.Equal([("Customers","Table",true)],list.Objects.Select(static item=>(item.Id,item.Kind,item.UsesRelation)));
+    }
+    [Fact]
     public void ABrokenSourceReportsItsPlaceInsteadOfGuessing(){
         var list=SourceChanges.Compare(Base,Source(("Db.cs",Database),("Items.cs",Items.Replace("int Id{get;}","int Id{get;")),("Views.cs",Views)));
         Assert.Empty(list.Objects);

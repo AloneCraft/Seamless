@@ -4,6 +4,7 @@ namespace Seamless.Management;
 public sealed record PhysicalHostReading(DateTimeOffset Started,DateTimeOffset Finished,ResourceLane[] Lanes,
     ResourceSample[] Samples,string[] Diagnostics,PhysicalStoreLocation[] Stores,PhysicalVolume[] Volumes,string[]? ProbeProcessors=null){
     public string? PlacementFingerprint{get;init;}
+    public PhysicalHardware? Hardware{get;init;}
     public bool StoreMoveSupported{get;init;}
     public bool StorePlacementComparisonSupported{get;init;}
     public PhysicalNumaCountDecision[]? NumaCountDecisions{get;init;}

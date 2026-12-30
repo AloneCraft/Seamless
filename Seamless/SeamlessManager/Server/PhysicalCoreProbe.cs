@@ -46,7 +46,7 @@ internal static partial class PhysicalCoreProbe{
 
     private static unsafe (double Value,PhysicalCoreWindow Window)? MeasureSlot(bool copy,int source,int destination,bool lowLoadOnly,CancellationToken cancellation){
         var load=ReadHostLoad(cancellation);
-        if(lowLoadOnly&&(!(load is {} percent)||percent>15)){
+        if(lowLoadOnly&&IsBusy(load)){
             return null;
         }
         try{
@@ -118,7 +118,7 @@ internal static partial class PhysicalCoreProbe{
                         Math.Max(1,samples[samples.Count/2]);
                     var variation=samples.Count>1?100*(samples[(samples.Count-1)*9/10]-samples[(samples.Count-1)/10])/ticksPerIteration:0;
                     window=new(started,elapsed.TotalMilliseconds,iterations,copy?(long)iterations*BlockBytes:0,variation,load,
-                        Provisional:samples.Count<5||variation>20){
+                        Provisional:IsBusy(load)||samples.Count<5||variation>20){
                         MinimumBatchNanoseconds=!copy&&samples.Count>0?samples[0]*1e9/Stopwatch.Frequency:null,
                         MaximumBatchNanoseconds=!copy&&samples.Count>0?samples[^1]*1e9/Stopwatch.Frequency:null
                     };
@@ -157,6 +157,8 @@ internal static partial class PhysicalCoreProbe{
         }
     }
 
+    /// <summary>ほかの処理が CPU を使っていて、確かな値を測れない。使用率を読めないときも、空いているとは見なさない。</summary>
+    internal static bool IsBusy(double? hostCpuPercent)=>hostCpuPercent is not <=15;
     private static double? ReadHostLoad(CancellationToken cancellation){
         if(!GetSystemTimes(out var idleBefore,out var kernelBefore,out var userBefore)){return null;}
         if(cancellation.WaitHandle.WaitOne(150)){cancellation.ThrowIfCancellationRequested();}

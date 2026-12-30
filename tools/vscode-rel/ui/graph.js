@@ -2,7 +2,7 @@ import { 要素, 図形, ボタン } from './dom.js';
 import { 層に配置 } from './layout.js';
 
 /** 長い文の後ろを「…」にする。長さ は半角の数で、全角は2つと数える。 */
-function 短く(文, 長さ) {
+export function 短く(文, 長さ) {
     const 字々 = [...文];
     const 幅 = 字 => 字.codePointAt(0) > 0xff ? 2 : 1;
     if (字々.reduce((計, 字) => 計 + 幅(字), 0) <= 長さ) {
@@ -31,6 +31,7 @@ export function 動く枠(中身, 変える) {
         枠.scrollLeft = 左 * 倍率 - 横;
         枠.scrollTop = 上 * 倍率 - 縦;
         倍.textContent = Math.round(倍率 * 100) + '%';
+        操作.知らせる?.();
     };
     // 枠は中身に合わせて縮むので、今の高さではなく、枠が取れる高さに合わせる。収まればスクロールバーは消えるので、その幅は引かない。
     const 全体 = () => 合わせる(Math.min((枠.offsetWidth - 6) / 幅, ((parseFloat(getComputedStyle(枠).maxHeight) || 枠.clientHeight) - 4) / 高さ, 1));
@@ -42,10 +43,10 @@ export function 動く枠(中身, 変える) {
         }
     }, { passive: false });
     枠.addEventListener('keydown', 出来事 => {
-        const 操作 = 出来事.target === 枠 && !出来事.ctrlKey && !出来事.altKey && !出来事.metaKey && { '+': () => 合わせる(倍率 * 1.25), '-': () => 合わせる(倍率 / 1.25), 0: 全体 }[出来事.key];
-        if (操作) {
+        const 押した = 出来事.target === 枠 && !出来事.ctrlKey && !出来事.altKey && !出来事.metaKey && { '+': () => 合わせる(倍率 * 1.25), '-': () => 合わせる(倍率 / 1.25), 0: 全体 }[出来事.key];
+        if (押した) {
             出来事.preventDefault();
-            操作();
+            押した();
         }
     });
     枠.addEventListener('pointerdown', 出来事 => {
@@ -65,10 +66,19 @@ export function 動く枠(中身, 変える) {
     });
     // 引いて動かした後の click は、背景を押したことにしない。
     枠.addEventListener('click', 出来事 => { if (引いた) { 引いた = false; 出来事.stopPropagation(); } }, { capture: true });
-    return {
+    const 操作 = {
         枠,
+        全体,
         道具: [ボタン('縮小', () => 合わせる(倍率 / 1.25), '控えめ'), ボタン('拡大', () => 合わせる(倍率 * 1.25), '控えめ'), ボタン('全体', 全体, '控えめ'), 倍],
         get 倍率() { return 倍率; },
+        /** ほかの枠と同じ倍率と位置にする。 */
+        そろえる: 元 => {
+            倍率 = 元.倍率;
+            変える(幅 * 倍率, 高さ * 倍率, 倍率);
+            倍.textContent = Math.round(倍率 * 100) + '%';
+            枠.scrollLeft = 元.枠.scrollLeft;
+            枠.scrollTop = 元.枠.scrollTop;
+        },
         /** 中身の元の大きさ(100% のとき)を決める。 */
         測る: (新しい幅, 新しい高さ) => {
             [幅, 高さ] = [新しい幅, 新しい高さ];
@@ -85,6 +95,14 @@ export function 動く枠(中身, 変える) {
             }
         }
     };
+    return 操作;
+}
+/** 並べた2つの枠を、同じ倍率と位置で動かす。隠れている枠は、見えたときに合わせる。 */
+export function 連動(一, 二) {
+    for (const [元, 先] of [[一, 二], [二, 一]]) {
+        元.知らせる = () => 先.枠.clientWidth > 0 && 先.そろえる(元);
+        元.枠.addEventListener('scroll', () => 先.枠.clientWidth > 0 && (先.枠.scrollLeft !== 元.枠.scrollLeft || 先.枠.scrollTop !== 元.枠.scrollTop) && 先.そろえる(元));
+    }
 }
 function 図の枠(絵, 幅, 高さ) {
     const 枠 = 動く枠(絵, (横, 縦) => { 絵.setAttribute('width', 横); 絵.setAttribute('height', 縦); });

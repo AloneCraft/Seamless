@@ -3,7 +3,7 @@ import { 表, 一覧 } from '../grid.js';
 import { 行の変更, 入力値, 表示値 } from '../rows.js';
 import { IDE } from '../host.js';
 import { アイコン } from '../icons.js';
-import { 種類, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
+import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
 export async function ツリー(文脈, システム = false) {
@@ -12,7 +12,7 @@ export async function ツリー(文脈, システム = false) {
     // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
     const 段なし = items.length === 1 && !items[0].name;
     const 状態 = 変更を引く(文脈.変更?.());
-    const 定義の釦 = 物 => 物.schema !== 'System' && ボタン('C# の定義を開く', () => 定義へ(文脈, 物.id).catch(誤り => エラー('C# の定義を開けません。\n' + 誤り.message)), '行の操作');
+    const 定義の釦 = 物 => 物.schema !== 'System' && ボタン('定義を開く', () => 定義へ(文脈, 物.id).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)), '行の操作');
     // 開いている所は、中身がそろってから渡す。先に空で出すと、読み直すたびに位置が動く。
     const 初めの読み = [];
     // 開閉は、読み直しても、利用者が決めたままにする。
@@ -23,11 +23,15 @@ export async function ツリー(文脈, システム = false) {
     };
     /** 1つの物。左の三角で列を出し、名前を押すと開く。 */
     const 項目 = 物 => {
-        const { 名, 印 } = 種類(物.kind);
+        const { 名, 印 } = 物の種類(物);
+        if (物.kind === 'Function') {
+            const { 画面, 引数 } = 開く先(物);
+            return 要素('button', { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: 名 + ' ' + 物.name, onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), 物.name + '()');
+        }
         const 変更 = 変更の印[状態(物)];
         const { 画面, 引数 } = 開く先(物);
         const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), 物.name, 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
-        if (物.kind === 'ScalarFunction' || 物.kind === 'StoredProcedure') {
+        if (値だけ(物)) {
             return 要素('div.行', {}, 釦, 定義の釦(物));
         }
         const 列々 = 要素('div');
@@ -61,9 +65,8 @@ export async function ツリー(文脈, システム = false) {
             読んだ = true;
             try {
                 const 条件 = { databaseId: DB.id, schema: スキーマ.name };
-                const { 物々, 関数 } = await 中身を読む(文脈.要求, 条件);
-                入れ替え(中, 物々.map(項目),
-                    関数.map(物 => 要素('button', { type: 'button', 'data-key': 文脈.鍵?.('関数', { 名: 物.name, target: 物.target }), title: 種類('Function').名 + ' ' + 物.name, onclick: () => 文脈.開く('関数', { 名: 物.name, target: 物.target }) }, アイコン(種類('Function').印), 物.name + '()')));
+                入れ替え(中, (await 中身を読む(文脈.要求, 条件)).map(({ 鍵, 名, 文, 印, 物々, 開く }) =>
+                    開く枠('見出し ' + スキーマ.name + ' ' + 鍵, 開く, 要素('summary', { title: 文 ?? '' }, アイコン(印), 名, 要素('span.薄い', {}, ' ' + 物々.length)), 物々.map(項目))));
                 文脈.選択を示す?.();
             } catch (誤り) {
                 読んだ = false;
@@ -107,7 +110,7 @@ async function 表を描く(場所, { 名, id = 名 }, 文脈) {
     const 絞り = 要素('span.道具の組');
     const 変えた数 = 要素('span.注意');
     const 続きを読むボタン = ボタン('続きの行を読み込む', 続きを読む, '控えめ');
-    const 案内 = 要素('p.薄い', { hidden: true }, '末尾の ＊ の行に書くと追加。矢印・Enter・Tab で移動、F2 で文字の編集、Alt+Enter で改行、Esc で取り消し、Alt+Delete で行の削除、Ctrl+S で保存。行番号で行を選んで Ctrl+C、＊ の行に Ctrl+V で複数行を追加。');
+    const 案内 = 要素('p.薄い', { hidden: true }, '末尾の ＊ の行に書くと追加。矢印・Enter・Tab で移動、F2 で文字の編集、Alt+Enter で改行、Esc で取り消し、Alt+Delete で行の削除、Ctrl+S で保存。Shift+↑↓ と Shift+Space で行を選び、Delete で選んだ行を削除。左端の列で ← を押すと行番号へ移り、Ctrl+C でコピー、＊ の行に Ctrl+V で複数行を追加。');
     const 注意 = 要素('p.注意', { hidden: true }, '取引を通さない表です。保存の途中で失敗しても、それまでの書き込みは取り消せません。同時に行われた他の変更も、見つけられないことがあります。');
     入れ替え(場所, 要素('div.道具', {}, 保存, 元に戻す, ボタン('読み直す', 読み直す, '控えめ'), ボタン('使い方', () => { 案内.hidden = !案内.hidden; }, '控えめ'), 絞り, 変えた数), 案内, 注意, 作業.場所, 競合欄, 枠, 続きを読むボタン);
 
@@ -301,7 +304,7 @@ async function 対象を描く(場所, { 名, id, 種類 }, 文脈) {
         const 手続きか = 種類 === 'StoredProcedure';
         入れ替え(下,
             // 列とキーと制約は、左の一覧で見せる。ここでは繰り返さない。
-            要素('div.道具', {}, !手続きか && ボタン('実行', 実行), !String(id).startsWith('System.') && ボタン('C# の定義を開く', () => 作業.実行('C# の定義を探しています。', () => 定義へ(文脈, id)), '控えめ')),
+            要素('div.道具', {}, !手続きか && ボタン('実行', 実行), !String(id).startsWith('System.') && ボタン('定義を開く', () => 作業.実行('定義を探しています。', () => 定義へ(文脈, id)), '控えめ')),
             引数の入力(手続きか ? [] : 詳細.parameters, 引数欄),
             手続きか && [
                 要素('p', {}, '手続きは、この画面からは実行できません。'),

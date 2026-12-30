@@ -13,6 +13,12 @@ public sealed partial class ManagementService{
     public Task<PhysicalCacheProbeReading> MeasurePhysicalCacheAsync(UserAccount user,PhysicalCacheProbeRequest request,CancellationToken cancellation)=>
         this.RunPhysicalMeasurementAsync(user,token=>PhysicalCoreProbe.MeasureCache(request,token),cancellation);
 
+    public Task<PhysicalMemoryProbeReading> MeasurePhysicalMemoryAsync(UserAccount user,PhysicalMemoryProbeRequest request,CancellationToken cancellation)=>
+        this.RunPhysicalMeasurementAsync(user,token=>PhysicalCoreProbe.MeasureMemory(request,token),cancellation);
+
+    public Task<PhysicalDiskProbeReading> MeasurePhysicalDiskAsync(UserAccount user,PhysicalDiskProbeRequest request,CancellationToken cancellation)=>
+        this.RunPhysicalMeasurementAsync(user,token=>PhysicalCoreProbe.MeasureDisk(request,token),cancellation);
+
     private async Task<TResult> RunPhysicalMeasurementAsync<TResult>(UserAccount user,Func<CancellationToken,TResult> measure,CancellationToken cancellation){
         this.AuthorizeQueryTrace(user);
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(cancellation,this.resourceReadStopping.Token);

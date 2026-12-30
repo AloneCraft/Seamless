@@ -220,7 +220,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 await this.Send(stream,request.Id,"result",placementResult,operationToken);return;
             }
             if(request.Operation is "queryTrace" or "watchQueryTrace" or "queryResourceHeat" or "readPhysicalHost" or
-                "measurePhysicalCores" or "measurePhysicalCache" or "measurePhysicalPairSmoke" or "surveyPhysicalInterference"){
+                "measurePhysicalCores" or "measurePhysicalCache" or "measurePhysicalMemory" or "measurePhysicalDisk" or "measurePhysicalPairSmoke" or "surveyPhysicalInterference"){
                 if(this.execution is{} traceAdmission){executionLease=await traceAdmission.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
                 user=Authenticate();
                 async Task<object> ReadTraceAsync(){
@@ -230,6 +230,8 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                     if(request.Operation=="measurePhysicalPairSmoke"){return await this.service.MeasurePhysicalPairSmokeAsync(user,ManagementJson.ReadRequest<PhysicalPairSmokeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
                     if(request.Operation=="surveyPhysicalInterference"){return await this.service.SurveyPhysicalInterferenceAsync(user,ManagementJson.ReadRequest<PhysicalInterferenceRequest>(request.Payload),operationToken).ConfigureAwait(false);}
                     if(request.Operation=="measurePhysicalCache"){return await this.service.MeasurePhysicalCacheAsync(user,ManagementJson.ReadRequest<PhysicalCacheProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalMemory"){return await this.service.MeasurePhysicalMemoryAsync(user,ManagementJson.ReadRequest<PhysicalMemoryProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
+                    if(request.Operation=="measurePhysicalDisk"){return await this.service.MeasurePhysicalDiskAsync(user,ManagementJson.ReadRequest<PhysicalDiskProbeRequest>(request.Payload),operationToken).ConfigureAwait(false);}
                     if(request.Operation=="queryTrace"){return await this.service.QueryTraceAsync(user,ManagementJson.ReadRequest<QueryTraceQuery>(request.Payload),operationToken).ConfigureAwait(false);}
                     using var watch=this.service.BeginQueryTraceWatch(user,ManagementJson.ReadRequest<QueryTraceWatchQuery>(request.Payload));
                     return await watch.WaitAsync(operationToken).ConfigureAwait(false);

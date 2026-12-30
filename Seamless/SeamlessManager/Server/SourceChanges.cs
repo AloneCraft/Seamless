@@ -4,7 +4,7 @@ namespace Seamless.Management.Server;
 /// <summary>ソースの誤り。Line と Column は1から数える。</summary>
 internal sealed record SourceProblem(string File,int Line,int Column,string Message);
 /// <summary>動いている DB と今のソースの違い。State は Added・Changed・Removed。</summary>
-internal sealed record SourceChange(string Id,string Name,string Kind,string State);
+internal sealed record SourceChange(string Id,string Name,string Kind,string State,bool UsesRelation=false);
 /// <summary>Files は変わったファイル。Problems があるときは、物ごとの違いを調べない。</summary>
 internal sealed record SourceChangeList(string[] Files,SourceProblem[] Problems,SourceChange[] Objects);
 /// <summary>動いている DB の定義と、今の Schema プロジェクトのソースを比べる。ビルドはしない。</summary>
@@ -19,16 +19,16 @@ internal static class SourceChanges{
         var problems=ReadProblems(source);
         if(problems.Length>0){return new(files,problems,[]);}
         var old=DatabaseDesigner.DescribeObjects(running);
-        Dictionary<string,(string Name,string Kind,string Text)> now;
+        Dictionary<string,(string Name,string Kind,string Text,bool UsesRelation)> now;
         // DB クラスの名前を変えた途中などは、今のソースから DB を読めない。
         try{now=DatabaseDesigner.DescribeObjects(running with{Source=source});}
         catch(ManagementException error){return new(files,[new(files[0],1,1,error.Message)],[]);}
         var objects=new List<SourceChange>();
         foreach(var (id,item) in now){
-            if(!old.TryGetValue(id,out var previous)){objects.Add(new(id,item.Name,item.Kind,"Added"));}
-            else if(previous!=item){objects.Add(new(id,item.Name,item.Kind,"Changed"));}
+            if(!old.TryGetValue(id,out var previous)){objects.Add(new(id,item.Name,item.Kind,"Added",item.UsesRelation));}
+            else if(previous!=item){objects.Add(new(id,item.Name,item.Kind,"Changed",item.UsesRelation));}
         }
-        objects.AddRange(old.Where(pair=>!now.ContainsKey(pair.Key)).Select(static pair=>new SourceChange(pair.Key,pair.Value.Name,pair.Value.Kind,"Removed")));
+        objects.AddRange(old.Where(pair=>!now.ContainsKey(pair.Key)).Select(static pair=>new SourceChange(pair.Key,pair.Value.Name,pair.Value.Kind,"Removed",pair.Value.UsesRelation)));
         return new(files,[],[..objects.OrderBy(static item=>item.Id,StringComparer.Ordinal)]);
     }
     internal static SourceProblem[] ReadProblems(SourceSnapshot source){

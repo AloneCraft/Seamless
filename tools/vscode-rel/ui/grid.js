@@ -38,9 +38,10 @@ function 列幅(表の要素) {
 }
 /**
  * セルの移動と行の選択。選んだだけのセルでは矢印が隣へ動き、F2 か、もう一度のクリックで文字の編集に入る。
- * 取り消す(欄) は Esc、行を消す(tr々) は Alt+Delete と行番号での Delete、保存() は Ctrl+S、選ぶ(tr, 範囲, 追加) は行番号の操作で呼ぶ。
+ * 取り消す(欄) は Esc、行を消す(tr々) は Alt+Delete と Delete、保存() は Ctrl+S、選ぶ(tr, 範囲, 追加) は行を選ぶ操作、解く() は選択を外すときに呼ぶ。
+ * セルでは Shift+↑↓ と Shift+Space で行を選び、選んだ行は Delete で消す。値を打っている途中のキーは、文字の操作に使う。
  */
-function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 選んだ行 }) {
+function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く, 選んだ行 }) {
     let 文字編集 = null;
     let 引いている = false;
     const 欄を探す = td => td?.querySelector('.入力');
@@ -120,6 +121,7 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 選ん�
             const 位置 = 今のセル();
             止める();
             行を消す(行々);
+            解く();
             if (位置) {
                 セルへ(位置);
             } else {
@@ -136,8 +138,10 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 選ん�
             移る(行のセル(体.lastElementChild)[0]);
             return;
         }
+        // 選んだ行の上では、選んだ行を全部消す。選んでいない行の上では、その行だけを消す。
+        const 消す対象 = () => 選んだ行().includes(tr) ? 選んだ行() : [tr];
         if (altKey && !Ctrl && key === 'Delete' && 行を消す) {
-            消す([tr]);
+            消す(消す対象());
             return;
         }
         if (番号) {
@@ -168,8 +172,33 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 選ん�
         const 欄 = 欄を探す(td);
         const 動く = 次 => {
             止める();
+            解く();
             移る(次 ?? td);
         };
+        // 移った直後のように、値を丸ごと選んでいる間は、キーを行の操作に使える。
+        const 行の操作 = !欄 || (文字編集 !== 欄 && 欄.selectionStart === 0 && 欄.selectionEnd === 欄.value.length);
+        if (行の操作 && shiftKey && !Ctrl && !altKey) {
+            if (key === 'ArrowUp' || key === 'ArrowDown') {
+                止める();
+                const 次 = 縦(td, key === 'ArrowUp' ? -1 : 1);
+                if (次) {
+                    if (!選んだ行().includes(tr)) {
+                        選ぶ(tr, false, false);
+                    }
+                    選ぶ(次.parentElement, true, false);
+                    移る(次);
+                }
+                return;
+            } else if (key === ' ') {
+                止める();
+                選ぶ(tr, false, false);
+                return;
+            }
+        }
+        if (行の操作 && !shiftKey && !Ctrl && !altKey && key === 'Delete' && 行を消す && 選んだ行().includes(tr)) {
+            消す(選んだ行());
+            return;
+        }
         if (altKey && !Ctrl && key === 'Enter' && 欄?.tagName === 'TEXTAREA') {
             止める();
             欄.setRangeText('\n', 欄.selectionStart, 欄.selectionEnd, 'end');
@@ -199,6 +228,7 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 選ん�
                 止める();
                 選ぶ(tr, false, false);
                 番号へ(tr);
+                文字編集 = null;
             } else {
                 動く(横の差 ? 横(td, 横の差) : 縦(td, key === 'ArrowUp' ? -1 : 1));
             }
@@ -229,7 +259,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
     const 移動 = セル移動(体, {
         取り消す: 欄 => 取り消し方.get(欄)?.(),
         行を消す: 変更 && (tr々 => { tr々.map(tr => 消し方.get(tr)).forEach(処理 => 処理?.()); 変わった?.(); 描く(); }),
-        保存, 選ぶ, 選んだ行: () => [...体.rows].filter(tr => 選択.has(trの行.get(tr)))
+        保存, 選ぶ, 解く: () => { if (選択.size > 0) { 選択.clear(); 選択を見せる(); } }, 選んだ行: () => [...体.rows].filter(tr => 選択.has(trの行.get(tr)))
     });
     const 件数 = 要素('span.薄い');
     const 続き = ボタン('さらに表示', () => { 上限 += 一度に描く行数; 描く(); }, '控えめ');

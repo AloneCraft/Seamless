@@ -4,23 +4,23 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management;
 public static partial class DatabaseDesigner{
     /// <summary>表・ビュー・関数・手続きごとの、中身を表す文。空白と注釈の違いは含めない。鍵は C# の経路。</summary>
-    internal static Dictionary<string,(string Name,string Kind,string Text)> DescribeObjects(Definition definition){
-        var result=new Dictionary<string,(string,string,string)>(StringComparer.Ordinal);
+    internal static Dictionary<string,(string Name,string Kind,string Text,bool UsesRelation)> DescribeObjects(Definition definition){
+        var result=new Dictionary<string,(string,string,string,bool)>(StringComparer.Ordinal);
         foreach(var table in ReadRelationshipModel(definition).Tables){
-            result[table.Path]=(table.Name,"Table",JsonSerializer.Serialize(table,ManagementJson.Options));
+            result[table.Path]=(table.Name,"Table",JsonSerializer.Serialize(table,ManagementJson.Options),table.UsesRelation);
         }
         var compilation=Compilation(definition);
         foreach(var query in QueryMembers(compilation,definition)){
-            result.TryAdd(query.Path,(query.Member.Name,query.Kind,Words(query.Syntax)));
+            result.TryAdd(query.Path,(query.Member.Name,query.Kind,Words(query.Syntax),false));
         }
         foreach(var (item,file,declaration) in ReadRelationalDeclarations(definition)){
             var text=file.Text.Substring(declaration.Span.Start,declaration.Span.Length);
-            result.TryAdd(item.Id,(item.Name,item.Kind,string.Join(' ',text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries))));
+            result.TryAdd(item.Id,(item.Name,item.Kind,string.Join(' ',text.Split((char[]?)null,StringSplitOptions.RemoveEmptyEntries)),true));
         }
         // 手続きの受け手はスキーマへ結び付けず、宣言したクラスと名前で区別する。
         foreach(var method in ProcedureDeclarations(compilation)){
             var owner=string.Join('.',method.Ancestors().OfType<ClassDeclarationSyntax>().Reverse().Select(static type=>type.Identifier.ValueText));
-            result.TryAdd("procedure:"+owner+"."+method.Identifier.ValueText+"/"+method.ParameterList.Parameters.Count,(method.Identifier.ValueText,"StoredProcedure",Words(method)));
+            result.TryAdd("procedure:"+owner+"."+method.Identifier.ValueText+"/"+method.ParameterList.Parameters.Count,(method.Identifier.ValueText,"StoredProcedure",Words(method),false));
         }
         return result;
     }

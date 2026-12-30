@@ -57,10 +57,10 @@ test('手続きは引数・戻り値・本文を出し、実行ボタンを出�
             return { 文: 場所.文, ボタン: 場所.全部.filter(({ 種類: 名 }) => 名 === 'button').map(({ 文, title }) => 文 || title) };
         };
         const 手続き = await 描く('StoredProcedure', { returnType: 'System.Int64', viewSource: { originalCSharp: 'public long CountRows(int minimum)=>0;' } });
-        assert.deepEqual(手続き.ボタン, ['C# の定義を開く']);
+        assert.deepEqual(手続き.ボタン, ['定義を開く']);
         assert.match(手続き.文, /実行できません.*引数.*minimum.*int.*戻り値.*long.*元の C#.*CountRows/s);
         assert.match((await 描く('StoredProcedure', { returnType: undefined, parameters: [] })).文, /引数 ありません。 戻り値 なし/);
-        assert.deepEqual((await 描く('ScalarFunction', { returnType: 'System.Int32' })).ボタン, ['実行', 'C# の定義を開く']);
+        assert.deepEqual((await 描く('ScalarFunction', { returnType: 'System.Int32' })).ボタン, ['実行', '定義を開く']);
     } finally {
         [globalThis.document, globalThis.chrome] = 前;
     }

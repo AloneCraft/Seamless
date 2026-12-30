@@ -8,7 +8,7 @@ public static partial class Program{
         "auditEvents","auditSummaries","auditDelivery","auditReadBuffer","history",
         "catalogDatabases","catalogSchemas","catalogObjects","catalogQueries","catalogDetails","catalogPublishedDetails","catalogSource","functions","functionDetails","definitionInfo",
         "plans","queryPlans","executeAdHocQuery","executeObject","executeFunction","queryTrace","watchQueryTrace","queryExecutionHistory",
-        "queryResourceHeat","readPhysicalHost","measurePhysicalCores","measurePhysicalCache","measurePhysicalPairSmoke","surveyPhysicalInterference","savePhysicalPlacementMeasurements",
+        "queryResourceHeat","readPhysicalHost","measurePhysicalCores","measurePhysicalCache","measurePhysicalMemory","measurePhysicalDisk","measurePhysicalPairSmoke","surveyPhysicalInterference","savePhysicalPlacementMeasurements",
         "startStoreMove","readStoreMoves","storePlacementComparison","readDatabaseCalibrationSettings","saveDatabaseCalibrationSettings",
         "databaseBackups","saveDatabaseBackupSchedule","saveDatabaseRehearsalSchedule","databaseBackupOperation"
     };

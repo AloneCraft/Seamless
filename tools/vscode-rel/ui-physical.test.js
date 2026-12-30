@@ -41,7 +41,7 @@ async function 開く(ファイル, 名, 返事, 対象 = 'development', 引数 
     return { 場所, 記録, 操作 };
 }
 const 釦 = (場所, 文) => {
-    const 見つけた = 場所.全部.find(子 => 子.種類 === 'button' && (子.文 === 文 || 子.属性['aria-label'] === 文));
+    const 見つけた = 場所.全部.find(子 => (子.種類 === 'button' || 子.属性.role === 'button') && (子.文 === 文 || 子.属性['aria-label'] === 文));
     assert.ok(見つけた, 文 + ' のボタンがありません: ' + 場所.文);
     return 見つけた;
 };
@@ -123,7 +123,7 @@ test('影響の表は、割合を百分率で、大きい順に出し、値の�
 });
 
 test('CPU の組は、コアの代表を先にして、重ねずに全部を測る', async () => {
-    const { 組の順 } = await import('./ui/views/physical.js');
+    const { 組の順 } = await import('./ui/estimate.js');
     const 組々 = 組の順(PC().lanes, 番号々(4));
     assert.deepEqual(組々[0], ['0,0', '0,2']);
     assert.equal(new Set(組々.map(組 => [...組].sort().join())).size, 6);
@@ -132,7 +132,7 @@ test('CPU の組は、コアの代表を先にして、重ねずに全部を測�
 });
 
 test('輪と格子の形だけを、つながりとして推定する', async () => {
-    const { 接続の形, つながりの推定 } = await import('./ui/views/physical.js');
+    const { 接続の形, つながりの推定 } = await import('./ui/estimate.js');
     const 輪 = 数 => Array.from({ length: 数 }, (_, 番号) => new Set([(番号 + 1) % 数, (番号 + 数 - 1) % 数]));
     assert.equal(接続の形(輪(6)), 'リング');
     assert.equal(接続の形(輪(4)), null);
@@ -143,16 +143,16 @@ test('輪と格子の形だけを、つながりとして推定する', async ()
         const 離れ = Math.min(差 + 1, 5 - 差);
         return [[一, 二].sort().join('\n'), { roundTripNanoseconds: 離れ * 50, latencyWindow: { ...窓, provisional: 参考 } }];
     })));
-    assert.match(つながりの推定(代表, 結果(false)), /^推定: リング/);
+    assert.match(つながりの推定(代表, 結果(false)), /^確定: リング/);
     assert.match(つながりの推定(代表, 結果(true)), /^暫定: リング/);
     assert.match(つながりの推定(代表, new Map()), /^判定保留/);
 });
 
-test('有効容量は、2つの測り方で一致したときだけ推定と呼ぶ', async () => {
-    const { 有効容量 } = await import('./ui/views/physical.js');
+test('有効容量は、2つの測り方で一致したときだけ確定と呼ぶ', async () => {
+    const { 有効容量 } = await import('./ui/estimate.js');
     const 点々 = (trial, 値々) => [50, 80, 90, 110, 120, 160].map((比, 番号) => ({ 比, trial, bytes: 比 * 10000, 値: 値々[番号], 参考: false, 詳細: false }));
     const 上がる = [4, 4, 4, 9, 10, 10];
-    assert.deepEqual(有効容量([...点々(0, 上がる), ...点々(1, 上がる)], 'L2 共有'), { 下: 900000, 上: 1100000, 確度: '推定' });
+    assert.deepEqual(有効容量([...点々(0, 上がる), ...点々(1, 上がる)], 'L2 共有'), { 下: 900000, 上: 1100000, 確度: '確定' });
     assert.equal(有効容量(点々(0, 上がる), 'L2 共有').確度, '暫定');
     assert.equal(有効容量([...点々(0, [4, 4, 4, 4, 4, 4]), ...点々(1, [4, 4, 4, 4, 4, 4])], 'L2 共有'), null);
 });
@@ -176,8 +176,8 @@ test('物理構成: 影響の調査は探索完了まで続き、キャッシュ
             return { processor: 要求.processor, bytes: 要求.bytes, instructions: false, nanosecondsPerStep: state === 'Measured' ? 5 : null, state, effectiveBytesPerSecond: null, accessBytes: null, window: 窓 };
         }
     });
-    await 押す(場所, '0,0');
-    await 押す(場所, '0,2');
+    await 押す(場所, '論理 CPU 0,0');
+    await 押す(場所, '論理 CPU 0,2');
     await 押す(場所, 'ほかの通信の影響を調べる');
     await 待つ(500);
     assert.deepEqual(記録.filter(([名]) => 名 === 'surveyPhysicalInterference').map(([, 値]) => 値.steps), [0, 8, 8, 8]);
@@ -295,4 +295,52 @@ test('操作の失敗は窓で出し、読みの失敗は、中身があると�
     assert.match(作業.場所.文, /保存できません/);
     エラーの出し方(undefined);
     ソースの開き方(undefined);
+});
+
+test('まとめて測る: 書く場所を確かめてから順に測り、混んでいる間は待つか選べ、中止した続きから再開する', async () => {
+    const 値 = value => ({ value, minimum: value, maximum: value, samples: 5, variationPercent: 1 });
+    let 混雑 = Infinity;
+    let 止める = true;
+    const { 場所, 記録, 操作 } = await 開く('physical', '物理構成', {
+        readPhysicalHost: () => PC(), readStoreMoves: () => [],
+        measurePhysicalDisk: ({ volume, run }) => ({ volume, directory: volume + 'Seamless', bytes: 100, state: volume === 'D:\\' ? 'NoSpace' : run ? 'Measured' : 'Ready', hostCpuPercent: 1, sequentialBytesPerSecond: 値(1e9), randomNanoseconds: 値(1e5) }),
+        measurePhysicalMemory: ({ processor, lowLoadOnly }) => lowLoadOnly && 混雑-- > 0 ? { processor, state: 'HostLoad', hostCpuPercent: 22 } : { processor, state: 'Measured', hostCpuPercent: 1, threads: 2, latencyNanoseconds: 値(80), singleBytesPerSecond: 値(1e10), totalBytesPerSecond: 値(5e10) },
+        measurePhysicalCores: ({ source, destination }) => {
+            if (止める) {
+                throw 誤り('Busy', '別の計測が動いています');
+            }
+            return { sourceProcessor: source, destinationProcessor: destination, roundTripNanoseconds: 50, transferBytesPerSecond: 1e10, latencyWindow: 窓, bandwidthWindow: 窓 };
+        }
+    });
+    document.body.showModal = () => { };
+    仮の要素.prototype.showModal = function () { this.開いている = true; };
+    仮の要素.prototype.close = function () { this.処理.close(); };
+    仮の要素.prototype.focus = () => { };
+    仮の要素.prototype.querySelector = function () { return this; };
+    const まとめ = () => 場所.全部.find(子 => 子.種類 === 'button' && /^(まとめて測る|続きを測る)/.test(子.文));
+    まとめ().処理.click();
+    await 待つ();
+    const 窓の中 = document.body.子.at(-1);
+    assert.match(窓の中.文, /C:\\Seamless/);
+    assert.match(窓の中.文, /D:\\Seamless（空きが少ないため、測りません）/);
+    assert.ok(!記録.some(([名, 値]) => 名 === 'measurePhysicalDisk' && 値.run), '答える前には書かない');
+    await 押す(窓の中, '測る');
+    await 待つ(50);
+    assert.match(場所.文, /CPU を 22% 使っています。15% 以下になるのを待っています/);
+    assert.ok(!記録.some(([名, 値]) => 名 === 'measurePhysicalDisk' && 値.run), '混んでいる間は進まない');
+    // 空くまで待てない PC でも、選べば先へ進める。
+    await 押す(場所, '待たずに測る（結果は「暫定」になります）');
+    await 待つ(1700);
+    assert.doesNotMatch(場所.文, /待っています/);
+    assert.deepEqual(記録.filter(([名]) => 名 === 'measurePhysicalMemory').map(([, 値]) => 値.lowLoadOnly), [true, false]);
+    assert.deepEqual(記録.filter(([名, 値]) => 名 === 'measurePhysicalDisk' && 値.run).map(([, 値]) => 値.volume), ['C:\\']);
+    assert.match(場所.文, /メモリの速さ（実測）/);
+    assert.match(まとめ().文, /^続きを測る/);
+    止める = false;
+    まとめ().処理.click();
+    await 待つ(100);
+    assert.equal(記録.filter(([名]) => 名 === 'measurePhysicalMemory').length, 2, '測り終えた物は測り直さない');
+    assert.match(まとめ().文, /全部測りました/);
+    assert.equal(まとめ().disabled, true);
+    操作.片付ける();
 });

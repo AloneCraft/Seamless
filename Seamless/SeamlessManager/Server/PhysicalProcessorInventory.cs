@@ -5,7 +5,9 @@ namespace Seamless.Management.Server;
 
 internal static class PhysicalProcessorInventory{
     private const int ProcessorCore=0;
+    private const int NumaNode=1;
     private const int Cache=2;
+    private const int Package=3;
     private static int AffinitySize=>IntPtr.Size+8;
 
     internal static ResourceLane[] Read(List<string> diagnostics,CancellationToken cancellation){
@@ -20,7 +22,66 @@ internal static class PhysicalProcessorInventory{
         return [];
     }
 
+    /// <summary>CPU の部品（ソケット）、NUMA、コアの区分を読む。</summary>
+    internal static (PhysicalProcessorPackage[] Packages,PhysicalNumaNode[] Nodes,PhysicalCoreKind[] Kinds) ReadGroups(CancellationToken cancellation){
+        if(OperatingSystem.IsWindows()&&Environment.Is64BitProcess){
+            using var key=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\CentralProcessor\0");
+            var name=(key?.GetValue("ProcessorNameString") as string)?.Trim();
+            var megahertz=key?.GetValue("~MHz") as int?;
+            var packages=new List<PhysicalProcessorPackage>();
+            var nodes=new List<PhysicalNumaNode>();
+            var kinds=new List<PhysicalCoreKind>();
+            ReadWindows(Package,cancellation,(_,processors)=>packages.Add(new(packages.Count,name,megahertz,processors)));
+            ReadWindows(NumaNode,cancellation,(entry,processors)=>nodes.Add(new(Marshal.ReadInt32(entry,8),processors)));
+            ReadWindows(ProcessorCore,cancellation,(entry,processors)=>kinds.Add(new(processors,Marshal.ReadByte(entry,9))));
+            return ([..packages],[..nodes],[..kinds]);
+        }
+        return OperatingSystem.IsLinux()?ReadLinuxGroups(cancellation):([],[],[]);
+    }
+
+    private static (PhysicalProcessorPackage[],PhysicalNumaNode[],PhysicalCoreKind[]) ReadLinuxGroups(CancellationToken cancellation){
+        const string root="/sys/devices/system";
+        var name=File.ReadLines("/proc/cpuinfo").FirstOrDefault(line=>line.StartsWith("model name",StringComparison.Ordinal))?.Split(':',2)[^1].Trim();
+        var packages=new SortedDictionary<int,List<string>>();
+        var cores=new Dictionary<string,string[]>(StringComparer.Ordinal);
+        foreach(var cpu in Directory.EnumerateDirectories(root+"/cpu","cpu*")){
+            cancellation.ThrowIfCancellationRequested();
+            var package=Path.Combine(cpu,"topology","physical_package_id");
+            var siblings=Path.Combine(cpu,"topology","thread_siblings_list");
+            if(!int.TryParse(Path.GetFileName(cpu).AsSpan(3),out var number)||!File.Exists(package)||!File.Exists(siblings)){continue;}
+            if(int.TryParse(File.ReadAllText(package).Trim(),out var owner)&&owner>=0){
+                if(!packages.TryGetValue(owner,out var members)){packages.Add(owner,members=[]);}
+                members.Add("cpu"+number);
+            }
+            var list=File.ReadAllText(siblings).Trim();
+            cores.TryAdd(list,LinuxProcessors(list));
+        }
+        var nodes=Directory.Exists(root+"/node")?Directory.EnumerateDirectories(root+"/node","node*")
+            .Where(path=>int.TryParse(Path.GetFileName(path).AsSpan(4),out _))
+            .Select(path=>new PhysicalNumaNode(int.Parse(Path.GetFileName(path).AsSpan(4),System.Globalization.CultureInfo.InvariantCulture),LinuxProcessors(File.ReadAllText(Path.Combine(path,"cpulist")).Trim())))
+            .OrderBy(node=>node.Number).ToArray():[];
+        // 2種類のコアを持つ Intel の CPU だけ、省電力のコアの一覧が別のファイルになる。
+        const string efficient="/sys/devices/cpu_atom/cpus";
+        var atoms=File.Exists(efficient)?LinuxProcessors(File.ReadAllText(efficient).Trim()).ToHashSet(StringComparer.Ordinal):[];
+        return ([..packages.Select(item=>new PhysicalProcessorPackage(item.Key,name,null,[..item.Value]))],nodes,
+            [..cores.Values.Where(members=>members.Length>0).Select(members=>new PhysicalCoreKind(members,atoms.Count==0||members.Any(atoms.Contains)?0:1))]);
+    }
+
     private static List<ResourceLane> ReadWindows(int relation,CancellationToken cancellation){
+        var result=new List<ResourceLane>();
+        ReadWindows(relation,cancellation,(entry,processors)=>{
+            if(relation==ProcessorCore){
+                result.Add(Core(result.Count,processors,"GetLogicalProcessorInformationEx"));
+            }else{
+                var level=Marshal.ReadByte(entry,8);
+                var kind=Marshal.ReadInt32(entry,16) switch{0=>"統合",1=>"命令",2=>"データ",_=>"種別不明"};
+                result.Add(SharedCache(result.Count,level,kind,unchecked((uint)Marshal.ReadInt32(entry,12)).ToString(),processors,"GetLogicalProcessorInformationEx"));
+            }
+        });
+        return result;
+    }
+
+    private static void ReadWindows(int relation,CancellationToken cancellation,Action<IntPtr,string[]> add){
         var bytes=0;
         GetLogicalProcessorInformationEx(relation,IntPtr.Zero,ref bytes);
         if(bytes<=0){throw new System.ComponentModel.Win32Exception();}
@@ -30,7 +91,6 @@ internal static class PhysicalProcessorInventory{
             if(!GetLogicalProcessorInformationEx(relation,buffer,ref received)||received>bytes){
                 throw new System.ComponentModel.Win32Exception();
             }
-            var result=new List<ResourceLane>();
             var affinityOffset=relation==Cache?40:32;
             for(var offset=0;offset<received;){
                 cancellation.ThrowIfCancellationRequested();
@@ -39,8 +99,8 @@ internal static class PhysicalProcessorInventory{
                 var size=Marshal.ReadInt32(entry,4);
                 if(size<affinityOffset+AffinitySize||size>received-offset){throw new IOException("CPU 構成のレコード長が不正です。");}
                 var affinityCount=(ushort)Marshal.ReadInt16(entry,affinityOffset-2);
-                // 古い Windows のキャッシュレコードは GroupCount が予約領域で、マスクは一つ。
-                if(relation==Cache&&affinityCount==0){affinityCount=1;}
+                // 古い Windows のキャッシュと NUMA のレコードは GroupCount が予約領域で、マスクは一つ。
+                if(relation is Cache or NumaNode&&affinityCount==0){affinityCount=1;}
                 if(affinityCount==0||affinityCount>(size-affinityOffset)/AffinitySize){
                     throw new IOException("CPU 構成のマスク数が不正です。");
                 }
@@ -54,16 +114,9 @@ internal static class PhysicalProcessorInventory{
                         mask&=mask-1;
                     }
                 }
-                if(relation==ProcessorCore&&processors.Count>0){
-                    result.Add(Core(result.Count,processors,"GetLogicalProcessorInformationEx"));
-                }else if(relation==Cache&&processors.Count>0){
-                    var level=Marshal.ReadByte(entry,8);
-                    var kind=Marshal.ReadInt32(entry,16) switch{0=>"統合",1=>"命令",2=>"データ",_=>"種別不明"};
-                    result.Add(SharedCache(result.Count,level,kind,unchecked((uint)Marshal.ReadInt32(entry,12)).ToString(),processors,"GetLogicalProcessorInformationEx"));
-                }
+                if(processors.Count>0){add(entry,[..processors]);}
                 offset+=size;
             }
-            return result;
         }finally{Marshal.FreeHGlobal(buffer);}
     }
 

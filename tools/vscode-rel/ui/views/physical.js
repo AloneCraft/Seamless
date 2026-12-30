@@ -1,6 +1,8 @@
 import { 要素, 図形, ボタン, 入れ替え, 作業欄, 確認, 日時, 数, 大きさ } from '../dom.js';
 import { 一覧 } from '../grid.js';
-import { 図, 折れ線 } from '../graph.js';
+import { 折れ線, 動く枠, 連動 } from '../graph.js';
+import { 構成を作る, 図の中身, 構成の要約, 時間の文 } from '../hardware.js';
+import { CPU々, 容量, コアの区分, 値の確かさ, 組の鍵, 組の順, つながりの推定, 近い組の推定, 有効容量, 切りのよい大きさ, キャッシュの種, キャッシュの点々 } from '../estimate.js';
 import { 中央値 } from '../layout.js';
 import { 固定の判断, 保存先の中身, 欠測の状態, 診断を文に } from '../words.js';
 import { 小数, 説明 } from './plan.js';
@@ -9,9 +11,8 @@ const KiB = 1024;
 const MiB = 1024 * KiB;
 const 組の上限 = 28;
 const 影響の上限 = 180000;
-const CPU々 = 線 => 線.topology?.Processors?.split(';') ?? [];
-const 含む = (外, 内) => 内.every(番号 => 外.has(番号));
-const 容量 = 線 => Number(線.topology?.CacheSize) || 0;
+// この幅より広ければ、OS の構成と実測からの推定を左右に並べる。
+const 並べる幅 = 1400;
 const 割合 = 値 => 値 === null || 値 === undefined ? '' : Math.round(値 * 1000) / 10;
 const 項目の表 = 行々 => 一覧([{ 名: '項目', 値: ([項目]) => 項目 }, { 名: '値', 値: ([, 値]) => 値 }], 行々.filter(([, 値]) => 値 !== null && 値 !== undefined && 値 !== ''));
 const 折り = (題, 中身, 開く = false) => 要素('details', { open: 開く }, 要素('summary', {}, 題), 中身);
@@ -19,216 +20,6 @@ const 待つ = (ミリ秒, 中止) => new Promise(次 => {
     const 時計 = setTimeout(次, ミリ秒);
     中止.addEventListener('abort', () => { clearTimeout(時計); 次(); }, { once: true });
 });
-
-/**
- * キャッシュの共有関係から、外側ほど広く共有する入れ子を作る。
- * 名を付ける(線) は枠に出す文、確かか(線) は枠を実線にするかを返す。釦 は論理 CPU から押しボタンへの対応。
- */
-function CPUの図(線々, 選ばれた, 選ぶ, 名を付ける, 確かか) {
-    const 核 = 線々.filter(線 => 線.kind === 'PhysicalCore');
-    const 囲み = 線々.filter(線 => 線.kind === 'SharedCache').map(線 => ({ 線, 番号: new Set(CPU々(線)) })).filter(({ 番号 }) => 番号.size > 0)
-        .sort((左, 右) => 右.番号.size - 左.番号.size || 右.線.label.localeCompare(左.線.label));
-    const 根 = { 子: [], 番号: null };
-    const 釦 = new Map();
-    for (const 項目 of 囲み) {
-        let 親 = 根;
-        for (let 次; (次 = 親.子.find(子 => 含む(子.番号, [...項目.番号])));) {
-            親 = 次;
-        }
-        const 名 = 名を付ける(項目.線);
-        // 同じ CPU が使うキャッシュは、1つの枠にまとめる。
-        if (親.番号?.size === 項目.番号.size) {
-            親.名 += '・' + 名;
-            親.確か &&= 確かか(項目.線);
-        } else {
-            親.子.push({ 番号: 項目.番号, 名, 確か: 確かか(項目.線), 子: [] });
-        }
-    }
-    const 押す = 番号 => {
-        const 物 = 要素('button.控えめ', { type: 'button', 'aria-pressed': String(選ばれた.includes(番号)), title: '論理 CPU ' + 番号, onclick: () => 選ぶ(番号) }, 番号);
-        釦.set(番号, 物);
-        return 物;
-    };
-    const 核の箱 = 線 => 要素('div.囲み', {}, 要素('span', {}, 線.label), CPU々(線).map(押す));
-    const 箱 = 節 => {
-        const 残り = 核.filter(線 => 含む(節.番号, CPU々(線)) && !節.子.some(子 => 含む(子.番号, CPU々(線))));
-        return 要素('div.囲み' + (節.確か ? '' : '.未確認'), {}, 要素('span', {}, 節.名), 節.子.map(箱), 残り.map(核の箱));
-    };
-    const 外 = 核.filter(線 => !根.子.some(子 => 含む(子.番号, CPU々(線))));
-    return { 場所: 要素('div.CPU図', {}, 根.子.map(箱), 外.map(核の箱)), 釦 };
-}
-
-const 組の鍵 = (一, 二) => [一, 二].sort().join('\n');
-/** 測る組の順番。コアごとの代表の組を先にして、短い時間で全体の形が分かるようにする。 */
-export function 組の順(線々, 使える) {
-    const 許可 = new Set(使える);
-    const 核々 = 線々.filter(線 => 線.kind === 'PhysicalCore').map(線 => CPU々(線).filter(番号 => 許可.has(番号))).filter(核 => 核.length > 0);
-    const 済み = new Set();
-    const 組々 = [];
-    const 足す = (一, 二) => {
-        const 鍵 = 組の鍵(一, 二);
-        if (一 !== 二 && !済み.has(鍵)) {
-            済み.add(鍵);
-            組々.push([一, 二]);
-        }
-    };
-    const 全部を足す = 番号々 => 番号々.forEach((一, 位置) => 番号々.slice(位置 + 1).forEach(二 => 足す(一, 二)));
-    全部を足す(核々.map(核 => 核[0]));
-    核々.forEach(全部を足す);
-    全部を足す(核々.flat());
-    return 組々;
-}
-/** 隣り合うコアの関係から、輪か格子の形を見つける。どちらでもなければ null。 */
-export function 接続の形(隣々) {
-    const 距離を測る = 始 => {
-        const 距離 = 隣々.map(() => -1);
-        const 待ち = [始];
-        距離[始] = 0;
-        for (const 今 of 待ち) {
-            for (const 次 of 隣々[今]) {
-                if (距離[次] < 0) {
-                    距離[次] = 距離[今] + 1;
-                    待ち.push(次);
-                }
-            }
-        }
-        return 距離;
-    };
-    const 距離々 = 隣々.map((_, 番号) => 距離を測る(番号));
-    const 角々 = 隣々.flatMap((隣, 番号) => 隣.size === 2 ? [番号] : []);
-    if (距離々[0].includes(-1)) {
-        return null;
-    }
-    // 4つの輪は、2×2 の格子と区別できない。
-    if (角々.length === 隣々.length) {
-        return 角々.length === 4 ? null : 'リング';
-    }
-    if (角々.length !== 4) {
-        return null;
-    }
-    const 元 = 角々[0];
-    for (const 角 of 角々.slice(1)) {
-        const 幅 = 距離々[元][角];
-        const 位置々 = 隣々.map((_, 番号) => {
-            const x = (距離々[元][番号] - 距離々[角][番号] + 幅) / 2;
-            return [x, 距離々[元][番号] - x];
-        });
-        const 高さ = Math.max(...位置々.map(([, y]) => y));
-        const 収まる = 位置々.every(([x, y]) => Number.isInteger(x) && x >= 0 && x <= 幅 && y >= 0) && new Set(位置々.map(String)).size === 隣々.length;
-        if (収まる && 幅 > 0 && 高さ > 0 && (幅 + 1) * (高さ + 1) === 隣々.length && 隣々.every((隣, 番号) => {
-            const [x, y] = 位置々[番号];
-            return 隣.size === (x > 0) + (x < 幅) + (y > 0) + (y < 高さ) && [...隣].every(次 => Math.abs(位置々[次][0] - x) + Math.abs(位置々[次][1] - y) === 1);
-        })) {
-            return `メッシュ ${幅 + 1}×${高さ + 1}`;
-        }
-    }
-    return null;
-}
-/** 代表のコアの全部の組を測り、往復時間の範囲が重ならない境目から、つながり方を推定する。 */
-export function つながりの推定(代表々, 結果) {
-    const 全 = 代表々.length * (代表々.length - 1) / 2;
-    const 辺々 = [];
-    代表々.forEach((一, 左) => 代表々.slice(左 + 1).forEach((二, 差) => {
-        const 値 = 結果.get(組の鍵(一, 二));
-        if (値?.latencyWindow) {
-            const 幅 = 値.roundTripNanoseconds * 値.latencyWindow.batchVariationPercent / 100;
-            辺々.push({ 左, 右: 左 + 1 + 差, 下: 値.roundTripNanoseconds - 幅, 上: 値.roundTripNanoseconds + 幅, 参考: 値.latencyWindow.provisional });
-        }
-    }));
-    const 測った組 = `代表の CPU ${数(辺々.length)} / ${数(全)} 組を計測`;
-    if (代表々.length < 4) {
-        return '判定できません（コアが4つ以上必要です）';
-    }
-    辺々.sort((一, 二) => 一.下 - 二.下);
-    const 隣々 = 代表々.map(() => new Set());
-    const 候補 = new Set();
-    let 上 = 0;
-    辺々.slice(0, -1).forEach((辺, 番号) => {
-        隣々[辺.左].add(辺.右);
-        隣々[辺.右].add(辺.左);
-        上 = Math.max(上, 辺.上);
-        if (上 < 辺々[番号 + 1].下 && 番号 + 1 >= 代表々.length && 隣々.every(隣 => 隣.size >= 2 && 隣.size <= 4)) {
-            const 形 = 接続の形(隣々);
-            形 && 候補.add(形);
-        }
-    });
-    if (候補.size === 0) {
-        return `判定保留（${測った組}）`;
-    }
-    const 弱い = 辺々.length < 全 || 候補.size > 1 || 辺々.some(辺 => 辺.参考);
-    return `${弱い ? '暫定' : '推定'}: ${[...候補].join('・')}（${測った組}）`;
-}
-
-const 切りのよい大きさ = (値, 比) => Math.max(4096, Math.floor(値 * 比 / 100 / 4096) * 4096);
-/** 1つの測り方の点から、読む時間が急に増える区間を探す。点々は { 比, trial, bytes, 値, 参考, 詳細 }。 */
-function キャッシュの境目(点々, trial, 命令か) {
-    const 安定 = 点々.filter(点 => 点.trial === trial && !点.参考 && 点.値 > 0);
-    const 有効 = new Map(安定.filter(点 => !点.詳細).map(点 => [点.比, 点]));
-    const [手前, 前, 後, 奥] = [50, 80, 120, 160].map(比 => 有効.get(比));
-    if (!手前 || !前 || !後 || !奥) {
-        return null;
-    }
-    // OS の容量は測る範囲を決めるだけに使う。中央の区間で最も大きく変わったときだけ、境目とみなす。
-    const 倍率 = 後.値 / 前.値;
-    const 下限 = 命令か ? 1.08 : 1.12;
-    if (倍率 < 下限 || 倍率 <= 前.値 / 手前.値 || 倍率 <= 奥.値 / 後.値 || 奥.値 < 後.値 * 0.9) {
-        return null;
-    }
-    let [下, 上] = [前, 後];
-    const [近い前, 近い後] = [有効.get(90), 有効.get(110)];
-    if (近い前 && 近い後 && 近い前.bytes < 近い後.bytes && 近い後.値 >= 近い前.値 * 下限 && 近い前.値 <= 前.値 * Math.sqrt(倍率) && 近い後.値 >= 後.値 / Math.sqrt(倍率)) {
-        [下, 上] = [近い前, 近い後];
-    }
-    for (const 点 of 安定.filter(点 => 点.詳細 && 点.bytes > 下.bytes && 点.bytes < 上.bytes)) {
-        if (点.bytes > 下.bytes && 点.bytes < 上.bytes) {
-            点.値 < Math.sqrt(下.値 * 上.値) ? 下 = 点 : 上 = 点;
-        }
-    }
-    return { 下: 下.bytes, 上: 上.bytes };
-}
-/** はっきりした境目が無いとき、2つの測り方の両方で遅くなった区間を、暫定の候補にする。 */
-function 粗い候補(点々, 上の比, 下限) {
-    const 組々 = [0, 1].map(trial => [80, 上の比].map(比 => 点々.find(点 => 点.trial === trial && !点.詳細 && 点.比 === 比 && 点.値 > 0)));
-    if (組々.some(([前, 後]) => !前 || !後 || 後.値 / 前.値 < 1.05)) {
-        return null;
-    }
-    const 平均 = Math.sqrt(組々.reduce((積, [前, 後]) => 積 * 後.値 / 前.値, 1));
-    return 平均 >= 下限 ? { 下: 組々[0][0].bytes, 上: 組々[0][1].bytes } : null;
-}
-/** 実測から、キャッシュとして速く使える大きさの範囲を推定する。2つの測り方で一致したときだけ「推定」とする。 */
-export function 有効容量(点々, 名) {
-    const 命令か = 名 === 'L1 命令';
-    const [一, 二] = [0, 1].map(trial => キャッシュの境目(点々, trial, 命令か));
-    if (一 && 二) {
-        const 重なり = { 下: Math.max(一.下, 二.下), 上: Math.min(一.上, 二.上) };
-        return 重なり.下 < 重なり.上 ? { ...重なり, 確度: '推定' } : { 下: Math.min(一.下, 二.下), 上: Math.max(一.上, 二.上), 確度: '暫定' };
-    }
-    const 候補 = 一 ?? 二 ?? 粗い候補(点々, 120, 命令か ? 1.08 : 1.12) ?? (名.startsWith('L3 ') ? 粗い候補(点々, 160, 1.15) : null);
-    return 候補 && { ...候補, 確度: '暫定' };
-}
-const キャッシュの種 = 線 => 線.label + '\n' + 容量(線);
-/** 順番に測る点。種類と大きさが同じキャッシュは、代表の1つで容量を調べる。コアごとの速さは、容量の半分で測る。 */
-export function キャッシュの点々(線々, 使える) {
-    const 許可 = new Set(使える);
-    const 核々 = 線々.filter(線 => 線.kind === 'PhysicalCore').map(線 => ({ 核: 線.label, processor: CPU々(線).find(番号 => 許可.has(番号)) })).filter(核 => 核.processor);
-    const [先, 後] = [[], []];
-    const 済み = new Set();
-    for (const 線 of 線々.filter(線 => 線.kind === 'SharedCache').sort((左, 右) => 左.label.localeCompare(右.label))) {
-        const 命令か = 線.label === 'L1 命令';
-        const 中 = 核々.filter(核 => CPU々(線).includes(核.processor));
-        if (中.length === 0 || 容量(線) < 16 * KiB || 容量(線) > (命令か ? 160 * KiB : 80 * MiB)) {
-            continue;
-        }
-        const 点 = (核, 比, trial, 詳細 = false) => ({ ...核, 種: キャッシュの種(線), 名: 線.label, 比, trial, 詳細, bytes: 切りのよい大きさ(容量(線), 比), instructions: 命令か });
-        const 代表か = !済み.has(キャッシュの種(線));
-        済み.add(キャッシュの種(線));
-        if (代表か) {
-            先.push(...[0, 1].flatMap(trial => (容量(線) >= 32 * KiB ? [50, 80, 90, 110, 120, 160] : [50, 80, 120, 160]).map(比 => 点(中[0], 比, trial))));
-        }
-        後.push(...中.slice(代表か ? 1 : 0).map(核 => 点(核, 50, 0)));
-    }
-    return [...先, ...後];
-}
 
 const 移動の状態 = { Pending: '受付済み', Allocated: '準備済み', Copying: '写しています', CatchingUp: '後の変更を写しています', ReadyForCutover: '切り替え待ち', WaitingForCutover: '切り替え待ち', Waiting: '再開を待っています', Succeeded: '完了', Failed: '失敗' };
 const 終わったか = 移動 => ['Succeeded', 'Failed'].includes(移動.state);
@@ -252,7 +43,7 @@ export function 配置比較の要約(比較) {
 async function 描く(場所, 引数, 文脈) {
     const 作業 = 作業欄();
     const 測り = 作業欄();
-    const [核の場所, 間の場所, キャッシュの場所, 影響の場所, 保存, 移す場所, 比較の場所, 観測] = Array.from({ length: 8 }, () => 要素('div'));
+    const [核の場所, 装置の場所, 間の場所, キャッシュの場所, 影響の場所, 保存, 移す場所, 比較の場所, 観測] = Array.from({ length: 9 }, () => 要素('div'));
     const 観測々 = [];
     const 間の結果 = new Map();
     const 掃引 = new Map();
@@ -265,9 +56,30 @@ async function 描く(場所, 引数, 文脈) {
     let 帯域の量 = 0;
     let 移動々 = [];
     let 見張り = null;
-    let 線の見張り = null;
+    // いつも何かが動いている PC では、待っても空かない。待つのをやめて測る道を残す。
+    const 待ちの場所 = 要素('div', { role: 'status' });
+    let 待たない = false;
+    let 区分 = new Map();
+    let 並べている = null;
+    let 自動 = false;
+    let 自動の時計 = null;
+    const メモリの結果 = new Map();
+    const ディスクの結果 = new Map();
+    const 図々 = ['OS', '推定'].map(名 => {
+        const 絵 = 図形('svg', { class: 'ハード図', role: 'group', 'aria-label': 名 === 'OS' ? 'OS の構成の図' : '実測からの推定の図' });
+        return { 名, 絵, 枠: 動く枠(絵, (幅, 高さ) => { 絵.setAttribute('width', 幅); 絵.setAttribute('height', 高さ); }), 場所: null };
+    });
+    図々.forEach(図 => { 図.場所 = 要素('div', {}, 要素('strong', {}, 図.名 === 'OS' ? 'OS の構成' : '実測からの推定'), 図.枠.枠); });
+    連動(図々[0].枠, 図々[1].枠);
+    const 二つの図 = 要素('div.二つの図', {}, 図々.map(図 => 図.場所));
+    const 幅の見張り = new ResizeObserver(() => {
+        並べ方を決める();
+        // 拡大や縮小をしていなければ、幅が変わっても全体が見えるままにする。
+        図を合わせた && 図々.find(図 => !図.場所.hidden).枠.倍率 === 全体の倍率 && 全体を見せる();
+    });
+    幅の見張り.observe(二つの図);
     let 消えた = false;
-    入れ替え(場所, 要素('div.道具', {}, ボタン('更新して前の値と比べる', () => 読む())), 作業.場所, 要素('h2', {}, 'CPU とキャッシュ'), 核の場所, 測り.場所, 間の場所, キャッシュの場所, 影響の場所, 保存, 移す場所, 比較の場所, 観測);
+    入れ替え(場所, 要素('div.道具', {}, ボタン('更新して前の値と比べる', () => 読む(), '控えめ')), 作業.場所, 測り.場所, 待ちの場所, 核の場所, 装置の場所, 間の場所, キャッシュの場所, 影響の場所, 保存, 移す場所, 比較の場所, 観測);
     const 管理 = (operation, payload, 残り) => 文脈.管理(operation, payload, { ...残り, 長い: true });
     const 止まった = 残り => 消えた || 残り.中止.aborted;
     const 使える = () => 今.probeProcessors ?? [];
@@ -278,6 +90,7 @@ async function 描く(場所, 引数, 文脈) {
         if (新しい && !消えた) {
             比べる回 = 今;
             今 = 新しい;
+            区分 = コアの区分(今);
             観測々.push(新しい);
             // 長く開いた画面でも、覚える量を抑える。
             観測々.splice(0, 観測々.length - 20);
@@ -291,6 +104,7 @@ async function 描く(場所, 引数, 文脈) {
         if (測り.実行中) {
             return undefined;
         }
+        待たない = false;
         const 約束 = 測り.実行(文, 処理, { 中止できる: true });
         核を描く();
         const 結果 = await 約束;
@@ -299,11 +113,12 @@ async function 描く(場所, 引数, 文脈) {
         }
         return 結果;
     }
-    const 能力 = (文, 使えない, 処理) => Object.assign(ボタン(文, 処理, '控えめ'), { disabled: 使えない || 測り.実行中 });
+    const 能力 = (文, 使えない, 処理, 組 = '控えめ') => Object.assign(ボタン(文, 処理, 組), { disabled: 使えない || 測り.実行中 });
     // 測るたびに描き直しても、開いた説明を閉じないように、同じ要素を使う。
-    const 推定の説明 = 説明('この値について', '枠の大きさは、読む時間が増えた所からの推定です。点線の枠は、まだ推定できていません。', '枠の入れ子は OS の情報です。共有しているかどうかは測っていません。');
-    const 間の説明 = 説明('この値について', '往復の時間は、16 往復をまとめた値の中央値です。', '「参考」の組は、PC が混んでいたか試料が少ないため、確かな値ではありません。', '図では、CPU を選ぶと、その CPU の線だけを出します。');
-    const 容量の説明 = 説明('この値について', '読む範囲を広げて、時間が急に増えた所を2つの測り方で探しました。両方で一致した範囲が「推定」、片方だけなら「暫定」です。', '同じ種類と大きさのキャッシュは、代表の1つで調べます。');
+    const 図の説明 = 説明('図の見方', '実線は OS の報告、破線は実測からの推定です。OS から取れない物は「取れません」と書き、推定では埋めません。', '線は、太いほど1秒に送れる量が多い所です。動く点は、遅いほど待つ時間が長い所です。', '「確定」は、ばらつきが小さく、2つの測り方が一致した値です。それ以外は「暫定」、足りないときは「測定不足」です。', '▲ は、OS の報告と推定が違う所です。枠の入れ子はどちらの図も OS の情報で、共有しているかどうかは測っていません。', 'Ctrl＋ホイールで拡大し、背景を引いて動かします。左右の図は一緒に動きます。');
+    const 装置の説明 = 説明('この値について', '時間には、メモリの場所を調べる時間も含まれます。「全部のコア」は、コアごとに1つずつ同時に読んだ合計です。', 'ディスクは、一時ファイルを Windows の一時保存を通さずに読んだ値です。書いた直後に読むので、ディスクの中の一時保存で速く出ることがあります。', '同時に動いているほかの処理の影響を受けます。混んでいたときと、ばらつきが 20% を超えたときは「暫定」です。');
+    const 間の説明 = 説明('この値について', '往復の時間は、16 往復をまとめた値の中央値です。', '「参考」の組は、PC が混んでいたか試料が少ないため、確かな値ではありません。');
+    const 容量の説明 = 説明('この値について', '読む範囲を広げて、時間が急に増えた所を2つの測り方で探しました。両方で一致した範囲が「確定」、片方だけなら「暫定」です。', '同じ種類と大きさのキャッシュは、代表の1つで調べます。');
     const 影響の内訳 = 要素('p');
     const 影響の説明 = 説明('この値について', '「実測」は同時に動かして測った値、「推定」は別々に測った値からの計算、「判定保留」はまだ決められない組です。');
     影響の説明.append(影響の内訳);
@@ -313,51 +128,238 @@ async function 描く(場所, 引数, 文脈) {
         return 欄;
     };
 
+    const 代表々 = () => 核々().map(線 => CPU々(線).find(番号 => 使える().includes(番号))).filter(Boolean);
+    /** 図に重ねる、実測からの推定。 */
+    function 推定を集める(組々) {
+        const 容量々 = 容量の推定();
+        const 名々 = new Map(組々.filter(組 => 組.組々?.length > 1).flatMap(組 => 組.組々).flatMap((番号々, 順) => 番号々.map(番号 => [番号, String.fromCharCode(65 + 順 % 26)])));
+        const 結果々 = [...間の結果.values()].filter(値 => 選ばれた.length > 0 && (選ばれた.includes(値.sourceProcessor) || 選ばれた.includes(値.destinationProcessor)));
+        const 最大 = Math.max(...[...間の結果.values()].map(値 => 値.transferBytesPerSecond));
+        // 図のメモリは1つなので、いちばん速く読めたコアの値を出す。
+        const 記 = [...メモリの結果.values()].sort((左, 右) => 右.singleBytesPerSecond.value - 左.singleBytesPerSecond.value)[0];
+        return {
+            キャッシュ: 線 => {
+                const 推定 = 容量々.get(キャッシュの種(線, 区分));
+                const 範囲 = 推定?.範囲;
+                const 食い違い = Boolean(範囲) && 容量(線) > 0 && (容量(線) < 範囲.下 || 容量(線) > 範囲.上);
+                return { 文: 容量の文(推定), 短い: 範囲 ? '約 ' + 大きさ(Math.sqrt(範囲.下 * 範囲.上)) : 推定 ? 推定.残り > 0 ? '途中' : '測定不足' : '未計測', 食い違い,
+                    詳しく: 容量の文(推定) + (範囲 ? `・${推定.点々.length} 点から` : '') + (食い違い ? `\nOS の報告は ${大きさ(容量(線))} で、推定と違います。` : '') };
+            },
+            組: 番号 => 名々.get(番号),
+            メモリ: 記 && { 遅れ: 記.latencyNanoseconds, 一つ: 記.singleBytesPerSecond, 全体: 記.totalBytesPerSecond, 確度: 値の確かさ(記.totalBytesPerSecond, 記.hostCpuPercent), 詳しく: `${記.processor} のコアで測りました。\n全部は ${記.threads} コアで同時に読んだ合計です。` },
+            ディスク: 根 => {
+                const 値 = ディスクの結果.get(根);
+                return 値 && { 続けて: 値.sequentialBytesPerSecond, 一回: 値.randomNanoseconds, 詳しく: `${根} で測りました。${日時(値.observedAt)}\n確かさ: ${値の確かさ(値.sequentialBytesPerSecond, 値.hostCpuPercent)}` };
+            },
+            結び々: 結果々.map(値 => ({ 一: 値.sourceProcessor, 二: 値.destinationProcessor, 組: 遅さの組(値), 太さ: 1 + 5 * 値.transferBytesPerSecond / 最大, 札: Math.round(値.roundTripNanoseconds) + ' ns',
+                文: `${値.sourceProcessor} と ${値.destinationProcessor}: 往復 ${小数(値.roundTripNanoseconds)} ns・${大きさ(値.transferBytesPerSecond)}/秒` }))
+        };
+    }
+    /** 広ければ2つの図を並べ、狭ければ選んだ方だけを出す。 */
+    function 並べ方を決める() {
+        const 並べる = 二つの図.clientWidth >= 並べる幅;
+        if (並べる !== 並べている) {
+            並べている = 並べる;
+            二つの図.classList.toggle('並べる', 並べる);
+        }
+        図々.forEach(図 => { 図.場所.hidden = !並べる && 図.名 !== 見方; });
+        見方の札.hidden = 並べる;
+    }
+    const 見方の札 = 要素('label', {}, '見方 ', 選択欄('図の見方', [['OS', 'OS の構成'], ['推定', '実測からの推定']], 見方, 値 => { 見方 = 値; 並べ方を決める(); 図々[値 === 'OS' ? 0 : 1].枠.そろえる(図々[値 === 'OS' ? 1 : 0].枠); }));
+    const 自動の釦 = 要素('input', { type: 'checkbox', onchange: () => { 自動 = 自動の釦.checked; 自動を進める(); } });
+    const 自動の札 = 要素('label', { title: 'この画面を開いている間、PC の CPU の使用率が 15% 以下のときだけ測ります。ディスクには書きません。' }, 自動の釦, '空いているときに自動で測る');
+    const 一つずつ = 要素('details', {}, 要素('summary', {}, '1つずつ測る'));
+    let 図を合わせた = false;
+    let 全体の倍率 = 0;
+    let 構成 = null;
+    /** 図の全体が見える大きさにする。 */
+    function 全体を見せる() {
+        const { 枠 } = 図々.find(図 => !図.場所.hidden);
+        枠.全体();
+        全体の倍率 = 枠.倍率;
+    }
+
+    const 今の組々 = () => 近い組の推定(代表々(), 間の結果, 区分);
+    /** 2つの図だけを描き直す。測っている間も、1つ測るたびに呼ぶ。 */
+    function 図を描く() {
+        構成 = 構成を作る(今);
+        const 押した番号 = 図々.flatMap(図 => [...図.釦 ?? []]).find(([, 札]) => 札 === document.activeElement)?.[0];
+        for (const 図 of 図々) {
+            const { 絵々, 幅, 高さ, 釦 } = 図の中身(構成, { 推定: 図.名 === 'OS' ? null : 推定を集める(今の組々()), 選ばれた, 選ぶ: 番号 => { 選ばれた = 選ばれた.includes(番号) ? 選ばれた.filter(別 => 別 !== 番号) : [...選ばれた.slice(-1), 番号]; 核を描く(); } });
+            図.釦 = 釦;
+            図.絵.setAttribute('viewBox', `-10 -10 ${幅 + 20} ${高さ + 20}`);
+            入れ替え(図.絵, 絵々);
+            図.枠.測る(幅 + 20, 高さ + 20);
+        }
+        // 描き直しても、キーボードで選んでいた CPU から続けられるようにする。
+        押した番号 && 図々.find(図 => !図.場所.hidden)?.釦.get(押した番号)?.focus?.();
+    }
     function 核を描く() {
         const [一, 二] = 選ばれた;
-        const 容量々 = 容量の推定();
-        const 絵 = CPUの図(今.lanes, 選ばれた, 番号 => { 選ばれた = 選ばれた.includes(番号) ? 選ばれた.filter(別 => 別 !== 番号) : [...選ばれた.slice(-1), 番号]; 核を描く(); },
-            線 => 見方 === 'OS' ? 線.label + (容量(線) > 0 ? ' ' + 大きさ(容量(線)) : '') : `${線.label} ${容量の文(容量々.get(キャッシュの種(線)))}`,
-            線 => 見方 === 'OS' || Boolean(容量々.get(キャッシュの種(線))?.範囲));
         const 残り組 = 組の順(今.lanes, 使える()).filter(([左, 右]) => !間の結果.has(組の鍵(左, 右))).length;
-        const 残り点 = (キャッシュ.残り ?? キャッシュの点々(今.lanes, 使える())).length;
+        const 残り点 = (キャッシュ.残り ?? キャッシュの点々(今.lanes, 使える(), 区分)).length;
         const 順の文 = (名, 済み, 残り, 単位) => 残り === 0 ? `${名}: 全部測りました` : 済み > 0 ? `${名}の続きを測る（残り ${数(残り)} ${単位}）` : `${名}を順番に測る（${数(残り)} ${単位}）`;
-        const 線の場所 = 図形('svg', { class: '結線', 'aria-hidden': 'true' });
-        const 見方の欄 = 要素('label', {}, '見方 ', 選択欄('CPU の図の見方', [['OS', 'OS の構成'], ['推定', '実測からの推定']], 見方, 値 => { 見方 = 値; 核を描く(); }));
-        入れ替え(核の場所,
-            使える().length === 0 ? [要素('div.道具', {}, 見方の欄), 要素('p.注意', {}, 'この PC では、CPU の性能を測れません。')] : [
-                要素('div.道具', {}, 見方の欄, 能力(順の文('CPU の間', 間の結果.size, 残り組, '組'), 残り組 === 0, 順に間を測る), 能力(順の文('キャッシュ', キャッシュ.済み.length, 残り点, '点'), 残り点 === 0, 順にキャッシュを測る),
-                    使える().length >= 4 && 能力('組の動作を確かめる' + (使える().length > 組の上限 ? `（先頭の ${組の上限} 個まで）` : ''), false, 組を確かめる)),
-                要素('div.道具', {}, 能力('2つの間の速さを測る', !二, () => 間を測る(一, 二)), 能力('キャッシュの速さを測る', !一, () => キャッシュを測る(一)),
-                    要素('label', {}, '続けて読む量 ', 選択欄('帯域を測るために続けて読む量', [[0, '測らない'], ...[16, 64, 256, 1024].map(値 => [値, 値 + ' MB'])], 帯域の量, 値 => { 帯域の量 = Number(値); }))),
-                要素('div.道具', {}, 能力('ほかの通信の影響を調べる', !二, () => 影響を調べる(一, 二, true)), 能力('保存済みの影響を読む', !二, () => 影響を調べる(一, 二, false)),
-                    要素('label', {}, '通信の負荷 ', 選択欄('調べる通信の負荷', [[50, '50%'], [100, '100%']], 影響の負荷, 値 => { 影響の負荷 = Number(値); }))),
-                要素('p.薄い', {}, 二 ? `${一} と ${二} を選んでいます。` : 一 ? `${一} を選んでいます。もう1つ選ぶと、間の速さを測れます。` : '図の番号を選ぶと、その CPU の性能を測れます。')],
-            要素('div.CPU面', {}, 線の場所, 絵.場所),
-            見方 === '推定' && [要素('p', {}, 'コアのつながり: ' + つながりの推定(核々().map(線 => CPU々(線).find(番号 => 使える().includes(番号))).filter(Boolean), 間の結果)), 推定の説明]);
-        // 枠の大きさは表示されてから決まり、幅が変わると動く。そのたびに線を引き直す。
-        線の見張り?.disconnect();
-        線の見張り = new ResizeObserver(() => 線を描く(線の場所, 絵.釦));
-        線の見張り.observe(絵.場所);
-        間を描く(線の場所, 絵.釦);
+        const 組々 = 今の組々();
+        図を描く();
+        入れ替え(一つずつ, 要素('summary', {}, '1つずつ測る'),
+            要素('div.道具', {}, 能力(順の文('CPU の間', 間の結果.size, 残り組, '組'), 残り組 === 0, 順に間を測る), 能力(順の文('キャッシュ', キャッシュ.済み.length, 残り点, '点'), 残り点 === 0, 順にキャッシュを測る),
+                能力('メモリの速さを測る', false, () => 測る('メモリの速さを測っています。', 残り => メモリの仕事(残り, false))), 能力('ディスクの速さを測る', 今.volumes.length === 0, ディスクを測る),
+                使える().length >= 4 && 能力('組の動作を確かめる' + (使える().length > 組の上限 ? `（先頭の ${組の上限} 個まで）` : ''), false, 組を確かめる)),
+            要素('div.道具', {}, 能力('2つの間の速さを測る', !二, () => 間を測る(一, 二)), 能力('キャッシュの速さを測る', !一, () => キャッシュを測る(一)),
+                要素('label', {}, '続けて読む量 ', 選択欄('帯域を測るために続けて読む量', [[0, '測らない'], ...[16, 64, 256, 1024].map(値 => [値, 値 + ' MB'])], 帯域の量, 値 => { 帯域の量 = Number(値); }))),
+            要素('div.道具', {}, 能力('ほかの通信の影響を調べる', !二, () => 影響を調べる(一, 二, true)), 能力('保存済みの影響を読む', !二, () => 影響を調べる(一, 二, false)),
+                要素('label', {}, '通信の負荷 ', 選択欄('調べる通信の負荷', [[50, '50%'], [100, '100%']], 影響の負荷, 値 => { 影響の負荷 = Number(値); }))),
+            要素('p.薄い', {}, 二 ? `${一} と ${二} を選んでいます。` : 一 ? `${一} を選んでいます。もう1つ選ぶと、間の速さを測れます。` : '図の番号を選ぶと、その CPU の性能を測れます。'));
+        入れ替え(核の場所, 要素('h2', {}, 'PC の構成 ', 要素('span.薄い', {}, 構成の要約(構成))),
+            要素('div.道具', {}, 使える().length > 0 && [能力(まとめの文(), まとめの残り() === 0, まとめて測る, ''), 自動の札], 見方の札, 図々[0].枠.道具),
+            使える().length === 0 && 要素('p.注意', {}, 'この PC では、CPU の性能を測れません。'), 二つの図, 図の説明,
+            使える().length > 0 && [間の結果.size > 0 && 組の表(組々), 一つずつ]);
+        並べ方を決める();
+        // 初めて出したときだけ、図の全体が見える大きさにする。
+        if (!図を合わせた && 二つの図.clientWidth > 0) {
+            図を合わせた = true;
+            全体を見せる();
+        }
+        間を描く();
+        装置を描く();
     }
-    /** 測った組を線で結ぶ。太さは送れる量、色は往復の時間。CPU を選んでいれば、その CPU の線だけを引く。 */
-    function 線を描く(絵, 釦) {
-        const 元 = 絵.getBoundingClientRect();
-        const 結果々 = [...間の結果.values()].filter(値 => 釦.has(値.sourceProcessor) && 釦.has(値.destinationProcessor)
-            && (選ばれた.length === 0 || 選ばれた.includes(値.sourceProcessor) || 選ばれた.includes(値.destinationProcessor)));
-        const 最大 = Math.max(...[...間の結果.values()].map(値 => 値.transferBytesPerSecond));
-        const 中 = 番号 => {
-            const 枠 = 釦.get(番号).getBoundingClientRect();
-            return [枠.x + 枠.width / 2 - 元.x, 枠.y + 枠.height / 2 - 元.y];
-        };
-        入れ替え(絵, 結果々.map(値 => {
-            const [[x1, y1], [x2, y2]] = [中(値.sourceProcessor), 中(値.destinationProcessor)];
-            const [mx, my] = [(x1 + x2) / 2, (y1 + y2) / 2 + Math.min(40, Math.hypot(x2 - x1, y2 - y1) / 6)];
-            const 文 = `${値.sourceProcessor} と ${値.destinationProcessor}: 往復 ${小数(値.roundTripNanoseconds)} ns・${大きさ(値.transferBytesPerSecond)}/秒`;
-            return [図形('path', { d: `M${x1} ${y1}Q${mx} ${my} ${x2} ${y2}`, class: '結び ' + 遅さの組(値), 'stroke-width': 1 + 5 * 値.transferBytesPerSecond / 最大 }, 図形('title', {}, 文)),
-                結果々.length <= 12 && 図形('text', { x: (x1 + x2) / 4 + mx / 2, y: (y1 + y2) / 4 + my / 2, 'text-anchor': 'middle' }, 小数(値.roundTripNanoseconds) + ' ns')];
-        }));
+    const 組の表 = 組々 => [要素('h2', {}, '近いコアの組（推定）'),
+        一覧([{ 名: 'コアの区分', 値: 行 => 行.区分 || 'すべて' }, { 名: '確かさ', 値: 行 => 行.確度 }, { 名: '速く通信できる組', 値: 行 => 行.組々 ? 行.組々.length === 1 ? '全部が同じくらい' : 行.組々.map((番号々, 順) => `${順 + 1}: ${番号々.join('・')}`).join(' / ') : 行.理由 }, { 名: '測った組', 値: 行 => `${数(行.済み)} / ${数(行.全)}` }], 組々),
+        要素('p', {}, 'コアのつながり: ' + つながりの推定(代表々(), 間の結果))];
+
+    // まとめて測る。測り終えた物は飛ばすので、中止しても続きから再開できる。
+    const メモリの残り = () => [...new Map(代表々().map(番号 => [区分.get(番号) ?? '', 番号])).values()].filter(番号 => !メモリの結果.has(番号));
+    const ディスクの残り = () => 今.volumes.map(先 => 先.root).filter(根 => !ディスクの結果.has(根) && !測らない先.has(根));
+    const 測らない先 = new Set();
+    const 代表の組の残り = () => 組の順(今.lanes, 代表々()).filter(([左, 右]) => !間の結果.has(組の鍵(左, 右)));
+    const キャッシュの残り = () => キャッシュ.残り ?? キャッシュの点々(今.lanes, 使える(), 区分);
+    const まとめの残り = () => メモリの残り().length + ディスクの残り().length + キャッシュの残り().length + 代表の組の残り().length;
+    // 1つの計測にかかる時間の目安。PC が混んで待つ時間は含まない。
+    const まとめの分 = () => Math.max(1, Math.ceil((メモリの残り().length * 3 + ディスクの残り().length * 5 + キャッシュの残り().length + 代表の組の残り().length * 2.3) / 60));
+    const まとめの文 = () => まとめの残り() === 0 ? 'まとめて測る: 全部測りました' : メモリの結果.size + 間の結果.size + キャッシュ.済み.length > 0 ? `続きを測る（あと約 ${まとめの分()} 分）` : `まとめて測る（約 ${まとめの分()} 分）`;
+    async function まとめて測る() {
+        if (!await ディスクを選ぶ()) {
+            return;
+        }
+        await 測る('メモリの速さを測っています。', async 残り => {
+            await メモリの仕事(残り, true);
+            await ディスクの仕事(残り);
+            await キャッシュの仕事(残り);
+            await 間の仕事(残り, 代表の組の残り());
+        });
+    }
+    function 自動を進める() {
+        clearTimeout(自動の時計);
+        if (!自動 || 消えた) {
+            return;
+        }
+        自動の時計 = setTimeout(async () => {
+            const 残っている = () => メモリの残り().length + キャッシュの残り().length + 代表の組の残り().length > 0;
+            if (!測り.実行中 && 残っている()) {
+                await 測る('空いているときに測っています。', async 残り => {
+                    await メモリの仕事(残り, true);
+                    await キャッシュの仕事(残り);
+                    await 間の仕事(残り, 代表の組の残り());
+                    // 中止を押したら、自動の計測も止める。
+                    if (残り.中止.aborted) {
+                        自動 = 自動の釦.checked = false;
+                    }
+                });
+            }
+            if (残っている()) {
+                自動を進める();
+            } else {
+                自動 = 自動の釦.checked = false;
+            }
+        }, 3000);
+    }
+    function 待ちを出す(使用率) {
+        if (待ちの場所.firstChild) {
+            return;
+        }
+        入れ替え(待ちの場所, 要素('p.注意', {}, `ほかの処理が CPU を${Number.isFinite(使用率) ? ` ${Math.round(使用率)}% ` : ''}使っています。15% 以下になるのを待っています。 `,
+            ボタン('待たずに測る（結果は「暫定」になります）', () => { 待たない = true; 入れ替え(待ちの場所, 要素('p.薄い', {}, '待たずに測ります。')); }, '控えめ')));
+    }
+    /** PC が空くまで待ちながら1回測る。中止したら null を返す。 */
+    async function 空いたら測る(操作, 要求, 文, 残り) {
+        残り.進捗(文);
+        while (!止まった(残り)) {
+            const 値 = await 管理(操作, 待たない ? { ...要求, lowLoadOnly: false } : 要求, { 中止: 残り.中止 });
+            if (値.state !== 'HostLoad' && !値.deferredForHostLoad) {
+                入れ替え(待ちの場所);
+                return 値;
+            }
+            待ちを出す(値.hostCpuPercent);
+            await 待つ(1500, 残り.中止);
+        }
+        入れ替え(待ちの場所);
+        return null;
+    }
+    async function メモリの仕事(残り, 残りだけ) {
+        for (const processor of 残りだけ ? メモリの残り() : [...new Map(代表々().map(番号 => [区分.get(番号) ?? '', 番号])).values()]) {
+            const 値 = await 空いたら測る('measurePhysicalMemory', { processor, lowLoadOnly: 残りだけ }, `${区分.get(processor) ?? ''}コアの ${processor} から、メモリの速さを測っています。`, 残り);
+            if (値) {
+                メモリの結果.set(processor, 値);
+                装置を描く();
+                図を描く();
+            }
+        }
+    }
+    /** 書く場所と大きさを見せて、測るボリュームを選んでもらう。測らないと決めた所は、続きでも聞かない。 */
+    async function ディスクを選ぶ(全部 = false) {
+        const 根々 = 全部 ? 今.volumes.map(先 => 先.root) : ディスクの残り();
+        if (根々.length === 0) {
+            return true;
+        }
+        const 計画々 = await 作業.実行('ディスクの空きを確かめています。', async 残り => {
+            const 結果 = [];
+            for (const volume of 根々) {
+                結果.push(await 管理('measurePhysicalDisk', { volume }, 残り));
+            }
+            return 結果;
+        });
+        if (!計画々) {
+            return false;
+        }
+        const 欄々 = 計画々.map(計画 => ({ 計画, 欄: 要素('input', { type: 'checkbox', checked: 計画.state === 'Ready', disabled: 計画.state !== 'Ready' }) }));
+        if (!await 確認('ディスクに一時ファイルを作って測りますか？', 要素('div', {}, 要素('p', {}, `最大 ${大きさ(計画々[0].bytes)} の一時ファイルを書いて読み、終わったら消します。今あるファイルは変えません。`),
+            欄々.map(({ 計画, 欄 }) => 要素('p', {}, 要素('label', {}, 欄, 計画.directory + (計画.state === 'Ready' ? '' : '（空きが少ないため、測りません）'))))), [{ 文: '測る', 値: true }], 文脈.対象名)) {
+            return false;
+        }
+        欄々.forEach(({ 計画, 欄 }) => 欄.checked ? 測らない先.delete(計画.volume) : 測らない先.add(計画.volume));
+        return true;
+    }
+    async function ディスクを測る() {
+        const 前 = new Map(ディスクの結果);
+        if (await ディスクを選ぶ(true)) {
+            今.volumes.forEach(先 => !測らない先.has(先.root) && ディスクの結果.delete(先.root));
+            await 測る('ディスクの速さを測っています。', ディスクの仕事);
+            // 中止や失敗で測れなかった所は、前の値に戻す。
+            前.forEach((値, 根) => !ディスクの結果.has(根) && ディスクの結果.set(根, 値));
+            核を描く();
+        }
+    }
+    async function ディスクの仕事(残り) {
+        for (const volume of ディスクの残り()) {
+            const 値 = await 空いたら測る('measurePhysicalDisk', { volume, run: true, lowLoadOnly: true }, `${volume} の読む速さを測っています。`, 残り);
+            if (値?.state === 'Measured') {
+                ディスクの結果.set(volume, 値);
+                装置を描く();
+                図を描く();
+            } else if (値) {
+                測らない先.add(volume);
+            }
+        }
+    }
+    function 装置を描く() {
+        const 確か = (値, 負荷) => `${値の確かさ(値, 負荷)}（${数(値.samples)} 回・ばらつき ${Math.round(値.variationPercent)}%）`;
+        const 秒 = 値 => 大きさ(値.value) + '/秒';
+        入れ替え(装置の場所, メモリの結果.size > 0 && [要素('h2', {}, 'メモリの速さ（実測）'),
+            一覧([{ 名: 'コア', 値: 行 => [行.processor, 区分.get(行.processor)].filter(Boolean).join('・') }, { 名: '1回の読み取り', 値: 行 => 時間の文(行.latencyNanoseconds.value) }, { 名: '確かさ', 値: 行 => 確か(行.latencyNanoseconds, 行.hostCpuPercent) }, { 名: '1つのコア', 値: 行 => 秒(行.singleBytesPerSecond) }, { 名: '確かさ', 値: 行 => 確か(行.singleBytesPerSecond, 行.hostCpuPercent) },
+                { 名: '全部のコア', 値: 行 => 秒(行.totalBytesPerSecond) }, { 名: '確かさ', 値: 行 => 確か(行.totalBytesPerSecond, 行.hostCpuPercent) }], [...メモリの結果.values()])],
+        ディスクの結果.size > 0 && [要素('h2', {}, 'ディスクの読む速さ（実測）'),
+            一覧([{ 名: 'ボリューム', 値: 行 => 行.volume }, { 名: '続けて読む', 値: 行 => 秒(行.sequentialBytesPerSecond) }, { 名: '確かさ', 値: 行 => 確か(行.sequentialBytesPerSecond, 行.hostCpuPercent) }, { 名: 'ばらばらに1回読む', 値: 行 => 時間の文(行.randomNanoseconds.value) }, { 名: '確かさ', 値: 行 => 確か(行.randomNanoseconds, 行.hostCpuPercent) }, { 名: '書いた量', 値: 行 => 大きさ(行.bytes) }], [...ディスクの結果.values()])],
+        メモリの結果.size + ディスクの結果.size > 0 && 装置の説明);
     }
     /** 往復の時間を、測った組の中で3つに分ける。 */
     function 遅さの組(値) {
@@ -365,15 +367,11 @@ async function 描く(場所, 引数, 文脈) {
         const 位置 = 並び.indexOf(値.roundTripNanoseconds) / Math.max(1, 並び.length - 1);
         return 位置 < 1 / 3 ? '速い' : 位置 < 2 / 3 ? '中ほど' : '遅い';
     }
-    let 線を直す = () => { };
-    function 間を描く(絵, 釦) {
-        if (絵) {
-            線を直す = () => 絵.isConnected && 線を描く(絵, 釦);
-        }
+    function 間を描く() {
         const 行々 = [...間の結果.values()].sort((左, 右) => 左.roundTripNanoseconds - 右.roundTripNanoseconds);
         入れ替え(間の場所, 行々.length > 0 && [要素('h2', {}, 'CPU の間の速さ（実測）'),
             要素('div.道具', {}, 能力('CPU の間の結果を消す', false, () => { 間の結果.clear(); 核を描く(); })),
-            要素('p.薄い', {}, '図の線は、太いほど送れる量が多く、緑・黄・赤の順に往復が遅い組です。'),
+            要素('p.薄い', {}, 'CPU を選ぶと、推定の図に線が出ます。太いほど送れる量が多く、緑・黄・赤の順に往復が遅い組です。'),
             一覧([{ 名: '組', 値: 行 => `${行.sourceProcessor} と ${行.destinationProcessor}` }, { 名: '往復 (ns)', 値: 行 => 行.roundTripNanoseconds }, { 名: '送れる量', 値: 行 => 大きさ(行.transferBytesPerSecond) + '/秒' }, { 名: 'ばらつき (%)', 値: 行 => 行.latencyWindow?.batchVariationPercent ?? '' },
                 { 名: '計測 (ms)', 値: 行 => 行.latencyWindow?.elapsedMilliseconds ?? '' }, { 名: 'PC 全体の CPU (%)', 値: 行 => 行.latencyWindow?.hostCpuPercent ?? '' }, { 名: '確かさ', 値: 行 => 行.latencyWindow?.provisional || 行.bandwidthWindow?.provisional ? '参考' : '' }, { 名: '測った時刻', 値: 行 => 日時(行.observedAt) }], 行々), 間の説明]);
     }
@@ -382,40 +380,26 @@ async function 描く(場所, 引数, 文脈) {
         await 測る(`${source} と ${destination} の間を測っています。`, async 残り => 間をためる(await 管理('measurePhysicalCores', { source, destination }, 残り)));
     }
     async function 順に間を測る() {
-        await 測る('CPU の間を順番に測っています。', async 残り => {
-            const 組々 = 組の順(今.lanes, 使える()).filter(([左, 右]) => !間の結果.has(組の鍵(左, 右)));
-            const 全 = 組々.length + 間の結果.size;
-            for (const [source, destination] of 組々) {
-                for (let 値 = null; !値;) {
-                    if (止まった(残り)) {
-                        return;
-                    }
-                    const 進み = `${数(間の結果.size)} / ${数(全)} 組を測りました。`;
-                    残り.進捗(進み + `${source} と ${destination} を測っています。`);
-                    const 受けた = await 管理('measurePhysicalCores', { source, destination, lowLoadOnly: true }, { 中止: 残り.中止 });
-                    if (受けた.deferredForHostLoad) {
-                        残り.進捗(進み + 'PC が混んでいるので、空くのを待っています。');
-                        await 待つ(1500, 残り.中止);
-                    } else {
-                        値 = 受けた;
-                        間をためる(値);
-                        間を描く();
-                        線を直す();
-                    }
-                }
+        await 測る('CPU の間を順番に測っています。', 残り => 間の仕事(残り, 組の順(今.lanes, 使える()).filter(([左, 右]) => !間の結果.has(組の鍵(左, 右)))));
+    }
+    async function 間の仕事(残り, 組々) {
+        const 全 = 組々.length + 間の結果.size;
+        for (const [source, destination] of 組々) {
+            const 値 = await 空いたら測る('measurePhysicalCores', { source, destination, lowLoadOnly: true }, `${数(間の結果.size)} / ${数(全)} 組を測りました。${source} と ${destination} を測っています。`, 残り);
+            if (!値) {
+                return;
             }
-        });
+            間をためる(値);
+            間を描く();
+            図を描く();
+        }
     }
 
     /** 1点を測る。準備の途中はサーバーが続きから進める。試料が足りない点は、1回だけ取り直す。 */
     async function キャッシュの点を測る(要求, 進み, 残り) {
         for (let 足りない = 0; !止まった(残り);) {
-            残り.進捗(進み);
-            const 値 = await 管理('measurePhysicalCache', 要求, { 中止: 残り.中止 });
-            if (値.state === 'HostLoad') {
-                残り.進捗(進み + 'PC が混んでいるので、空くのを待っています。');
-                await 待つ(1500, 残り.中止);
-            } else if (値.state !== 'Preparing' && (値.state !== 'Insufficient' || 足りない++ > 0)) {
+            const 値 = await 空いたら測る('measurePhysicalCache', 要求, 進み, 残り);
+            if (値 && 値.state !== 'Preparing' && (値.state !== 'Insufficient' || 足りない++ > 0)) {
                 return 値;
             }
         }
@@ -435,27 +419,29 @@ async function 描く(場所, 引数, 文脈) {
         });
     }
     async function 順にキャッシュを測る() {
-        キャッシュ.残り ??= キャッシュの点々(今.lanes, 使える());
-        await 測る('キャッシュを順番に測っています。', async 残り => {
-            while (キャッシュ.残り.length > 0 && !止まった(残り)) {
-                const 点 = キャッシュ.残り[0];
-                const 値 = await キャッシュの点を測る({ processor: 点.processor, bytes: 点.bytes, instructions: 点.instructions, trial: 点.trial, lowLoadOnly: true },
-                    `${数(キャッシュ.済み.length)} / ${数(キャッシュ.済み.length + キャッシュ.残り.length)} 点を測りました。${点.processor} の ${点.名} を ${大きさ(点.bytes)} で測っています。`, 残り);
-                if (値) {
-                    キャッシュ.残り.shift();
-                    キャッシュ.済み.push({ ...点, 値: 値.nanosecondsPerStep, 参考: 値.window?.provisional ?? true, 状態: 値.state });
-                    範囲を狭める(点);
-                    キャッシュを描く();
-                }
+        await 測る('キャッシュを順番に測っています。', キャッシュの仕事);
+    }
+    async function キャッシュの仕事(残り) {
+        キャッシュ.残り ??= キャッシュの点々(今.lanes, 使える(), 区分);
+        while (キャッシュ.残り.length > 0 && !止まった(残り)) {
+            const 点 = キャッシュ.残り[0];
+            const 値 = await キャッシュの点を測る({ processor: 点.processor, bytes: 点.bytes, instructions: 点.instructions, trial: 点.trial, lowLoadOnly: true },
+                `${数(キャッシュ.済み.length)} / ${数(キャッシュ.済み.length + キャッシュ.残り.length)} 点を測りました。${点.processor} の ${点.名} を ${大きさ(点.bytes)} で測っています。`, 残り);
+            if (値) {
+                キャッシュ.残り.shift();
+                キャッシュ.済み.push({ ...点, 値: 値.nanosecondsPerStep, 参考: 値.window?.provisional ?? true, 状態: 値.state });
+                範囲を狭める(点);
+                キャッシュを描く();
+                図を描く();
             }
-        });
+        }
     }
     /** L3 は範囲が広いので、境目が見つかったら、間の大きさを足して狭める。 */
     function 範囲を狭める(点) {
         const 同じ = 項目 => 項目.種 === 点.種 && 項目.processor === 点.processor;
         const 済み = キャッシュ.済み.filter(同じ);
         const 範囲 = 点.名.startsWith('L3 ') && !キャッシュ.残り.some(項目 => 同じ(項目)) && 済み.length > 1 ? 有効容量(済み, 点.名) : null;
-        if (範囲?.確度 === '推定' && 範囲.上 > 範囲.下 * 1.1 && 済み.filter(項目 => 項目.詳細).length < 6) {
+        if (範囲?.確度 === '確定' && 範囲.上 > 範囲.下 * 1.1 && 済み.filter(項目 => 項目.詳細).length < 6) {
             const bytes = 切りのよい大きさ(Math.sqrt(範囲.下 * 範囲.上), 100);
             if (bytes > 範囲.下 && bytes < 範囲.上 && !済み.some(項目 => 項目.bytes === bytes)) {
                 キャッシュ.残り.unshift(...[0, 1].map(trial => ({ ...点, bytes, trial, 詳細: true, 値: undefined })));
@@ -477,7 +463,7 @@ async function 描く(場所, 引数, 文脈) {
         }
         return 組々;
     }
-    const 容量の文 = 推定 => !推定 ? '未計測' : 推定.範囲 ? `${推定.範囲.確度} ${大きさ(推定.範囲.下)}〜${大きさ(推定.範囲.上)}` : 推定.残り > 0 ? '計測の途中' : '判定保留';
+    const 容量の文 = 推定 => !推定 ? '未計測' : 推定.範囲 ? `${推定.範囲.確度} ${大きさ(推定.範囲.下)}〜${大きさ(推定.範囲.上)}` : 推定.残り > 0 ? '計測の途中' : '測定不足';
     function キャッシュを描く() {
         const 推定々 = [...容量の推定()];
         const 掃引々 = [...掃引].map(([名, 値々]) => ({ 名, 値々, 点々: 値々.filter(値 => 値.nanosecondsPerStep !== null).map(値 => [値.bytes, 値.nanosecondsPerStep]) }));
@@ -493,9 +479,9 @@ async function 描く(場所, 引数, 文脈) {
             折り('点ごとの測定条件', 一覧([{ 名: 'CPU', 値: 行 => 行.processor }, { 名: '読む範囲', 値: 行 => 大きさ(行.bytes) }, { 名: '1回の読み取り (ns)', 値: 行 => 行.nanosecondsPerStep ?? '測れません' }, { 名: '続けて読む速さ', 値: 行 => typeof 行.effectiveBytesPerSecond === 'number' ? 大きさ(行.effectiveBytesPerSecond) + '/秒' : '' }, { 名: '続けて読んだ量', 値: 行 => 大きさ(行.accessBytes) },
                 { 名: '計測 (ms)', 値: 行 => 行.window?.elapsedMilliseconds ?? '' }, { 名: '繰り返し', 値: 行 => 行.window?.iterations ?? '' }, { 名: 'ばらつき (%)', 値: 行 => 行.window?.batchVariationPercent ?? '' }, { 名: 'PC 全体の CPU (%)', 値: 行 => 行.window?.hostCpuPercent ?? '' }, { 名: '確かさ', 値: 行 => 行.window?.provisional ? '参考' : '' }], 全部))],
         推定々.length > 0 && [要素('h2', {}, 'キャッシュとして速く使える大きさ（推定）'), 要素('div.道具', {}, 能力('キャッシュの結果を消す', false, () => { キャッシュ.残り = null; キャッシュ.済み = []; 掃引.clear(); キャッシュを描く(); 核を描く(); })),
-            一覧([{ 名: 'キャッシュ', 値: ([, 組]) => 組.名 }, { 名: 'OS の容量', 値: ([種]) => 大きさ(Number(種.split('\n')[1])) }, { 名: '推定した範囲', 値: ([, 組]) => 容量の文(組) }, { 名: '測った CPU', 値: ([, 組]) => 組.processor }, { 名: '測った点', 値: ([, 組]) => 組.点々.length }, { 名: '参考の点', 値: ([, 組]) => 組.点々.filter(点 => 点.参考).length }], 推定々),
+            一覧([{ 名: 'キャッシュ', 値: ([種, 組]) => [組.名, 種.split('\n')[2]].filter(Boolean).join('・') }, { 名: 'OS の容量', 値: ([種]) => 大きさ(Number(種.split('\n')[1])) }, { 名: '推定した範囲', 値: ([, 組]) => 容量の文(組) }, { 名: '測った CPU', 値: ([, 組]) => 組.processor }, { 名: '測った点', 値: ([, 組]) => 組.点々.length }, { 名: '参考の点', 値: ([, 組]) => 組.点々.filter(点 => 点.参考).length }], 推定々),
             容量の説明,
-            推定々.map(([種, 組]) => コア別の棒(種, 組.名))]);
+            推定々.map(([種, 組]) => コア別の棒(種, [組.名, 種.split('\n')[2]].filter(Boolean).join('・')))]);
     }
     function コア別の棒(種, 名) {
         const 行々 = キャッシュ.済み.filter(点 => 点.種 === 種 && 点.比 === 50 && 点.trial === 0 && !点.詳細 && 点.値 > 0);
@@ -577,11 +563,8 @@ async function 描く(場所, 引数, 文脈) {
     }
     const 移動中か = 店 => Boolean(店.activeCopy) || 移動々.some(行 => 行.databaseId === 店.databaseId && !終わったか(行));
     function 保存先を描く(誤り) {
-        const 節の種類 = { IoController: 'つなぎ口', StorageDevice: 'ディスク', StorageVolume: 'ボリューム' };
-        const 節々 = 今.lanes.filter(線 => 節の種類[線.kind]);
         const 移動の詳細 = 要素('div');
-        入れ替え(保存, 要素('h2', {}, 'ディスクと DB の保存先'),
-            節々.length > 0 && 図(節々.map(線 => ({ id: 線.id, 題: 線.label, 副: 線.kind === 'StorageVolume' ? '空き ' + 大きさ(今.volumes.find(先 => 先.root === 線.label)?.availableBytes) : 節の種類[線.kind], 色: 今.stores.some(店 => 線.id === 'volume:' + 店.volume) ? '注目' : '' })), 節々.filter(線 => 線.parentId).map(線 => ({ from: 線.parentId, to: 線.id })), { 名: 'ディスクのつながり' }).場所,
+        入れ替え(保存, 要素('h2', {}, 'DB の保存先'),
             今.volumes.length > 0 && 一覧([{ 名: 'ボリューム', 値: 行 => 行.root }, { 名: '空き', 値: 行 => 大きさ(行.availableBytes) }, { 名: '総容量', 値: 行 => 大きさ(行.totalBytes) }, { 名: '表を移せる', 値: 行 => 行.storeMoveAllowed ? '可' : '不可' }, { 名: '読む速さを比べられる', 値: 行 => 行.placementAllowed ? '可' : '不可' }], 今.volumes),
             一覧([{ 名: 'DB', 値: 行 => 行.databaseName }, { 名: '中身', 値: 行 => 行.role.startsWith('Table:') ? '表 ' + 行.role.slice(6) + (行.dedicated ? '' : '（共有のデータの中）') : 保存先の中身[行.role] ?? 行.role }, { 名: '保存先', 値: 行 => 行.path },
                 { 名: '操作', 値: 行 => !専用の表か(行) ? '' : 移動中か(行) ? 'この DB の表を移動中です' : ほかの先(行).length === 0 ? '移せる先がありません' : ボタン('別のディスクと比べる・移す', () => 移す(行), '控えめ') }], 今.stores, { 空: '公開した DB の保存先はありません。' }),
@@ -669,6 +652,6 @@ async function 描く(場所, 引数, 文脈) {
         今.diagnostics?.length > 0 && 折り(`読めなかった項目と注意 ${数(今.diagnostics.length)} 件`, 今.diagnostics.map(文 => 要素('p', { title: 文 }, 診断を文に(文)))));
     }
     await 読む();
-    return { 状態が変わった: 読む, 片付ける: () => { 消えた = true; clearTimeout(見張り); 線の見張り?.disconnect(); } };
+    return { 状態が変わった: 読む, 片付ける: () => { 消えた = true; clearTimeout(見張り); clearTimeout(自動の時計); 幅の見張り.disconnect(); } };
 }
 export const 画面 = { 物理構成: { 題: () => 'PC の構成と保存先', 一つだけ: true, 描く } };

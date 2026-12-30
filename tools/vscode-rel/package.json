@@ -94,7 +94,7 @@
       },
       {
         "command": "seamless.openDefinition",
-        "title": "C# の定義を開く",
+        "title": "定義を開く",
         "icon": "$(go-to-file)"
       }
     ],

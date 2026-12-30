@@ -61,30 +61,36 @@ internal static class PhysicalStorageTopology{
                     if(disk.IsInvalid||!DeviceIoControl(disk,0x002D1080,IntPtr.Zero,0,out var number,12,out var bytes,IntPtr.Zero)||bytes<12){continue;}
                     var id="windows-disk:"+number.Number.ToString(CultureInfo.InvariantCulture);
                     var name=DeviceName(info.Node,0xD)??DeviceName(info.Node,1)??"ディスク "+number.Number;
-                    string? parent=null;
-                    var chain=new List<(string Id,string Label,string? Product)>();
-                    var node=info.Node;
-                    for(var depth=0;depth<32&&CM_Get_Parent(out var next,node,0)==0;depth++){
-                        node=next;
-                        var buffer=new StringBuilder(4096);
-                        if(CM_Get_Device_IDW(node,buffer,buffer.Capacity,0)!=0){break;}
-                        var instance=buffer.ToString();
-                        if(!instance.StartsWith("PCI\\",StringComparison.OrdinalIgnoreCase)){continue;}
-                        var hardware=instance.AsSpan(4);
-                        var product=hardware.StartsWith("VEN_8086&DEV_",StringComparison.OrdinalIgnoreCase)&&hardware.Length>=17
-                            ?hardware.Slice(13,4).ToString():null;
-                        chain.Add(("pci:"+instance,DeviceName(node,0xD)??DeviceName(node,1)??instance,product));
-                    }
-                    foreach(var item in chain.AsEnumerable().Reverse()){
-                        parent=AddController(nodes,item.Id,item.Label,item.Product,parent,"Windows PnP");
-                    }
-                    nodes[id]=Lane(id,name,"StorageDevice",parent,"Windows PnP");
+                    nodes[id]=Lane(id,name,"StorageDevice",AddParents(info.Node,nodes),"Windows PnP");
                 }finally{Marshal.FreeHGlobal(detail);}
             }
         }finally{_=SetupDiDestroyDeviceInfoList(devices);}
     }
 
-    private static string? DeviceName(uint node,uint property){
+    /// <summary>機器の上にある PCI の機器を、外側から順に足す。返り値は、すぐ上の機器の Id。</summary>
+    [SupportedOSPlatform("windows")]
+    internal static string? AddParents(uint node,Dictionary<string,ResourceLane> nodes){
+        var chain=new List<(string Id,string Label,string? Product)>();
+        for(var depth=0;depth<32&&CM_Get_Parent(out var next,node,0)==0;depth++){
+            node=next;
+            var buffer=new StringBuilder(4096);
+            if(CM_Get_Device_IDW(node,buffer,buffer.Capacity,0)!=0){break;}
+            var instance=buffer.ToString();
+            if(!instance.StartsWith("PCI\\",StringComparison.OrdinalIgnoreCase)){continue;}
+            var hardware=instance.AsSpan(4);
+            var product=hardware.StartsWith("VEN_8086&DEV_",StringComparison.OrdinalIgnoreCase)&&hardware.Length>=17
+                ?hardware.Slice(13,4).ToString():null;
+            chain.Add(("pci:"+instance,DeviceName(node,0xD)??DeviceName(node,1)??instance,product));
+        }
+        string? parent=null;
+        foreach(var item in chain.AsEnumerable().Reverse()){
+            parent=AddController(nodes,item.Id,item.Label,item.Product,parent,"Windows PnP");
+        }
+        return parent;
+    }
+
+    [SupportedOSPlatform("windows")]
+    internal static string? DeviceName(uint node,uint property){
         var bytes=new byte[2048];
         var length=(uint)bytes.Length;
         if(CM_Get_DevNode_Registry_PropertyW(node,property,out var kind,bytes,ref length,0)!=0||kind!=1||length<2||length>bytes.Length){return null;}
@@ -95,8 +101,13 @@ internal static class PhysicalStorageTopology{
         const string prefix="linux-block:";
         if(nodes.ContainsKey(id)||!id.StartsWith(prefix,StringComparison.Ordinal)||
             new DirectoryInfo(Path.Combine("/sys/dev/block",id[prefix.Length..])).ResolveLinkTarget(true) is not DirectoryInfo block){return;}
+        nodes.Add(id,Lane(id,block.Name,"StorageDevice",AddLinuxParents(block.Parent,nodes),"Linux sysfs"));
+    }
+
+    /// <summary>sysfs の親をたどり、上にある PCI の機器を外側から順に足す。返り値は、すぐ上の機器の Id。</summary>
+    internal static string? AddLinuxParents(DirectoryInfo? start,Dictionary<string,ResourceLane> nodes){
         var chain=new List<(string Id,string Label,string? Product)>();
-        for(var path=block.Parent;path is not null&&path.FullName.StartsWith("/sys/devices/",StringComparison.Ordinal);path=path.Parent){
+        for(var path=start;path is not null&&path.FullName.StartsWith("/sys/devices/",StringComparison.Ordinal);path=path.Parent){
             if(!File.Exists(Path.Combine(path.FullName,"class"))||!File.Exists(Path.Combine(path.FullName,"vendor"))||
                 !File.Exists(Path.Combine(path.FullName,"device"))||!System.Text.RegularExpressions.Regex.IsMatch(path.Name,@"^[0-9a-fA-F]{4}:[0-9a-fA-F]{2}:[0-9a-fA-F]{2}\.[0-7]$")){continue;}
             var vendor=File.ReadAllText(Path.Combine(path.FullName,"vendor")).Trim();
@@ -110,7 +121,7 @@ internal static class PhysicalStorageTopology{
         foreach(var item in chain.AsEnumerable().Reverse()){
             parent=AddController(nodes,item.Id,item.Label,item.Product,parent,"Linux sysfs");
         }
-        nodes.Add(id,Lane(id,block.Name,"StorageDevice",parent,"Linux sysfs"));
+        return parent;
     }
 
     private static string AddController(Dictionary<string,ResourceLane> nodes,string id,string label,string? product,string? parent,string source){

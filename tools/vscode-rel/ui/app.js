@@ -1,7 +1,7 @@
 import { 要素, ボタン, 入れ替え, ソースの開き方, エラーの出し方, エラー } from './dom.js';
 import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである } from './host.js';
 import { アイコン } from './icons.js';
-import { 種類, 追加された物, 変更の印, 変更の文, 反映の仕方 } from './catalog.js';
+import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方 } from './catalog.js';
 import { 主な画面, 組々 } from './menu.js';
 import * as ホーム from './views/home.js';
 import * as 作成 from './views/create.js';
@@ -238,7 +238,7 @@ function 変更の一覧() {
         変更?.problems.length > 0 && 要素('details', { open: true }, 要素('summary.誤り', { title: '直すまで、DB の違いは表示できません。' }, `C# に誤りがあります（${変更.problems.length}）`),
             変更.problems.map(({ file, line, column, message }) => 要素('button', { type: 'button', title: `${file}(${line},${column}): ${message}`, onclick: () => IDE('openSource', { file, line, column }) }, `${file} ${line} 行 ${message}`))),
         追加.length > 0 && 要素('details', { open: true }, 要素('summary', { title: 変更の印.Added.文 + '\n' + 反映の仕方[対象] }, `まだ DB にない物（${追加.length}）`),
-            追加.map(物 => 要素('button.追加', { type: 'button', title: `${種類(物.kind).名} ${物.id}\n${変更の印.Added.文}`, onclick: async () => IDE('openSource', await 要求('sourceLocation', { objectId: 物.id }, 対象)) }, アイコン(種類(物.kind).印), 物.name, 要素('span.変更印', {}, 変更の印.Added.印))))
+            追加.map(物 => 要素('button.追加', { type: 'button', title: `${物の種類(物).名} ${物.id}\n${変更の印.Added.文}`, onclick: async () => IDE('openSource', await 要求('sourceLocation', { objectId: 物.id }, 対象)) }, アイコン(物の種類(物).印), 物.name, 要素('span.変更印', {}, 変更の印.Added.印))))
     ];
 }
 /** 上下で項目を移り、左右で開閉する。 */
@@ -319,7 +319,7 @@ async function 案内を描く() {
             変更 && 要素('div.注意', { title: 反映の仕方[対象] }, 変更)),
         画面の釦('ホーム', 主な画面.ホーム, 'ホーム'),
         画面の釦('クエリ', 主な画面.クエリ, '実行'),
-        要素('h2', {}, '表・ビュー・関数'), 変更の一覧(), ツリー,
+        変更の一覧(), ツリー,
         画面の釦('関係', 主な画面.関係, 'リレーションシップ'),
         画面の釦('公開', 主な画面.公開, '公開待ち'),
         詳細);
