@@ -216,3 +216,14 @@ export function 作業欄() {
     }
     return { 場所, 実行, get 実行中() { return 実行数 > 0; }, 消す: () => 入れ替え(場所), 知らせる };
 }
+export function 文字倍率(枠, 対象 = 枠) {
+    let 元;
+    let 段 = 0;
+    枠.addEventListener('wheel', 事象 => {
+        if (!事象.ctrlKey || 事象.defaultPrevented || !事象.deltaY) return;
+        事象.preventDefault();
+        元 ??= parseFloat(getComputedStyle(対象).fontSize);
+        段 = Math.max(-6, Math.min(14, 段 - Math.sign(事象.deltaY)));
+        対象.style.fontSize = 段 === 0 ? '' : 元 * 1.1 ** 段 + 'px';
+    }, { passive: false });
+}

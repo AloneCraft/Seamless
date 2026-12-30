@@ -35,6 +35,8 @@ export function 対応を決める(子, 親, 最初, 先の列) {
 }
 /** 列を別の表へ落とせるか。{ 可, 文 } を返す。落とす先でない所では null。 */
 export function 落とせるか(子, 列名, 親, 先の列) {
+    if (!子?.columns.some(列 => 列.name === 列名)) return { 可: false, 文: '元の列が見つかりません。ソースを読み直してください。' };
+    if (Boolean(子.usesRelation) !== Boolean(親.usesRelation)) return { 可: false, 文: 'Table と Relation の間には外部キーを宣言できません。' };
     if (子.path === 親.path && (!先の列 || 先の列 === 列名)) {
         return null;
     }
@@ -47,6 +49,7 @@ export function 落とせるか(子, 列名, 親, 先の列) {
 }
 /** 今の入力で外部キーを足せない理由。足せるときは空。 */
 export function 足せない理由(表々, 子, 親, 対応, 名) {
+    if (Boolean(子.usesRelation) !== Boolean(親.usesRelation)) return 'Table と Relation の間には外部キーを宣言できません。';
     if (対応.length === 0) {
         return `参照先の ${親.path} に主キーがありません。`;
     }
@@ -111,18 +114,26 @@ async function 関係を描く(場所, 引数, 文脈) {
     const 所 = 表名 => 手元.get(表名) ?? 確か.get(表名);
     const 表を探す = 表名 => 図面.tables.find(表 => 表.path === 表名);
     const 直せない理由 = () => !図面 ? 'ソースをまだ読めていません。' : 図面.errors.length > 0 ? 'ソースの構文の誤りを直して読み直すと、変更できます。' : '';
-    const 足すボタン = ボタン('外部キーを足す', () => 足す(選択?.表));
+    const 戻す = [];
+    const やり直す = [];
+    const 整列範囲 = 要素('select', { 'aria-label': '自動整列の対象' }, ['手動の位置を保つ', 'すべての表', '選択した表'].map(文 => 要素('option', {}, 文)));
+    枠.表示.addEventListener('keydown', 事象 => {
+        if (!(事象.ctrlKey || 事象.metaKey) || 事象.altKey || !/^[zy]$/i.test(事象.key) || 事象.isComposing || 事象.target.closest('input,textarea')) return;
+        事象.preventDefault();
+        const 再 = 事象.shiftKey || 事象.key.toLowerCase() === 'y';
+        履歴へ(再 ? やり直す : 戻す, 再 ? 戻す : やり直す);
+    });
     const 関係だけ = 要素('input', { type: 'checkbox', onchange: () => { 描く(); } });
     const 件数 = 要素('span.薄い');
     const 探す欄 = 要素('input', { type: 'search', placeholder: '表を探す', 'aria-label': '表を探す', oninput: 探した印, onkeydown: 出来事 => { if (出来事.key === 'Enter') { 次を探す(出来事.shiftKey ? -1 : 1); } } });
-    枠.枠.setAttribute('aria-label', '表の関係の図');
+    枠.枠.setAttribute('aria-label', 'リレーションシップの図');
     枠.枠.addEventListener('click', 出来事 => { if (!出来事.target.closest('.関係表,.辺') && 選択) { 選ぶ(null); } });
     const 説明 = 使い方();
     説明.hidden = true;
     const 使い方ボタン = ボタン('使い方', () => { 説明.hidden = !説明.hidden; 使い方ボタン.setAttribute('aria-expanded', !説明.hidden); }, '控えめ');
     使い方ボタン.setAttribute('aria-expanded', false);
-    入れ替え(場所, 要素('div.道具', {}, 足すボタン, ボタン('並べ直す', 並べ直す, '控えめ'), ボタン('読み直す', () => 読む(), '控えめ'), 枠.道具, 要素('label', {}, 関係だけ, ' 関係のある表だけ'), 探す欄, 件数, 使い方ボタン, 要素('div.関係の知らせ', {}, 作業.場所)),
-        説明, 問題欄, 詳細, 枠.枠, 凡例(), 下, 吹き出し);
+    入れ替え(場所, 要素('div.道具', {}, 整列範囲, ボタン('自動整列', 並べ直す, '控えめ'), ボタン('読み直す', () => 読む(), '控えめ'), 要素('label', {}, 関係だけ, ' 関係のある表だけ'), 探す欄, 件数, 使い方ボタン, 要素('div.関係の知らせ', {}, 作業.場所)),
+        説明, 問題欄, 詳細, 枠.表示, 凡例(), 下, 吹き出し);
     詳細を描く();
 
     /** ソースを読む・書く処理は1つずつ順に行い、直前の結果の revision を使う。 */
@@ -135,12 +146,29 @@ async function 関係を描く(場所, 引数, 文脈) {
         return 順に(async () => {
             const 新しい = await 欄.実行('ソースを読んでいます。', 残り => 文脈.要求('schemaDiagram', undefined, 残り), { 読み: true });
             if (新しい) {
+                戻す.length = やり直す.length = 0;
                 受ける(新しい);
             }
             return 新しい;
         });
     }
-    function 変える(変更, 文, 欄 = 作業, 移した所) {
+    function 保存位置(名前々) {
+        return Object.fromEntries(名前々.map(名 => {
+            const 表 = 表を探す(名);
+            return [名, 表.x == null ? null : [表.x, 表.y]];
+        }));
+    }
+    async function 履歴へ(元, 先) {
+        if (待ちの数 || !元.length || 直せない理由()) return;
+        const positions = 元.at(-1);
+        const 名前々 = Object.keys(positions);
+        const 逆 = 保存位置(名前々);
+        if (await 変える({ table: 名前々[0], positions }, '表の位置を復元しています。', 作業, undefined, true)) {
+            元.pop();
+            先.push(逆);
+        }
+    }
+    function 変える(変更, 文, 欄 = 作業, 移した所, 復元 = false) {
         const 始めの代 = 代;
         待ちの数++;
         return 順に(async () => {
@@ -150,6 +178,12 @@ async function 関係を描く(場所, 引数, 文脈) {
             }
             const 新しい = await 欄.実行(文, 残り => 文脈.要求('editSchemaDiagram', { ...変更, revision: 図面.revision }, 残り));
             if (新しい) {
+                const 対象 = 変更.positions ? Object.keys(変更.positions) : 変更.move ? [変更.table] : [];
+                if (対象.length && !復元) {
+                    戻す.push(保存位置(対象));
+                    やり直す.length = 0;
+                }
+                for (const 名 of 対象) 確か.delete(名);
                 if (移した所 && 手元.get(変更.table) === 移した所) {
                     手元.delete(変更.table);
                 }
@@ -172,10 +206,18 @@ async function 関係を描く(場所, 引数, 文脈) {
         描く();
     }
     function 並べ直す() {
-        if (図面) {
+        if (!図面 || 待ちの数) return;
+        if (整列範囲.selectedIndex === 0) {
             位置を決める(new Map());
             描く();
+            return;
         }
+        const 対象 = 図面.tables.filter(表 => 整列範囲.selectedIndex === 1 || 表.path === 選択?.表);
+        if (!対象.length || 直せない理由()) {
+            作業.場所.textContent = 直せない理由() || '整列する表を選択してください。';
+            return;
+        }
+        変える({ table: 対象[0].path, positions: Object.fromEntries(対象.map(表 => [表.path, null])) }, '手動の位置を解除しています。');
     }
     function 描く() {
         if (追跡中) {
@@ -192,7 +234,6 @@ async function 関係を描く(場所, 引数, 文脈) {
         }
         const 相手がある = new Set(図面.tables.flatMap(表 => 表.relations.length > 0 ? [表.path, ...表.relations.map(関係 => 関係.referencedTable)] : []));
         見える = 図面.tables.filter(表 => !関係だけ.checked || 相手がある.has(表.path));
-        止める理由を付ける(足すボタン, '外部キーを足す', 直せない理由() || (図面.tables.length === 0 ? '表がまだありません。' : ''));
         線の絵 = 図形('svg');
         箱々 = new Map(見える.map(表 => [表.path, 表の箱(表)]));
         入れ替え(面, 線の絵, [...箱々.values()], 見える.length === 0 && 空の案内());
@@ -226,6 +267,25 @@ async function 関係を描く(場所, 引数, 文脈) {
             onfocus: () => 選ぶ({ 表: 表.path }), onkeydown: 出来事 => 頭のキー(出来事, 表, 箱), onkeyup: 出来事 => { if (出来事.key === 'Alt') { 位置を書く(表.path); } }, onblur: () => 位置を書く(表.path) }, 表.path),
         表.columns.map(列 => 要素('div', { tabIndex: -1, title: 列の説明(表, 列), 'data-鍵': 線の鍵(表.path, 列.name), 'data-列': 列.name, onpointerdown: 出来事 => 引く(出来事, 表, 列), onkeydown: 出来事 => 列のキー(出来事, 表, 列) },
             要素('span', {}, 列.primaryKey && アイコン('主キー'), 参照.has(列.name) && アイコン('リレーションシップ'), 列.name), 要素('span', {}, 短い型(列.type)))));
+        const 形式 = 'application/x-seamless-column';
+        箱.addEventListener('dragover', 事象 => {
+            if (直せない理由() || !事象.dataTransfer.types.includes(形式)) return;
+            事象.preventDefault();
+            事象.dataTransfer.dropEffect = 'link';
+        });
+        箱.addEventListener('drop', 事象 => {
+            if (直せない理由() || !事象.dataTransfer.types.includes(形式)) return;
+            事象.preventDefault();
+            let 元;
+            try { 元 = JSON.parse(事象.dataTransfer.getData(形式)); }
+            catch { return 作業.知らせる('列の情報を読み取れません。', '注意'); }
+            if (!Array.isArray(元) || 元.length !== 2 || !元.every(値 => typeof 値 === 'string')) return 作業.知らせる('列の情報が不正です。', '注意');
+            const [経路, 名前] = 元;
+            const 先 = 事象.target.closest('[data-列]')?.getAttribute('data-列');
+            const 判定 = 落とせるか(表を探す(経路), 名前, 表, 先);
+            if (判定?.可) 足す(経路, 表.path, 名前, 先);
+            else 作業.知らせる(判定?.文 ?? '自己参照では別の主キー列へ落としてください。', '注意');
+        });
         const { x, y } = 所(表.path);
         Object.assign(箱.style, { left: x + 'px', top: y + 'px' });
         return 箱;
@@ -323,7 +383,18 @@ async function 関係を描く(場所, 引数, 文脈) {
     function 選んだ印() {
         const 関係 = 選択?.名 && 表を探す(選択.表)?.relations.find(関係 => 関係.name === 選択.名);
         線の組.forEach((絵, 鍵) => 絵.classList.toggle('選択', Boolean(関係) && 鍵 === 線の鍵(選択.表, 選択.名)));
+        const 相手 = new Set();
+        if (選択 && !関係) {
+            for (const 表 of 図面.tables) {
+                for (const 辺 of 表.relations) {
+                    if (表.path === 選択.表) 相手.add(辺.referencedTable);
+                    if (辺.referencedTable === 選択.表) 相手.add(表.path);
+                }
+            }
+            相手.delete(選択.表);
+        }
         箱々.forEach((箱, 表名) => {
+            箱.classList.toggle('隣接', 相手.has(表名));
             箱.classList.toggle('選択', 選択?.表 === 表名 && !選択.名);
             箱.querySelectorAll('[data-列]').forEach(行 => {
                 const 列名 = 行.getAttribute('data-列');
@@ -651,7 +722,7 @@ async function 関係を描く(場所, 引数, 文脈) {
 }
 function 使い方() {
     return 要素('ul.関係の使い方', {}, ['変更は Schema プロジェクトの C# に書きます。DB には、F5 と公開で反映します。', '列を参照先の表へ引くと、外部キーを足せます。',
-        '表の頭を引くと動きます。Alt＋矢印キーでも動きます。「並べ直す」は、自分で動かした表をそのままにします。', '表の頭をダブルクリックするか Enter を押すと、C# を開きます。',
+        '表の頭を引くと動きます。Alt＋矢印キーでも動きます。「自動整列」は、手動の位置を保つか、全表または選択表の位置を解除します。位置変更は Ctrl+Z で取り消せます。', '表の頭をダブルクリックするか Enter を押すと、C# を開きます。',
         '線を選んで、F2 で名前を変え、Delete で消します。', 'Ctrl＋ホイールで拡大・縮小し、背景を引いて見る場所を動かします。'].map(文 => 要素('li', {}, 文)));
 }
 function 凡例() {
@@ -660,5 +731,5 @@ function 凡例() {
         要素('span', {}, アイコン('主キー'), '主キー'), 要素('span', {}, アイコン('リレーションシップ'), '外部キー'));
 }
 export const 画面 = {
-    関係: { 題: () => '表の関係', 共通: true, 一つだけ: true, 描く: 関係を描く }
+    関係: { 題: () => 'リレーションシップ', 共通: true, 一つだけ: true, 描く: 関係を描く }
 };

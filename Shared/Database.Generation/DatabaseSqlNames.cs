@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Shared.Database.Generation;
 
 /// <summary>行型に宣言した外部キー1本。列は参照先のキーの順に並ぶ。</summary>
-internal sealed record DeclaredForeignKey(string? Name,INamedTypeSymbol Referenced,ImmutableArray<IPropertySymbol> Columns,ImmutableArray<IPropertySymbol> ReferencedColumns);
+internal sealed record DeclaredForeignKey(string? Name,INamedTypeSymbol Referenced,ImmutableArray<IPropertySymbol> Columns,ImmutableArray<IPropertySymbol> ReferencedColumns,string? Parent,string? Children);
 
 /// <summary>行型に宣言した副索引1つ。</summary>
 internal sealed record DeclaredIndex(string? Name,IPropertySymbol Column,bool UseColumnCollation);
@@ -376,7 +376,7 @@ internal static class DatabaseSqlNames{
         var entries=Columns(row).SelectMany(static column=>column.GetAttributes()
             .Where(static attribute=>attribute.AttributeClass is{IsGenericType:true} type&&type.OriginalDefinition.ToDisplayString()==ForeignKeyAttribute+"<TReferenced>")
             .Select(attribute=>(Column:column,Referenced:(INamedTypeSymbol)attribute.AttributeClass!.TypeArguments[0],
-                Target:attribute.ConstructorArguments.FirstOrDefault().Value as string,Name:Named<string>(attribute,"Name")))).ToArray();
+                Target:attribute.ConstructorArguments.FirstOrDefault().Value as string,Name:Named<string>(attribute,"Name"),Parent:Named<string>(attribute,"Parent"),Children:Named<string>(attribute,"Children")))).ToArray();
         foreach(var byReferenced in entries.GroupBy(static entry=>entry.Referenced,SymbolEqualityComparer.Default)){
             var referenced=(INamedTypeSymbol)byReferenced.Key!;
             var referencedKeys=KeyColumns(referenced);
@@ -389,22 +389,29 @@ internal static class DatabaseSqlNames{
                 groups.Add((named.Key,named.Select(static entry=>(entry.Column,entry.Target)).ToArray()));
             }
             var unnamed=byReferenced.Where(static entry=>entry.Name is null).Select(static entry=>(entry.Column,entry.Target)).ToArray();
-            if(referencedKeys.Length==1){groups.AddRange(unnamed.Select(static item=>((string?)null,new[]{item})));}
-            else if(unnamed.Length>0){groups.Add((null,unnamed));}
+            if(unnamed.Length>0){
+                if(groups.Count>0){
+                    errors.Add((unnamed[0].Column,$"参照先 {referenced.Name} への外部キーが複数あります。全ての組に Name= を指定してください。"));
+                    continue;
+                }
+                groups.Add((null,unnamed));
+            }
             foreach(var (name,items) in groups){
+                if(name is not null&&string.IsNullOrWhiteSpace(name)||items.Select(static item=>item.Column).Distinct(SymbolEqualityComparer.Default).Count()!=items.Length){
+                    errors.Add((items[0].Column,"外部キーの名前を空にしたり、同じ組に同じ列を2回指定したりできません。"));
+                    continue;
+                }
                 if(items.Length!=referencedKeys.Length){
                     errors.Add((items[0].Column,referencedKeys.Length==1
-                        ?$"参照先 {referenced.Name} のキーは1列です。同じ Name の列は1本だけにしてください。"
+                        ?$"参照先 {referenced.Name} のキーは1列です。Name= で組を分けてください。"
                         :$"参照先 {referenced.Name} のキーは{referencedKeys.Length}列です。外部キー1本の列をそろえ、2組以上なら Name= で組を分けてください。"));
                     continue;
                 }
-                var targets=items.Select(item=>item.Target is null&&referencedKeys.Length==1?referencedKeys[0]
+                var targets=items.Select((item,index)=>item.Target is null?referencedKeys[index]
                     :referencedKeys.FirstOrDefault(key=>key.Name==item.Target)).ToArray();
                 var missing=Array.FindIndex(targets,static target=>target is null);
                 if(missing>=0){
-                    errors.Add((items[missing].Column,items[missing].Target is null
-                        ?$"参照先 {referenced.Name} のキーは複数列です。指す列を nameof({referenced.Name}.列) で書いてください。"
-                        :$"{items[missing].Target} は参照先 {referenced.Name} のキーの列ではありません。"));
+                    errors.Add((items[missing].Column,$"{items[missing].Target} は参照先 {referenced.Name} のキーの列ではありません。"));
                     continue;
                 }
                 if(targets.Distinct(SymbolEqualityComparer.Default).Count()!=targets.Length){
@@ -412,7 +419,14 @@ internal static class DatabaseSqlNames{
                     continue;
                 }
                 var order=referencedKeys.Select(key=>Array.FindIndex(targets,target=>SymbolEqualityComparer.Default.Equals(target,key))).ToArray();
-                keys.Add(new(name,referenced,order.Select(index=>items[index].Column).ToImmutableArray(),referencedKeys));
+                var group=byReferenced.Where(entry=>entry.Name==name).ToArray();
+                var parents=group.Select(entry=>entry.Parent).OfType<string>().ToArray();
+                var children=group.Select(entry=>entry.Children).OfType<string>().ToArray();
+                if(parents.Length>1||children.Length>1||parents.Concat(children).Any(value=>!Microsoft.CodeAnalysis.CSharp.SyntaxFacts.IsValidIdentifier(value))){
+                    errors.Add((items[0].Column,"Parent と Children は各組に一度ずつ、有効な識別子で指定してください。"));
+                    continue;
+                }
+                keys.Add(new(name,referenced,order.Select(index=>items[index].Column).ToImmutableArray(),referencedKeys,parents.FirstOrDefault(),children.FirstOrDefault()));
             }
         }
         return (keys.ToImmutable(),errors.ToImmutable());

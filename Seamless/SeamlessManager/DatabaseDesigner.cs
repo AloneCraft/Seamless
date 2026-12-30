@@ -12,7 +12,10 @@ public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string
     internal bool AllowsNull{get;init;}
     internal bool HasNoSqlMapping{get;init;}
 }
-public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns);
+public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns){
+    internal string? Parent{get;init;}
+    internal string? Children{get;init;}
+}
 internal sealed record TableTriggerDesign(string Name,TriggerEvent Events,bool Enabled);
 public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){
     public string Path=>string.Join(".",new[]{this.Schema,this.Name}.Where(value=>value.Length>0));
@@ -301,6 +304,22 @@ public static partial class DatabaseDesigner{
     }
     private static AttributeData? DiagramPosition(IPropertySymbol property)=>property.GetAttributes()
         .FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.RelationshipDiagramPositionAttribute");
+    internal static Definition ClearRelationshipPosition(Definition definition,string path){
+        var property=Property(Container(Compilation(definition),definition),path);
+        if(DiagramPosition(property)?.ApplicationSyntaxReference?.GetSyntax() is not AttributeSyntax attribute){return definition;}
+        var list=(AttributeListSyntax)attribute.Parent!;
+        var root=list.SyntaxTree.GetRoot();
+        if(list.Attributes.Count==1){
+            var owner=(PropertyDeclarationSyntax)list.Parent!;
+            var cleared=owner.WithAttributeLists(owner.AttributeLists.Remove(list));
+            if(owner.AttributeLists[0]==list){cleared=cleared.WithLeadingTrivia(owner.GetLeadingTrivia());}
+            root=root.ReplaceNode(owner,cleared);
+        }else{
+            root=root.ReplaceNode(list,list.WithAttributes(list.Attributes.Remove(attribute)));
+        }
+        var files=definition.Source.Files.Select(file=>file.Path==list.SyntaxTree.FilePath?file with{Text=root.ToFullString()}:file).ToArray();
+        return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+    }
     internal static Definition ApplyRelationshipPosition(Definition definition,string path,int x,int y){
         if(x<0||y<0){throw new ManagementException("Validation","テーブルの位置が範囲外です。");}
         var property=Property(Container(Compilation(definition),definition),path);
@@ -337,6 +356,7 @@ public static partial class DatabaseDesigner{
     internal static string[] RelationshipKeyOrder(TableDesign 表)=>表.ImportedKeyOrder.Length>0?表.ImportedKeyOrder:表.Columns.Where(列=>列.PrimaryKey).Select(列=>列.Name).ToArray();
     internal static string? RelationshipProblem(TableDesign 子,TableDesign? 親,ForeignKeyDesign 参照,bool 取り込みか){
         if(親 is null){return "参照先のテーブルがありません。";}
+        if(子.UsesRelation!=親.UsesRelation){return "Table と Relation の間には外部キーを宣言できません。";}
         if(参照.Columns.Length==0||参照.Columns.Length!=参照.ReferencedColumns.Length||
            参照.Columns.Distinct(StringComparer.Ordinal).Count()!=参照.Columns.Length||
            参照.ReferencedColumns.Distinct(StringComparer.Ordinal).Count()!=参照.ReferencedColumns.Length){return "列の対応を確認してください。";}
@@ -352,7 +372,7 @@ public static partial class DatabaseDesigner{
         return null;
     }
     // [外部キー/宣言] 外部キーは子の行型の列のプロパティに [ForeignKey<参照先>] で書く。表のプロパティには書かない。
-    // 参照先のキーが複数列なら指す列を nameof で書き、同じ参照先を複数列のキーで2組以上指すときと、自動の名前と違うときだけ Name= を書く。
+    // 列の宣言順で対応しないときは nameof で明示し、同じ参照先を複数組で指すときは全てに Name= を書く。
     internal static Definition ApplyRelationships(Definition definition,string path,ForeignKeyDesign[] relations,bool keepExisting=false){
         var container=Container(Compilation(definition),definition);
         var property=Property(container,path);
@@ -385,12 +405,20 @@ public static partial class DatabaseDesigner{
             var ordered=targetKeys.Select(key=>relation.Columns[Array.IndexOf(relation.ReferencedColumns,key)]).ToArray();
             var automatic=DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.TableName(property),targetName,
                 ordered.Select(column=>DatabaseSqlNames.Of(columns.Single(item=>item.Column.Name==column).Column)));
-            var grouped=targetKeys.Length>1&&(keepExisting||relations.Count(other=>other.ReferencedTable==relation.ReferencedTable)>1);
+            var grouped=relations.Count(other=>other.ReferencedTable==relation.ReferencedTable)>1;
+            var inOrder=columns.Select(item=>item.Column.Name).Where(column=>relation.Columns.Contains(column,StringComparer.Ordinal)).SequenceEqual(ordered,StringComparer.Ordinal);
             var name=relation.Name!=automatic||grouped?"Name="+Literal(relation.Name):null;
             for(var index=0;index<relation.Columns.Length;index++){
                 var arguments=new List<string>();
-                if(targetKeys.Length>1){arguments.Add("nameof("+type+"."+relation.ReferencedColumns[index]+")");}
+                if(!inOrder){arguments.Add("nameof("+type+"."+relation.ReferencedColumns[index]+")");}
                 if(name is not null){arguments.Add(name);}
+                if(index==0){
+                    var role=path==relation.ReferencedTable?relation.Columns[0]:null;
+                    var parent=relation.Parent??(role is null?null:"Parent_"+role);
+                    var children=relation.Children??(role is null?null:"Children_"+role);
+                    if(parent is not null){arguments.Add("Parent="+Literal(parent));}
+                    if(children is not null){arguments.Add("Children="+Literal(children));}
+                }
                 added[relation.Columns[index]].Add("[global::Seamless.Database.ForeignKey<"+type+">"+(arguments.Count==0?"":"("+string.Join(",",arguments)+")")+"]");
             }
         }
@@ -402,7 +430,7 @@ public static partial class DatabaseDesigner{
             var lists=trimmed.AttributeLists.Select(list=>list.WithAttributes(SyntaxFactory.SeparatedList(list.Attributes.Where(attribute=>keepExisting||!IsForeignKeyAttribute(attribute)))))
                 .Where(static list=>list.Attributes.Count>0).ToList();
             foreach(var attribute in added[column.Column.Name]){
-                lists.Add(((PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(attribute+" int Placeholder{get;}")!).AttributeLists[0].WithTrailingTrivia(SyntaxFactory.Space));
+                lists.Add(((PropertyDeclarationSyntax)SyntaxFactory.ParseMemberDeclaration(attribute+"int Placeholder{get;}")!).AttributeLists[0]);
             }
             return trimmed.WithAttributeLists(SyntaxFactory.List(lists)).WithLeadingTrivia(original.GetLeadingTrivia());
         });
@@ -418,6 +446,11 @@ public static partial class DatabaseDesigner{
             throw new ManagementException("Conflict","同じ列の外部キーがもうあります。");
         }
         if(RelationshipProblem(child,tables.SingleOrDefault(table=>table.Path==relation.ReferencedTable),relation,false) is{} problem){throw new ManagementException("Validation",problem);}
+        if(child.ForeignKeys.Any(other=>other.ReferencedTable==relation.ReferencedTable)){
+            var model=ReadRelationshipModel(definition);
+            var existing=child.ForeignKeys.Where(other=>!model.ImportedRelations.Contains((path,other.Name)));
+            return ApplyRelationships(definition,path,[..existing,relation]);
+        }
         return ApplyRelationships(definition,path,[relation],keepExisting:true);
     }
     /// <summary>外部キーを1つ消す。取り込んだ規則がある表では、規則の一覧からも消す。</summary>
@@ -594,7 +627,7 @@ public static partial class DatabaseDesigner{
                 SymbolEqualityComparer.Default.Equals(RowTypes(item.Value)[1],relation.Referenced)).Key)).Where(static item=>item.Target is not null)
             .Select(item=>new ForeignKeyDesign(item.relation.Name??DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.TableName(property),DatabaseSqlNames.TableName(tables[item.Target!]),
                 item.relation.Columns.Select(DatabaseSqlNames.Of)),item.Target!,item.relation.Columns.Select(static column=>column.Name).ToArray(),
-                item.relation.ReferencedColumns.Select(static column=>column.Name).ToArray())).ToArray();
+                item.relation.ReferencedColumns.Select(static column=>column.Name).ToArray()){Parent=item.relation.Parent,Children=item.relation.Children}).ToArray();
         var split=path.LastIndexOf('.');
         var design=split<0?new TableDesign(path,"",columns,relations,path):new TableDesign(path[(split+1)..],path[..split],columns,relations,path);
         return design with{UsesRelation=property.Type.Name=="Relation"};

@@ -98,6 +98,18 @@
         "icon": "$(go-to-file)"
       }
     ],
+    "keybindings": [
+      {
+        "key": "enter",
+        "command": "seamless.openSelectedDefinition",
+        "when": "focusedView == seamlessDbExplorer && listFocus && !inputFocus && seamless.schemaSelected"
+      },
+      {
+        "key": "f2",
+        "command": "seamless.renameSelectedDefinition",
+        "when": "focusedView == seamlessDbExplorer && listFocus && !inputFocus && seamless.schemaSelected"
+      }
+    ],
     "viewsContainers": {
       "activitybar": [
         {
@@ -162,12 +174,12 @@
         },
         {
           "command": "seamless.openDefinition",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object)$/",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object|Column)$/",
           "group": "inline"
         },
         {
           "command": "seamless.openDefinition",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object)$/",
+          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object|Column)$/",
           "group": "source"
         }
       ],

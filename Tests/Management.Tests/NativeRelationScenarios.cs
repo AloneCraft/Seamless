@@ -7,7 +7,7 @@ using Seamless.Transactions;
 namespace Management.Tests;
 
 public sealed class NativeRelationScenarios{
-    // 参照先のキーが複数列(Tenant・Id)なので、指す列を nameof で書く。表ごとに行型を分け、入口は生成器が自動で宣言する。
+    // 複合キー(Tenant・Id)の列を nameof で明示する例。表ごとに行型を分け、入口は生成器が自動で宣言する。
     internal const string Composite="""
         using Seamless.Database;
         namespace Shapes{
@@ -25,7 +25,7 @@ public sealed class NativeRelationScenarios{
     private static DatabaseContainerOptions Options()=>new(){IndexSize=1024,PageSize=1<<20,SegmentSize=1<<24,MemorySize=1<<24,TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
     private static (AssemblyLoadContext Context,System.Reflection.Assembly Assembly) Load(string source){var compiled=new RuntimeCompiler().Compile(new("1",[new("shape.cs",source)],[]));Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");var context=new AssemblyLoadContext("Shape_"+Guid.NewGuid(),true);return(context,context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes)));}
     // 自己参照にする(As の AB が As を指す)。
-    private static string SelfReference(string source)=>source.Replace("[ForeignKey<Bs>(Name=\"AB\")]","[ForeignKey<As>(Name=\"AB\")]",StringComparison.Ordinal);
+    private static string SelfReference(string source)=>source.Replace("[ForeignKey<Bs>(Name=\"AB\")]","[ForeignKey<As>(Name=\"AB\",Parent=\"Parent\",Children=\"Children\")]",StringComparison.Ordinal);
     [Fact]public async Task BatchInsertDefersSelfReferenceAndMultiTableCycles(){
         const string actions="""
             namespace Relations{

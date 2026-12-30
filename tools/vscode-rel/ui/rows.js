@@ -288,3 +288,62 @@ export class 行の変更 {
         }
     }
 }
+export class 行の履歴 {
+    #前 = [];
+    #後 = [];
+    constructor(変更) {
+        this.変更 = 変更;
+    }
+    #記録(戻す, 進む, 単位) {
+        this.#後.length = 0;
+        const 前回 = this.#前.at(-1);
+        if (単位 && 前回?.単位 === 単位) {
+            if (!前回.追加) 前回.進む = 進む;
+        } else {
+            this.#前.push({ 戻す, 進む, 単位 });
+        }
+        進む();
+    }
+    反映(やり直し) {
+        const 元 = やり直し ? this.#後 : this.#前;
+        const 先 = やり直し ? this.#前 : this.#後;
+        const 操作 = 元.pop();
+        if (!操作) return false;
+        if (やり直し) 操作.進む();
+        else 操作.戻す();
+        先.push(操作);
+        return true;
+    }
+    セル(行, 列, 値, 位置, 単位) {
+        const 元 = 行[列];
+        const 書く = 値 => {
+            if (位置 === undefined) 行[列] = 値;
+            else this.変更.直す(位置, 列, 値);
+        };
+        this.#記録(() => 書く(元), () => 書く(値), 単位);
+    }
+    追加(行々) {
+        const 変更 = this.変更;
+        const 位置 = 変更.足す.length;
+        if (行々.length) this.#記録(() => 変更.足す.splice(位置, 行々.length), () => 変更.足す.push(...行々));
+    }
+    新規(行, 列, 値, 単位) {
+        const 変更 = this.変更;
+        this.#記録(() => 変更.足す.pop(), () => 変更.足す.push(行));
+        行[列] = 値;
+        this.#前.at(-1).単位 = 単位;
+        this.#前.at(-1).追加 = true;
+    }
+    削除(対象) {
+        const 変更 = this.変更;
+        const 位置 = [];
+        変更.値.forEach((行, i) => { if (対象.has(行)) 位置.push(i); });
+        const 前 = 変更.足す.slice();
+        const 後 = 前.filter(行 => !対象.has(行));
+        const 切替 = 行々 => {
+            位置.forEach(i => 変更.消すか切り替える(i));
+            変更.足す = 行々.slice();
+        };
+        if (位置.length || 前.length !== 後.length) this.#記録(() => 切替(前), () => 切替(後));
+    }
+}

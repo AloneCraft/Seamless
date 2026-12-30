@@ -7,6 +7,31 @@ namespace Seamless.FLinq.Generator;
 
 [Generator]
 public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
+    private static readonly DiagnosticDescriptor NavigationOutsideQuery=new("FLINQ010","外部キーの読み取り元を特定できません",
+        "{0}","Seamless.FLinq",DiagnosticSeverity.Error,true);
+    private static void CheckNavigation(SourceProductionContext context,Compilation analysis,Compilation input,bool enabled,int level){
+        var names=new HashSet<string>(StringComparer.Ordinal);
+        foreach(var tree in analysis.SyntaxTrees.Except(input.SyntaxTrees)){
+            if(!tree.FilePath.EndsWith(".Container.g.cs",StringComparison.Ordinal)){continue;}
+            foreach(var property in tree.GetRoot(context.CancellationToken).DescendantNodes().OfType<PropertyDeclarationSyntax>()){
+                if(property.Parent is ExtensionBlockDeclarationSyntax&&property.AttributeLists.Count!=0){names.Add(property.Identifier.ValueText);}
+            }
+        }
+        if(names.Count==0){return;}
+        foreach(var tree in input.SyntaxTrees){
+            SemanticModel? model=null;
+            foreach(var access in tree.GetRoot(context.CancellationToken).DescendantNodes().OfType<SimpleNameSyntax>()){
+                if(!names.Contains(access.Identifier.ValueText)){continue;}
+                model??=analysis.GetSemanticModel(tree);
+                if(model.GetSymbolInfo(access,context.CancellationToken).Symbol is not IPropertySymbol property||MemberBodyInlining.NavigationHelper(property) is null){continue;}
+                var declaration=access.Ancestors().FirstOrDefault(node=>node is MethodDeclarationSyntax or PropertyDeclarationSyntax);
+                var message=!enabled||level!=3?"外部キーの拡張プロパティには FLinq の最終段階での展開が必要です。"
+                    :access.Parent is not MemberAccessExpressionSyntax||declaration is null||model.GetDeclaredSymbol(declaration,context.CancellationToken) is not{} owner||!MemberBodyInlining.IsDatabaseQueryMember(owner)
+                    ?"外部キーの拡張プロパティは IReader のビュー・関数の中で行を指定して使用してください。":null;
+                if(message is not null){context.ReportDiagnostic(Diagnostic.Create(NavigationOutsideQuery,access.GetLocation(),message));}
+            }
+        }
+    }
     private const string InterceptsLocationAttributeSource = """
         #nullable enable
         namespace System.Runtime.CompilerServices {
@@ -179,9 +204,10 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
         });
         context.RegisterSourceOutput(analysisCompilation.Combine(context.CompilationProvider).Combine(generationEnabled.Combine(optimizationLevel)),
             static (生成コンテキスト,入力)=>{
+                var (解析結果,元の入力)=入力.Left;
+                CheckNavigation(生成コンテキスト,解析結果,元の入力,入力.Right.Left,入力.Right.Right);
                 if(!入力.Right.Left)
                     return;
-                var (解析結果,元の入力)=入力.Left;
                 var 位置=0;
                 var 校正ソース一覧=new List<単独クエリ校正ソース>();
                 foreach(var 構文木 in 解析結果.SyntaxTrees.Except(元の入力.SyntaxTrees)){

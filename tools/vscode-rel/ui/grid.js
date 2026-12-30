@@ -1,3 +1,5 @@
+import { 文字倍率 } from './dom.js';
+import { 行の履歴 } from './rows.js';
 import { 要素, ボタン, 入れ替え, 数 } from './dom.js';
 import { アイコン } from './icons.js';
 import { 短い型 } from './catalog.js';
@@ -41,7 +43,7 @@ function 列幅(表の要素) {
  * 取り消す(欄) は Esc、行を消す(tr々) は Alt+Delete と Delete、保存() は Ctrl+S、選ぶ(tr, 範囲, 追加) は行を選ぶ操作、解く() は選択を外すときに呼ぶ。
  * セルでは Shift+↑↓ と Shift+Space で行を選び、選んだ行は Delete で消す。値を打っている途中のキーは、文字の操作に使う。
  */
-function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く, 選んだ行 }) {
+function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く, 選んだ行, 履歴操作 }) {
     let 文字編集 = null;
     let 引いている = false;
     const 欄を探す = td => td?.querySelector('.入力');
@@ -128,6 +130,16 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く,
                 番号へ(体.rows[Math.min(行, 体.rows.length - 1)]);
             }
         };
+        if (履歴操作 && Ctrl && !altKey && /^[zy]$/i.test(key) && (!欄 || (文字編集 !== 欄 && 欄.selectionStart === 0 && 欄.selectionEnd === 欄.value.length))) {
+            止める();
+            const 位置 = 今のセル();
+            const 番 = tr.sectionRowIndex;
+            if (履歴操作(shiftKey || key.toLowerCase() === 'y')) {
+                if (位置) セルへ(位置);
+                else 番号へ(体.rows[Math.min(番, 体.rows.length - 1)]);
+            }
+            return;
+        }
         if (Ctrl && !altKey && key.toLowerCase() === 's' && 保存) {
             止める();
             保存();
@@ -256,9 +268,21 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
     const 取り消し方 = new WeakMap();
     const 消し方 = new WeakMap();
     const trの行 = new WeakMap();
+    const 履歴 = 変更 && new 行の履歴(変更);
     const 移動 = セル移動(体, {
         取り消す: 欄 => 取り消し方.get(欄)?.(),
-        行を消す: 変更 && (tr々 => { tr々.map(tr => 消し方.get(tr)).forEach(処理 => 処理?.()); 変わった?.(); 描く(); }),
+        行を消す: 変更 && (tr々 => {
+            const 行 = trの行.get(tr々[0]);
+            履歴.削除(選択.has(行) ? 選択 : new Set([行]));
+            変わった?.();
+            描く();
+        }),
+        履歴操作: 履歴 && (再実行 => {
+            if (!履歴.反映(再実行)) return false;
+            変わった?.();
+            描く();
+            return true;
+        }),
         保存, 選ぶ, 解く: () => { if (選択.size > 0) { 選択.clear(); 選択を見せる(); } }, 選んだ行: () => [...体.rows].filter(tr => 選択.has(trの行.get(tr)))
     });
     const 件数 = 要素('span.薄い');
@@ -318,7 +342,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         const 文 = 元の文.replace(/\r?\n$/, '');
         if (出来事.target.closest('.行番号') || (tr.classList.contains('新規') && /[\t\r\n]/.test(文))) {
             出来事.preventDefault();
-            変更.足す.push(...TSVから行(元の文, 列々));
+            履歴.追加(TSVから行(元の文, 列々));
             変わった?.();
             描く();
             移動.セルへ({ 行: 体.rows.length - 1, 列: 0 });
@@ -355,7 +379,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         const 受ける = 値 => {
             if (!同じ値か(行[列.name], 値)) {
                 空 = false;
-                直した(値);
+                直した(値, 始め);
                 印を付ける();
                 変わった?.();
             }
@@ -432,16 +456,16 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         const 頭の欄 = 空 ? 行番号('＊', 'この行に値を入れると、行が追加されます（Ctrl+Enter でここへ移る）') : 行番号('＋');
         const tr = 要素(空 ? 'tr.新規' : 'tr.追加');
         const 追加分にする = () => {
-            const 消す = () => 変更.足す.splice(変更.足す.indexOf(行), 1);
+            const 消す = () => 履歴.削除(new Set([行]));
             消し方.set(tr, 消す);
             trの行.set(tr, 行);
             操作.replaceChildren(ボタン('取り消す', () => { 消す(); 変わった?.(); 描く(); }, '控えめ'));
         };
-        const 直す = (名, 値) => {
-            行[名] = 値;
+        const 直す = (名, 値, 単位) => {
+            if (!空) return 履歴.セル(行, 名, 値, undefined, 単位);
             if (空) {
                 空 = false;
-                変更.足す.push(行);
+                履歴.新規(行, 名, 値, 単位);
                 tr.classList.remove('新規');
                 tr.classList.add('追加');
                 頭の欄.textContent = '＋';
@@ -453,7 +477,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         if (!空) {
             追加分にする();
         }
-        tr.append(頭の欄, ...列々.map(列 => 入力欄(行, 列, 値 => 直す(列.name, 値), { 空, 追加か: true })), 操作);
+        tr.append(頭の欄, ...列々.map(列 => 入力欄(行, 列, (値, 単位) => 直す(列.name, 値, 単位), { 空, 追加か: true })), 操作);
         return tr;
     }
     const 空の値 = () => Object.fromEntries(列々.map(列 => [列.name, null]));
@@ -473,15 +497,21 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         }, 主 && 要素('span', { role: 'img', 'aria-label': '主キー' }, アイコン('主キー')), 列名(列), 並び?.列 === 列.name ? (並び.降順 ? ' ▼' : ' ▲') : '', 型 && 要素('small.薄い', {}, 型), 幅.つまみ(番号 + 1));
     }
     function 描く() {
-        入れ替え(頭, 要素('tr', {}, 要素('th.行番号'), 列々.map(見出し), 変更 && 要素('th', { 'aria-label': '行の操作' })));
+        入れ替え(頭, 要素('tr', {}, 要素('th.行番号', { title: '全行選択', onclick: () => {
+            選択.clear();
+            今の行々().forEach(行 => 選択.add(行));
+            起点 = 選択.values().next().value ?? null;
+            選択を見せる();
+            if (起点) 体.rows[0]?.querySelector('.行番号')?.focus();
+        } }, 要素('button.控えめ', { type: 'button', 'aria-label': '全行選択' }, '◢')), 列々.map(見出し), 変更 && 要素('th', { 'aria-label': '行の操作' })));
         const 出す = 絞り込み(変更 ? 変更.値 : 行々, 列々, 言葉, 並び);
         const 部品 = document.createDocumentFragment();
         for (const [順, { 行, 位置 }] of 出す.slice(0, 上限).entries()) {
             const 消す = 変更?.消す.has(位置);
-            const 切り替える = () => 変更.消すか切り替える(位置);
+            const 切り替える = () => 履歴.削除(new Set([行]));
             const 印 = 列 => [変更.違うか(位置, 列.name) && '変更', 変更.競合.some(項目 => 項目.種類 === '値' && 項目.位置 === 位置 && 項目.列 === 列.name) && '競合'].filter(Boolean);
             const tr = 要素('tr' + (消す ? '.削除' : ''), {}, 行番号(String(順 + 1)),
-                列々.map(列 => !変更 || 消す ? 値の欄(行[列.name], 列) : 入力欄(行, 列, 値 => 変更.直す(位置, 列.name, 値), { 印: () => 印(列) })),
+                列々.map(列 => !変更 || 消す ? 値の欄(行[列.name], 列) : 入力欄(行, 列, (値, 単位) => 履歴.セル(行, 列.name, 値, 位置, 単位), { 印: () => 印(列) })),
                 変更 && 要素('td', {}, ボタン(消す ? '戻す' : '削除', () => { 切り替える(); 変わった?.(); 描く(); }, '控えめ')));
             trの行.set(tr, 行);
             消し方.set(tr, 切り替える);
@@ -502,7 +532,9 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
         続き.hidden = 出す.length <= 上限;
     }
     描く();
-    return { 場所: 要素('div', {}, 道具, 要素('div.表枠', {}, 枠の表), 続き), 道具, 描く, 誤りへ: () => { const 欄 = 体.querySelector('[aria-invalid="true"]'); 欄?.focus(); 欄?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return Boolean(欄); }, 補足を変える: 文 => { 続きの印 = 文; 上限 = Math.max(上限, 変更?.値.length ?? 0); }, ...移動 };
+    const 外枠 = 要素('div.表枠', {}, 枠の表);
+    文字倍率(外枠, 枠の表);
+    return { 場所: 要素('div', {}, 道具, 外枠, 続き), 道具, 描く, 誤りへ: () => { const 欄 = 体.querySelector('[aria-invalid="true"]'); 欄?.focus(); 欄?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return Boolean(欄); }, 補足を変える: 文 => { 続きの印 = 文; 上限 = Math.max(上限, 変更?.値.length ?? 0); }, ...移動 };
 }
 /** 編集しない一覧。列は { 名, 値(行), 組 } で指定する。 */
 export function 一覧(列々, 行々, { 選ぶ, 空 = 'ありません。' } = {}) {

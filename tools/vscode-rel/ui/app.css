@@ -308,3 +308,18 @@ svg text.副 { fill: var(--薄い); font-size: 12px; }
 .流れる点 { fill: none; stroke: var(--注意); stroke-width: 5; stroke-linecap: round; stroke-dasharray: 0 44; animation: 流れ 1s linear infinite; }
 @keyframes 流れ { to { stroke-dashoffset: -44; } }
 @media (prefers-reduced-motion: reduce) { .流れる点 { display: none; } }
+.図表示{position:relative;min-width:0}
+.図表示.最大化{position:fixed;inset:0;z-index:1000;background:var(--vscode-editor-background,Canvas);display:flex}
+.図表示.最大化 .図枠{flex:1;max-height:none;min-width:0}
+.浮動倍率{position:absolute;right:18px;bottom:18px;display:flex;flex-direction:column;align-items:center;gap:3px;padding:4px;background:var(--vscode-editor-background,Canvas);border:1px solid currentColor;border-radius:5px;max-height:calc(100% - 30px);overflow:auto}
+.浮動倍率 input[type=range]{writing-mode:vertical-lr;direction:rtl;height:100px;min-width:0;width:18px}
+nav .枝.列{display:flex;align-items:baseline;gap:4px}
+nav .枝.列 .列型{margin-inline-start:auto;text-align:right;white-space:nowrap}
+.クエリ入力{display:grid;grid-template-columns:auto minmax(0,1fr)}
+.クエリ入力 textarea.コード,.クエリ入力 .クエリ行{line-height:1.5;margin:0}
+.クエリ入力 .クエリ行{height:0;min-height:100%;padding:4px 8px;overflow:hidden;text-align:right;color:var(--薄い);background:var(--側面);user-select:none}
+.関係表.隣接{border-color:var(--強調);outline:1px dashed var(--強調);outline-offset:3px}
+nav .枝.列:focus-visible{outline:1px solid var(--強調);outline-offset:-1px}
+nav .枝.列 .結果型{margin-inline-start:auto;text-align:right}
+nav .名前編集{flex:1;width:100%;min-width:40px;padding:1px 3px}
+nav .列名[hidden],nav .列型[hidden]{display:none}

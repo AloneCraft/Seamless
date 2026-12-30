@@ -35,6 +35,8 @@ public sealed record CatalogRequest(string DatabaseId,string VersionToken="",lon
 public sealed record CatalogPage<T>(T[] Items,long NextCursor,bool HasMore,string VersionToken);
 public sealed record CatalogSchema(string Name);
 public sealed record CatalogObject(string Id,string Name,string Schema,string Kind,string RecordType,string? KeyType=null){
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CatalogField[]? Parameters{get;init;}
     internal (string Path,int Start,int Length)? SourceDeclaration{get;init;}
     /// <summary>
     /// 関係の世界の物かを表す。表(Kind が Table)では宣言が Relation(集合代入)か、ビュー・関数では関係代数言語(.rel)から訳した物か(目印 RelationalDefinitionAttribute)。

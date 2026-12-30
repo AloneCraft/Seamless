@@ -217,3 +217,57 @@ test('ボタンは文に合うアイコンを付け、よく使う操作は絵�
     assert.equal(文のアイコン('Items.cs(3,9): ; を削除してください').名, undefined);
     assert.deepEqual(Object.values(種類々).filter(({ 印 }) => !アイコンがある(印)), []);
 });
+test('グリッドはセル単位、貼り付け単位、複数行削除単位で戻し、別の操作でやり直しを破棄する', async () => {
+    const { 行の変更, 行の履歴 } = await import('./ui/rows.js');
+    const 編集 = new 行の変更([{ values: { id: 1 } }], [{ name: 'id' }]);
+    const 履歴 = new 行の履歴(編集);
+    const [元] = 編集.値;
+    const 単位 = {};
+    履歴.セル(元, 'id', 2, 0, 単位);
+    履歴.セル(元, 'id', 23, 0, 単位);
+    履歴.追加([{ id: 3 }, { id: 4 }]);
+    履歴.削除(new Set([元, 編集.足す[0]]));
+    assert.equal(編集.件数, 2);
+    for (let i = 0; i < 2; i++) {
+        履歴.反映(false);
+        assert.deepEqual(編集.足す, [{ id: 3 }, { id: 4 }]);
+        assert.equal(編集.消す.size, 0);
+        履歴.反映(false);
+        assert.equal(元.id, 23);
+        履歴.反映(false);
+        assert.equal(編集.件数, 0);
+        assert.equal(元.id, 1);
+        if (!i) for (let j = 0; j < 3; j++) assert.ok(履歴.反映(true));
+    }
+    履歴.新規({}, 'id', 5, {});
+    assert.equal(履歴.反映(true), false);
+});
+test('クエリの改行と複数行字下げは次の行頭を巻き込まない', async () => {
+    const { 字下げ } = await import('./ui/views/query.js');
+    assert.equal(字下げ('    x{', 6, 6, 'Enter').挿入, '\n        ');
+    const 編集 = 字下げ('a\nb\nc', 0, 4, 'Tab');
+    assert.equal(編集.挿入, '    a\n    b');
+    assert.equal(字下げ(編集.挿入, 0, 編集.選択終, 'Tab', true).挿入, 'a\nb');
+    assert.equal(字下げ('  x', 2, 2, 'Tab', true).選択始, 0);
+});
+test('型の変更は同じ親キーを共有する別の子に届き、複合キーの他の列には届かない', async () => {
+    const { 関連列 } = await import('./ui/views/data.js');
+    const 子 = path => ({ path, relations: [{ referencedTable: 'P', columns: ['X','Y'], referencedColumns: ['A','B'] }] });
+    assert.deepEqual(関連列([子('C'), 子('D')], 'C', 'X'), ['C.X', 'P.A', 'D.X']);
+});
+test('Table と Relation の間はどちら向きの外部キーも拒否する', async () => {
+    const { 足せない理由 } = await import('./ui/views/design.js');
+    for (const usesRelation of [true, false]) {
+        assert.match(足せない理由([], { usesRelation }, { usesRelation: !usesRelation }, [], 'fk'), /Table と Relation/);
+    }
+});
+test('クエリ検索は文字列をそのまま検索し、前後の端で一周する', async () => {
+    const { 一致位置 } = await import('./ui/views/query.js');
+    const 文 = '表.*\n列.*';
+    assert.equal(一致位置(文, '.*', 1, 3, false), 5);
+    assert.equal(一致位置(文, '.*', 5, 7, false), 1);
+    assert.equal(一致位置(文, '.*', 1, 3, true), 5);
+    assert.equal(一致位置(文, '.*', 5, 7, true), 1);
+    assert.equal(一致位置(文, '', 0, 0, true), -1);
+    assert.equal(一致位置(文, '表2', 0, 0, false), -1);
+});

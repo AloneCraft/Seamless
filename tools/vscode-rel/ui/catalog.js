@@ -91,7 +91,16 @@ export async function 全部読む(読む, 条件) {
 export async function 中身を読む(要求, 条件) {
     const 物々 = await 全部読む(条件 => 要求('objects', 条件), 条件);
     const 関数 = await 全部読む(条件 => 要求('functions', 条件), 条件);
-    return 分類する([...物々, ...関数.filter(物 => 物.target.origin !== 0).map(物 => ({ ...物, kind: 'Function' }))]);
+    const 登録 = [];
+    for (const 物 of 関数.filter(物 => 物.target.origin !== 0)) {
+        try {
+            const 詳細 = await 要求('call', { operation: 'functionDetails', payload: 物.target });
+            登録.push({ ...物, kind: 'Function', parameters: 詳細.parameters });
+        } catch (誤り) {
+            登録.push({ ...物, kind: 'Function', 引数エラー: 誤り.message });
+        }
+    }
+    return 分類する([...物々, ...登録]);
 }
 
 /** C# と DB の違いの印。badge は VS Code の印。 */
@@ -124,3 +133,8 @@ export function 変更の文(変更) {
 /** 一覧の列の下に出す制約。主キーと外部キーは、列の印で示す。 */
 export const 制約々 = ({ constraints }) => (constraints ?? []).filter(({ kind }) => kind !== 'PRIMARY KEY' && kind !== 'FOREIGN KEY')
     .map(({ name, kind, isDisabled }) => ({ 名: name, 文: ({ CHECK: '値の検査', UNIQUE: '重複なし' }[kind] ?? kind) + (isDisabled ? '・無効' : '') }));
+export function ツリー名(物) {
+    if (!['Function', 'ScalarFunction', 'TableFunction'].includes(物.kind)) return 物.name;
+    const 引数 = 物.parameters?.map(列 => 短い型(列) + ' ' + 列.name).join(', ') ?? '…';
+    return 物.name + '(' + 引数 + ')';
+}

@@ -93,6 +93,10 @@ test('落とせない所と足せない理由を、具体的な文で返す', as
     const 客 = 表('Customers', [列('Id', 'int', true), 列('Name', 'global::System.String'), 列('ParentId', 'int?')]);
     const 注文 = 表('Orders', [列('Id', 'int', true), 列('BillTo'), 列('Other')], [{ name: 'FK_Bill', referencedTable: 'Customers', columns: ['BillTo'], referencedColumns: ['Id'] }]);
     const 鍵なし = 表('Logs', [列('Text', 'string')]);
+    assert.equal(落とせるか(undefined, 'BillTo', 客).可, false);
+    assert.equal(落とせるか(注文, '旧列', 客).可, false);
+    assert.equal(落とせるか(注文, 'BillTo', { ...客, usesRelation: true }).可, false);
+    assert.equal(落とせるか(注文, 'BillTo', 客, 'Id').可, true);
     assert.equal(落とせるか(客, 'ParentId', 客, undefined), null);
     assert.equal(落とせるか(客, 'ParentId', 客, 'ParentId'), null);
     assert.equal(落とせるか(客, 'ParentId', 客, 'Id').可, true);
