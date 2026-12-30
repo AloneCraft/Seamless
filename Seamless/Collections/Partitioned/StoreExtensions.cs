@@ -63,14 +63,23 @@ public static class StoreExtensions{
     /// <summary>錠の種類を選んで、キーを含む行の集合を作る。</summary>
     public static SetStore<TKey,TRecord,TLock> CreatePartitionedSet<TKey,TRecord,TLock>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto) where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy=>
         new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>(store,name,expectedCount,prefetch));
+    /// <summary>過去の時点を読める辞書を作る。行の形は <paramref name="schemaIdentity"/> で区別する。</summary>
+    public static HistoryStore CreatePartitionedHistory(this Store store,string name,string schemaIdentity,int pageBytes=4096)=>
+        HistoryStore.Create(store,name,schemaIdentity,pageBytes);
     private static string TemporaryName()=>"work-"+Guid.NewGuid().ToString("N");
-    internal static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch,SharedLock? gate=null,System.Collections.Generic.List<IMemorySharer>? sharers=null,IndexPlacement index=IndexPlacement.Memory) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
+    internal static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch,SharedLock? gate=null,System.Collections.Generic.IReadOnlyCollection<IMemorySharer>? sharers=null,IndexPlacement index=IndexPlacement.Memory,bool usesCodecs=false,ResourceBudget? budget=null) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         StoredValue<TKey>.ThrowIfRefused();
         StoredValue<TRow>.ThrowIfRefused();
-        SavedForm<TKey>.ThrowIfRefused();
-        SavedForm<TRow>.ThrowIfRefused();
+        if(!usesCodecs){
+            SavedForm<TKey>.ThrowIfRefused();
+            SavedForm<TRow>.ThrowIfRefused();
+            // MemoryPack で書く型は、黙って中身が消えるものを断る
+            MemoryPackShape.ThrowIfTruncated<TKey>();
+            MemoryPackShape.ThrowIfTruncated<TRow>();
+        }else{
+        }
         if(!Enum.IsDefined(index)){
             throw new ArgumentOutOfRangeException(nameof(index));
         }else if(index!=IndexPlacement.Memory&&TLock.IsShared){
@@ -98,7 +107,7 @@ public static class StoreExtensions{
             }
             directory=store.GetComponentDirectory(name,isSaved);
         }
-        var table=new RowTable<TKey,TRow,TItem,TStrategy,TLock>(name,store.Budget,directory,store,expectedCount,prefetch,gate,sharers,index);
+        var table=new RowTable<TKey,TRow,TItem,TStrategy,TLock>(name,budget??store.Budget,directory,store,expectedCount,prefetch,gate,sharers,index);
         try{
             store.Register(table);
             if(store.Kind==StoreKind.Persistent){

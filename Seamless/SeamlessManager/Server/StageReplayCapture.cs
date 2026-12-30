@@ -33,7 +33,7 @@ internal sealed class StageReplayCapture:IDisposable{
         this.scope=new Activity("FLinq optimization stage").SetIdFormat(ActivityIdFormat.W3C)
             .SetParentId(this.traceId,ActivitySpanId.CreateRandom()).Start();
         this.listener=new(){
-            ShouldListenTo=source=>source.Name=="Tsavorite.ScanPageTimeline"
+            ShouldListenTo=source=>IsScanTimeline(source.Name)
                 ||this.scanPlans.Length>0&&source.Name==QueryScanInput.ActivityName,
             Sample=(ref ActivityCreationOptions<ActivityContext> options)=>options.Parent.TraceId==this.traceId
                 ?ActivitySamplingResult.AllData:ActivitySamplingResult.None,
@@ -42,6 +42,9 @@ internal sealed class StageReplayCapture:IDisposable{
         };
         ActivitySource.AddActivityListener(this.listener);
     }
+
+    // 版の表の全件読みと、Tsavorite を直接読む走査が、記録を出す先の名前。
+    private static bool IsScanTimeline(string name)=>name is "Seamless.ScanTimeline" or "Tsavorite.ScanPageTimeline";
 
     internal static string JoinSourceKey(string artifactHash,string source)=>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(artifactHash+"\n"+source)));
@@ -77,7 +80,7 @@ internal sealed class StageReplayCapture:IDisposable{
     }
 
     private void Record(Activity scan){
-        if(scan.TraceId!=this.traceId||scan.Source.Name!="Tsavorite.ScanPageTimeline"){return;}
+        if(scan.TraceId!=this.traceId||!IsScanTimeline(scan.Source.Name)){return;}
         lock(this.gate){
             if(this.completed){return;}
             if(scan.GetTagItem("events.dropped") is long omitted){this.dropped+=omitted;}

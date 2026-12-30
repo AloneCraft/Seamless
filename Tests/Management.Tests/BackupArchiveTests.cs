@@ -76,7 +76,7 @@ public sealed class BackupArchiveTests{
         using var key=ECDsa.Create();
         var now=DateTimeOffset.UtcNow;
         var manifest=DatabaseBackupArchive.Seal(source,Guid.NewGuid(),new DefinitionVersion(NativeWorkflow.Database(),1,"owner",now,new string('A',64)),0,now,key,default);
-        Assert.Equal((Environment.Version.Major,4),(manifest.Dotnet,manifest.SavedFormat));
+        Assert.Equal((Environment.Version.Major,5),(manifest.Dotnet,manifest.SavedFormat));
         Assert.False(DatabaseBackupArchive.IsOtherEnvironment(manifest));
         {
             //違う大きい版
@@ -85,11 +85,11 @@ public sealed class BackupArchiveTests{
             Assert.Contains($".NET {Environment.Version.Major-1} で保存",error.Message);
             Assert.False(Directory.Exists(copy));
         }
-        foreach(var number in new[]{0,3,5}){
+        foreach(var number in new[]{0,4,6}){
             //違う保存形式の番号と、番号のない前のバックアップ
             Sign(source,key,manifest with{SavedFormat=number,ProductVersion="0.0.1-old"});
             var error=Assert.Throws<NotSupportedException>(()=>DatabaseBackupArchive.Verify(source,key,copy,default));
-            Assert.Contains($"保存形式は {number} で、今の Seamless の保存形式は 4",error.Message);
+            Assert.Contains($"保存形式は {number} で、今の Seamless の保存形式は 5",error.Message);
             Assert.Contains("Seamless 0.0.1-old を使ってください",error.Message);
             Assert.False(Directory.Exists(copy));
         }

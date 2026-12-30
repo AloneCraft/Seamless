@@ -252,17 +252,11 @@ public abstract partial class DatabaseContainer:IDisposable {
         catch{session.Dispose();throw;}
     }
 
-    // 読取セッションで基表を固定してから、ディスクに退避した行を含む集合の走査順を選ぶ。
-    internal IEnumerator<T> StreamTableRows<T>(Func<IEnumerator<T>> getEnumerator)=>this.Stream(()=>OpenTableRows(getEnumerator));
+    internal IEnumerator<T> StreamTableRows<T>(Func<IEnumerator<T>> getEnumerator)=>this.Stream(getEnumerator);
 
-    private static IEnumerator<T> OpenTableRows<T>(Func<IEnumerator<T>> getEnumerator){
-        using var scan=global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential();
-        return getEnumerator();
-    }
-
-    // 共有取引が表の読取ロックを持つ間、基表の列挙子だけをログ順で開く。
+    // 共有取引が表の読取ロックを持つ間、基表の列挙子を開く。
     private static IEnumerable<T> EnumerateTableRows<T>(Func<IEnumerator<T>> getEnumerator){
-        using var rows=OpenTableRows(getEnumerator);
+        using var rows=getEnumerator();
         while(rows.MoveNext()){yield return rows.Current;}
     }
 

@@ -128,7 +128,7 @@ public sealed class TableOperationTests {
             IndexSize = 128, PageSize = 8192, MemorySize = 65536, SegmentSize = 1 << 20
         };
         var payload = new string('x', 1024);
-        // ディスク上の行が4096行の列挙チャンクをまたぎ、次のチャンクで同じ位置から再開されるようにする。
+        // 行が、まとめて読む区切りをまたぐようにする。
         var initial = global::System.Linq.Enumerable.Range(1, 4608)
             .Select(id => new ItemRecord(new(id), id, payload)).ToArray();
         try {
@@ -145,19 +145,8 @@ public sealed class TableOperationTests {
             var expected = initial.Where(row => row.Key.Id != 3).ToArray();
             expected[0] = expected[0] with { Value = -1 };
             expected[1] = expected[1] with { Value = -2 };
-            var observe = new AsyncLocal<bool> { Value = true };
-            var logScans = 0;
-            using var listener = new ActivityListener {
-                ShouldListenTo = static source => source.Name == "Tsavorite.SequentialLogScan",
-                Sample = static (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
-                ActivityStopped = _ => { if (observe.Value) { logScans++; } }
-            };
-            ActivitySource.AddActivityListener(listener);
             Assert.Equal(expected, db.Items.OrderBy(row => row.Key.Id).ToArray());
-            Assert.True(logScans > 0);
-            logScans = 0;
             Assert.Equal(expected, await db.ReadItemsInTransaction());
-            Assert.True(logScans > 0);
         } finally {
             if (Directory.Exists(directory)) { Directory.Delete(directory, true); }
         }
@@ -845,7 +834,7 @@ public sealed class TableOperationTests {
     [InlineData(DatabaseRecordSerialization.CanonicalV1, true)]
     [InlineData(DatabaseRecordSerialization.RecordGraphV1, false)]
     [InlineData(DatabaseRecordSerialization.RecordGraphV1, true)]
-    public void FullRowInsertRange_RejectsOversizedKeyBeforeCommitAndKeepsTheTransactionUsable(
+    public void FullRowInsertRange_KeepsLongFullRowKeys(
         DatabaseRecordSerialization serialization, bool legacyTransaction) {
         var root = Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT") ?? Path.GetTempPath();
         var directory = Path.Combine(root, "full-row-large-key-" + Guid.NewGuid().ToString("N"));
@@ -856,18 +845,17 @@ public sealed class TableOperationTests {
         };
         var original = new FullRowInsertRecord(1, 10, "original");
         var pending = new FullRowInsertRecord(2, 20, "pending");
-        // 全列キーの符号化結果は、どの保存形式でも Tsavorite のインライン上限を超える。
+        // 全列がキーの表でも、長い行を持てる。
         var oversized = new FullRowInsertRecord(3, 30, new string('x', 16 << 10));
         var followup = new FullRowInsertRecord(4, 40, "followup");
-        var expected = new[] { original, followup };
+        var expected = new[] { original, pending, oversized, followup };
 
         try {
             using (var db = new FullRowInsertDatabase(options)) {
                 var table = db.Items;
                 using (var transaction = legacyTransaction ? db.BeginTransaction() : null) {
                     table.Insert(original);
-                    DatabaseAssertions.Throws<InvalidOperationException>(() => { table.InsertRange([pending, oversized]); });
-                    Assert.Equal(original, DatabaseAssertions.Single(table));
+                    Assert.Equal(2L, table.InsertRange([pending, oversized]));
                     Assert.Equal(1L, table.InsertRange([followup]));
                     transaction?.Commit();
                 }

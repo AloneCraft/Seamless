@@ -1,5 +1,6 @@
 using Seamless.Collections.Iteration;
 using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
 using Store=Seamless.Execution.Store;
@@ -17,8 +18,8 @@ public sealed partial class VersionedTableTests{
         using(store){
             await using var owner=new TransactionCoordinator(null,null,null,new(){Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=resources.Budget,
                 History=new(){MaxRetainedMemoryBytes=1<<20,MaxRetainedStorageBytes=8<<20,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=64<<10,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-            var leftStore=store.CreateTsavoriteHistory("left",TuningForMutableRows(),VersionedTransactionalTable<int,MutableRow>.StorageIdentity("mutable-left",VersionedRecordEncoding.Canonical));
-            var rightStore=store.CreateTsavoriteHistory("right",TuningForMutableRows(),VersionedTransactionalTable<int,MutableRow>.StorageIdentity("mutable-right",VersionedRecordEncoding.Canonical));
+            var leftStore=store.CreatePartitionedHistory("left",VersionedTransactionalTable<int,MutableRow>.StorageIdentity("mutable-left",VersionedRecordEncoding.Canonical));
+            var rightStore=store.CreatePartitionedHistory("right",VersionedTransactionalTable<int,MutableRow>.StorageIdentity("mutable-right",VersionedRecordEncoding.Canonical));
             using var left=new VersionedTransactionalTable<int,MutableRow>(0,1,"mutable-left",leftStore,resources,1024,static row=>row.Id);
             using var right=new VersionedTransactionalTable<int,MutableRow>(0,2,"mutable-right",rightStore,resources,1024,static row=>row.Id);owner.Register(left);owner.Register(right);
             await using(var seed=await owner.BeginAsync()){
@@ -26,8 +27,6 @@ public sealed partial class VersionedTableTests{
                 var copy=left.For(seed)[1];copy.Payload[0]=77;Assert.Equal(10,left.For(seed)[1].Payload[0]);Assert.Equal(10,right.For(seed)[1].Payload[0]);await seed.CommitAsync();
             }
             await using(var old=await owner.BeginReadOnlyAsync()){
-                // 退避後のnative Pending完了から返る可変データにも同じ所有権を要求する。
-                if(disk){leftStore.Store.Log.FlushAndEvict(true);rightStore.Store.Log.FlushAndEvict(true);}
                 var copy=left.For(old)[1];copy.Payload[0]=88;var mutate=new MutatePayload();left.For(old).Rows.Iterate(ref mutate);
                 Assert.Equal(1,mutate.Count);Assert.Equal(10,left.For(old)[1].Payload[0]);Assert.Equal(10,right.For(old)[1].Payload[0]);
                 await OutsideCurrent(async()=>{

@@ -20,7 +20,10 @@ public abstract partial class DatabaseContainer{
         let state=ExecutionStore.ReadSavedState(Path.Combine(root,name))
         where state is not null
         from reason in SavedFormat.FindMigrationReasons(state.Value.Saved)
-        select $"{name}: {reason}"
+        select $"{name}: {reason}",
+        ..from name in LegacyDirectSetDirectoryNames
+        where Directory.Exists(Path.Combine(root,name))
+        select $"{name}: 取引を通さない表が古い形式で保存されています。"
     ];
     /// <summary>正しく閉じた DB なら、どれも 0 になる。ファイルには触らない。</summary>
     /// <param name="root">DB のデータのフォルダー。</param>
@@ -133,17 +136,20 @@ public abstract partial class DatabaseContainer{
         var definition=table.GetGenericTypeDefinition();
         var types=table.GetGenericArguments();
         if(definition==typeof(Set<,>)||definition==typeof(Set<>)){
-            return (RowShape)typeof(RowShape).GetMethod(nameof(RowShape.Of),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,null,null)!;
+            return (RowShape)typeof(DatabaseContainer).GetMethod(nameof(DirectShape),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,null,null)!;
         }else{
             return (RowShape)typeof(DatabaseContainer).GetMethod(nameof(TableShape),types.Length,BindingFlags.Static|BindingFlags.NonPublic,null,[typeof(DatabaseRecordSerialization),typeof(bool)],null)!.MakeGenericMethod(types).Invoke(null,BindingFlags.DoNotWrapExceptions,null,[serialization,versioned],null)!;
         }
     }
+    /// <summary>取引を通さない表の形。</summary>
+    private static RowShape DirectShape<TKey,TRecord>() where TRecord:global::Seamless.Collections.IRecord<TKey> =>global::Seamless.Collections.Partitioned.RecordRow<TKey,TRecord>.Describe();
+    private static RowShape DirectShape<TRecord>()=>global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>.Describe();
     private RowShape TableShape<TKey,TRecord>()=>TableShape<TKey,TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
-    private RowShape TableShape<TRecord>()=>TableShape<TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
     private static RowShape TableShape<TKey,TRecord>(DatabaseRecordSerialization serialization,bool versioned)=>serialization switch{
         DatabaseRecordSerialization.CanonicalV1=>RowShape.With<TKey,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>(),
         DatabaseRecordSerialization.RecordGraphV1=>RowShape.With<TKey,RecordGraphSerializer<TKey>,TRecord,RecordGraphSerializer<TRecord>>(),
-        _=>RowShape.Of<TKey,TRecord>()
+        // 版の履歴を持つ保存は Tsavorite のまま。排他方式の表は、独自の保存先の形
+        _=>versioned?RowShape.Of<TKey,TRecord>():global::Seamless.Collections.Partitioned.PairRow<TKey,TRecord>.Describe()
     };
     /// <summary>キーのない表。版の履歴を持つ保存では、行の全体をキーとしても書く。</summary>
     private static RowShape TableShape<TRecord>(DatabaseRecordSerialization serialization,bool versioned){
@@ -153,7 +159,7 @@ public abstract partial class DatabaseContainer{
             return serialization switch{
                 DatabaseRecordSerialization.CanonicalV1=>RowShape.KeyWith<TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>(),
                 DatabaseRecordSerialization.RecordGraphV1=>RowShape.KeyWith<TRecord,RecordGraphSerializer<TRecord>>(),
-                _=>RowShape.Of<TRecord>()
+                _=>global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>.Describe()
             };
         }
     }

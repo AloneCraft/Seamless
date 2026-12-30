@@ -7,7 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 namespace Seamless.Transactions.Collections;
 
 public sealed partial class VersionedTransactionalTable<TKey,TRecord>{
@@ -17,10 +17,10 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>{
         =>this.InspectCommittedSnapshot(inspectRow,cancellationToken);
     private TransactionParticipantSnapshot InspectCommittedSnapshot(Action<object>? inspectRow,CancellationToken cancellationToken){
         this.CheckUnpublishedSnapshot(false);
-        if(this.region is not null){throw new InvalidOperationException("Drain transactions and close the native region before hashing a committed snapshot.");}
+        if(this.open){throw new InvalidOperationException("Drain transactions and close the table before hashing a committed snapshot.");}
         using var working=this.resources.Budget.ReserveMemory(checked(this.data.PageBytes*4+1024+global::System.Text.Encoding.UTF8.GetByteCount(this.CodecIdentity)));
-        using var hasher=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);using var access=this.data.Create();
-        var strategy=new SnapshotHash(this,hasher,inspectRow,cancellationToken);access.IterateRecords(ref strategy,this.data.MaximumCommittedVersion);
+        using var hasher=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var strategy=new SnapshotHash(this,hasher,inspectRow,cancellationToken);this.data.IterateRecords(ref strategy,this.data.MaximumCommittedVersion);
         Span<byte> count=stackalloc byte[8];BinaryPrimitives.WriteInt64LittleEndian(count,strategy.Count);hasher.AppendData(count);hasher.AppendData(global::System.Text.Encoding.UTF8.GetBytes(this.CodecIdentity));hasher.AppendData(strategy.Sum);hasher.AppendData(strategy.Xor);
         return new(strategy.Count,Convert.ToHexString(hasher.GetHashAndReset()));
     }

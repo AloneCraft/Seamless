@@ -68,7 +68,6 @@ internal sealed partial class OracleExporter(Func<string,CancellationToken,Task<
         var script=new OracleSchemaScript(target,candidates,owners,problems);
         if(!options.SchemaOnly&&problems.Count==0&&failures.Count==0){
             var wide=new HashSet<(string Schema,string Table,string Column)>();
-            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in tables){
                     var rows=new OracleExportRows(target,table);
@@ -214,7 +213,6 @@ internal sealed partial class OracleExporter(Func<string,CancellationToken,Task<
         var rows=new Dictionary<string,long>(StringComparer.Ordinal);
         var last=new Dictionary<ExportTable,decimal?>();
         if(!options.SchemaOnly){
-            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in plan.Tables){
                     var name=table.Schema+"."+table.Name;
@@ -311,7 +309,6 @@ internal sealed partial class OracleExporter(Func<string,CancellationToken,Task<
                 foreach(var statement in plan.Schema.BeforeRows){await Statement(statement.Sql).ConfigureAwait(false);}
                 var last=new Dictionary<ExportTable,decimal?>();
                 if(!options.SchemaOnly){
-                    using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
                     using(var read=ExportRowReader.BeginRead(database,token)){
                         foreach(var table in plan.Tables){
                             var source=new OracleExportRows(plan.Target,table,plan.Owners);

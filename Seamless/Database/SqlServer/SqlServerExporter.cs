@@ -24,7 +24,6 @@ internal sealed class SqlServerExporter:DatabaseExporter{
         }
         // 行を全部読むのは、形の問題が無くなってからにする。
         if(!options.SchemaOnly&&failures.Count==0){
-            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var read=ExportRowReader.BeginRead(database,token)){
                 foreach(var table in plan.Tables){
                     var definition=plan.Target.Schemas.Single(schema=>schema.Name==table.Schema).Tables.Single(item=>item.Name==table.Name);

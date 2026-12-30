@@ -1,5 +1,6 @@
 using Seamless.Collections.Iteration;
 using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
 using Store=Seamless.Execution.Store;
@@ -27,13 +28,14 @@ public sealed partial class VersionedTableTests{
     }
 
     [Fact]
-    public async Task AnOpenEnumerationBlocksInstallationButDisposalLetsTheWriterComplete(){
+    public async Task AnOpenEnumerationLetsTheWriterCommitAndKeepsItsOwnVersion(){
         await using var fixture=new Fixture();await fixture.Seed();await using var read=await fixture.Owner.BeginReadOnlyAsync();
         var iterator=fixture.Left.For(read).GetEnumerator();Assert.True(iterator.MoveNext());
         var started=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var writer=OutsideCurrent(async()=>{await using var tx=await fixture.Owner.BeginAsync();fixture.Left.For(tx)[1]=(1,200);started.SetResult();await tx.CommitAsync();});
-        try{await started.Task.WaitAsync(TimeSpan.FromSeconds(5));Assert.False(writer.IsCompleted);}
-        finally{iterator.Dispose();await writer.WaitAsync(TimeSpan.FromSeconds(5));}
+        // 読み手は書く人を止めないので、列挙を開いたまま確定できる
+        try{await started.Task.WaitAsync(TimeSpan.FromSeconds(5));await writer.WaitAsync(TimeSpan.FromSeconds(5));}
+        finally{iterator.Dispose();}
         Assert.Equal(100,fixture.Left.For(read)[1].Balance);
     }
 
@@ -150,12 +152,6 @@ public sealed partial class VersionedTableTests{
         Assert.Equal(rows.Sum(static row=>row.Balance),result.Value);
         Assert.NotNull(observation);
         Assert.Equal(true,observation.GetTagItem("scan.numa_candidate"));
-        Assert.Equal(true,observation.GetTagItem("scan.index_numa.available"));
-        Assert.True(Assert.IsType<int>(observation.GetTagItem("scan.index_numa.observed_pages"))>0);
-        Assert.Equal(64,observation.GetTagItem("scan.log_numa.sampled_reads"));
-        Assert.Equal(0,observation.GetTagItem("scan.log_numa.disk_frame_reads"));
-        Assert.Matches(@"\d+=\d+",Assert.IsType<string>(observation.GetTagItem("scan.log_numa.node_samples")));
-        Assert.InRange(Assert.IsType<int>(observation.GetTagItem("scan.overflow_numa.sampled_buckets")),0,64);
         Assert.Equal(0,CpuScheduler.Shared.Usage.Outstanding);
     }
     [Fact]
@@ -247,8 +243,8 @@ public sealed partial class VersionedTableTests{
             this.Owner=new(null,null,null,new TransactionCoordinatorOptions{Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=this.resources.Budget,
                 History=new(){MaxRetainedMemoryBytes=historyBytes,MaxRetainedStorageBytes=0,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
             var tuning=new TsavoriteTuning{IndexSize=indexBytes,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
-            this.Left=new(0,1,"left",this.store.CreateTsavoriteHistory("left",tuning,VersionedTransactionalTable<int,(int,long)>.StorageIdentity("left",encoding)),this.resources,1024,static row=>row.Id,encoding);
-            this.Right=new(0,2,"right",this.store.CreateTsavoriteHistory("right",tuning,VersionedTransactionalTable<int,(int,long)>.StorageIdentity("right",encoding)),this.resources,1024,static row=>row.Id,encoding);
+            this.Left=new(0,1,"left",this.store.CreatePartitionedHistory("left",VersionedTransactionalTable<int,(int,long)>.StorageIdentity("left",encoding)),this.resources,1024,static row=>row.Id,encoding);
+            this.Right=new(0,2,"right",this.store.CreatePartitionedHistory("right",VersionedTransactionalTable<int,(int,long)>.StorageIdentity("right",encoding)),this.resources,1024,static row=>row.Id,encoding);
             this.Owner.Register(this.Left);this.Owner.Register(this.Right);
         }
         internal async Task Seed(int count=64){await using var tx=await this.Owner.BeginAsync();var left=this.Left.For(tx);var right=this.Right.For(tx);for(var key=1;key<=count;key++){left.Add((key,100));right.Add((key,100));}await tx.CommitAsync();}

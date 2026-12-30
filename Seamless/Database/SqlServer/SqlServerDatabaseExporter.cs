@@ -82,7 +82,6 @@ public static partial class SqlServerDatabaseExporter{
         // 行は DB の読み取りの入口(BeginRead)から、同じ時点の中身を読む。
         var rows=new Dictionary<string,long>(StringComparer.Ordinal);
         if(!options.SchemaOnly){
-            using(global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential())
             using(var reader=ExportRowReader.BeginRead(database,cancellationToken)){
                 foreach(var table in tables){
                     cancellationToken.ThrowIfCancellationRequested();

@@ -1182,7 +1182,24 @@ public sealed partial class SavedTable{
         }
         return version;
     }
+    /// <summary>
+    /// 強制終了したプロセスの錠が外れるまで待つ。Windows では、終了の知らせより少し後に外れることがある(20〜40 ミリ秒を観測した)。
+    /// </summary>
+    private static void WaitForRelease(string root){
+        var path=Path.Combine(root,"store.lock");
+        var waited=Stopwatch.StartNew();
+        while(File.Exists(path)){
+            try{
+                using(new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None)){
+                }
+                break;
+            }catch(IOException) when(waited.Elapsed<TimeSpan.FromSeconds(30)){
+                Thread.Sleep(10);
+            }
+        }
+    }
     private static int VersionOf(string root){
+        WaitForRelease(root);
         using var store=OpenStore(root);
         using var first=store.CreatePartitioned<int,int>("rows").Create();
         using var second=store.CreatePartitioned<string,Text>("other").Create();

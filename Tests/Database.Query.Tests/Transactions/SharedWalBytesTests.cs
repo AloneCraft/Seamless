@@ -44,7 +44,7 @@ public sealed class SharedWalBytesTests{
     }
 
     [Fact]
-    public async Task CurrentValueGatewayChecksPageBoundsReleasesCanceledEncodingAndReplaysBytes(){
+    public async Task CurrentValueGatewayAcceptsLongRowsReleasesCanceledEncodingAndReplaysBytes(){
         var root=Root();var profile=new GatewayDatabaseProfile(Guid.NewGuid(),9);
         var budget=new ResourceBudget(64<<20,64<<20);
         var options=Options(Path.Combine(root,"source")) with{GatewayProfile=profile,ParentBudget=budget};
@@ -87,12 +87,13 @@ public sealed class SharedWalBytesTests{
         }
         Assert.Equal(2,database.Rows.Count());
 
-        var oversizedOwner=new GatewayTransactionOwner(Guid.NewGuid(),1);
-        using(var transaction=database.BeginGatewayTransaction(oversizedOwner)){
+        // 版の履歴を持たない表は、ページより長い行も持てる
+        var longOwner=new GatewayTransactionOwner(Guid.NewGuid(),1);
+        using(var transaction=database.BeginGatewayTransaction(longOwner)){
             database.Rows.InsertRange([new(6,new string('x',5000))]);
-            var pending=transaction.PrepareGatewayCommit(oversizedOwner);
+            var pending=transaction.PrepareGatewayCommit(longOwner);
             var before=budget.MemoryBytes;
-            Assert.Throws<GatewayRecordPageSizeException>(()=>pending.ToArray());
+            Assert.Single(pending.ToArray());
             Assert.Equal(before,budget.MemoryBytes);
             transaction.Rollback();
         }

@@ -28,6 +28,21 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     /// <summary>生きた行の大きさの合計と、そのうちファイルにある分。</summary>
     private long liveBytes;
     private long spilledBytes;
+    /// <summary>メモリからファイルへ移した行の大きさ。錠を持たずに読むので、およその値。</summary>
+    internal long SpilledBytes=>global::System.Threading.Volatile.Read(ref this.spilledBytes);
+    /// <summary>行が、全部メモリにあるか、一部か、全部ファイルか。錠を持たずに読むので、およその値。</summary>
+    internal global::Seamless.Execution.QueryStorageResidency Residency{
+        get{
+            var spilled=this.SpilledBytes;
+            if(spilled==0){
+                return global::Seamless.Execution.QueryStorageResidency.Resident;
+            }else if(spilled<this.LiveBytes){
+                return global::Seamless.Execution.QueryStorageResidency.PartiallyResident;
+            }else{
+                return global::Seamless.Execution.QueryStorageResidency.Evicted;
+            }
+        }
+    }
     /// <summary>範囲の錠では、同じ場所を書き合わないように、区画ごとに数えて足す。</summary>
     private long LiveBytes{
         get{

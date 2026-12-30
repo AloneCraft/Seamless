@@ -65,7 +65,9 @@ public sealed class LazyTableStorageTests{
                 Assert.False(IsOpen(database.Others));
                 Assert.Equal(0,database.Others.Count);
                 Assert.True(IsOpen(database.Others));
-                Assert.True(database.ResourceUsage.MemoryBytes>oneTable,"表を開いたら取り置きが増えるはずです。");
+                // 独自の保存先は、行を入れるまで行の置き場を取らない
+                await using(var transaction=await database.BeginTransactionAsync()){transaction.Others.Insert(new(1,100));await transaction.CommitAsync();}
+                Assert.True(database.ResourceUsage.MemoryBytes>oneTable,"行を入れたら取り置きが増えるはずです。");
             }
         }finally{if(Directory.Exists(path)){Directory.Delete(path,true);}}
     }

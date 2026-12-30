@@ -215,6 +215,55 @@ internal readonly struct PairRow<TKey,TValue>:IRowStrategy<TKey,TValue,KeyValueP
     }
     public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(SavedForm<TKey>.Decode(key),Decode(key,rest));
 }
+/// <summary>
+/// キーと値を、利用者が指定した書き方(<typeparamref name="TKeyCodec"/>・<typeparamref name="TValueCodec"/>)で書いた行。DB の表が、決めた直列化の形を保つために使う。
+/// どの行も長さの変わる行として扱う。キーの同じ・違いは、書き出したバイトで決める。
+/// </summary>
+internal readonly struct CodecRow<TKey,TValue,TKeyCodec,TValueCodec>:IRowStrategy<TKey,TValue,KeyValuePair<TKey,TValue>> where TKeyCodec:IStrategy<TKey> where TValueCodec:IStrategy<TValue>{
+    public static string Kind=>"CodecDictionary";
+    public static RowShape Describe()=>RowShape.With<TKey,TKeyCodec,TValue,TValueCodec>();
+    public static int Size=>0;
+    public static bool IsCopied=>false;
+    public static bool HasRow=>true;
+    public static int RowAt=>0;
+    public static RowLayout<TValue>? Layout=>null;
+    public static bool Matches(ref byte row,ref TKey key)=>throw FixedOnly();
+    public static ulong Hash(ref byte row)=>throw FixedOnly();
+    public static ulong HashKey(ref TKey key)=>throw FixedOnly();
+    public static void Write(ref byte to,ref TKey key,ref TValue row)=>throw FixedOnly();
+    public static TValue Read(ref byte row)=>throw FixedOnly();
+    public static void Read(ref byte row,ref TValue to)=>throw FixedOnly();
+    public static void ReadItem(ref byte row,ref KeyValuePair<TKey,TValue> to)=>throw FixedOnly();
+    public static TKey ReadKey(ref byte row)=>throw FixedOnly();
+    public static ReadOnlySpan<byte> EncodeKey(ref TKey key)=>TKeyCodec.Serialize(ref key);
+    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref TValue row)=>TValueCodec.Serialize(ref row);
+    public static TValue Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>TValueCodec.Deserialize(rest);
+    public static KeyValuePair<TKey,TValue> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>new(TKeyCodec.Deserialize(key),TValueCodec.Deserialize(rest));
+    private static NotSupportedException FixedOnly()=>new("A row written by a codec has no fixed length.");
+}
+/// <summary>行の全体を、利用者が指定した書き方で書いた行。キーの持たない DB の表が使う。</summary>
+internal readonly struct CodecKeyRow<T,TCodec>:IRowStrategy<T,T,T> where TCodec:IStrategy<T>{
+    public static string Kind=>"CodecHashSet";
+    public static RowShape Describe()=>RowShape.KeyWith<T,TCodec>();
+    public static int Size=>0;
+    public static bool IsCopied=>false;
+    public static bool HasRow=>false;
+    public static int RowAt=>0;
+    public static RowLayout<T>? Layout=>null;
+    public static bool Matches(ref byte row,ref T key)=>throw FixedOnly();
+    public static ulong Hash(ref byte row)=>throw FixedOnly();
+    public static ulong HashKey(ref T key)=>throw FixedOnly();
+    public static void Write(ref byte to,ref T key,ref T row)=>throw FixedOnly();
+    public static T Read(ref byte row)=>throw FixedOnly();
+    public static void Read(ref byte row,ref T to)=>throw FixedOnly();
+    public static void ReadItem(ref byte row,ref T to)=>throw FixedOnly();
+    public static T ReadKey(ref byte row)=>throw FixedOnly();
+    public static ReadOnlySpan<byte> EncodeKey(ref T key)=>TCodec.Serialize(ref key);
+    public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref T row)=>default;
+    public static T Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>TCodec.Deserialize(key);
+    public static T DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>TCodec.Deserialize(key);
+    private static NotSupportedException FixedOnly()=>new("A row written by a codec has no fixed length.");
+}
 /// <summary>キーのバイトの比較と、混ぜた数。長さが定数なら、短い命令になる。</summary>
 internal static class RowBytes{
     /// <summary>

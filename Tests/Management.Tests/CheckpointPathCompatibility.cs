@@ -9,12 +9,12 @@ namespace Management.Tests;
 public sealed class CheckpointPathCompatibility{
     [Fact]public async Task DeepPeriodPathsReopenAndLegacyPeriodNamesKeepTheirRetentionOrder(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"checkpoint-path-"+Guid.NewGuid().ToString("N"));
-        if(root.Length<160){root=Path.Combine(root,new string('d',159-root.Length));}
+        if(root.Length<200){root=Path.Combine(root,new string('d',199-root.Length));}
         var budget=new ResourceBudget(64L<<20,128L<<20);var periods=new ExecutionHistoryPeriods(root,budget);
         var observation=new QueryExecutionObservation(Guid.NewGuid(),"deep-definition","Value",1,new('A',64),true,DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch,TimeSpan.Zero,TimeSpan.Zero,null,0,0,false,"Succeeded","Execution",null);
         var first=new QueryExecutionHistoryEntry(Guid.NewGuid(),1,observation);var current=periods.Write([first]);
         Assert.Equal(39,Path.GetFileName(current).Length);
-        Assert.Contains(Directory.EnumerateFiles(current,"info.dat.*",SearchOption.AllDirectories),path=>path.Length>260);
+        Assert.Contains(Directory.EnumerateFiles(current,"*",SearchOption.AllDirectories),path=>path.Length>260);
         Assert.Equal(first,Assert.Single(periods.Read(current,CancellationToken.None)));
         var legacy=current+new string('a',20);Directory.Move(current,legacy);
         Assert.Equal(first,Assert.Single(periods.Read(legacy,CancellationToken.None)));

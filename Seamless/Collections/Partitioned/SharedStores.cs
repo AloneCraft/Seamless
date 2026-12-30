@@ -5,6 +5,8 @@ namespace Seamless.Collections.Partitioned;
 public sealed class HashSetStore<T,TLock>:IContainerTable,IDisposable where TLock:struct,ILockStrategy{
     private readonly RowTable<T,T,T,WholeKeyRow<T>,TLock> table;
     internal HashSetStore(RowTable<T,T,T,WholeKeyRow<T>,TLock> table)=>this.table=table;
+    /// <summary>取引を通さない表は、使用区間のオブジェクトを作らずに、表を直接使う。</summary>
+    internal RowTable<T,T,T,WholeKeyRow<T>,TLock> Table=>this.table;
     TableUse IContainerTable.Rent(bool writes,bool whole)=>RowTable<T,T,T,WholeKeyRow<T>,TLock>.Usage.Rent(this.table,writes,whole);
     bool IContainerTable.UsesRanges=>TLock.Ranges!=0;
     IMemorySharer IContainerTable.Memory=>this.table;
@@ -22,6 +24,16 @@ public sealed class HashSetStore<T,TLock>:IContainerTable,IDisposable where TLoc
             yield return rows.Current;
         }
     }
+    /// <summary>始めた時点の全件を、使用区間の外で <typeparamref name="TStrategy"/> に渡す。読んでいる間も、ほかの人は表を変えられる。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,T>{
+        this.table.IterateSnapshot(ref strategy);
+    }
+    /// <summary>
+    /// 始めた時点の全件を、区画を分けて複数のスレッドで読み、途中の結果をまとめる。<paramref name="workers"/> が0なら、論理CPUの数にする。
+    /// </summary>
+    public void IterateParallel<TStrategy>(ref TStrategy strategy,int workers=0) where TStrategy:struct,global::Seamless.Collections.Iteration.IParallelStrategy<TStrategy,T>{
+        this.table.IterateParallel(ref strategy,workers);
+    }
     /// <summary>錠を待った回数と時間の合計。</summary>
     public LockWaits Waits=>this.table.Waits;
     internal LockWaits HeldFiles=>this.table.HeldFiles;
@@ -31,6 +43,8 @@ public sealed class HashSetStore<T,TLock>:IContainerTable,IDisposable where TLoc
 public sealed class SetStore<TKey,TRecord,TLock>:IContainerTable,IDisposable where TRecord:IRecord<TKey> where TLock:struct,ILockStrategy{
     private readonly RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table;
     internal SetStore(RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> table)=>this.table=table;
+    /// <summary>取引を通さない表は、使用区間のオブジェクトを作らずに、表を直接使う。</summary>
+    internal RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock> Table=>this.table;
     TableUse IContainerTable.Rent(bool writes,bool whole)=>RowTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,TLock>.Usage.Rent(this.table,writes,whole);
     bool IContainerTable.UsesRanges=>TLock.Ranges!=0;
     IMemorySharer IContainerTable.Memory=>this.table;
@@ -47,6 +61,16 @@ public sealed class SetStore<TKey,TRecord,TLock>:IContainerTable,IDisposable whe
         while(rows.MoveNext()){
             yield return rows.Current;
         }
+    }
+    /// <summary>始めた時点の全件を、使用区間の外で <typeparamref name="TStrategy"/> に渡す。読んでいる間も、ほかの人は表を変えられる。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord>{
+        this.table.IterateSnapshot(ref strategy);
+    }
+    /// <summary>
+    /// 始めた時点の全件を、区画を分けて複数のスレッドで読み、途中の結果をまとめる。<paramref name="workers"/> が0なら、論理CPUの数にする。
+    /// </summary>
+    public void IterateParallel<TStrategy>(ref TStrategy strategy,int workers=0) where TStrategy:struct,global::Seamless.Collections.Iteration.IParallelStrategy<TStrategy,TRecord>{
+        this.table.IterateParallel(ref strategy,workers);
     }
     /// <summary>錠を待った回数と時間の合計。</summary>
     public LockWaits Waits=>this.table.Waits;
@@ -73,6 +97,16 @@ public sealed class DictionaryStore<TKey,TValue,TLock>:IContainerTable,IDisposab
         while(rows.MoveNext()){
             yield return rows.Current;
         }
+    }
+    /// <summary>始めた時点の全件を、使用区間の外で <typeparamref name="TStrategy"/> に渡す。読んでいる間も、ほかの人は表を変えられる。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,KeyValuePair<TKey,TValue>>{
+        this.table.IterateSnapshot(ref strategy);
+    }
+    /// <summary>
+    /// 始めた時点の全件を、区画を分けて複数のスレッドで読み、途中の結果をまとめる。<paramref name="workers"/> が0なら、論理CPUの数にする。
+    /// </summary>
+    public void IterateParallel<TStrategy>(ref TStrategy strategy,int workers=0) where TStrategy:struct,global::Seamless.Collections.Iteration.IParallelStrategy<TStrategy,KeyValuePair<TKey,TValue>>{
+        this.table.IterateParallel(ref strategy,workers);
     }
     /// <summary>錠を待った回数と時間の合計。</summary>
     public LockWaits Waits=>this.table.Waits;

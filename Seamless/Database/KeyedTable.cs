@@ -1,7 +1,5 @@
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
 using Seamless.Transactions.Collections;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>候補キーで探索できる物理テーブル。</summary>
@@ -18,11 +16,11 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     DatabaseStorePlacementResult IOnlineStoreTable.CompareStorePlacement(string baselineWorkRoot,string candidateWorkRoot,
         CancellationToken cancellationToken,bool captureReadDiagnostics)=>
         this.database.CompareStorePlacement(this,baselineWorkRoot,candidateWorkRoot,cancellationToken,captureReadDiagnostics);
-    private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>? legacyRows;
+    private ITableStorage<TKey,TRecord>? legacyRows;
     private RetiredStore? retiredStores;
     private readonly object retirementGate=new();
     private Task retirement=Task.CompletedTask;
-    private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows{
+    private ITableStorage<TKey,TRecord> rows{
         get{
             var current=global::System.Threading.Volatile.Read(ref this.legacyRows);
             var retired=global::System.Threading.Volatile.Read(ref this.retiredStores);
@@ -35,7 +33,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         set=>this.legacyRows=value;
     }
     // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：保存の仕組みを初めて使うときに開く処理。開いた後に onOpened(当て直し)を呼ぶ。
-    private Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? opener;
+    private Func<ITableStorage<TKey,TRecord>>? opener;
     private Action? onOpened;
     private readonly object openGate=new();
     private volatile bool opening;
@@ -51,7 +49,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     long? Query.IKnownSnapshotRowCount.ReadKnownRowCount()=>
         this.database.HasPlainReadSnapshot&&this.IsStorageOpen&&this.rows is global::Seamless.Execution.IQueryStorageSource source
         &&source.TryGetKnownRowCount(out var count)?count:null;
-    private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> OpenRows(){
+    private ITableStorage<TKey,TRecord> OpenRows(){
         lock(this.openGate){
             this.openFailure?.Throw();
             if(this.legacyRows is{} opened){return opened;}
@@ -74,10 +72,10 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     private global::System.Runtime.ExceptionServices.ExceptionDispatchInfo? openFailure;
     // 保存の仕組みを開かずに作る(使う表だけを開く)。sharedFactory は開いた後の取り直しに使う。
     internal StoredTable(DatabaseContainer database,Func<TRecord,TKey> keySelector,IDisposable ownedResources,string name,
-        Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> opener,Action onOpened,Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> sharedFactory){
+        Func<ITableStorage<TKey,TRecord>> opener,Action onOpened,Func<ITableStorage<TKey,TRecord>> sharedFactory){
         this.database=database;this.keySelector=global::Seamless.Collections.StoredValue<TKey>.Key(keySelector);this.ownedResources=ownedResources;this.Name=name;this.opener=opener;this.onOpened=onOpened;this.sharedFactory=sharedFactory;
     }
-    private Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? sharedFactory;
+    private Func<ITableStorage<TKey,TRecord>>? sharedFactory;
     private readonly Func<TRecord,TKey> keySelector;
     private readonly IDisposable ownedResources;
     private bool disposed;
@@ -85,10 +83,10 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
 
     internal StoredTable(
         DatabaseContainer database,
-        global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,
+        ITableStorage<TKey,TRecord> rows,
         Func<TRecord,TKey> keySelector,
         IDisposable ownedResources,
-        string name,Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>>? sharedFactory=null) {
+        string name,Func<ITableStorage<TKey,TRecord>>? sharedFactory=null) {
         ArgumentNullException.ThrowIfNull(database);
         ArgumentNullException.ThrowIfNull(rows);
         ArgumentNullException.ThrowIfNull(keySelector);
@@ -104,12 +102,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
 
     public string Name { get; }
     internal DatabaseContainer Database=>this.database;
-    internal IndexedStoreSnapshot<TKey,TRecord> OpenIndexedSnapshot(){
-        if(this.rows is not IndexedStoreSnapshotSource<TKey,TRecord> source){
-            throw new NotSupportedException("This table storage cannot open an indexed snapshot.");
-        }
-        return source.OpenIndexedSnapshot();
-    }
+    internal TableSnapshot<TKey,TRecord> OpenIndexedSnapshot()=>this.rows.OpenSnapshot();
     internal Action<TRecord?,TRecord?>? GatewayChanged{get;set;}
     internal Action<TRecord?,TRecord?>? GatewayValidateChange{get;set;}
     internal Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>>? GatewayUpdateBatch{get;set;}
@@ -120,13 +113,6 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
     internal IEqualityComparer<TKey>? GatewayKeyComparer{get;set;}
     internal bool KeysEqual(TKey first,TKey second)=>(this.GatewayKeyComparer??this.database.ExecutionResources.Codecs.GetEqualityComparer<TKey>()).Equals(first,second);
     internal TKey RecordKey(TRecord record)=>this.keySelector(record);
-    // 固定長の列だけの行は、保存できる長さを超えない。
-    private static readonly bool mayExceedStoredLength=global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()
-        ||global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()||global::System.Runtime.CompilerServices.Unsafe.SizeOf<TKey>()>256;
-    /// <summary>確定の記録を書いた後では断れないので、取引へ書くときに確かめる。</summary>
-    internal void CheckStoredLength(TKey key,TRecord record){
-        if(mayExceedStoredLength&&this.rows is global::Seamless.Collections.Tsavorite.IStoredEntryLimit<TKey,TRecord> limit){limit.ThrowIfTooLarge(key,record,this.Name);}
-    }
     public override long LongCount {
         get {
             if(this.database.TryGetImplicitCollection(this,out var implicitRows)){return global::System.Linq.Enumerable.LongCount(implicitRows);}
@@ -511,16 +497,9 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         ApplyAssignment(this,this,value);
     }
 
-    internal bool DirectAdd(TKey key,TRecord record)=>
-        this.rows.TryAdd(key,record) switch {
-            global::Seamless.Collections.Tsavorite.TryAddResult.Success=>true,
-            global::Seamless.Collections.Tsavorite.TryAddResult.KeyAlreadyExists=>false,
-            global::Seamless.Collections.Tsavorite.TryAddResult.LogFull=>
-                throw new OutOfMemoryException($"Table '{this.Name}' storage is full."),
-            _=>throw new InvalidOperationException(),
-        };
+    internal bool DirectAdd(TKey key,TRecord record)=>this.rows.TryAdd(key,record);
 
-    internal void DirectSet(TKey key,TRecord record)=>this.rows[key]=record;
+    internal void DirectSet(TKey key,TRecord record)=>this.rows.Set(key,record);
     internal bool DirectRemove(TKey key)=>this.rows.Remove(key);
     internal void DirectClear()=>this.rows.Clear();
     internal bool DirectTryGetValue(TKey key,out TRecord record)=>this.rows.TryGetValue(key,out record);
@@ -530,7 +509,9 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         &&source.TryGetKnownRowCount(out var count)?count:null;
     internal (long Rows,ulong Residency)? 結合の入力条件を取得する()=>this.rows is global::Seamless.Execution.IQueryStorageSource source
         &&source.TryGetJoinStorageWorkload(out var count,out var residency)?(count,(ulong)residency):null;
-    internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows;
+    internal IEnumerable<KeyValuePair<TKey,TRecord>> DirectRows=>this.rows.Pairs;
+    /// <summary>今読んでいる保存先そのもの。表を移すと替わる。</summary>
+    internal object StorageIdentity=>this.rows;
     internal TKey DirectKey(TRecord record)=>this.keySelector(record);
 
     public override IEnumerator<TRecord> GetEnumerator() {
@@ -538,7 +519,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         if(this.database.TryGatewayVersionedCollection(this,false,out var native)){return native.Rows.GetEnumerator();}
         var overlay=this.database.GetTransactionOverlay(this,create:false);
         if(overlay is not null){return overlay.Rows.GetEnumerator();}
-        return this.database.StreamTableRows(()=>this.rows.Values.GetEnumerator());
+        return this.database.StreamTableRows(()=>this.rows.EnumerateValues());
     }
 
     internal void IterateForMigration<TStrategy>(ref TStrategy strategy)
@@ -569,7 +550,7 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
             foreach(var key in overlay.Keys){yield return key;}
             yield break;
         }
-        using var iterator=this.database.Stream(()=>this.rows.Keys.GetEnumerator());
+        using var iterator=this.database.Stream(()=>this.rows.EnumerateKeys());
         while(iterator.MoveNext()){yield return iterator.Current;}
     }
 
@@ -588,8 +569,8 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
 
     internal RetiredStore PrepareStoreSwitch(long revision)=>new(this.legacyRows??throw new InvalidOperationException("The source table is closed."),revision);
     internal void SwitchStore(RetiredStore retired,global::Seamless.Execution.IStoreComponent previous,
-        global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> replacement,
-        Func<global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord>> factory){
+        ITableStorage<TKey,TRecord> replacement,
+        Func<ITableStorage<TKey,TRecord>> factory){
         lock(this.retirementGate){
             retired.Component=previous;
             retired.Previous=this.retiredStores;
@@ -631,8 +612,8 @@ public sealed class StoredTable<TKey,TRecord>:Table<TKey,TRecord>,global::System
         if(errors is not null){throw new AggregateException("Unable to close one or more retired stores.",errors);}
     }
 
-    internal sealed class RetiredStore(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,long revision){
-        internal global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Rows{get;}=rows;
+    internal sealed class RetiredStore(ITableStorage<TKey,TRecord> rows,long revision){
+        internal ITableStorage<TKey,TRecord> Rows{get;}=rows;
         internal long Revision{get;}=revision;
         internal volatile RetiredStore? Previous;
         internal global::Seamless.Execution.IStoreComponent? Component{get;set;}

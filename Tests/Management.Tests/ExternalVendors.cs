@@ -80,7 +80,7 @@ public sealed class ExternalVendors{
         Assert.Equal(("app","Items","Id",vendor.Changed),(issue.Schema,issue.Name,issue.Column,issue.Difference));
         var written=await transfer.ExportAsync(service,owner,request,preview.Token,true,default);
         Assert.Equal(Sample.ItemCount,Assert.Single(written.Rows).Value);
-        Assert.Equal(Enumerable.Range(1,Sample.ItemCount),vendor.Written);
+        Assert.Equal(Enumerable.Range(1,Sample.ItemCount),vendor.Written.Order());
 
         vendor.Existing="copy";
         var blocked=await transfer.PreviewExportAsync(service,owner,request,default);

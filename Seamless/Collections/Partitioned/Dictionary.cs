@@ -138,6 +138,10 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     public void Clear()=>this.Writable.Clear(this.usage);
     public void CopyTo(KeyValuePair<TKey,TValue>[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<KeyValuePair<TKey,TValue>> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
+    /// <summary>全件を1件ずつ <typeparamref name="TStrategy"/> に渡す。false が返ったら打ち切る。列挙より速い。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,KeyValuePair<TKey,TValue>>{
+        this.Table.Iterate(this.usage,ref strategy);
+    }
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
     public void Dispose(){
         if(this.IsDisposed){

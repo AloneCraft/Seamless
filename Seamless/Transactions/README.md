@@ -2,11 +2,11 @@
 
 `TransactionCoordinator.BeginReadOnlyAsync()` と、生成された DB の `BeginReadOnlyTransactionAsync()` は、書込みを禁止した取引を開始します。子スコープにも同じ区分を引き継ぎ、読取り専用の確定では WAL を追加しません。設定省略時は取引全体排他を維持します。複数取引を同時に進める場合は `TransactionConcurrencyMode.Optimistic` と有限の `TransactionHistoryOptions` を明示します。
 
-版付きDBは `DatabaseContainerOptions` の `Transactions=SharedV2`、`TransactionConcurrency`、`TransactionHistory` で選択します。保存先はTsavoriteのMemory/Storageで、Persistedは私有変更・クエリの作業領域です。既存の現在値profileは自動変換しません。版付きデータをExclusiveで開く場合も `TransactionHistory` を指定し、同じversioned adapterで読みます。
+版付きDBは `DatabaseContainerOptions` の `Transactions=SharedV2`、`TransactionConcurrency`、`TransactionHistory` で選択します。保存先は `Seamless.Collections.Partitioned` の `HistoryStore`（メモリのみ、または保存あり）で、Persistedは私有変更・クエリの作業領域です。既存の現在値profileは自動変換しません。版付きデータをExclusiveで開く場合も `TransactionHistory` を指定し、同じversioned adapterで読みます。
 
 OptimisticではReadVersionに対応する可視版と自己変更を読み、キー・不存在・表走査の依存を確定時に検証します。競合は `TransactionAbortedException` のConflictとして返し、別取引を故障させません。MemoryはWALを作らず、全参加先の設置後に公開します。StorageはWAL耐久化後に設置します。設置・公開障害は共通domainを停止し、結果がUnknownかCommittedかを保持します。業務処理を自動再実行しません。
 
-型付きコレクションの `.Rows` は `TransactionRows` を返します。FLinqのnative経路は `.Iterate(ref strategy)` を生成し、同じsnapshotと私有変更を合成します。遅延列挙中は構造保護により物理更新が待つ場合があります。確定・中止では取引自身の列挙保護とバッファも閉じ、外部の列挙子を閉じ忘れたことによる自己待機や履歴保持を避けます。中止後のMoveNextは正常完了として扱いません。
+型付きコレクションの `.Rows` は `TransactionRows` を返します。FLinqのnative経路は `.Iterate(ref strategy)` を生成し、同じsnapshotと私有変更を合成します。列挙は始めた取引の版の内容を返し、開いたままでも他の取引の確定は待ちません。確定・中止では取引自身の列挙保護とバッファも閉じ、外部の列挙子を閉じ忘れたことによる自己待機や履歴保持を避けます。中止後のMoveNextは正常完了として扱いません。
 
 履歴回収は新規rootの入場を待たせ、実行中の参照を排出してから行います。履歴予算の圧迫では、開始時に読取り専用と確定した古い取引をHistoryPressureで中止します。まだ書いていない通常取引を読取り専用扱いにはしません。callback/native pendingの実行中には保持を返さず、静止後に削除headの整理、Compact、必要な共通checkpoint、世代とhandleの更新を行います。
 

@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text.Json;
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Seamless.Transactions;
 using Seamless.Transactions.Collections;
@@ -33,7 +32,7 @@ public sealed partial class GatewayTransactionManager{
                 this.store=ExecutionStore.Open(Path.Combine(owner.directory,"catalogue-mvcc-v1"),parentBudget:this.resources.Budget);this.Saved=new(owner.WalId);this.store.Register(this.Saved);
                 if(this.store.CurrentCheckpoint is not null&&!this.Saved.Loaded){throw new InvalidDataException("The Gateway catalogue checkpoint is missing.");}
                 this.store.CheckRows("catalogue",Seamless.Collections.RowShape.With<string,Seamless.Execution.Codecs.CanonicalSerializer<string>,CatalogueRow,Seamless.Execution.Codecs.CanonicalSerializer<CatalogueRow>>());
-                const string identity="gateway-catalogue-v1|canonical";var data=this.store.CreateTsavoriteHistory("catalogue",new(){IndexSize=64,PageSize=4096,SegmentSize=65536,LogMemorySize=65536},VersionedTransactionalTable<string,CatalogueRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical));this.Catalogue=new(0,1,identity,data,this.resources,Math.Min(databaseOptions.TransactionMemoryLimit,1<<20),static row=>row.Key);this.Coordinator.Register(this.Catalogue);
+                const string identity="gateway-catalogue-v1|canonical";var data=Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHistory(this.store,"catalogue",VersionedTransactionalTable<string,CatalogueRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical));this.Catalogue=new(0,1,identity,data,this.resources,Math.Min(databaseOptions.TransactionMemoryLimit,1<<20),static row=>row.Key);this.Coordinator.Register(this.Catalogue);
                 if(this.store.CurrentCheckpoint is null){if(owner.journal.DurableLsn!=0){throw new InvalidDataException("A committed Gateway WAL requires its original catalogue snapshot.");}using(var initial=this.Catalogue.BeginUnpublishedSnapshot()){initial.Complete();}this.Catalogue.CloseForMaintenance();this.store.Save();this.Catalogue.ReopenAfterMaintenance();}
                 this.Coordinator.ConfigureMaintenance(owner.SaveVersionedCheckpoint);
             }catch{this.Catalogue?.Dispose();this.store?.Dispose();this.Coordinator?.DisposeAsync().AsTask().GetAwaiter().GetResult();this.resources.Dispose();throw;}

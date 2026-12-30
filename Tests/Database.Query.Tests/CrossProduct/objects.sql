@@ -118,6 +118,7 @@ SELECT City,COUNT(*) AS N FROM dbo.Orders GROUP BY City HAVING COUNT(*)>1
 GO
 -- @ExtremeText 平均と合計
 -- 文字の最大と最小。
+-- differs: SQL Server は後ろの空白を無視して比べるので、空の文字と空白は同じ値になる。どちらを返すかは行を読む順番で決まり、SQL Server でも決まっていない
 CREATE VIEW dbo.ExtremeText AS
 SELECT MIN(Exact) AS Smallest,MAX(Exact) AS Largest FROM dbo.Texts
 GO

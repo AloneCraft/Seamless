@@ -123,11 +123,13 @@ public sealed class SavedSamples{
     private static List<TRow> Read<TRow,TKeySerializer,TRowSerializer>(string folder,string[] unverified) where TKeySerializer:IStrategy<int> where TRowSerializer:IStrategy<TRow>{
         using var store=StoreType.OpenForReading(Path.Combine(folder,"store-v2"),temporaryDirectory:TestPath.Root);
         Assert.Equal(unverified,store.Unverified);
-        using var data=store.CreateTsavorite<int,TRow>(TableName,TsavoriteTuning.Default,0,null,static ()=>RowShape.With<int,TKeySerializer,TRow,TRowSerializer>());
-        using var rows=data.Create<TKeySerializer,TRowSerializer>();
+        using var table=global::Seamless.Collections.Partitioned.StoreExtensions.CreateTable<int,TRow,KeyValuePair<int,TRow>,global::Seamless.Collections.Partitioned.CodecRow<int,TRow,TKeySerializer,TRowSerializer>,global::Seamless.Collections.Partitioned.SingleUser>(
+            store,TableName,0,global::Seamless.Collections.Partitioned.PrefetchMode.Auto,usesCodecs:true);
         var found=new List<TRow>();
-        foreach(var pair in rows){
-            found.Add(pair.Value);
+        using(var rows=table.GetSnapshotEnumerator()){
+            while(rows.MoveNext()){
+                found.Add(rows.Current.Value);
+            }
         }
         return found;
     }

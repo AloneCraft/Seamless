@@ -75,6 +75,10 @@ public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamles
     public void CopyTo(T[] array,int arrayIndex)=>CopyHelper.Copy(this,this.GetLongCount(),array,arrayIndex);
     public IEnumerator<T> GetEnumerator()=>this.Table.GetEnumerator(this.usage);
     IEnumerator IEnumerable.GetEnumerator()=>this.GetEnumerator();
+    /// <summary>全件を1件ずつ <typeparamref name="TStrategy"/> に渡す。false が返ったら打ち切る。列挙より速い。</summary>
+    public void Iterate<TStrategy>(ref TStrategy strategy) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,T>{
+        this.Table.Iterate(this.usage,ref strategy);
+    }
     public void ExceptWith(Seamless.Collections.ISet<T> other)=>this.ExceptWith((IEnumerable<T>)other);
     public void ExceptWith(IEnumerable<T> other){
         ArgumentNullException.ThrowIfNull(other);

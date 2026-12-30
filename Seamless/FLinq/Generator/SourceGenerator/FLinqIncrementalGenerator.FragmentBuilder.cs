@@ -3116,6 +3116,9 @@ public sealed partial class FLinqIncrementalGenerator {
         if(IsDatabaseDirectSetType(expressionType,out _)) {
             return new DatabaseDirectSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
         }
+        if(IsPartitionedSetType(expressionType,out _)) {
+            return new PartitionedSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
+        }
         if(IsTsavoriteParallelSetType(expressionType,out _)) {
             return new TsavoriteParallelSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
         }
