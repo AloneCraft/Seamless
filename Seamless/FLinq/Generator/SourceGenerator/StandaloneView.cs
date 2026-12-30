@@ -54,6 +54,8 @@ public sealed partial class FLinqIncrementalGenerator{
         if(invocation is null){return null;}
         var parameter=method.Parameters[0];
         var reader=parameter.Type.ToDisplayString(完全修飾形式);
+        var navigation=BindNavigation(declaration,model,query,method,helper,entryName,isFunction,cancellation);
+        if(navigation is not null){return navigation;}
         if(!analysis.HasEnumerableCall||!LinqRewrite判定(query,model.Compilation)){
             if(level is not (1 or 2)){return null;}
             // 列挙演算のない値関数等には適用する変換がない。指定段階の入口から宣言を直接呼ぶ。
@@ -285,6 +287,29 @@ public sealed partial class FLinqIncrementalGenerator{
         }
     }
 
+    private static string? BindNavigation(MethodDeclarationSyntax declaration,SemanticModel model,IMethodSymbol query,IMethodSymbol method,INamedTypeSymbol helper,string entryName,bool function,CancellationToken cancellation){
+        var member=query.AssociatedSymbol??(ISymbol)query;
+        var syntax=member.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax(cancellation);
+        if(syntax is null){return null;}
+        var source=model.Compilation.GetSemanticModel(syntax.SyntaxTree);
+        if(!syntax.DescendantNodes().OfType<MemberAccessExpressionSyntax>().Any(access=>source.GetSymbolInfo(access,cancellation).Symbol is IPropertySymbol property
+            &&MemberBodyInlining.NavigationHelper(property) is not null)){return null;}
+        var failures=new List<MemberBodyInlining.Failure>();
+        if(!MemberBodyInlining.TryInline(declaration,model,failures,out var expanded,out var bound)||expanded.ExpressionBody is null||failures.Count!=0){
+            return "#error 外部キーを読み取り元へ結び付けられません。"+string.Join(" ",failures.Select(item=>item.Reason));
+        }
+        var expression=expanded.ExpressionBody.Expression;
+        if(expression.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>().Any(access=>bound.GetSymbolInfo(access,cancellation).Symbol is IPropertySymbol property
+            &&MemberBodyInlining.NavigationHelper(property) is not null)){
+            return "#error 外部キーの参照を展開できません。";
+        }
+        var imports=expanded.SyntaxTree.GetCompilationUnitRoot(cancellation).Usings.Select(item=>item.WithoutTrivia().ToString());
+        var ns=helper.ContainingNamespace.IsGlobalNamespace?"":"namespace "+helper.ContainingNamespace.ToDisplayString()+";";
+        var args=string.Join(",",method.Parameters.Select(parameter=>parameter.Type.ToDisplayString(完全修飾形式)+" "+parameter.Name));
+        var code=expression.NormalizeWhitespace().ToFullString();
+        var suffix=function?$"ref object? result,ref bool optimized){{result={code};optimized=true;}}":$"ref {method.ReturnType.ToDisplayString(完全修飾形式)}? rows){{rows={code};}}";
+        return "#nullable enable\n"+string.Join("\n",imports)+"\n"+ns+"\ninternal static partial class "+helper.Name+"{static partial void Optimize"+entryName+"("+args+","+suffix+"}";
+    }
     private static bool TryReuseStandaloneSnapshotAverage(string helpers,Compilation compilation,CSharpParseOptions parseOptions,
         CancellationToken cancellation,out string rewritten){
         const string aggregate="global::Seamless.Database.SqlServer.Functions.AggregateFunctions.Avg";

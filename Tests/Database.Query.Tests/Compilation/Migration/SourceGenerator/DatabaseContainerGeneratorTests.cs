@@ -1309,7 +1309,7 @@ public sealed class DatabaseContainerGeneratorTests {
         }finally{context.Unload();}
     }
 
-    // 外部キーは子の行型の列に [ForeignKey<参照先>] で書く。参照先のキーが複数列なら指す列を nameof で書き、2組以上は Name= で分ける。
+    // 外部キーは子の行型の列に [ForeignKey<参照先>] で書く。順番を変えるときは指す列を nameof で書き、2組以上は Name= で分ける。
     [Fact,Trait("Category","Unit")]
     public void ForeignKeyColumnsMustMatchTheReferencedKey() {
         static string Source(string columns)=>$$$"""
@@ -1327,11 +1327,22 @@ public sealed class DatabaseContainerGeneratorTests {
             """;
         string[] Errors(string columns)=>Run(Source(columns)).Diagnostics.Where(static diagnostic=>diagnostic.Id=="SDB015")
             .Select(static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error?diagnostic.GetMessage():"not an error").ToArray();
-        // 複数列のキーを指すのに、指す列を書いていない(書いた順では対応させない)。
-        Assert.Contains(Errors("""
-            [global::Seamless.Database.ForeignKey<Line>] public partial int Order{get;}
-            [global::Seamless.Database.ForeignKey<Line>] public partial int No{get;}
-            """),static message=>message.Contains("nameof",StringComparison.Ordinal));
+        Assert.Empty(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>]public partial int First{get;}
+            [global::Seamless.Database.ForeignKey<Line>]public partial int Second{get;}
+            """));
+        Assert.Empty(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))]public partial int First{get;}
+            [global::Seamless.Database.ForeignKey<Line>]public partial int Second{get;}
+            """));
+        Assert.Single(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))]public partial int First{get;}
+            [global::Seamless.Database.ForeignKey<Line>]public partial int Second{get;}
+            """));
+        Assert.Single(Errors("""
+            [global::Seamless.Database.ForeignKey<Line>("Missing")]public partial int First{get;}
+            [global::Seamless.Database.ForeignKey<Line>]public partial int Second{get;}
+            """));
         // 同じ参照先を2組で指すのに、Name= で組を分けていない。
         Assert.Contains(Errors("""
             [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int Order{get;}
@@ -1339,12 +1350,12 @@ public sealed class DatabaseContainerGeneratorTests {
             [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int ReturnOrder{get;}
             [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))] public partial int ReturnNo{get;}
             """),static message=>message.Contains("Name=",StringComparison.Ordinal));
-        // 指す列を書き、2組目に Name= を付ければ通る。列の並びは参照先のキーの順でなくてよい。
+        // 指す列を書き、両方に Name= を付ければ通る。列の並びは参照先のキーの順でなくてよい。
         Assert.Empty(Errors("""
-            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No))] public partial int No{get;}
-            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order))] public partial int Order{get;}
-            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order),Name="FK_Return")] public partial int ReturnOrder{get;}
-            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No),Name="FK_Return")] public partial int ReturnNo{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No),Name="FK_Send")]public partial int No{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order),Name="FK_Send")]public partial int Order{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.Order),Name="FK_Return")]public partial int ReturnOrder{get;}
+            [global::Seamless.Database.ForeignKey<Line>(nameof(Line.No),Name="FK_Return")]public partial int ReturnNo{get;}
             """));
     }
 

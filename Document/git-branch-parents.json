@@ -58,6 +58,11 @@
     "worktree-wf_54218454-e2d-1": "TPC-Eの模擬ベンチの土台"
   },
   "branches": {
+    "スキーマ編集と関係代数の比較を統合する": {
+      "parent": "main",
+      "forkPoint": "c91022e2446f99c5b156f09c9ec1ce0761a9c4fe",
+      "purpose": "スキーマ編集と関係代数の比較を統合する"
+    },
     "版が変わったときのDB移行をmainに取り込む": {
       "parent": "main",
       "forkPoint": "43d8320f224746fdb043097828f8ddc6e0774642",

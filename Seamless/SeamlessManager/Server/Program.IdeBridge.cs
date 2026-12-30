@@ -15,7 +15,7 @@ public static partial class Program{
     private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
     private sealed record IdeBridgeDefinitionParams(string? Id);
     private sealed record IdeCreateRequest(string Name,bool Sample);
-    private sealed record IdeSourceLocationRequest(string ObjectId);
+    private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){
         string? solutionArg=null;
@@ -126,7 +126,7 @@ public static partial class Program{
         if(request.Method=="sourceLocation"){
             var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
             var wanted=request.Read<IdeSourceLocationRequest>()??throw new ManagementException("InvalidRequest","開く物を指定してください。");
-            return new(request.Id,true,await SourceLocations.FindAsync(projects,wanted.ObjectId,cancellation).ConfigureAwait(false));
+            return new(request.Id,true,await SourceLocations.FindAsync(projects,wanted.ObjectId,cancellation,wanted.Column).ConfigureAwait(false));
         }
         if(request.Method=="call"){return await CallManagementAsync(request,serverRoot,cancellation).ConfigureAwait(false);}
         if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot,serverRoot));}

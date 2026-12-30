@@ -3,7 +3,7 @@ import { 表, 一覧 } from '../grid.js';
 import { 行の変更, 入力値, 表示値 } from '../rows.js';
 import { IDE } from '../host.js';
 import { アイコン } from '../icons.js';
-import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
+import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, ツリー名, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
 export async function ツリー(文脈, システム = false) {
@@ -12,7 +12,7 @@ export async function ツリー(文脈, システム = false) {
     // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
     const 段なし = items.length === 1 && !items[0].name;
     const 状態 = 変更を引く(文脈.変更?.());
-    const 定義の釦 = 物 => 物.schema !== 'System' && ボタン('定義を開く', () => 定義へ(文脈, 物.id).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)), '行の操作');
+    const 定義の釦 = 物 => 物.schema !== 'System' && ボタン('定義を開く', () => 定義へ(文脈, ソース名(物)).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)), '行の操作');
     // 開いている所は、中身がそろってから渡す。先に空で出すと、読み直すたびに位置が動く。
     const 初めの読み = [];
     // 開閉は、読み直しても、利用者が決めたままにする。
@@ -21,16 +21,159 @@ export async function ツリー(文脈, システム = false) {
         const 枠 = 要素('details', { open: 文脈.開閉?.get(名) ?? 初め, ontoggle: () => 文脈.開閉?.set(名, 枠.open) }, 題, 中身);
         return 枠;
     };
-    /** 1つの物。左の三角で列を出し、名前を押すと開く。 */
+    const ソース名 = 物 => 物.現在の経路 ?? 物.id;
+    const 列を引く = 物 => 物.kind !== 'Table' || 物.schema === 'System' || 文脈.対象 !== 'development' ? {} : {
+        draggable: true,
+        ondragstart(事象) {
+            const 行 = 事象.currentTarget;
+            if (行.querySelector('input')) return 事象.preventDefault();
+            事象.dataTransfer.effectAllowed = 'link';
+            事象.dataTransfer.setData('application/x-seamless-column', JSON.stringify([ソース名(物), 行.dataset.column]));
+        }
+    };
+    const 編集 = (物, 表示, 型か) => {
+        if (!表示 || 表示.hidden || 文脈.対象 !== 'development') return;
+        const 行 = 表示.closest('.枝,button');
+        const 列 = 行.dataset.column;
+        const 元 = 型か ? 表示.textContent : 列 ?? 物.現在名 ?? 物.name;
+        const 欄 = 要素('input.名前編集', { value: 元, 'aria-label': 型か ? '列の型' : '名前', spellcheck: false });
+        const 経路 = ソース名(物);
+        const 読み = 文脈.要求('schemaDiagram').then(図 => ({ 図 }), 誤り => ({ 誤り }));
+        const 候補 = 型か && 要素('datalist', { id: '型' + crypto.randomUUID() }, ['int', 'long', 'decimal', 'double', 'float', 'string', 'bool', 'byte', 'short', 'Guid', 'DateTime', 'DateOnly', 'TimeOnly'].map(value => 要素('option', { value })));
+        if (候補) {
+            欄.setAttribute('list', 候補.id);
+            表示.after(候補);
+        }
+        表示.hidden = true;
+        表示.after(欄);
+        let 完了 = false;
+        const 終了 = () => {
+            完了 = true;
+            欄.remove();
+            if (候補) 候補.remove();
+            表示.hidden = false;
+        };
+        const 確定 = async (離れた, 続き) => {
+            if (完了) return;
+            const 値 = 欄.value.trim();
+            if (!値 || 元 === 値) {
+                終了();
+                続き?.();
+                return;
+            }
+            if (!型か && !/^[_\p{L}][\p{L}\p{N}_\p{M}]*$/u.test(値)) {
+                if (離れた) {
+                    終了();
+                    エラー('有効な名前を入力してください。');
+                } else {
+                    欄.setCustomValidity('有効な名前を入力してください。');
+                    欄.reportValidity();
+                }
+                return;
+            }
+            完了 = true;
+            if (離れた) 終了();
+            else 欄.readOnly = true;
+            try {
+                const { 図, 誤り } = await 読み;
+                if (誤り) throw 誤り;
+                if (型か) {
+                    const 影響 = 関連列(図.tables, 経路, 列);
+                    if (影響.length > 1 && !await 確認('関連する列の型を変更します', 要素('div', {}, 影響.map(名前 => 要素('p', {}, 名前 + ' → ' + 値.replace(/\?$/, '') + '（関連列の NULL 許容性は維持）'))), [{ 文: '変更する', 値: true }])) {
+                        終了();
+                        return;
+                    }
+                }
+                await 文脈.要求('editSchemaDiagram', { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } });
+                if (!列) {
+                    物.現在の経路 = 経路.slice(0, 経路.lastIndexOf('.') + 1) + 値;
+                    物.現在名 = 値;
+                    表示.textContent = ツリー名({ ...物, name: 値 });
+                } else {
+                    if (!型か) 行.dataset.column = 値;
+                    表示.textContent = 値;
+                }
+                終了();
+                続き?.();
+            } catch (失敗) {
+                if (!離れた && 欄.isConnected && document.activeElement === 欄) {
+                    完了 = false;
+                    欄.readOnly = false;
+                    欄.setCustomValidity(失敗.message);
+                    欄.reportValidity();
+                } else {
+                    終了();
+                    エラー(失敗.message);
+                }
+            }
+        };
+        欄.addEventListener('input', () => 欄.setCustomValidity(''));
+        欄.addEventListener('blur', () => {
+            if (完了) 終了();
+            else 確定(true);
+        });
+        for (const 種 of ['click', 'dblclick', 'pointerdown']) 欄.addEventListener(種, 事象 => 事象.stopPropagation());
+        欄.addEventListener('keydown', 事象 => {
+            事象.stopPropagation();
+            if (事象.isComposing || 事象.keyCode === 229) return;
+            if (事象.key === 'Escape') {
+                事象.preventDefault();
+                終了();
+                行.focus();
+            } else if (事象.key === 'Enter') {
+                事象.preventDefault();
+                確定(false, () => 行.focus());
+            } else if (事象.key === 'Tab' && 列 && 事象.shiftKey === 型か) {
+                事象.preventDefault();
+                確定(false, () => 編集(物, 行.querySelector(型か ? '.列名' : '.列型'), !型か));
+            } else if (型か && ((事象.altKey && 事象.key === 'ArrowDown') || (事象.ctrlKey && 事象.code === 'Space'))) {
+                事象.preventDefault();
+                欄.showPicker?.();
+            }
+        });
+        欄.focus();
+        欄.select();
+    };
+    const 移動 = (物, 列) => {
+        if (物.schema === 'System') return {};
+        const 開く = 出来事 => {
+            出来事.preventDefault();
+            出来事.stopPropagation();
+            定義へ(文脈, ソース名(物), 出来事.currentTarget.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
+        };
+        return {
+            ondblclick: 出来事 => {
+                const 表示 = 出来事.target.closest('.列名,.列型');
+                if (表示 && !出来事.ctrlKey && 文脈.対象 === 'development') {
+                    出来事.preventDefault();
+                    編集(物, 表示, 表示.classList.contains('列型'));
+                } else 開く(出来事);
+            },
+            onkeydown: 出来事 => {
+                if (出来事.isComposing) return;
+                if (出来事.key === 'Enter') return 開く(出来事);
+                if (出来事.key === 'F2' && 文脈.対象 === 'development') {
+                    出来事.preventDefault();
+                    return 編集(物, 出来事.currentTarget.querySelector('.列名'), false);
+                }
+                const 枠 = 出来事.currentTarget.closest('details');
+                if (枠 && ['ArrowRight', 'ArrowLeft'].includes(出来事.key)) {
+                    出来事.preventDefault();
+                    枠.open = 出来事.key === 'ArrowRight';
+                    if (!枠.open) 枠.querySelector('summary button')?.focus();
+                }
+            }
+        };
+    };
     const 項目 = 物 => {
         const { 名, 印 } = 物の種類(物);
         if (物.kind === 'Function') {
             const { 画面, 引数 } = 開く先(物);
-            return 要素('button', { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: 名 + ' ' + 物.name, onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), 物.name + '()');
+            return 要素('button', { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: 物.引数エラー ?? 名 + ' ' + ツリー名(物), onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), ツリー名(物));
         }
         const 変更 = 変更の印[状態(物)];
         const { 画面, 引数 } = 開く先(物);
-        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: () => 文脈.開く(画面, 引数) }, アイコン(印), 物.name, 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
+        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
         if (値だけ(物)) {
             return 要素('div.行', {}, 釦, 定義の釦(物));
         }
@@ -43,7 +186,7 @@ export async function ツリー(文脈, システム = false) {
             列々.読んだ = true;
             try {
                 const 詳細 = await 文脈.要求('objectDetails', { databaseId: DB.id, objectId: 物.id });
-                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 列.displayName ?? 列.name, 要素('span.薄い', {}, ' ' + 短い型(列)))),
+                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), tabIndex: 0, 'data-column': 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(物.kind === 'Table' ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
                     制約々(詳細).map(({ 名, 文 }) => 要素('p.枝.列', { title: `${名}: ${文}` }, 要素('span.印', {}, アイコン('確認')), 名, 要素('span.薄い', {}, ' ' + 文))));
             } catch (誤り) {
                 列々.読んだ = false;
@@ -84,7 +227,7 @@ export async function ツリー(文脈, システム = false) {
     return 枠々;
 }
 /** 今の C# の中の、宣言の場所を開く。 */
-const 定義へ = async (文脈, id) => IDE('openSource', await 文脈.要求('sourceLocation', { objectId: id }));
+const 定義へ = async (文脈, id, column) => IDE('openSource', await 文脈.要求('sourceLocation', { objectId: id, column }));
 /** 列ごとに、主キーかどうかと、指している外部キーをまとめる。 */
 function 列の説明({ columns, keyMembers, foreignKeys }) {
     const 主キー = new Set(keyMembers.map(({ name }) => name));
@@ -369,3 +512,23 @@ export const 画面 = {
     対象: { 鍵: ({ 名, id = 名 }) => id, 題: ({ 名, 種類 }) => 名 + (種類 === 'Table' ? ' の定義' : ''), 描く: 対象を描く },
     関数: { 題: ({ 名 }) => 名 + '()', 描く: 関数を描く }
 };
+export function 関連列(表々, 表名, 列名) {
+    const 集合 = new Set([表名 + '.' + 列名]);
+    const 隣 = new Map();
+    const 接続 = (左, 右) => {
+        if (!隣.has(左)) 隣.set(左, []);
+        隣.get(左).push(右);
+    };
+    for (const 表 of 表々) {
+        for (const 外部 of 表.relations) {
+            外部.columns.forEach((列, i) => {
+                const 左 = 表.path + '.' + 列;
+                const 右 = 外部.referencedTable + '.' + 外部.referencedColumns[i];
+                接続(左, 右);
+                接続(右, 左);
+            });
+        }
+    }
+    for (const 列 of 集合) for (const 相手 of 隣.get(列) ?? []) 集合.add(相手);
+    return [...集合];
+}

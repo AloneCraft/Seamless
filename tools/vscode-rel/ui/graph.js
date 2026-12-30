@@ -22,7 +22,12 @@ export function 動く枠(中身, 変える) {
     let 倍率 = 1;
     let [幅, 高さ] = [1, 1];
     let 引いた = false;
-    const 倍 = 要素('span.薄い');
+    const 倍 = 要素('button.控えめ', { type: 'button', title: '100% に戻す', onclick: () => 合わせる(1) }, '100%');
+    const 目盛 = 要素('input', { type: 'range', min: 2, max: 400, value: 100, 'aria-label': '倍率（%）', oninput: () => 合わせる(目盛.valueAsNumber / 100) });
+    const 倍率を示す = () => {
+        目盛.value = Math.round(倍率 * 100);
+        倍.textContent = 目盛.value + '%';
+    };
     const 枠 = 要素('div.図枠', { tabIndex: 0 }, 中身);
     const 合わせる = (値, 横 = 枠.clientWidth / 2, 縦 = 枠.clientHeight / 2) => {
         const [左, 上] = [(枠.scrollLeft + 横) / 倍率, (枠.scrollTop + 縦) / 倍率];
@@ -30,7 +35,7 @@ export function 動く枠(中身, 変える) {
         変える(幅 * 倍率, 高さ * 倍率, 倍率);
         枠.scrollLeft = 左 * 倍率 - 横;
         枠.scrollTop = 上 * 倍率 - 縦;
-        倍.textContent = Math.round(倍率 * 100) + '%';
+        倍率を示す();
         操作.知らせる?.();
     };
     // 枠は中身に合わせて縮むので、今の高さではなく、枠が取れる高さに合わせる。収まればスクロールバーは消えるので、その幅は引かない。
@@ -66,16 +71,29 @@ export function 動く枠(中身, 変える) {
     });
     // 引いて動かした後の click は、背景を押したことにしない。
     枠.addEventListener('click', 出来事 => { if (引いた) { 引いた = false; 出来事.stopPropagation(); } }, { capture: true });
+    const 最大化 = 要素('button.控えめ', { type: 'button', 'aria-pressed': 'false', onclick: () => 切り替える(!表示.classList.contains('最大化')) }, '最大化');
+    const 表示 = 要素('div.図表示', {}, 枠, 要素('div.浮動倍率', {}, 最大化, ボタン('全体', 全体, '控えめ'), ボタン('拡大', () => 合わせる(倍率 * 1.25), '控えめ'), 目盛, ボタン('縮小', () => 合わせる(倍率 / 1.25), '控えめ'), 倍));
+    function 切り替える(大) {
+        表示.classList.toggle('最大化', 大);
+        最大化.setAttribute('aria-pressed', String(大));
+        最大化.textContent = 大 ? '元に戻す' : '最大化';
+        枠.focus();
+    }
+    表示.addEventListener('keydown', 事象 => {
+        if (事象.key === 'Escape' && 表示.classList.contains('最大化') && !事象.defaultPrevented) {
+            事象.preventDefault();
+            切り替える(false);
+        }
+    });
     const 操作 = {
-        枠,
+        枠, 表示,
         全体,
-        道具: [ボタン('縮小', () => 合わせる(倍率 / 1.25), '控えめ'), ボタン('拡大', () => 合わせる(倍率 * 1.25), '控えめ'), ボタン('全体', 全体, '控えめ'), 倍],
         get 倍率() { return 倍率; },
         /** ほかの枠と同じ倍率と位置にする。 */
         そろえる: 元 => {
             倍率 = 元.倍率;
             変える(幅 * 倍率, 高さ * 倍率, 倍率);
-            倍.textContent = Math.round(倍率 * 100) + '%';
+            倍率を示す();
             枠.scrollLeft = 元.枠.scrollLeft;
             枠.scrollTop = 元.枠.scrollTop;
         },
@@ -83,7 +101,7 @@ export function 動く枠(中身, 変える) {
         測る: (新しい幅, 新しい高さ) => {
             [幅, 高さ] = [新しい幅, 新しい高さ];
             変える(幅 * 倍率, 高さ * 倍率, 倍率);
-            倍.textContent = Math.round(倍率 * 100) + '%';
+            倍率を示す();
         },
         /** 中身の四角が見えていなければ、中央まで動かす。 */
         見せる: ({ x, y, 幅: 横, 高さ: 縦 }) => {
@@ -107,7 +125,7 @@ export function 連動(一, 二) {
 function 図の枠(絵, 幅, 高さ) {
     const 枠 = 動く枠(絵, (横, 縦) => { 絵.setAttribute('width', 横); 絵.setAttribute('height', 縦); });
     枠.測る(幅, 高さ);
-    return 要素('div', {}, 要素('div.道具', {}, 枠.道具), 枠.枠);
+    return 枠.表示;
 }
 /**
  * 節と線の図。節々は { id, 題, 副, 色 }、辺々は { from, to, 文 }。

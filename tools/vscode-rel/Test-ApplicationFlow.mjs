@@ -40,12 +40,12 @@ async function database() {
     return (list.items ?? list).find(item => !item.isSystem && item.name === name);
 }
 async function rows() {
-    const page = await data('readRows', { database: name, table: 'Items', limit: 50 });
+    const page = await data('readRows', { database: name, table: 'Item', limit: 50 });
     return page.rows.map(row => row.values).sort((left, right) => left.id - right.id);
 }
 async function insert(values) {
     const { version } = await database();
-    await data('commitRows', { database: name, expectedVersion: version, operationId: randomUUID(), changes: [{ table: 'Items', kind: 0, values }] });
+    await data('commitRows', { database: name, expectedVersion: version, operationId: randomUUID(), changes: [{ table: 'Item', kind: 0, values }] });
 }
 async function cancelAfterPhase(approval, phase) {
     const listeners = [];
@@ -92,7 +92,7 @@ try {
 
     const next = await call('previewRelease');
     assert.deepEqual([next.current, next.candidate], [1, 2]);
-    assert.deepEqual(next.discarded, [{ table: 'Items', column: 'Price', rows: 2 }]);
+    assert.deepEqual(next.discarded, [{ table: 'Item', column: 'Price', rows: 2 }]);
     await refused('Conflict', call('applyRelease', { approval: '0'.repeat(64) }));
     await cancelAfterPhase(next.approval, 'データを新しい版へ移しています');
     assert.deepEqual([(await status()).generation, (await status()).running], [1, true]);

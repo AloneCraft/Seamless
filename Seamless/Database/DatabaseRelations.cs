@@ -81,6 +81,9 @@ public abstract partial class DatabaseContainer{
             }
         }return result.ToArray();
         RelationValidator Create(DatabaseTableDeclaration child,DatabaseTableDeclaration parent,string name,string[] columns,string[] referencedColumns,bool checksExistingRows){
+            if(typeof(IRelationStorage).IsAssignableFrom(child.Property.PropertyType)!=typeof(IRelationStorage).IsAssignableFrom(parent.Property.PropertyType)){
+                throw new InvalidOperationException("Table と Relation の間には外部キーを宣言できません: "+name);
+            }
             var childTypes=child.Property.PropertyType.GenericTypeArguments;
             var parentTypes=parent.Property.PropertyType.GenericTypeArguments;
             var method=typeof(DatabaseContainer).GetMethod(nameof(CreateRelationValidator),BindingFlags.NonPublic|BindingFlags.Static)!.MakeGenericMethod(childTypes[0],childTypes[1],parentTypes[0],parentTypes[1]);

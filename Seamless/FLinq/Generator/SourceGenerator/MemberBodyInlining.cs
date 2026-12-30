@@ -283,7 +283,9 @@ internal static class MemberBodyInlining{
         // ビュー・関数の本体が System.Linq.Enumerable の静的呼び出しで行をつなぐとき、その並びを展開の対象にする(下げるのは SetCallLowering)。
         var rowCalls=new HashSet<InvocationExpressionSyntax>();
         if(IsDatabaseQueryMember(candidate.Member)){SetCallLowering.CollectRowCalls(candidate.Body,candidate.BodyModel,rowCalls);}
-        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames,traceHoists,rowCalls);
+        var needsReader=IsDatabaseQueryMember(candidate.Member)&&candidate.Body.DescendantNodesAndSelf().OfType<MemberAccessExpressionSyntax>().Any(access=>
+            candidate.BodyModel.GetSymbolInfo(access).Symbol is IPropertySymbol property&&NavigationHelper(property) is not null);
+        var rewriter=new BodyRewriter(candidate.BodyModel,arguments,callerNames,traceHoists,rowCalls,needsReader?candidate.Receiver:null);
         var rewritten=(ExpressionSyntax)rewriter.Visit(candidate.Body)!;
         if(rewriter.Failure is {} failure){reason=failure;return false;}
         ExpressionSyntax result=SyntaxFactory.ParenthesizedExpression(rewritten.WithoutTrivia());
@@ -368,7 +370,13 @@ internal static class MemberBodyInlining{
     /// 本体の写しを作る。引数の名前を渡された式へ置き換え、型や静的メンバーは完全な名前で書き、呼び出し側の名前とぶつかる局所の名前を付け替える。
     /// 呼び出しには元の呼び出し先を目印として付け、取り込んだ後に同じ呼び出し先へ結び付いたかを確かめる。
     /// </summary>
-    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames,bool traceHoists,HashSet<InvocationExpressionSyntax> rowCalls):CSharpSyntaxRewriter{
+    internal static string? NavigationHelper(IPropertySymbol property){
+        if(!property.ContainingType.IsExtension){return null;}
+        var marker=property.GetAttributes().FirstOrDefault(attribute=>attribute.AttributeClass?.ToDisplayString()=="System.CodeDom.Compiler.GeneratedCodeAttribute"
+            &&attribute.ConstructorArguments.Length==2&&attribute.ConstructorArguments[0].Value is "Seamless.ForeignKey");
+        return marker?.ConstructorArguments[1].Value is string helper&&SyntaxFacts.IsValidIdentifier(helper)?helper:null;
+    }
+    private sealed class BodyRewriter(SemanticModel model,Dictionary<ISymbol,ExpressionSyntax> arguments,HashSet<string> callerNames,bool traceHoists,HashSet<InvocationExpressionSyntax> rowCalls,ExpressionSyntax? reader):CSharpSyntaxRewriter{
         private readonly Dictionary<ISymbol,string> renamed=new(SymbolEqualityComparer.Default);
         private int nextName;
         public string? Failure{get;private set;}
@@ -386,6 +394,13 @@ internal static class MemberBodyInlining{
             var visited=base.VisitInvocationExpression(node)!;
             if(rowCalls.Contains(node)){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(SetCallLowering.RowCallAnnotation));}
             if(model.GetSymbolInfo(node).Symbol is IMethodSymbol method){
+                // 生成先は System.Linq と Seamless.Linq を両方使う。元の拡張呼び出しを同じ静的メソッドに固定して再束縛する。
+                if(reader is not null&&method.ReducedFrom is{} original&&original.ContainingType.ToDisplayString() is SystemEnumerableTypeName or SeamlessEnumerableTypeName or SeamlessSetTypeName
+                    &&visited is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} call){
+                    var owner=SyntaxFactory.ParseExpression(original.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
+                    visited=call.WithExpression(access.WithExpression(owner)).WithArgumentList(call.ArgumentList.WithArguments(
+                        call.ArgumentList.Arguments.Insert(0,SyntaxFactory.Argument(access.Expression.WithoutTrivia())))).WithTriviaFrom(call);
+                }
                 var id=(method.ReducedFrom??method).OriginalDefinition.GetDocumentationCommentId();
                 if(id is not null){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(BindingAnnotationKind,id));}
                 if(!visited.HasAnnotations(PlanSourceLocation.AnnotationKind)){visited=visited.WithAdditionalAnnotations(PlanSourceLocation.Annotation(node));}
@@ -442,6 +457,14 @@ internal static class MemberBodyInlining{
         }
 
         public override SyntaxNode? VisitMemberAccessExpression(MemberAccessExpressionSyntax node){
+            if(reader is not null&&model.GetSymbolInfo(node).Symbol is IPropertySymbol{ContainingType.IsExtension:true} navigation){
+                if(NavigationHelper(navigation) is string helper&&navigation.ContainingType.ContainingType is{} owner){
+                    var target=SyntaxFactory.ParseExpression(owner.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)+".@"+helper);
+                    var row=(ExpressionSyntax)Visit(node.Expression)!;
+                    return SyntaxFactory.InvocationExpression(target,SyntaxFactory.ArgumentList(SyntaxFactory.SeparatedList(new[]{
+                        SyntaxFactory.Argument(row),SyntaxFactory.Argument(reader.WithoutTrivia())}))).WithTriviaFrom(node);
+                }
+            }
             // 名前空間で修飾した型(Views.ActiveRow など)は、型として完全な名前にする。
             if(model.GetSymbolInfo(node).Symbol is INamedTypeSymbol type){
                 return SyntaxFactory.ParseTypeName(type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)).WithTriviaFrom(node);

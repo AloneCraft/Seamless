@@ -234,7 +234,7 @@ class SeamlessDbExplorerProvider {
     }
     async getObjects(solutionRoot, target, condition) {
         const client = this.getClient(solutionRoot);
-        const { 中身を読む, 物の種類, 値だけ, 開く先, 完全名, 変更を引く, 変更の印, 反映の仕方 } = await catalog();
+        const { 中身を読む, ツリー名, 物の種類, 値だけ, 開く先, 完全名, 変更を引く, 変更の印, 反映の仕方 } = await catalog();
         const 見出し々 = await 中身を読む((method, params) => client.request(method, params, target), condition);
         const stateOf = 変更を引く(this.getChanges(solutionRoot, target));
         const node = { solutionRoot, target };
@@ -242,14 +242,14 @@ class SeamlessDbExplorerProvider {
             const { 画面, 引数 } = 開く先(item);
             const label = 物の種類(item);
             if (item.kind === 'Function') {
-                return { ...node, label: item.name + '()', icon: label.icon, tooltip: label.名 + ' ' + item.name, contextValue: 'seamlessFunction', view: 画面, args: 引数 };
+                return { ...node, label: ツリー名(item), icon: label.icon, tooltip: item.引数エラー ?? label.名 + ' ' + ツリー名(item), contextValue: 'seamlessFunction', view: 画面, args: 引数 };
             }
             const change = stateOf(item);
             return {
-                ...node, label: item.name, icon: label.icon, change,
+                ...node, label: ツリー名(item), icon: label.icon, change,
                 tooltip: `${label.名} ${完全名(item)}` + (change ? `\n${変更の印[change].文}\n${反映の仕方[target]}` : ''),
                 contextValue: item.kind === 'Table' ? 'seamlessTable' : item.schema === 'System' ? 'seamlessSystem' : 'seamlessObject', view: 画面, args: 引数, objectId: item.id, databaseId: condition.databaseId,
-                children: 値だけ(item) ? undefined : () => this.getColumns(solutionRoot, target, condition.databaseId, item.id)
+                children: 値だけ(item) ? undefined : () => this.getColumns(solutionRoot, target, condition.databaseId, item.id, item.kind, item.schema)
             };
         };
         return 見出し々.map(({ 名, 文, icon, 物々, 開く }) => ({
@@ -257,7 +257,7 @@ class SeamlessDbExplorerProvider {
         }));
     }
     /** 表やビューの列。主キーと、ほかの表を指す列には印を付ける。 */
-    async getColumns(solutionRoot, target, databaseId, objectId) {
+    async getColumns(solutionRoot, target, databaseId, objectId, kind, schema) {
         const { 短い型, 制約々 } = await catalog();
         const details = await this.getClient(solutionRoot).request('objectDetails', { databaseId, objectId }, target);
         const keys = new Set(details.keyMembers.map(({ name }) => name));
@@ -265,14 +265,15 @@ class SeamlessDbExplorerProvider {
             const type = 短い型(column);
             const references = (details.foreignKeys ?? []).filter(({ columns }) => columns.includes(column.clrMemberName ?? column.name));
             return {
+                ...kind === 'Table' && schema !== 'System' ? { solutionRoot, target, objectId, column: column.clrMemberName ?? column.name, contextValue: 'seamlessColumn' } : {},
                 label: column.displayName ?? column.name, description: type, icon: keys.has(column.name) ? 'key' : references.length > 0 ? 'references' : 'symbol-field',
                 tooltip: [`${column.displayName ?? column.name}: ${type}`, keys.has(column.name) && '主キー', ...references.map(({ name, referencedTable }) => `${referencedTable} を参照（${name}）`)].filter(Boolean).join('\n')
             };
         }), ...制約々(details).map(({ 名, 文 }) => ({ label: 名, description: 文, icon: 'shield', tooltip: `${名}: ${文}` }))];
     }
     /** 物の定義(C# か .rel)を開く。 */
-    async openDefinition({ solutionRoot, target, objectId }, open) {
-        await open(solutionRoot, await this.getClient(solutionRoot).request('sourceLocation', { objectId }, target));
+    async openDefinition({ solutionRoot, target, objectId, column }, open) {
+        await open(solutionRoot, await this.getClient(solutionRoot).request('sourceLocation', { objectId, ...column ? { column } : {} }, target));
     }
     dispose() {
         for (const client of this.clients.values()) {
@@ -401,7 +402,22 @@ function register(vscode, context, serverDll, open = openApp) {
     watcher.onDidDelete(changed);
     // デバッグを止めた Server は強制終了になり、接続用のファイルが残る。終了そのものでも読み直す。
     context.subscriptions.push(watcher, vscode.debug.onDidTerminateDebugSession(changed), { dispose: () => clearTimeout(waiting) });
-    context.subscriptions.push(provider, vscode.window.createTreeView('seamlessDbExplorer', { treeDataProvider: provider }));
+    const tree = vscode.window.createTreeView('seamlessDbExplorer', { treeDataProvider: provider });
+    context.subscriptions.push(provider, tree);
+    const editable = node => ['seamlessTable', 'seamlessObject', 'seamlessColumn'].includes(node?.contextValue);
+    if (tree) {
+        context.subscriptions.push(tree.onDidChangeSelection(({ selection }) => vscode.commands.executeCommand('setContext', 'seamless.schemaSelected', editable(selection[0]))));
+    }
+    command('seamless.openSelectedDefinition', report(async () => {
+        const node = tree?.selection[0];
+        if (editable(node)) await provider.openDefinition(node, showSource);
+    }));
+    command('seamless.renameSelectedDefinition', report(async element => {
+        const node = element?.objectId ? element : tree?.selection[0];
+        if (!editable(node)) return;
+        await provider.openDefinition(node, showSource);
+        await vscode.commands.executeCommand('editor.action.rename');
+    }));
     return provider;
 }
 

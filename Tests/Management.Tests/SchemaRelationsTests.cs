@@ -65,6 +65,31 @@ public sealed class SchemaRelationsTests{
     }
 
     [Fact]
+    public async Task RenameKeepsExplicitNavigationNames(){
+        var (projects,folder)=Create(Children.Replace("public partial int ParentId","[ForeignKey<Parents>(Name=\"FK_Test\",Parent=\"Owner\",Children=\"Entries\")]public partial int ParentId",StringComparison.Ordinal));
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        await SchemaRelations.EditAsync(projects,new(opened.Revision,"Children",Rename:new("FK_Test","FK_Renamed")),CancellationToken.None);
+        var text=File.ReadAllText(Path.Combine(folder,"Children.cs"));
+        Assert.Contains("Parent=\"Owner\"",text,StringComparison.Ordinal);
+        Assert.Contains("Children=\"Entries\"",text,StringComparison.Ordinal);
+    }
+    [Fact]
+    public async Task TreeEditsPreserveUnrelatedTextAndFollowBothEndsOfAKey(){
+        var (projects,folder)=Create(Children.Replace("// 親の番号","// ParentId 親の番号",StringComparison.Ordinal));
+        var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
+        var linked=await SchemaRelations.EditAsync(projects,new(opened.Revision,"Children",Add:Relation),CancellationToken.None);
+        var typed=await SchemaRelations.EditAsync(projects,new(linked.Revision,"Children",Member:new("long","ParentId",true)),CancellationToken.None);
+        Assert.Contains("long ParentId",File.ReadAllText(Path.Combine(folder,"Children.cs")),StringComparison.Ordinal);
+        Assert.Contains("long Id",File.ReadAllText(Path.Combine(folder,"Parents.cs")),StringComparison.Ordinal);
+        var named=await SchemaRelations.EditAsync(projects,new(typed.Revision,"Children",Member:new("OwnerId","ParentId")),CancellationToken.None);
+        Assert.Contains("// ParentId 親の番号",File.ReadAllText(Path.Combine(folder,"Children.cs")),StringComparison.Ordinal);
+        Assert.Equal("OwnerId",Assert.Single(Assert.Single(Table(named,"Children").Relations).Columns));
+        await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,new(named.Revision,"Children",Member:new("Name","OwnerId")),CancellationToken.None));
+        var renamed=await SchemaRelations.EditAsync(projects,new(named.Revision,"Parents",Member:new("Owner")),CancellationToken.None);
+        Assert.Equal("Owner",Assert.Single(Table(renamed,"Children").Relations).ReferencedTable);
+        Assert.Equal("Owner",Table(renamed,"Owner").Path);
+    }
+    [Fact]
     public async Task MovingATableStoresItsLatestPosition(){
         var (projects,folder)=Create(Children);
         var before=Read(folder);
@@ -81,6 +106,12 @@ public sealed class SchemaRelationsTests{
         Assert.Equal(["Db.cs"],after.Where(file=>!file.Value.AsSpan().SequenceEqual(before[file.Key])).Select(static file=>file.Key));
         Assert.False(after["Db.cs"].AsSpan().StartsWith(Encoding.UTF8.Preamble));
         Assert.Equal(1,Encoding.UTF8.GetString(after["Db.cs"]).Split("RelationshipDiagramPosition").Length-1);
+        var reset=await SchemaRelations.EditAsync(projects,new(revision,"Parents",Positions:new(){["Parents"]=null,["Children"]=[9,21]}),CancellationToken.None);
+        Assert.Null(Table(reset,"Parents").X);
+        Assert.Equal(9,Table(reset,"Children").X);
+        var restored=await SchemaRelations.EditAsync(projects,new(reset.Revision,"Parents",Positions:new(){["Parents"]=[8,900],["Children"]=null}),CancellationToken.None);
+        Assert.Equal(900,Table(restored,"Parents").Y);
+        Assert.Null(Table(restored,"Children").X);
     }
 
     [Fact]
@@ -169,6 +200,9 @@ public sealed class SchemaRelationsTests{
         Assert.Equal(new SchemaPosition("Db.cs",4,29),opened.Source);
         Assert.Equal(new SchemaPosition("Children.cs",4,23),Table(opened,"Children").Source);
         Assert.Equal(new SchemaPosition("Parents.cs",4,23),Table(opened,"Parents").Source);
+        var input=await SchemaRelations.ReadInputAsync(projects,CancellationToken.None);
+        Assert.Equal(new SchemaPosition("Children.cs",7,24),SourceLocations.Find(input,"Children","ParentId"));
+        Assert.Equal("NotFound",Assert.Throws<ManagementException>(()=>SourceLocations.Find(input,"Children","Missing")).Code);
     }
 
     // 構文の誤りで表や列を読み落としたまま、図を完全な物として見せたり、ソースを書き換えたりしない。

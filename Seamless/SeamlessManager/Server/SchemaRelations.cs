@@ -1,15 +1,18 @@
 using System.Text;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management.Server;
 internal sealed record SchemaRelation(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns,string? Problem);
 /// <summary>宣言の位置。File は Schema プロジェクトのフォルダーから見たパス。行と列は1から数える。</summary>
 internal sealed record SchemaPosition(string File,int Line,int Column);
-internal sealed record SchemaTable(string Path,int? X,int? Y,ColumnDesign[] Columns,SchemaRelation[] Relations,SchemaPosition? Source);
+internal sealed record SchemaTable(string Path,int? X,int? Y,ColumnDesign[] Columns,SchemaRelation[] Relations,SchemaPosition? Source,bool UsesRelation=false);
 /// <summary>関係図。Errors があるときは構文の誤りで一部の宣言を読めていないので、Tables は足りないことがある。Source は DB クラスの位置。</summary>
 internal sealed record SchemaDiagram(string Revision,SchemaTable[] Tables,SourceProblem[] Errors,SchemaPosition? Source);
 internal sealed record SchemaRelationRename(string Name,string NewName);
-/// <summary>関係図での変更。Add・Remove・Move・Rename のうち1つを指定する。Revision は図を読んだときの値。</summary>
-internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKeyDesign? Add=null,string? Remove=null,int[]? Move=null,SchemaRelationRename? Rename=null);
+internal sealed record SchemaMemberEdit(string Value,string? Column=null,bool ChangeType=false);
+/// <summary>ソースへの変更。Add・Remove・Move・Rename・Member・Positions のうち1つを指定する。Revision は図を読んだときの値。</summary>
+internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKeyDesign? Add=null,string? Remove=null,int[]? Move=null,SchemaRelationRename? Rename=null,SchemaMemberEdit? Member=null,Dictionary<string,int[]?>? Positions=null);
 /// <summary>Schema プロジェクトの C# を、関係図として読み書きする。DB には触れない。</summary>
 internal static class SchemaRelations{
     internal static async Task<SchemaDiagram> ReadAsync(DevelopmentProjects projects,CancellationToken cancellation){
@@ -31,24 +34,161 @@ internal static class SchemaRelations{
         }
         var before=Define(input.Source);
         var after=edit switch{
+            {Positions:{Count:>0} positions,Member:null,Add:null,Remove:null,Move:null,Rename:null}=>EditPositions(before,positions),
+            {Positions:not null}=>throw new ManagementException("InvalidRequest","位置変更だけを指定してください。"),
+            {Member:{} member,Add:null,Remove:null,Move:null,Rename:null}=>EditMember(before,edit.Table,member),
+            {Member:not null}=>throw new ManagementException("InvalidRequest","編集対象を1つ指定してください。"),
             {Add:{} relation,Remove:null,Move:null,Rename:null}=>Add(before,edit.Table,relation),
             {Add:null,Remove:{} name,Move:null,Rename:null}=>Remove(before,edit.Table,name),
             {Add:null,Remove:null,Move:[var x,var y],Rename:null}=>DatabaseDesigner.ApplyRelationshipPosition(before,edit.Table,x,y),
             {Add:null,Remove:null,Move:null,Rename:{} rename}=>Rename(before,edit.Table,rename),
             _=>throw new ManagementException("InvalidRequest","関係図の変更を1つ指定してください。")
         };
+        var changes=new List<(string Path,string Hash,byte[] Original,byte[] Updated)>();
         for(var index=0;index<input.Files.Length;index++){
             if(after.Source.Files[index].Text==before.Source.Files[index].Text){continue;}
             var path=input.Files[index].FullPath;
-            if(SourceProjectService.HashSourceFile(path)!=input.Hashes[index]){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
             var original=await File.ReadAllBytesAsync(path,cancellation).ConfigureAwait(false);
+            var encoding=new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.Preamble));
+            changes.Add((path,input.Hashes[index],original,[..encoding.GetPreamble(),..encoding.GetBytes(after.Source.Files[index].Text)]));
+        }
+        var written=0;
+        try{
+            foreach(var change in changes){
+                cancellation.ThrowIfCancellationRequested();
+                if(SourceProjectService.HashSourceFile(change.Path)!=change.Hash){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
+                Replace(change.Path,change.Updated);
+                written++;
+            }
+        }catch(Exception failure){
+            var errors=new List<Exception>{failure};
+            for(var i=written-1;i>=0;i--){
+                var change=changes[i];
+                try{
+                    if(!File.ReadAllBytes(change.Path).AsSpan().SequenceEqual(change.Updated)){throw new IOException("外部の変更を保護したため復元できません: "+change.Path);}
+                    Replace(change.Path,change.Original);
+                }catch(Exception rollback){errors.Add(rollback);}
+            }
+            if(errors.Count>1){throw new AggregateException(errors);}
+            throw;
+        }
+        static void Replace(string path,byte[] bytes){
             var temporary=path+"."+Guid.NewGuid().ToString("N")+".tmp";
             try{
-                await File.WriteAllTextAsync(temporary,after.Source.Files[index].Text,new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.Preamble)),cancellation).ConfigureAwait(false);
+                File.WriteAllBytes(temporary,bytes);
                 File.Move(temporary,path,true);
             }finally{File.Delete(temporary);}
         }
         return await ReadAsync(projects,cancellation).ConfigureAwait(false);
+    }
+    private static Definition EditPositions(Definition definition,Dictionary<string,int[]?> positions){
+        foreach(var (path,point) in positions){
+            definition=point switch{
+                null=>DatabaseDesigner.ClearRelationshipPosition(definition,path),
+                [var x,var y]=>DatabaseDesigner.ApplyRelationshipPosition(definition,path,x,y),
+                _=>throw new ManagementException("InvalidRequest","表の座標を指定してください。")
+            };
+        }
+        return definition;
+    }
+    internal static Definition EditMember(Definition before,string path,SchemaMemberEdit edit){
+        var name=edit.Value.Trim();
+        if(!edit.ChangeType&&(!SyntaxFacts.IsValidIdentifier(name)||SyntaxFacts.GetKeywordKind(name)!=SyntaxKind.None)){
+            throw new ManagementException("Validation","有効な C# の名前を入力してください。");
+        }
+        var compilation=DatabaseDesigner.Compilation(before);
+        var database=compilation.GetTypeByMetadataName(before.EntryType)!;
+        var tables=DatabaseDesigner.ReadRelationshipModel(before).Tables;
+        var table=tables.SingleOrDefault(item=>item.Path==path);
+        if(table is null){
+            if(edit.Column is not null||edit.ChangeType){throw new ManagementException("NotFound","指定した表がありません。");}
+            if(before.Source.Files.Any(file=>!SourceEditor.IsCSharp(file))){throw new ManagementException("Unsupported","混在するソースは IDE の名前変更で参照を確認してください。");}
+            var query=DatabaseDesigner.RenameQuery(before,path,name,compilation);
+            return query with{Source=query.Source with{Files=query.Source.Files.Select((file,i)=>file with{Path=before.Source.Files[i].Path}).ToArray()}};
+        }
+        var row=RowType(database,path)??throw new ManagementException("NotFound","行型がありません。");
+        var targets=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        var types=new Dictionary<ISymbol,TypeSyntax>(SymbolEqualityComparer.Default);
+        if(edit.Column is{} column){
+            var property=row.GetMembers(column).OfType<IPropertySymbol>().SingleOrDefault(item=>!item.IsStatic&&item.PartialDefinitionPart is null);
+            if(property is null||!table.Columns.Any(item=>item.Name==column)){throw new ManagementException("NotFound","列がありません。");}
+            if(edit.ChangeType){
+                var parsed=SyntaxFactory.ParseTypeName(name);
+                if(parsed.ContainsDiagnostics||parsed.DescendantTrivia().Any(item=>!item.IsKind(SyntaxKind.WhitespaceTrivia))||parsed is not (PredefinedTypeSyntax or IdentifierNameSyntax or NullableTypeSyntax)){
+                    throw new ManagementException("Validation","列の型を確認してください。");
+                }
+                var pending=new Queue<(string Path,string Column)>();
+                var visited=new HashSet<(string Path,string Column)>();
+                pending.Enqueue((path,column));
+                while(pending.TryDequeue(out var current)){
+                    if(!visited.Add(current)){continue;}
+                    var owner=tables.Single(item=>item.Path==current.Path);
+                    var symbol=RowType(database,current.Path)!.GetMembers(current.Column).OfType<IPropertySymbol>().Single(item=>item.PartialDefinitionPart is null);
+                    var nullable=current==(path,column)?parsed is NullableTypeSyntax:symbol.Type.NullableAnnotation==NullableAnnotation.Annotated||symbol.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T;
+                    var baseType=parsed is NullableTypeSyntax optional?optional.ElementType:parsed;
+                    if(nullable&&owner.UsesRelation){throw new ManagementException("Validation","Relation の列は NULL を許しません。");}
+                    var type=nullable?SyntaxFactory.NullableType(baseType):baseType;
+                    var syntax=(PropertyDeclarationSyntax)symbol.DeclaringSyntaxReferences.First().GetSyntax();
+                    var info=compilation.GetSemanticModel(syntax.SyntaxTree).GetSpeculativeTypeInfo(syntax.Type.SpanStart,type,SpeculativeBindingOption.BindAsTypeOrNamespace);
+                    if(info.Type is null or {TypeKind:TypeKind.Error} or {SpecialType:SpecialType.System_Void}){throw new ManagementException("Validation","使えない列型です: "+type);}
+                    types[symbol]=type;
+                    foreach(var child in tables){
+                        foreach(var key in child.ForeignKeys){
+                            foreach(var pair in key.Columns.Zip(key.ReferencedColumns)){
+                                var from=(child.Path,pair.First);
+                                var to=(key.ReferencedTable,pair.Second);
+                                if(current==from){pending.Enqueue(to);}
+                                if(current==to){pending.Enqueue(from);}
+                            }
+                        }
+                    }
+                }
+            }else{
+                if(row.GetMembers(name).Length>0){throw new ManagementException("Conflict","同じ名前の列があります。");}
+                targets.Add(property);
+            }
+        }else{
+            if(edit.ChangeType){throw new ManagementException("Validation","型を変更する列を指定してください。");}
+            var owner=database;
+            foreach(var part in path.Split('.')[..^1]){owner=(INamedTypeSymbol)owner.GetMembers(part).OfType<IPropertySymbol>().Single().Type;}
+            if(name=="Database"||owner.GetMembers(name).Length>0||row.ContainingNamespace.GetTypeMembers(name).Length>0){
+                throw new ManagementException("Conflict","同じ名前の表か型があります。");
+            }
+            targets.Add(owner.GetMembers(table.Name).OfType<IPropertySymbol>().Single());
+            targets.Add(row);
+        }
+        var files=before.Source.Files.Select(file=>{
+            if(!SourceEditor.IsCSharp(file)){
+                if(targets.Any(item=>file.Text.Contains(item.Name,StringComparison.Ordinal))){throw new ManagementException("Unsupported","C# 以外の参照を IDE で確認してください。");}
+                return file;
+            }
+            var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
+            var model=compilation.GetSemanticModel(tree);
+            var root=tree.GetRoot();
+            var changes=new List<Microsoft.CodeAnalysis.Text.TextChange>();
+            foreach(var node in root.DescendantNodes()){
+                if(node is PropertyDeclarationSyntax property&&model.GetDeclaredSymbol(property) is{} field&&types.TryGetValue(field,out var type)){
+                    changes.Add(new(property.Type.Span,type.ToString()));
+                    continue;
+                }
+                if(targets.Count==0){continue;}
+                var token=node switch{
+                    TypeDeclarationSyntax declaration when model.GetDeclaredSymbol(declaration) is{} symbol&&targets.Contains(symbol)=>declaration.Identifier,
+                    PropertyDeclarationSyntax declaration when model.GetDeclaredSymbol(declaration) is{} symbol&&targets.Contains(symbol)=>declaration.Identifier,
+                    SimpleNameSyntax simple when model.GetSymbolInfo(simple).Symbol is{} symbol&&targets.Contains(symbol)=>simple.Identifier,
+                    _=>default
+                };
+                if(token.RawKind!=0){changes.Add(new(token.Span,name));}
+            }
+            return changes.Count==0?file:file with{Text=tree.GetText().WithChanges(changes).ToString()};
+        }).ToArray();
+        var updated=before with{Source=before.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+        var expected=edit.Column is null?table with{Name=name}:table;
+        var result=DatabaseDesigner.ReadRelationshipModel(updated).Tables.SingleOrDefault(item=>item.Path==expected.Path);
+        if(result is null||edit.Column is not null&&!result.Columns.Any(item=>item.Name==(edit.ChangeType?edit.Column:name))){
+            throw new ManagementException("Validation","変更した宣言を読み取れません。");
+        }
+        return updated;
     }
     internal static Task<SourceProjectService.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
         SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation);
@@ -134,7 +274,7 @@ internal static class SchemaRelations{
             SchemaPosition? source=null;
             if(RowType(database,table.Path) is{} row){source=Position(input,row);}
             return new SchemaTable(table.Path,x,y,table.Columns,[..table.ForeignKeys.Where(relation=>!IsNavigation(model,table,relation)).Select(relation=>new SchemaRelation(relation.Name,relation.ReferencedTable,relation.Columns,relation.ReferencedColumns,
-                DatabaseDesigner.RelationshipProblem(table,tables.GetValueOrDefault(relation.ReferencedTable),relation,model.ImportedRelations.Contains((table.Path,relation.Name)))))],source);
+                DatabaseDesigner.RelationshipProblem(table,tables.GetValueOrDefault(relation.ReferencedTable),relation,model.ImportedRelations.Contains((table.Path,relation.Name)))))],source,table.UsesRelation);
         })],errors,Position(input,database));
     }
 }

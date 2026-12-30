@@ -1,0 +1,32 @@
+# EdgeCase と Enterprise
+各 DB はスキーマ定義と同名の `.Seed.cs` の組で使う。どちらも Table は Row、Relation は Relational に置く。DB 内で同じ制約名を再利用できないため、Relational の外部キー名には Rel_ を付けた。
+- EdgeCase は各 9 表。二つの親で列を共有する Child0、逆順、全列キー、全列外部キー、同じ親への二つの外部キー、Unicode と整数の端を含む。生成器が使う C は列名に使えない。
+- Enterprise は各 14 表。部品構成、製造指図、在庫、受注、出荷、仕訳、口座と約定を含む。名称に複数の言語を入れる。TPC-E の規格値を測るものではない。
+## 再現
+リポジトリ直下で次を実行する。テスト用の一時領域は F ドライブの専用フォルダーに置く。
+```powershell
+& ./TestSeamless/Invoke-LocalProcess.ps1 -InitializeOnly
+$env:SEAMLESS_MANAGEMENT_TEST_ROOT='F:\Seamless\schema-benchmarks'
+$env:SEAMLESS_SCHEMA_SIZE='Demo'
+dotnet test Tests/Management.Tests/Management.Tests.csproj --filter FullyQualifiedName~BothWorldsCompileAndStoreEquivalentRows --logger "console;verbosity=detailed"
+```
+| 規模 | 各表の行数 |
+|---|---:|
+| Empty | 0 |
+| Minimal | 1 |
+| Demo（既定） | 6 |
+| Small | 100 |
+| Medium | 1,000 |
+| Large | 10,000 |
+| XLarge | 100,000 |
+| Stress | 1,000,000 |
+| Custom | 環境変数 SEAMLESS_SCHEMA_ROWS |
+規模ごとの数はこの試験用の設定値。各試験は別々のメモリ上の DB に seed 42 で生成したデータを入れ、列ごとの値を全行で比較する。キーと件数だけの照合ではない。照合用に結果も保持するため、大規模設定では実メモリと DB の上限を事前に確認する。
+SampleData.Prepare で行配列を生成し、返された関数でロードする。それぞれの時間と呼び出しスレッドの割り当てバイト数を分けて記録する。コンパイル、DB を開く処理、結果の照合は範囲外。初回の JIT や遅延初期化を含み、実行順も固定されている。性能の優劣を判定する測定には反復と順序の制御が別途必要。
+## 開発用ソリューションとして配布する場合
+EdgeCase と Enterprise は別々のソリューションで配布する。各ルートに README.md、global.json、Directory.Build.props、.slnx、.slnLaunch、.gitignore、.vscode と Schema、Server、Client、Migration の各プロジェクトを含める。配布対象はソースと起動設定だけに限定する。DB 本体、接続情報、.seamless、generations、.vs、bin、obj を含めない。
+配布対象の Seamless の版を Directory.Build.props に固定し、受取側が取得できる NuGet フィードか別途提供するローカルパッケージを用意する。開発版の番号を公開済みとみなさない。今回の試用版は元の Shop と同じ 0.0.0-seamlessdb.4.d20261230t191510 に合わせて、複合外部キーの参照先を nameof で明記した。正式版に変更する際はキャッシュのない環境で復元し、以下を再確認する。
+1. 新しいフォルダーへ展開し、.NET 10 SDK でソリューションをビルドする。開発サーバーを開き、初回公開だけに seed 42 で各表6行を投入する。
+2. Row と Relational で同じ先頭の表を読む。AllRows と AllRelations の6行、FindRows(3) と FindRelations(3) の4行、CountRows(3) の4を照合する。
+3. 開発用ポートは EdgeCase が 51235、Enterprise が 51237。旧 Shop と EdgeCase は既定のポートが同じため同時に使う場合は起動引数で別の番号を指定する。
+4. リリースごとに ZIP とその SHA-256 を発行する。配布先で公開する前に DB や個人の接続設定が混ざっていないことを確認する。

@@ -689,13 +689,18 @@ public static partial class CSharpDatabaseGenerator {
                     &&!schemas.SelectMany(static item=>item.Tables).Any(otherTable=>otherTable.Source.ForeignKeys.Any(other=>
                         !ReferenceEquals(other,key)&&(other.Name==automaticName||DatabaseNames.ForeignKeyName(otherTable.Source.Name,
                             other.ReferencedTable,other.Columns.Select(static pair=>pair.Column))==automaticName)));
-                var needsName=key.Name!=automaticName&&!conventionalName||pairs.Length>1&&table.Source.ForeignKeys.Count(other=>
+                var needsName=key.Name!=automaticName&&!conventionalName||table.Source.ForeignKeys.Count(other=>
                     other.ReferencedSchema==key.ReferencedSchema&&other.ReferencedTable==key.ReferencedTable)>1;
                 foreach(var (child,referenced) in pairs){
                     if(!foreignKeyDeclarations.TryGetValue(child.Name,out var attributes)){attributes=[];foreignKeyDeclarations.Add(child.Name,attributes);}
                     arguments.Clear();
                     if(pairs.Length>1){arguments.Add($"nameof({parentType}.{referenced.Name})");}
                     if(needsName){arguments.Add($"Name={Literal(key.Name)}");}
+                    if(ReferenceEquals(parent,table)&&child==pairs[0].Child){
+                        var role=child.Name.TrimStart('@');
+                        arguments.Add("Parent="+Literal("Parent_"+role));
+                        arguments.Add("Children="+Literal("Children_"+role));
+                    }
                     var suffix=arguments.Count==0?string.Empty:$"({string.Join(",",arguments)})";
                     attributes.Add($"[global::Seamless.Database.ForeignKey<{parentType}>{suffix}]");
                 }

@@ -197,9 +197,34 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
             var queries=CollectQueries(target.Symbol,receivers,[..tableObjects,..schemaMarkers],namespaceReader);
             var combined = declarations.Concat(declaredObjects).Concat(queries).ToImmutableArray();
             hasErrors|=ReportDiagnostics(context,combined);
-            // [外部キー/宣言] 参照先のキーとそろわない [ForeignKey<参照先>] は SDB015(複数列のキーは nameof で指す列を書き、2組以上は Name= で分ける)。
+            // [外部キー/宣言] 参照先のキーとそろわない [ForeignKey<参照先>] は SDB015(省略時は組の宣言順、2組以上は Name= で分ける)。
+            var navigationNames=new HashSet<(string Receiver,string Name)>();
+            var byRow=tableObjects.ToLookup(static item=>item.RowSymbol,SymbolEqualityComparer.Default);
             foreach(var row in combined.Select(static item=>item.RowSymbol).OfType<INamedTypeSymbol>().Distinct<INamedTypeSymbol>(SymbolEqualityComparer.Default)){
-                foreach(var (column,message) in DatabaseSqlNames.ForeignKeys(row).Errors){
+                var relations=DatabaseSqlNames.ForeignKeys(row);
+                foreach(var relation in relations.Keys){
+                    var child=byRow[row].FirstOrDefault();
+                    var parent=byRow[relation.Referenced].FirstOrDefault();
+                    if(child is null||parent is null){continue;}
+                    var self=SymbolEqualityComparer.Default.Equals(row,relation.Referenced);
+                    if(self&&(relation.Parent is null||relation.Children is null)){
+                        context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"自己参照には Parent と Children を指定してください。"));
+                        hasErrors=true;
+                    }
+                    void CheckName(INamedTypeSymbol receiver,string property){
+                        if(!navigationNames.Add((receiver.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat),property))||receiver.GetMembers(property).Length>0){
+                            context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,$"{receiver.Name}.{property} は既に使われています。Parent と Children で参照名を分けてください。"));
+                            hasErrors=true;
+                        }
+                    }
+                    CheckName(row,relation.Parent??relation.Name??relation.Referenced.Name);
+                    CheckName(relation.Referenced,relation.Children??relation.Name??row.Name);
+                    if(IsRelation(child)!=IsRelation(parent)){
+                        context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"Table と Relation の間には外部キーを宣言できません。"));
+                        hasErrors=true;
+                    }
+                }
+                foreach(var (column,message) in relations.Errors){
                     context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,column.Locations.FirstOrDefault()??Location.None,message));hasErrors=true;
                 }
             }
@@ -1500,6 +1525,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         var tables=objects.Where(table=>table.ImportKind=="Table").ToDictionary(table=>table.Name,StringComparer.Ordinal);
         var methods=new StringBuilder();
         var used=new HashSet<(string Name,string Receiver)>();
+        var navigation=new HashSet<(string Name,string Receiver)>();
         var extensionClass="Extensions";
         while(database.ContainingNamespace.GetTypeMembers(extensionClass).Length>0||
             database.ContainingNamespace.GetNamespaceMembers().Any(item=>item.Name==extensionClass)){extensionClass+="_";}
@@ -1525,14 +1551,21 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 string Match(IPropertySymbol field,string left,string right)=>$"global::System.Collections.Generic.EqualityComparer<{field.Type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat)}>.Default.Equals({left},{right})";
                 var childrenMatch=string.Join(" && ",columns.Select((column,index)=>Match(column.Child!,$"item.{Identifier(column.Child!.Name)}",$"key{index}")));
                 var parentMatch=string.Join(" && ",columns.Select((column,index)=>Match(column.Child!,$"key{index}",$"item.{Identifier(column.Parent!.Name)}")));
+                var parentType=parent.RecordTypeName+(nullChecks.Length>0?"?":"");
+                var parentProperty=key.Parent??(key.Name is null?key.Referenced.Name:baseName);
+                var childrenProperty=key.Children??(key.Name is null?childRow.Name:baseName);
+                if(!same||key.Parent is not null&&key.Children is not null){
+                    AddNavigation(child.RecordTypeName,parentProperty,parentType,parentName);
+                    AddNavigation(parent.RecordTypeName,childrenProperty,$"global::Seamless.Collections.ISet<{child.RecordTypeName}>",childrenName);
+                }
                 methods.AppendLine($"{indent}    public static global::Seamless.Collections.ISet<{child.RecordTypeName}> {Identifier(childrenName)}(this in {parent.RecordTypeName} row,{reader} q){{");
                 foreach(var assignment in parentValues){methods.AppendLine($"{indent}        {assignment}");}
                 methods.AppendLine($"{indent}        return global::Seamless.Linq.Set.Where(q.{MemberAccess(child.Name)},item=>{childrenMatch});");
                 methods.AppendLine($"{indent}    }}");
                 var missing=$"throw new global::System.Collections.Generic.KeyNotFoundException({Literal("Referenced row is unavailable: "+name)});";
-                methods.AppendLine($"{indent}    public static {parent.RecordTypeName} {Identifier(parentName)}(this in {child.RecordTypeName} row,{reader} q){{");
+                methods.AppendLine($"{indent}    public static {parentType} {Identifier(parentName)}(this in {child.RecordTypeName} row,{reader} q){{");
                 foreach(var assignment in childValues){methods.AppendLine($"{indent}        {assignment}");}
-                if(nullChecks.Length>0){methods.AppendLine($"{indent}        if({string.Join(" || ",nullChecks)}){{{missing}}}");}
+                if(nullChecks.Length>0){methods.AppendLine($"{indent}        if({string.Join(" || ",nullChecks)}){{return null;}}");}
                 methods.AppendLine($"{indent}        var parents=q.{MemberAccess(parent.Name)};");
                 // 列は参照先のキー([Key] を書いた順。生成するキーの型の引数の順)に並んでいる。
                 if(parent.KeyTypeName is{} keyType){
@@ -1552,6 +1585,12 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         builder.Append(methods);
         builder.AppendLine($"{indent}}}");
 
+        void AddNavigation(string receiver,string property,string type,string helper){
+            if(!navigation.Add((property,receiver))){return;}
+            methods.AppendLine($"{indent}    extension({receiver} row){{");
+            methods.AppendLine($"{indent}        [global::System.CodeDom.Compiler.GeneratedCode(\"Seamless.ForeignKey\",{Literal(helper)})]public {type} {Identifier(property)}{{get{{throw new global::System.InvalidOperationException(\"Foreign key access requires an intercepted view or function.\");}}}}");
+            methods.AppendLine($"{indent}    }}");
+        }
         string Unique(string name,string receiver){
             var candidate=name;
             for(var number=2;!used.Add((candidate,receiver));number++){candidate=name+"_"+number.ToString(global::System.Globalization.CultureInfo.InvariantCulture);}

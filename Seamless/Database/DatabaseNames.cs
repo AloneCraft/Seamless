@@ -121,11 +121,16 @@ internal static class DatabaseNames{
             var groups=byReferenced.Where(static entry=>entry.Name is not null).GroupBy(static entry=>entry.Name,StringComparer.Ordinal)
                 .Select(static group=>(group.Key,Items:group.Select(static entry=>(entry.Column,entry.Target)).ToArray())).ToList();
             var unnamed=byReferenced.Where(static entry=>entry.Name is null).Select(static entry=>(entry.Column,entry.Target)).ToArray();
-            if(keys.Length==1){groups.AddRange(unnamed.Select(static item=>((string?)null,new[]{item})));}
-            else if(unnamed.Length>0){groups.Add((null,unnamed));}
+            if(unnamed.Length>0){
+                if(groups.Count>0){throw new InvalidOperationException("Name every foreign key to "+byReferenced.Key.FullName);}
+                groups.Add((null,unnamed));
+            }
             foreach(var (name,items) in groups){
-                var targets=items.Select(item=>item.Target is null&&keys.Length==1?keys[0]:keys.FirstOrDefault(key=>key.Name==item.Target)).ToArray();
-                if(items.Length!=keys.Length||targets.Any(static target=>target is null)||targets.Distinct().Count()!=targets.Length){
+                if(items.Length!=keys.Length||name is not null&&string.IsNullOrWhiteSpace(name)||items.Select(static item=>item.Column).Distinct().Count()!=items.Length){
+                    throw new InvalidOperationException("Invalid foreign key group: "+row.FullName+"."+items[0].Column.Name);
+                }
+                var targets=items.Select((item,index)=>item.Target is null?keys[index]:keys.FirstOrDefault(key=>key.Name==item.Target)).ToArray();
+                if(targets.Any(static target=>target is null)||targets.Distinct().Count()!=targets.Length){
                     throw new InvalidOperationException("The foreign key columns do not match the referenced key: "+row.FullName+"."+items[0].Column.Name);
                 }
                 var order=keys.Select(key=>Array.IndexOf(targets,key)).ToArray();

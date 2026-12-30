@@ -27,9 +27,9 @@ namespace Seamless.Database.Tests{
             }
             public partial struct 社員{
                 [Key,SqlName("Employee ID")] public partial int 社員ID{get;init;}
-                // 同じ参照先(キーは1列)を2本で指す。1本ずつ別の外部キーになる。
-                [ForeignKey<部署>] public partial int 所属{get;init;}
-                [ForeignKey<部署>(Name="FK_兼務")] public partial int 兼務{get;init;}
+                // 同じ参照先(キーは1列)を2本で指す。両方の制約名を明記する。
+                [ForeignKey<部署>(Name="FK_社員_Department Master_所属")]public partial int 所属{get;init;}
+                [ForeignKey<部署>(Name="FK_兼務")]public partial int 兼務{get;init;}
                 [Index(Name="IX_元の名前")] public partial int 等級{get;init;}
             }
         }
@@ -39,7 +39,7 @@ namespace Seamless.Database.Tests{
                 [Key] public partial int 行番号{get;init;}
                 public partial int 数量{get;init;}
             }
-            // 参照先のキーは2列なので、指す列を nameof で書く。列の並びは参照先のキーの順と逆にしてある。
+            // 親のキーと逆順なので、指す列を nameof で書く。
             public partial struct 出荷{
                 [Key] public partial int 出荷ID{get;init;}
                 [ForeignKey<注文明細>(nameof(注文明細.行番号))] public partial int 明細の行{get;init;}
@@ -87,7 +87,7 @@ namespace Seamless.Database.Tests{
                 取引.人事.部署.Insert(new(){部署ID=1,名前="総務"});
                 取引.Commit();
             }
-            // 所属は無い部署を指す。自動の名前(FK_子_親_列。表と列は SQL の名前)で拒否される。
+            // 所属は無い部署を指す。指定した制約名で拒否される。
             // DB を握ったラムダを外の API へ渡さない(SDB010)ので、例外は try で受ける。
             ForeignKeyViolationException? 違反=null;
             try{

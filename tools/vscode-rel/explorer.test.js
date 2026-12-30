@@ -89,6 +89,7 @@ test('止まっている運用用は開かず、開発用だけを読む', async
         databases: { items: [{ id: 'system', isSystem: true, definitionId: '' }, { id: 'db:1', name: 'Shop', definitionId: 'db-1' }] },
         schemas: { items: [{ name: 'dbo' }] },
         objects: { items: [{ id: 'dbo.Orders', name: 'Orders', schema: 'dbo', kind: 'Table' }, { id: 'dbo.Big', name: 'Big', schema: 'dbo', kind: 'View' }] },
+        call: { parameters: [{ name: 'price', type: 'System.Decimal' }] },
         functions: { items: [{ name: 'Doubled', target: { origin: 0, databaseId: 'db:1' } }, { name: 'Total', target: { origin: 1, databaseId: 'db:1', token: 7 } }] }
     }, calls);
     const [solution] = await provider.getChildren();
@@ -107,6 +108,7 @@ test('止まっている運用用は開かず、開発用だけを読む', async
     assert.deepEqual(rest, []);
     assert.deepEqual(table.args, { 名: 'dbo.Orders', id: 'dbo.Orders', 種類: 'Table' });
     assert.deepEqual([table.view, view.view, method.view], ['表', '対象', '関数']);
+    assert.equal(method.label, 'Total(decimal price)');
     assert.deepEqual(method.args.target, { origin: 1, databaseId: 'db:1', token: 7 });
     assert.ok(calls.slice(1).every(([, target]) => target === 'development'));
     assert.equal(provider.getTreeItem(table).command.arguments[0], table);
@@ -375,6 +377,8 @@ test('C# の変更は印で示し、誤りがある間は場所を出す。保�
     assert.match(orders.tooltip, /^表 dbo\.Orders\nC# で変更されました.*\n.*F5/s);
     assert.equal(provider.getTreeItem(orders).resourceUri.query, 'Changed');
     assert.deepEqual((await provider.getChildren(orders)).map(({ label, description, icon }) => [label, description, icon]), [['Id', 'int', 'key'], ['ShopId', 'int?', 'references'], ['CK_Count', '値の検査', 'shield'], ['UQ_Code', '重複なし・無効', 'shield']]);
+    const [idColumn] = await provider.getChildren(orders);
+    assert.deepEqual([idColumn.objectId, idColumn.column, idColumn.contextValue], [orders.objectId, 'Id', 'seamlessColumn']);
     const opened = [];
     await provider.openDefinition(orders, (...given) => opened.push(given));
     assert.deepEqual(opened, [[orders.solutionRoot, { file: 'Tables/dbo.Orders.cs', line: 3, column: 5 }]]);
@@ -391,4 +395,11 @@ test('C# の変更は印で示し、誤りがある間は場所を出す。保�
     await development();
     await settle();
     assert.equal(provider.emitter.fired, false);
+});
+test('ツリーに関数の引数と型を宣言順に表示する', async () => {
+    const { ツリー名 } = await import('./ui/catalog.js');
+    const parameters = [{ name: 'id', type: 'System.Int32' }, { name: 'max', type: 'System.Decimal', isNullable: true }];
+    assert.equal(ツリー名({ kind: 'TableFunction', name: '注文', parameters }), '注文(int id, decimal? max)');
+    assert.equal(ツリー名({ kind: 'ScalarFunction', name: '合計', parameters: [] }), '合計()');
+    assert.equal(ツリー名({ kind: 'View', name: '一覧' }), '一覧');
 });
