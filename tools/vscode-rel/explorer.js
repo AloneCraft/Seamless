@@ -115,7 +115,7 @@ class SeamlessDbExplorerProvider {
             return await (element ? element.children() : this.getSolutions());
         } catch (error) {
             const guide = (await catalog()).起動し直す案内(element?.target, error.message);
-            return [guide ? { label: guide, tooltip: error.message, icon: 'info' } : failed(error)];
+            return [guide ? { label: guide, tooltip: guide + '\n' + error.message, icon: 'info' } : failed(error)];
         }
     }
     getSolutions() {
@@ -171,6 +171,9 @@ class SeamlessDbExplorerProvider {
         const { 変更の文, 反映の仕方 } = await catalog();
         const { 主な画面 } = await import('./ui/menu.js');
         const status = await this.getClient(solutionRoot).request('applicationStatus');
+        // 要求は届いた順に1件ずつ処理される。時間のかかる C# の違い調べは、一覧を読んだ後に頼む。
+        const list = status.development?.exists ? this.getSchemas(solutionRoot, 'development') : Promise.resolve();
+        const listed = list.catch(() => { });
         return targets.map(({ target, label, icon }) => {
             const info = status[target];
             const node = { solutionRoot, target, label, icon, contextValue: 'seamlessTarget-' + target };
@@ -190,8 +193,9 @@ class SeamlessDbExplorerProvider {
                 node.description += '・' + change;
                 node.tooltip = change + '\n' + 反映の仕方[target];
             }
-            this.readChanges(solutionRoot, target);
-            return { ...node, open: target === 'development', children: async () => [query, ...await this.getSourceItems(solutionRoot, target), ...await this.getSchemas(solutionRoot, target)] };
+            listed.then(() => this.readChanges(solutionRoot, target));
+            const open = target === 'development';
+            return { ...node, open, children: async () => [query, ...await this.getSourceItems(solutionRoot, target), ...await (open ? list : this.getSchemas(solutionRoot, target))] };
         });
     }
     /** C# の誤りと、まだ DB にない物。どちらも、押すとソースを開く。 */
@@ -223,13 +227,14 @@ class SeamlessDbExplorerProvider {
         }
         const databaseId = databases[0].id;
         const items = (await 全部読む(condition => client.request('schemas', condition, target), { databaseId })).filter(schema => (schema.name === 'System') === system);
-        // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
-        if (items.length === 1 && !items[0].name) {
-            return this.getObjects(solutionRoot, target, { databaseId, schema: items[0].name });
+        // スキーマが1つだけなら、開いた状態で出すので中身も読んでおく。名前がなければ、段も作らない。
+        const only = items.length === 1 ? await this.getObjects(solutionRoot, target, { databaseId, schema: items[0].name }) : null;
+        if (only && !items[0].name) {
+            return only;
         }
         return items.map(schema => ({
-            solutionRoot, target, label: schema.name || '（スキーマなし）', icon: 'symbol-namespace', open: items.length === 1,
-            children: () => this.getObjects(solutionRoot, target, { databaseId, schema: schema.name })
+            solutionRoot, target, label: schema.name || '（スキーマなし）', icon: 'symbol-namespace', open: only !== null,
+            children: () => only ?? this.getObjects(solutionRoot, target, { databaseId, schema: schema.name })
         }));
     }
     async getObjects(solutionRoot, target, condition) {
