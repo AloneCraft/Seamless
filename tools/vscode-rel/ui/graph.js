@@ -1,5 +1,5 @@
 import { 要素, 図形, ボタン } from './dom.js';
-import { 層に配置 } from './layout.js';
+import { 層に配置, 太さ } from './layout.js';
 
 /** 長い文の後ろを「…」にする。長さ は半角の数で、全角は2つと数える。 */
 export function 短く(文, 長さ) {
@@ -120,8 +120,9 @@ export function 図(節々, 辺々, { 選ぶ, 名 = '図' } = {}) {
     const 箱 = new Map();
     const 線の絵 = new Map();
     const 矢印 = 'やじり' + Math.random().toString(36).slice(2);
+    const 線の説明 = new Map();
     const 絵 = 図形('svg', { viewBox: `${-余白} ${-余白} ${幅 + 余白 * 2} ${高さ + 余白 * 2}`, role: 'group', 'aria-label': 名 },
-        図形('defs', {}, 図形('marker', { id: 矢印, viewBox: '0 0 8 8', refX: 8, refY: 4, markerWidth: 7, markerHeight: 7, orient: 'auto' }, 図形('path', { d: 'M0 0L8 4L0 8z', class: 'やじり' }))));
+        図形('defs', {}, 図形('marker', { id: 矢印, viewBox: '0 0 8 8', refX: 8, refY: 4, markerWidth: 8, markerHeight: 8, markerUnits: 'userSpaceOnUse', orient: 'auto' }, 図形('path', { d: 'M0 0L8 4L0 8z', class: 'やじり' }))));
     // 同じ2つの節を結ぶ線は、重ならないように縦へずらす。
     const 組々 = new Map();
     線.forEach(辺 => 組々.set(辺.from + '\n' + 辺.to, [...組々.get(辺.from + '\n' + 辺.to) ?? [], 辺]));
@@ -132,7 +133,9 @@ export function 図(節々, 辺々, { 選ぶ, 名 = '図' } = {}) {
         const 先 = 置き場.get(辺.to);
         const [x1, y1, x2, y2] = [元.x + 節の幅, 元.y + 節の高さ / 2 + ずれ, 先.x, 先.y + 節の高さ / 2 + ずれ];
         const 曲げ = Math.max(24, Math.abs(x2 - x1) / 2);
-        const 道 = 図形('path', { d: `M${x1} ${y1}C${x1 + 曲げ} ${y1} ${x2 - 曲げ} ${y2} ${x2} ${y2}`, class: '線', 'marker-end': `url(#${矢印})` }, 図形('title', {}, 辺.文 ?? ''));
+        const 説明 = 図形('title', {}, 辺.文 ?? '');
+        const 道 = 図形('path', { d: `M${x1} ${y1}C${x1 + 曲げ} ${y1} ${x2 - 曲げ} ${y2} ${x2} ${y2}`, class: '線', 'marker-end': `url(#${矢印})` }, 説明);
+        線の説明.set(道, { 題: 説明, 元の文: 辺.文 ?? '' });
         線の絵.set(辺.from + '\n' + 辺.to, [...線の絵.get(辺.from + '\n' + 辺.to) ?? [], 道]);
         絵.append(道);
     }
@@ -152,7 +155,27 @@ export function 図(節々, 辺々, { 選ぶ, 名 = '図' } = {}) {
     return {
         場所: 図の枠(絵, 幅 + 余白 * 2, 高さ + 余白 * 2),
         副を変える: (id, 文) => { const 項目 = 箱.get(id); if (項目) { 項目.副.textContent = 文; } },
-        光らせる: (from, to, か) => 線の絵.get(from + '\n' + to)?.forEach(道 => 道.classList.toggle('流れ', か))
+        光らせる: (from, to, か) => 線の絵.get(from + '\n' + to)?.forEach(道 => 道.classList.toggle('流れ', か)),
+        /** 線を流れた量で太くする。量々 は 'from\nto' から { 値, 文 } への対応。無い線は元の太さに戻す。 */
+        太くする(量々) {
+            const 最大 = Math.max(0, ...[...量々.values()].map(({ 値 }) => 値));
+            for (const [鍵, 道々] of 線の絵) {
+                const 量 = 量々.get(鍵);
+                for (const 道 of 道々) {
+                    道.style.strokeWidth = 量 ? String(太さ(量.値, 最大)) : '';
+                    const { 題, 元の文 } = 線の説明.get(道);
+                    題.textContent = 量?.文 ?? 元の文;
+                }
+            }
+        },
+        /** 題か副に文を含む節だけを残して薄くし、最初の節を返す。空の文なら戻す。 */
+        探す(文) {
+            const 語 = 文.trim().toLowerCase();
+            const 合う = 節々.filter(節 => 語 && (節.題 + '\n' + (節.副 ?? '')).toLowerCase().includes(語));
+            const 残す = new Set(合う.map(節 => 節.id));
+            箱.forEach(({ 組 }, id) => 組.classList.toggle('外れ', Boolean(語) && !残す.has(id)));
+            return { 件: 合う.length, 最初: 合う[0]?.id };
+        }
     };
 }
 /** 時間に沿った横棒の図。行々は { 名, 棒々: [{ 始, 終, 濃さ, 文 }] }。時刻の単位はミリ秒。 */

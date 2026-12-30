@@ -3,7 +3,7 @@ import { 一覧 } from '../grid.js';
 import { 折れ線, 動く枠, 連動 } from '../graph.js';
 import { 構成を作る, 図の中身, 構成の要約, 時間の文 } from '../hardware.js';
 import { CPU々, 容量, コアの区分, 値の確かさ, 組の鍵, 組の順, つながりの推定, 近い組の推定, 有効容量, 切りのよい大きさ, キャッシュの種, キャッシュの点々 } from '../estimate.js';
-import { 中央値 } from '../layout.js';
+import { 中央値, 太さ } from '../layout.js';
 import { 固定の判断, 保存先の中身, 欠測の状態, 診断を文に } from '../words.js';
 import { 小数, 説明 } from './plan.js';
 
@@ -155,7 +155,7 @@ async function 描く(場所, 引数, 文脈) {
         const 最大 = Math.max(...[...間の結果.values()].map(値 => 値.transferBytesPerSecond ?? 0));
         return [...間の結果.values()]
             .filter(値 => 選ばれた.length === 0 || 選ばれた.includes(値.sourceProcessor) || 選ばれた.includes(値.destinationProcessor))
-            .map(値 => ({ 一: 値.sourceProcessor, 二: 値.destinationProcessor, 組: 遅さの組(値) + (選ばれた.length === 0 ? ' 全部' : ''), 太さ: 値.transferBytesPerSecond > 0 ? 2 + 7 * 値.transferBytesPerSecond / 最大 : 1.5, 札: Math.round(値.roundTripNanoseconds) + ' ns',
+            .map(値 => ({ 一: 値.sourceProcessor, 二: 値.destinationProcessor, 組: 遅さの組(値) + (選ばれた.length === 0 ? ' 全部' : ''), 太さ: 太さ(値.transferBytesPerSecond, 最大), 札: Math.round(値.roundTripNanoseconds) + ' ns',
                 文: `${値.sourceProcessor} と ${値.destinationProcessor}: 往復 ${小数(値.roundTripNanoseconds)} ns・${大きさ(値.transferBytesPerSecond)}/秒` }));
     }
     /** 広ければ2つの図を並べ、狭ければ選んだ方だけを出す。 */

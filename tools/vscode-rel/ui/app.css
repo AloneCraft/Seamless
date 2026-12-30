@@ -215,6 +215,8 @@ svg text { fill: var(--文字); font-size: 13px; }
 svg text.副 { fill: var(--薄い); font-size: 12px; }
 .線 { fill: none; stroke: var(--薄い); }
 .線.流れ { stroke: var(--強調); stroke-width: 3; }
+.節.外れ { opacity: 0.25; }
+.横並び { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 8px; }
 .やじり { fill: var(--薄い); }
 .目盛 { stroke: var(--枠); }
 .棒 { fill: var(--強調); }

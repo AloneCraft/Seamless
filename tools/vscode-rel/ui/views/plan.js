@@ -20,6 +20,12 @@ function 切り替え(名, 項目々, 描く) {
     return 要素('div', {}, 項目々.length > 1 && 要素('div.道具', {}, 要素('label', {}, 名 + ' ', 選択)), 下);
 }
 
+/** 図の上に、節を名前で探す欄を付ける。 */
+function 探せる図(絵) {
+    const 件 = 要素('span.薄い', { 'aria-live': 'polite' });
+    const 欄 = 要素('input', { type: 'search', placeholder: '処理を探す', 'aria-label': '処理を探す', oninput: () => { const 結果 = 絵.探す(欄.value); 文を変える(件, 欄.value.trim() ? `${数(結果.件)} 件` : ''); } });
+    return [要素('div.道具', {}, 欄, 件), 絵.場所];
+}
 const 計画の辺 = 計画 => 計画.edges ?? 計画.nodes.flatMap(節 => 節.inputs.map(from => ({ from, to: 節.id, kind: '' })));
 /** 計画1つ。層を切り替えながら、処理のつながりと、選んだ処理の詳しい値を出す。 */
 function 計画図(計画, 選んだ) {
@@ -42,7 +48,7 @@ function 計画図(計画, 選んだ) {
                     選んだ?.(節, 詳細);
                 }
             });
-        return [絵.場所, 詳細];
+        return [探せる図(絵), 詳細];
     });
 }
 /** 公開中のクエリ、またはその場のクエリの計画。 */
@@ -72,11 +78,41 @@ export function 最適化の記録(記録) {
         要約 && 要素('p.薄い', {}, `書き換え ${数(要約.RewriteCount)} 回・最適化の通し ${数(要約.OptimizationPassCount)} 回` + (要約.AppliedRuleNames?.length > 0 ? '・使った規則: ' + 要約.AppliedRuleNames.join('、') : '')),
         記録.Events?.length > 0 && 要素('details', {}, 要素('summary', {}, `書き換えの記録 ${記録.Events.length} 件`),
             一覧(Object.keys(記録.Events[0]).map(名前 => ({ 名: 名前, 値: 行 => typeof 行[名前] === 'object' ? JSON.stringify(行[名前]) : String(行[名前] ?? '') })), 記録.Events)),
-        段々.length > 0 && 切り替え('最適化の段階', 段々, ({ 図: 絵, C }) => [絵 && 段階図(絵).場所, 折り('この段階の C#', C, !絵)]));
+        段々.length > 0 && 段階を比べる(段々));
 }
-function 段階図(絵, 名々 = {}) {
+/** 段階を1つずつ見るか、前の段階と左右に並べる。並べたときは、前の段階に無い処理に印を付ける。 */
+function 段階を比べる(段々) {
+    const 下 = 要素('div');
+    const 並べる = 要素('input', { type: 'checkbox' });
+    const 選択 = 要素('select', { 'aria-label': '最適化の段階' }, 段々.map(({ 題 }, 番号) => 要素('option', { value: String(番号) }, 題)));
+    const 欄 = 要素('label', {}, 並べる, ' 前の段階と並べる');
+    const 出す = () => {
+        const 番号 = Number(選択.value);
+        const { 図: 絵, C } = 段々[番号].値;
+        const 前 = 番号 > 0 ? 段々[番号 - 1] : null;
+        欄.hidden = !前?.値.図 || !絵;
+        const 比べる = 並べる.checked && !欄.hidden;
+        const 一つ = (題, 図, 注目) => 要素('div', {}, 要素('h3', {}, 題), 探せる図(段階図(図, {}, 注目)));
+        入れ替え(下, 比べる ? 要素('div.横並び', {}, 一つ(前.題, 前.値.図), 一つ(段々[番号].題, 絵, 増えた節(前.値.図, 絵))) : 絵 && 探せる図(段階図(絵)), 折り('この段階の C#', C, !絵));
+    };
+    選択.onchange = 並べる.onchange = 出す;
+    出す();
+    return 要素('div', {}, 要素('div.道具', {}, 要素('label', {}, '最適化の段階 ', 選択), 欄), 下);
+}
+/** 前の段階に同じ種類と名前の処理が残っていない節。段階ごとに id が変わるので、id では比べない。 */
+export function 増えた節(前, 後) {
+    const 残り = new Map();
+    const 鍵 = 節 => 節.Kind + '\n' + 節.Label;
+    前.Nodes.forEach(節 => 残り.set(鍵(節), (残り.get(鍵(節)) ?? 0) + 1));
+    return new Set(後.Nodes.filter(節 => {
+        const 数え = 残り.get(鍵(節)) ?? 0;
+        残り.set(鍵(節), 数え - 1);
+        return 数え <= 0;
+    }).map(節 => 節.Id));
+}
+function 段階図(絵, 名々 = {}, 注目 = new Set()) {
     const 辺々 = 絵.Nodes.flatMap(節 => 節.Inputs.map(from => ({ from, to: 節.Id })));
-    return 図(絵.Nodes.map(節 => ({ id: 節.Id, 題: 節.Label || 節.Kind, 副: 名々[節.Id] ?? 節.Kind, 色: 節.Inputs.length === 0 ? '入力' : '' })), 辺々, { 名: '段階の図' });
+    return 図(絵.Nodes.map(節 => ({ id: 節.Id, 題: 節.Label || 節.Kind, 副: 名々[節.Id] ?? 節.Kind, 色: 注目.has(節.Id) ? '注目' : 節.Inputs.length === 0 ? '入力' : '' })), 辺々, { 名: '段階の図' });
 }
 
 /** 実行時に、どの方式をどんな理由で選んだか。 */
@@ -134,6 +170,9 @@ export function 実測を重ねる(計画, 計測) {
         return [id, `実測 ${行々.length > 1 ? `${数(行々.length)} 回の合計 ` : ''}${小数(時間)} ms` + (行々.every(行 => 行.outputCountKnown) ? `・出力 ${数(計(行々, 'outputCount'))}` : '')];
     }));
     条件々.forEach((件々, id) => 文々.set(id, `実測 ${数(計(件々, 'inputCount'))} → ${数(計(件々, 'outputCount'))} 行`));
+    // 測った処理から出る線は、出した行の数で太くする。
+    文々.行数 = new Map([...[...区間々].filter(([, 行々]) => 行々.every(行 => 行.outputCountKnown)).map(([id, 行々]) => [id, 計(行々, 'outputCount')]),
+        ...[...条件々].map(([id, 件々]) => [id, 計(件々, 'outputCount')])]);
     return 文々;
 }
 /** 計測した処理を含む計画だけを、処理ごとの実測を書き込んで描く。 */
@@ -141,10 +180,13 @@ export function 実測の計画を表示(計測, 計画々) {
     const 有る = 計画々.map(計画 => ({ 計画, 実測: 実測を重ねる(計画, 計測) })).filter(({ 実測 }) => 実測.size > 0);
     const 重なった = 計測.regions.filter(行 => 計画々.some(計画 => 計画の処理か(計画, 行.target))).length;
     return 要素('div', {}, 要素('h2', {}, '計画に重ねた実測'),
-        有る.length === 0 ? 要素('p.薄い', {}, '計測した処理に対応する計画がありません。') : [要素('p.薄い', {}, '「実測」と書いた処理は、この実行で測った値です。ほかの処理は測っていません。'),
+        有る.length === 0 ? 要素('p.薄い', {}, '計測した処理に対応する計画がありません。') : [要素('p.薄い', {}, '「実測」と書いた処理は、この実行で測った値です。ほかの処理は測っていません。線の太さは、流れた行の数です。'),
             切り替え('計画', 有る.map(({ 計画, 実測 }, 番号) => ({ 題: `${番号 + 1}. ${計画.methodKey.split('(')[0].split('.').slice(-2).join('.')}`, 値: { 計画, 実測 } })), ({ 計画, 実測 }) => {
                 const 節々 = 計画.nodes.filter(節 => 節.layer === 'Selected');
-                return 図(節々.map(節 => ({ id: 節.id, 題: 節.label || 節.kind, 副: 実測.get(節.id) ?? 節.kind, 色: 実測.has(節.id) ? '注目' : 節.inputs.length === 0 ? '入力' : '' })), 計画の辺(計画), { 名: '実測を重ねた計画' }).場所;
+                const 辺々 = 計画の辺(計画);
+                const 絵 = 図(節々.map(節 => ({ id: 節.id, 題: 節.label || 節.kind, 副: 実測.get(節.id) ?? 節.kind, 色: 実測.has(節.id) ? '注目' : 節.inputs.length === 0 ? '入力' : '' })), 辺々, { 名: '実測を重ねた計画' });
+                絵.太くする(new Map(辺々.filter(({ from }) => 実測.行数.has(from)).map(({ from, to }) => [from + '\n' + to, { 値: 実測.行数.get(from), 文: `${数(実測.行数.get(from))} 行` }])));
+                return 探せる図(絵);
             })],
         重なった < 計測.regions.length && 要素('p.薄い', {}, `計画と結び付けられない処理が ${数(計測.regions.length - 重なった)} 件あります。`));
 }
@@ -222,15 +264,44 @@ export function 段階比較を表示(比較) {
     return 要素('div', {}, 要素('h2', {}, '最適化の段階ごとの比較'),
         一覧([{ 名: '段階', 値: 行 => 段階名[行.stage] }, { 名: '時間 (ms)', 値: 行 => 行.elapsedMilliseconds ?? '' }, { 名: '取り出した行', 値: 行 => 行.observedOutputCount ?? '' }, { 名: '実行できない理由', 値: 行 => 行.unavailableReason ?? 行.errorType ?? '' }], 比較.executions),
         できた.length > 0 && 切り替え('詳しく見る段階', できた.map(行 => ({ 題: 段階名[行.stage], 値: 行 })), 行 => [
-            行.replay && 再生(行.replay, 比較.trace?.StageGraphs?.[段階キー[行.stage]]), 行.result && 要素('details', {}, 要素('summary', {}, 'この段階の結果'), 実行結果(行.result))]),
+            行.replay && 再生(行.replay, 比較.trace?.StageGraphs?.[段階キー[行.stage]] && 段階図(比較.trace.StageGraphs[段階キー[行.stage]])), 行.result && 要素('details', {}, 要素('summary', {}, 'この段階の結果'), 実行結果(行.result))]),
         比較.trace && 最適化の記録(比較.trace), 判断を表示(比較.optimizationDecisions));
 }
+/** 時刻 t までに、線ごとに流れた行。記録した時刻は先頭の数件だけなので、合計が無ければ「以上」にする。 */
+export function 流れた量(流れ, 合計, t, 終わり) {
+    const 量々 = new Map();
+    for (const 演算 of 流れ) {
+        for (const 元 of 演算.incoming ?? []) {
+            const 総数 = 合計[演算.nodeId]?.incoming?.[元.sourceNodeId];
+            const 値 = 終わり && 総数 !== undefined ? 総数 : までの件数(元.ticks, t);
+            const 途中 = 値 === 元.ticks.length && 値 > 0 && (総数 === undefined ? !演算.complete : 総数 > 値);
+            const 鍵 = 元.sourceNodeId + '\n' + 演算.nodeId;
+            const 前 = 量々.get(鍵);
+            const 和 = 値 + (前?.値 ?? 0);
+            const 以上 = 途中 || Boolean(前?.以上);
+            量々.set(鍵, { 値: 和, 以上, 文: `${数(和)} 行` + (以上 ? '以上' : '') });
+        }
+    }
+    return 量々;
+}
+/** 実行履歴の記録を、その版の計画の図でたどる。 */
+export function 履歴の再生(観測, 選択) {
+    const 記録 = 観測.replay;
+    const 有る = (選択?.plans ?? []).map((計画, 番号) => ({ 計画, 流れ: (記録?.operatorFlows ?? []).filter(演算 => 演算.planKey === 選択.planKeys?.[番号]) })).filter(({ 流れ }) => 流れ.length > 0);
+    if (有る.length === 0) {
+        return 要素('p.薄い', {}, 記録?.operatorFlows?.length > 0 ? 'この実行の版の計画が読めないので、行の流れは出せません。' : '行の流れの記録はありません。「処理ごとの時間」で実行した分に残ります。');
+    }
+    return 切り替え('再生する計画', 有る.map((項目, 番号) => ({ 題: `${番号 + 1}. ${項目.計画.methodKey.split('(')[0].split('.').slice(-2).join('.')}`, 値: 項目 })), ({ 計画, 流れ }) => {
+        const 節々 = 計画.nodes.filter(節 => 節.layer === 'Selected');
+        const 絵 = 図(節々.map(節 => ({ id: 節.id, 題: 節.label || 節.kind, 副: 節.kind, 色: 節.inputs.length === 0 ? '入力' : '' })), 計画の辺(計画), { 名: '行の流れの図' });
+        return 再生({ durationTicks: ミリ秒(観測.elapsed) * 10000, outputTicks: 記録.outputTicks, outputComplete: 記録.complete, operatorRegions: [{ flows: 流れ }], scans: [] }, 絵);
+    });
+}
 /** 記録した行の流れを、時間に沿ってたどる。 */
-function 再生(記録, 絵) {
+function 再生(記録, 図々) {
     const 刻み = 記録.durationTicks / 10000;
     const 流れ = 記録.operatorRegions?.flatMap(区間 => 区間.flows) ?? [];
     const 合計 = Object.assign({}, ...記録.operatorRegions?.map(区間 => 区間.totals ?? {}) ?? []);
-    const 図々 = 絵 ? 段階図(絵) : null;
     const 時計 = 要素('span.薄い');
     const 目盛 = 要素('input', { type: 'range', min: '0', max: '1000', value: '1000', 'aria-label': '再生する時刻', oninput: () => { 止める(); 描く(); } });
     let 動き = null;
@@ -261,18 +332,19 @@ function 再生(記録, 絵) {
         for (const 演算 of 流れ) {
             const 出た = までの件数(演算.outputTicks, t);
             // 途中の時刻は先頭の数件だけを記録している。それより後は、終わりの合計だけが分かる。
-            const 途中 = 出た === 演算.outputTicks.length && 出た > 0 && 合計[演算.nodeId]?.output > 出た;
+            const 途中 = 出た === 演算.outputTicks.length && 出た > 0 && (合計[演算.nodeId] ? 合計[演算.nodeId].output > 出た : !演算.complete);
             図々?.副を変える(演算.nodeId, 終わり && 合計[演算.nodeId] ? `出力 ${数(合計[演算.nodeId].output)} 行` : `出力 ${数(出た)} 行` + (途中 ? '以上' : ''));
             for (const 元 of 演算.incoming ?? []) {
                 const 直近 = までの件数(元.ticks, t) - までの件数(元.ticks, t - 記録.durationTicks * 0.02);
                 図々?.光らせる(元.sourceNodeId, 演算.nodeId, !終わり && 直近 > 0);
             }
         }
+        図々?.太くする(流れた量(流れ, 合計, t, 終わり));
     }
     描く();
     const 線 = (名, 時刻々) => ({ 名, 点々: [[0, 0], ...時刻々.filter((_, 番号) => 番号 % Math.ceil(時刻々.length / 200) === 0 || 番号 === 時刻々.length - 1).map(時 => [時 / 10000, までの件数(時刻々, 時)])] });
     return 要素('div', {}, 要素('h2', {}, '行の流れ'), 要素('div.再生', {}, 押す, 目盛, 時計), 図々?.場所,
         折れ線([...記録.scans.map((読み, 番号) => 線(`読み取り ${番号 + 1}`, 読み.emissionTicks)), 線('結果', 記録.outputTicks)].filter(({ 点々 }) => 点々.length > 1), { 横: 値 => 小数(値) + ' ms', 縦: 値 => 数(Math.round(値)) + ' 行', 名: '時間と行数' }),
-        一覧([{ 名: '読み取り', 値: 行 => 行.番号 }, { 名: '取り出した行', 値: 行 => 行.recordsEmitted }, { 名: 'ディスクから読んだページ', 値: 行 => 行.events.filter(項目 => 項目.kind === 'ReadRequested').length }, { 名: 'うち先読み', 値: 行 => 行.events.filter(項目 => 項目.kind === 'ReadRequested' && 項目.readAhead).length }], 記録.scans.map((読み, 番号) => ({ ...読み, 番号: 番号 + 1 }))),
+        記録.scans.length > 0 && 一覧([{ 名: '読み取り', 値: 行 => 行.番号 }, { 名: '取り出した行', 値: 行 => 行.recordsEmitted }, { 名: 'ディスクから読んだページ', 値: 行 => 行.events.filter(項目 => 項目.kind === 'ReadRequested').length }, { 名: 'うち先読み', 値: 行 => 行.events.filter(項目 => 項目.kind === 'ReadRequested' && 項目.readAhead).length }], 記録.scans.map((読み, 番号) => ({ ...読み, 番号: 番号 + 1 }))),
         記録.droppedScanEvents > 0 && 要素('p.注意', {}, `読み取りの記録を ${数(記録.droppedScanEvents)} 件省いています。`), !記録.outputComplete && 要素('p.薄い', {}, '表示する行数に達したところで、読み取りを終えています。'));
 }

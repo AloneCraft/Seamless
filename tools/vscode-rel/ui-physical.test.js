@@ -347,3 +347,44 @@ test('まとめて測る: 書く場所を確かめてから順に測り、混ん
     assert.equal(まとめ().disabled, true);
     操作.片付ける();
 });
+
+test('線の太さは流れた量で決め、記録が途中までの量は「以上」にする', async () => {
+    const { 太さ } = await import('./ui/layout.js');
+    const { 流れた量, 増えた節 } = await import('./ui/views/plan.js');
+    assert.deepEqual([太さ(0, 10), 太さ(10, 10), 太さ(5, 10)], [1.5, 9, 5.5]);
+    const 流れ = [{ nodeId: 'b', complete: false, incoming: [{ sourceNodeId: 'a', ticks: [1, 2, 3] }] }];
+    assert.deepEqual(流れた量(流れ, {}, 2, false).get('a\nb'), { 値: 2, 以上: false, 文: '2 行' });
+    assert.equal(流れた量(流れ, {}, 9, true).get('a\nb').文, '3 行以上');
+    assert.equal(流れた量(流れ, { b: { incoming: { a: 500 } } }, 9, true).get('a\nb').文, '500 行');
+    const 節 = (Id, Label) => ({ Id, Kind: 'K', Label, Inputs: [] });
+    assert.deepEqual([...増えた節({ Nodes: [節('1', 'Where')] }, { Nodes: [節('7', 'Where'), 節('8', 'Where')] })], ['8']);
+});
+
+test('実行履歴の記録は、その版の計画の図で再生し、計画が無ければ理由を出す', async () => {
+    const { 履歴の再生 } = await import('./ui/views/plan.js');
+    const 節 = (id, inputs) => ({ id, kind: 'Fragment', label: id, inputs, layer: 'Selected', properties: {} });
+    const 選択 = { planKeys: ['p'], plans: [{ methodKey: 'N.T.M()', nodes: [節('a', []), 節('b', ['a'])], edges: null }] };
+    const 観測 = { elapsed: '00:00:00.0010000', replay: { outputTicks: [5000], complete: true, operatorFlows: [{ planKey: 'p', nodeId: 'b', inputTicks: [], outputTicks: [5000], complete: true, incoming: [{ sourceNodeId: 'a', ticks: [4000] }] }] } };
+    const 画面 = new 仮の要素('div');
+    画面.append(...[履歴の再生(観測, 選択)].flat());
+    assert.match(画面.文, /行の流れ/);
+    assert.match(画面.文, /結果 1 行/);
+    assert.match(履歴の再生(観測, undefined).文, /版の計画が読めない/);
+    assert.match(履歴の再生({ elapsed: 観測.elapsed }).文, /記録はありません/);
+});
+
+test('長い処理は、Server の工程から割合と残り時間を出す', async () => {
+    const { 残り秒 } = await import('./ui/layout.js');
+    const { 工程を示す } = await import('./ui/dom.js');
+    const 時 = 秒 => new Date(秒 * 1000).toISOString();
+    const 工程 = (name, 追加) => ({ name, heavy: true, doneUnits: 0, totalUnits: 0, unitName: null, startedAt: null, finishedAt: null, ...追加 });
+    const 記録 = { at: 時(20), steps: [工程('確認', { startedAt: 時(0), finishedAt: 時(10) }), 工程('写し', { startedAt: 時(10), unitName: 'files', doneUnits: 5, totalUnits: 15 }), 工程('検査')] };
+    assert.equal(残り秒(記録), 10 / 0.5 + 10);
+    assert.equal(残り秒({ at: 時(11), steps: [工程('写し', { startedAt: 時(10) })] }), null);
+    const 画面 = new 仮の要素('div');
+    画面.append(...工程を示す(記録).filter(Boolean));
+    assert.match(画面.文, /2\/3 写し/);
+    assert.match(画面.文, /5 \/ 15/);
+    assert.match(画面.文, /残り約 30 秒/);
+    assert.equal(工程を示す({ at: 時(1), steps: [] }), null);
+});

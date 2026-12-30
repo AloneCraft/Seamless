@@ -268,3 +268,39 @@ export function ミリ秒(文) {
     const 組 = /^(-)?(?:(\d+)\.)?(\d+):(\d+):(\d+(?:\.\d+)?)$/.exec(文 ?? '');
     return 組 ? (組[1] ? -1 : 1) * (((Number(組[2] ?? 0) * 24 + Number(組[3])) * 60 + Number(組[4])) * 60 + Number(組[5])) * 1000 : null;
 }
+/** 量を線の太さにする。量が分からない線は細くする。 */
+export const 太さ = (値, 最大) => 値 > 0 && 最大 > 0 ? 2 + 7 * 値 / 最大 : 1.5;
+/**
+ * 長い操作の残り時間(秒)の見込み。出せないときは null。
+ * Server の OperationProgress.EstimateRemaining と同じ式で、時刻は Server が記録を読んだ At との差だけを使う。
+ */
+export function 残り秒({ At, at = At, steps }) {
+    const 秒 = (始, 終) => (Date.parse(終) - Date.parse(始)) / 1000;
+    const 速さ = new Map();
+    for (const 工程 of steps) {
+        if (工程.startedAt && 工程.unitName && 工程.doneUnits > 0) {
+            const 経過 = 秒(工程.startedAt, 工程.finishedAt ?? at);
+            経過 >= 0.5 && 速さ.set(工程.unitName, 工程.doneUnits / 経過);
+        }
+    }
+    const 済み = steps.filter(工程 => 工程.startedAt && 工程.finishedAt);
+    const 基 = 済み.some(工程 => 工程.heavy) ? 済み.filter(工程 => 工程.heavy) : 済み;
+    const 平均 = 基.length > 0 ? 基.reduce((和, 工程) => 和 + 秒(工程.startedAt, 工程.finishedAt), 0) / 基.length : null;
+    let 残り = 0;
+    for (const 工程 of steps.filter(工程 => !工程.finishedAt)) {
+        const 率 = 速さ.get(工程.unitName);
+        if (工程.startedAt) {
+            if (!(工程.totalUnits > 0 && 工程.doneUnits > 0 && 率 > 0)) {
+                return null;
+            }
+            残り += Math.max(0, 工程.totalUnits - 工程.doneUnits) / 率;
+        } else if (工程.totalUnits > 0 && 率 > 0) {
+            残り += 工程.totalUnits / 率;
+        } else if (平均 !== null) {
+            残り += 平均;
+        } else {
+            return null;
+        }
+    }
+    return 残り;
+}

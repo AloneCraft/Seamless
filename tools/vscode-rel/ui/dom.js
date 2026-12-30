@@ -1,4 +1,5 @@
 import { アイコン, 文のアイコン } from './icons.js';
+import { 残り秒 } from './layout.js';
 
 /** 要素を作る。文字は必ず文字として入れ、HTML としては解釈しない。 */
 export function 要素(名前, 属性 = {}, ...中身) {
@@ -112,6 +113,21 @@ export function エラー(文, 操作々 = []) {
     窓の順番 = 結果.catch(() => { });
     return 結果;
 }
+/** Server が記録した工程の、今の位置・割合・残り時間。 */
+export function 工程を示す(記録) {
+    const { steps } = 記録;
+    const 今 = steps.findLast(工程 => 工程.startedAt && !工程.finishedAt);
+    if (!今) {
+        return null;
+    }
+    const 量 = 値 => 今.unitName === 'bytes' ? 大きさ(値) : 数(値);
+    const 分かる = 今.totalUnits > 0;
+    const 残り = 残り秒(記録);
+    return [要素('span', {}, `${steps.filter(工程 => 工程.finishedAt).length + 1}/${steps.length} ${今.name}`),
+        分かる && 要素('progress', { max: 今.totalUnits, value: Math.min(今.doneUnits, 今.totalUnits), 'aria-label': 今.name }),
+        分かる ? 要素('span.薄い', {}, `${量(今.doneUnits)} / ${量(今.totalUnits)}`) : 今.doneUnits > 0 && 要素('span.薄い', {}, 量(今.doneUnits)),
+        残り !== null && 要素('span.薄い', {}, `残り約 ${数(Math.ceil(残り))} 秒`)];
+}
 /**
  * 処理中の表示と、中止ボタン、失敗の表示をまとめる。知らせは画面の隅に重ね、本文の位置を動かさない。
  * 操作の失敗は IDE の窓で出す。読み: 画面の中身を読む処理。まだ何も出していないときの失敗だけは、本文の代わりに画面の中へ出す。
@@ -121,16 +137,31 @@ export function 作業欄() {
     const 場所 = 要素('div', { role: 'status' });
     let 実行数 = 0;
     let 読めた = false;
-    async function 実行(文, 処理, { 中止できる = false, 読み = false, 失敗 } = {}) {
+    async function 実行(文, 処理, { 中止できる = false, 読み = false, 失敗, 進み具合 } = {}) {
         実行数++;
         const 中止 = new AbortController();
         const 進み = 要素('span', {}, 文);
         const 時計 = 要素('span.薄い');
         const 選べる物 = 要素('span');
         const 開始 = Date.now();
-        const 刻み = setInterval(() => { 時計.textContent = Math.floor((Date.now() - 開始) / 1000) + ' 秒'; }, 1000);
+        const 工程の欄 = 要素('span');
+        let 読んでいる = false;
+        let 終わった = false;
+        const 刻み = setInterval(async () => {
+            時計.textContent = Math.floor((Date.now() - 開始) / 1000) + ' 秒';
+            if (!進み具合 || 読んでいる) {
+                return;
+            }
+            読んでいる = true;
+            // 進み具合が読めなくても、処理は続くので、経過の秒だけを出す。
+            const 今 = await 進み具合().catch(() => null);
+            読んでいる = false;
+            if (!終わった && 今) {
+                入れ替え(工程の欄, 工程を示す(今));
+            }
+        }, 1000);
         const 止める = 中止できる && ボタン('中止', () => { 止める.disabled = true; 入れ替え(進み, '中止しています。後片付けが終わるまでお待ちください。'); 入れ替え(選べる物); 中止.abort(); }, '控えめ');
-        入れ替え(場所, 要素('div.道具.浮く', {}, 要素('progress'), 進み, 時計, 選べる物, 止める));
+        入れ替え(場所, 要素('div.道具.浮く', {}, 要素('progress'), 進み, 時計, 工程の欄, 選べる物, 止める));
         let 誤り;
         try {
             const 結果 = await 処理({ 進捗: (文章, ...釦々) => { if (!中止.signal.aborted) { 入れ替え(進み, 文章); 入れ替え(選べる物, 釦々); } }, 中止: 中止.signal });
@@ -140,6 +171,7 @@ export function 作業欄() {
         } catch (受けた) {
             誤り = 受けた;
         } finally {
+            終わった = true;
             clearInterval(刻み);
             実行数--;
         }

@@ -2,7 +2,7 @@ import { 要素, ボタン, 入れ替え, 作業欄, 日時, 数, 大きさ, 確
 import { 一覧 } from '../grid.js';
 import { 中央値 } from '../layout.js';
 import { 引数の入力, 引数を読む, 実行結果 } from './data.js';
-import { 計画を表示, 統計を表示, 演算を表示, 実測の計画を表示, 資源を表示, 段階比較を表示, 小数, 説明 } from './plan.js';
+import { 計画を表示, 統計を表示, 演算を表示, 実測の計画を表示, 資源を表示, 段階比較を表示, 履歴の再生, 小数, 説明 } from './plan.js';
 import { 比較方式, 比較方式の番号, 経路の番号, 校正できない理由, 常駐の状態, 校正項目, 根拠, 単位, 理由, 結果名, 区間名, 区切り名, 文にする } from '../words.js';
 import { 画面 as 物理 } from './physical.js';
 
@@ -257,7 +257,17 @@ async function 履歴を描く(場所, { id }, 文脈) {
         async function 開く(行) {
             const 資源 = await 作業.実行('記録を読んでいます。', async () => [await 記録を読む(文脈, DB, 対象.id, 行.executionId), await 文脈.管理('queryResourceHeat', { definitionId: DB.definitionId, objectId: 対象.id, executionId: 行.executionId })]);
             if (資源 && 今 === 回) {
-                入れ替え(下, 要素('h2', {}, 日時(行.startedAtUtc) + ' の実行'), 統計を表示(行), 実行の条件(行), 資源[0], 資源[1].trace ? 資源を表示(資源[1].trace) : 要素('p.薄い', {}, '資源の記録はありません。'));
+                const 再生の場所 = 要素('div');
+                入れ替え(下, 要素('h2', {}, 日時(行.startedAtUtc) + ' の実行'), 統計を表示(行), 実行の条件(行), 再生の場所, 資源[0], 資源[1].trace ? 資源を表示(資源[1].trace) : 要素('p.薄い', {}, '資源の記録はありません。'));
+                if (行.replay?.operatorFlows?.length > 0) {
+                    // 実行したときの版の計画で再生する。版が無くなっていれば、理由だけを出す。
+                    const 計画 = await 作業.実行('行の流れの図を読んでいます。', 残り => 文脈.管理('queryPlans', { definitionId: DB.definitionId, objectId: 対象.id, historicalVersion: 行.version }, { ...残り, 長い: true }), { 読み: true });
+                    if (今 === 回) {
+                        入れ替え(再生の場所, 履歴の再生(行, 計画?.selection));
+                    }
+                } else {
+                    入れ替え(再生の場所, 履歴の再生(行));
+                }
             }
         }
         await 読む();

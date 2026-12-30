@@ -54,7 +54,7 @@ async function バックアップを描く(場所, 引数, 文脈) {
     }
     async function 作る() {
         const operationId = crypto.randomUUID();
-        const 済み = await 作業.実行('バックアップを作っています。', 残り => 文脈.要求('createBackup', { definitionId: DB.definitionId, operationId }, { ...残り, 長い: true }), { 中止できる: true });
+        const 済み = await 作業.実行('バックアップを作っています。', 残り => 文脈.要求('createBackup', { definitionId: DB.definitionId, operationId }, { ...残り, 長い: true }), { 中止できる: true, 進み具合: () => 文脈.要求('operationProgress', { id: operationId }) });
         if (!済み) {
             return;
         }

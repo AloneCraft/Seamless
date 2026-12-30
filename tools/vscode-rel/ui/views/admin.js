@@ -4,6 +4,7 @@ import { IDE } from '../host.js';
 
 const 操作名 = ['参照', 'データ更新', '定義変更', '権限変更', '利用者変更', 'ソース参照', '検証', 'その他'];
 const 結果名 = ['成功', '失敗', '中止', '拒否', '不明'];
+const 変更名 = { UserChanged: '利用者の変更', DraftSaved: '下書きの保存', DatabaseRenamed: 'DB の名前の変更', Rebuilt: '作り直し', Applied: '公開', ValidationPassed: '検証に合格', ValidationFailed: '検証に失敗' };
 /** ページ送りのある一覧を、最後まで読む。 */
 async function 全部(読む) {
     const 結果 = [];
@@ -25,6 +26,7 @@ async function 状態を描く(場所, 引数, 文脈) {
             const 健康 = await 文脈.管理('serverHealth');
             const 保存先 = await 文脈.要求('readRows', { database: 'system', table: 'StorageStatus', limit: 25 });
             const 設定 = await 文脈.管理('serverSettings').catch(() => null);
+            const 場所々 = await 文脈.要求('readRows', { database: 'system', table: 'StorageLocation', limit: 100 }).catch(() => null);
             const 値 = (名, 中) => [要素('span.薄い', {}, 名), 要素('span', {}, 中)];
             const 重さ = { normal: '正常', warning: '注意', critical: '危険' };
             const 測った = 健康.metrics.filter(項目 => 項目.percent !== null || 項目.severity !== 'normal');
@@ -32,6 +34,7 @@ async function 状態を描く(場所, 引数, 文脈) {
                 要素('div.欄', {}, 値('OS', 情報.operatingSystem), 値('管理の識別番号', 情報.instanceId), 設定 && [値('待ち受け', `${設定.running.address}:${設定.actualTcpPort}`), 値('保存先', 設定.root), 値('プロセス', String(設定.processId))]),
                 要素('h2', {}, 'PC の状態'), 一覧([{ 名: '種類', 値: 行 => ({ CPU: 'CPU', Memory: 'メモリ', Network: '通信', Storage: '保存先' }[行.kind] ?? 行.kind) }, { 名: '対象', 値: 行 => 行.target }, { 名: '使用率', 値: 行 => 行.percent === null ? '' : 行.percent.toFixed(1) + ' %', 組: '数' }, { 名: '空き', 値: 行 => 大きさ(行.freeBytes), 組: '数' }, { 名: '状態', 値: 行 => 重さ[行.severity] ?? 行.severity }], 測った, { 空: 'まだ測っていません。' }),
                 要素('h2', {}, 'DB の保存先'), 一覧([{ 名: 'DB', 値: 行 => 行.name }, { 名: '状態', 値: 行 => 行.status }, { 名: '見つかったもの', 値: 行 => 行.found }, { 名: '理由', 値: 行 => 行.reason }, { 名: '対処', 値: 行 => 行.action }], 保存先.rows.map(行 => 行.values)),
+                場所々?.rows.length > 0 && 要素('details', {}, 要素('summary', {}, '保存先のフォルダー'), 一覧([{ 名: '種類', 値: 行 => 行.role }, { 名: '版', 値: 行 => 行.publishedVersion }, { 名: '実際の場所', 値: 行 => 行.resolvedPath ?? 行.logicalPath }, { 名: '操作', 値: 行 => 行.resolvedPath ? ボタン('開く', () => IDE('openFolder', { path: 行.resolvedPath }), '控えめ') : '' }], 場所々.rows.map(行 => 行.values))),
                 要素('h2', {}, 'Server の設定'), 要素('p', {}, '待ち受けの番号は、Server プロジェクトの Program.cs で決めます。ソースを変えたら、公開したときに運用用へ反映されます。'), ボタン('Program.cs を開く', () => IDE('openServerSettings'), '控えめ'));
         }, { 読み: true });
     }
@@ -182,7 +185,7 @@ async function 監査を描く(場所, 引数, 文脈) {
     const 下 = 要素('div');
     const 欄 = (名, 種類 = 'text') => 要素('input', { type: 種類, placeholder: 名, 'aria-label': 名 });
     const 選び = (名, 候補) => 要素('select', { 'aria-label': 名 }, 要素('option', { value: '' }, 名 + '：すべて'), 候補.map((文, 値) => 要素('option', { value: String(値) }, 文)));
-    const 種類 = 要素('select', { 'aria-label': '監査の種類', onchange: () => 探す(null) }, ['操作の記録', '参照の集計', 'ログの転記'].map((文, 値) => 要素('option', { value: String(値) }, 文)));
+    const 種類 = 要素('select', { 'aria-label': '監査の種類', onchange: () => 探す(null) }, ['操作の記録', '参照の集計', 'ログの転記', '定義と公開の履歴'].map((文, 値) => 要素('option', { value: String(値) }, 文)));
     const 言葉 = 欄('検索する言葉');
     const 利用者 = 欄('利用者');
     const 開始 = 欄('開始日時', 'datetime-local');
@@ -193,6 +196,11 @@ async function 監査を描く(場所, 引数, 文脈) {
     let 条件;
     async function 探す(続き) {
         await 作業.実行('検索しています。', async () => {
+            if (種類.value === '3') {
+                const ページ = await 文脈.管理('history', { cursor: 続き?.nextCursor ?? 0 });
+                入れ替え(下, 一覧([{ 名: '日時', 値: 行 => 日時(行.at) }, { 名: 'DB', 値: 行 => 行.database }, { 名: '利用者', 値: 行 => 行.user }, { 名: '操作', 値: 行 => 変更名[行.action] ?? 行.action }, { 名: '版', 値: 行 => 行.version }, { 名: '定義の ID', 値: 行 => 行.definitionId }], ページ.items, { 空: '履歴はありません。' }), 次(ページ));
+                return;
+            }
             if (種類.value === '2') {
                 const ページ = await 文脈.管理('auditDelivery', { cursor: 続き?.nextCursor ?? 0 });
                 入れ替え(下, 要素('p', {}, '転記係：' + (ページ.running ? '稼働中' : '停止中') + (ページ.errorCode ? '（' + ページ.errorCode + '）' : '')), 一覧([{ 名: 'DB', 値: 行 => 行.database }, { 名: '世代', 値: 行 => 行.archived ? '前の世代' : '現行' }, { 名: '転記', 値: 行 => 行.drained ? '完了' : `${行.acknowledgedLsn ?? 0} / ${行.durableLsn ?? 0}` }, { 名: '更新', 値: 行 => 日時(行.stateUpdatedUtc) }, { 名: '誤り', 値: 行 => 行.errorCode ?? '' }], ページ.items), 次(ページ));
