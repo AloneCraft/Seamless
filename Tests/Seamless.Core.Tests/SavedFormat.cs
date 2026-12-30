@@ -30,7 +30,7 @@ public sealed partial class SavedFormat{
         WithStore(directory=>{
             //記録する内容
             var saved=Read(directory)["Saved"]!;
-            Assert.Equal(4,(int)saved["Number"]!);
+            Assert.Equal(5,(int)saved["Number"]!);
             Assert.Equal(Environment.Version.Major,(int)saved["Dotnet"]!);
             Assert.Equal([Environment.Version.ToString()],saved["Runtimes"]!.AsArray().Select(static item=>(string)item!));
             Assert.Equal(["1.22.0"],saved["Libraries"]!["MemoryPack"]!.AsArray().Select(static item=>(string)item!));

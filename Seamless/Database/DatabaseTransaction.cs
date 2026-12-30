@@ -179,8 +179,6 @@ internal static class DatabaseWalOperationFactory {
             rowCodec=resources.Codecs.Get<TRecord>();
             recordLength=rowCodec.GetEncodedLength(record);
         }
-        // 記録を書いた後では断れない。
-        global::Seamless.Collections.Tsavorite.StoredEntryTooLargeException.ThrowIfTooLarge(keyLength,recordLength,tableName);
         var previousBytes=walMemory.Bytes;
         walMemory.Resize(checked(previousBytes+DatabaseWalOperation.MemoryBytes(keyLength,recordLength)));
         try {
@@ -235,7 +233,6 @@ internal sealed class UnkeyedTableTransactionOverlay<TRecord>(
     }
 
     public bool Add(TRecord item) {
-        table.CheckNativeInlineKey(item);
         if(this.Contains(item)){return false;}
         this.changes.Set(item,new(false,item));
         return true;

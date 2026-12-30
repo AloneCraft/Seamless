@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Seamless.Execution.Codecs;
 using ExecutionStore=Seamless.Execution.Store;
@@ -38,41 +37,31 @@ public abstract partial class DatabaseContainer{
 
         using var baseline=ExecutionStore.CreateTemporary(temporaryDirectory:baselineWorkRoot,parentBudget:this.executionResources.Budget);
         using var candidate=ExecutionStore.CreateTemporary(temporaryDirectory:candidateWorkRoot,parentBudget:this.executionResources.Budget);
-        var tuning=this.CurrentTableTuning(table.Name);
         long position,copied=0;
-        using(var baselineData=baseline.CreateTsavorite<TKey,TRecord>(table.Name,tuning))
-        using(var candidateData=candidate.CreateTsavorite<TKey,TRecord>(table.Name,tuning))
-        using(var baselineRows=this.CreateCurrentDictionary(baselineData))
-        using(var candidateRows=this.CreateCurrentDictionary(candidateData)){
-            if(baseline.GetGrowth(table.Name).Descriptor!=candidate.GetGrowth(table.Name).Descriptor){
-                throw new InvalidOperationException("The comparison stores resolved different growth policies.");
-            }
-            // 同じ一回の読取を分けて書き、後続のコミットはどちらにも反映しない。
-            using(var source=this.BeginStoreCopy(table,cancellation)){
-                position=source.BaselineLsn;
-                for(var batch=source.Snapshot.ReadNext();!batch.IsEmpty;batch=source.Snapshot.ReadNext()){
-                    foreach(var pair in batch.Span){
-                        cancellation.ThrowIfCancellationRequested();
-                        baselineRows.Add(pair.Key,pair.Value);
-                        candidateRows.Add(pair.Key,pair.Value);
-                        copied++;
-                    }
+        var baselineRows=this.CreateTableStorage<TKey,TRecord>(baseline,table.Name);
+        var candidateRows=this.CreateTableStorage<TKey,TRecord>(candidate,table.Name);
+        // 同じ一回の読取を分けて書き、後続のコミットはどちらにも反映しない。
+        using(var source=this.BeginStoreCopy(table,cancellation)){
+            position=source.BaselineLsn;
+            for(var batch=source.Snapshot.ReadNext();!batch.IsEmpty;batch=source.Snapshot.ReadNext()){
+                foreach(var pair in batch.Span){
+                    cancellation.ThrowIfCancellationRequested();
+                    baselineRows.TryAdd(pair.Key,pair.Value);
+                    candidateRows.TryAdd(pair.Key,pair.Value);
+                    copied++;
                 }
             }
-            cancellation.ThrowIfCancellationRequested();
-            if(baseline.GetCurrentSettings(table.Name)!=candidate.GetCurrentSettings(table.Name)){
-                throw new InvalidOperationException("The comparison stores resolved different storage settings.");
-            }
-            baseline.Save();
-            cancellation.ThrowIfCancellationRequested();
-            candidate.Save();
         }
+        cancellation.ThrowIfCancellationRequested();
+        baseline.Save();
+        cancellation.ThrowIfCancellationRequested();
+        candidate.Save();
+        baselineRows.Component.Dispose();
+        candidateRows.Component.Dispose();
 
         // 両側とも保存済み状態から開く。OS やデバイスのキャッシュは操作しない。
-        using var baselineRead=baseline.CreateTsavorite<TKey,TRecord>(table.Name,tuning);
-        using var candidateRead=candidate.CreateTsavorite<TKey,TRecord>(table.Name,tuning);
-        using var left=this.CreateCurrentDictionary(baselineRead);
-        using var right=this.CreateCurrentDictionary(candidateRead);
+        var left=this.CreateTableStorage<TKey,TRecord>(baseline,table.Name);
+        var right=this.CreateTableStorage<TKey,TRecord>(candidate,table.Name);
         const int steadyTrials=6;
         var trials=new List<DatabaseStorePlacementTrial>(2*(steadyTrials+1));
         using var process=captureReadDiagnostics&&(OperatingSystem.IsWindows()||OperatingSystem.IsLinux())?Process.GetCurrentProcess():null;
@@ -91,7 +80,7 @@ public abstract partial class DatabaseContainer{
         };
 
         DatabaseStorePlacementTrial Measure(bool isCandidate,int iteration,
-            global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,ResourceBudget budget){
+            ITableStorage<TKey,TRecord> rows,ResourceBudget budget){
             if(!captureReadDiagnostics){return new(isCandidate,iteration,Read(rows));}
 
             budget.ResetPeakMemory();
@@ -109,22 +98,19 @@ public abstract partial class DatabaseContainer{
             };
         }
 
-        QueryStorageReadSummary Capture(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows){
+        QueryStorageReadSummary Capture(ITableStorage<TKey,TRecord> rows){
             using var probe=QueryStorageReadProbe.Begin();
             _=Read(rows);
             return probe.Snapshot();
         }
 
-        double Read(global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows){
+        double Read(ITableStorage<TKey,TRecord> rows){
             cancellation.ThrowIfCancellationRequested();
-            if(rows is not IndexedStoreSnapshotSource<TKey,TRecord> indexed){
-                throw new NotSupportedException("The comparison store does not support indexed scans.");
-            }
             using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
             Span<byte> length=stackalloc byte[sizeof(int)];
             long count=0,verificationTicks=0;
             var started=Stopwatch.GetTimestamp();
-            using(var scan=indexed.OpenIndexedSnapshot()){
+            using(var scan=rows.OpenSnapshot()){
                 for(var batch=scan.ReadNext();!batch.IsEmpty;batch=scan.ReadNext()){
                     var verifyStarted=Stopwatch.GetTimestamp();
                     foreach(var pair in batch.Span){

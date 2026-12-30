@@ -836,11 +836,24 @@ public sealed class RuntimeSqlCatalogTests{
     }
     [Fact,Trait("Category","Integration")]
     public void PartialBackingRegistrationReleasesStorageAfterFailure(){
-        var options=Options();var invalid=options with{TableStorage=new Dictionary<string,DatabaseTableStorageOptions>{["~runtime-sql-v1.rows"]=new(){IndexSize=long.MaxValue,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20}}};
-        var error=Assert.ThrowsAny<Exception>(()=>new RuntimeSqlCatalogFixture(invalid));
-        Assert.True(error is OverflowException || error is AggregateException aggregate&&aggregate.InnerExceptions.Any(static e=>e is OverflowException));
-        using(var handle=new FileStream(Path.Combine(options.StorageDirectory!,"store-v2","store.lock"),FileMode.Open,FileAccess.Read,FileShare.None)){}
-        using(var reopened=new RuntimeSqlCatalogFixture(options)){using var tx=reopened.RuntimeSql.BeginTransaction();reopened.RuntimeSql.CreateTable("dbo","t",Columns());reopened.RuntimeSql.InsertRow("dbo","t",[1,"a",1m]);tx.Commit();}
+        var options=Options();
+        using(var first=new RuntimeSqlCatalogFixture(options)){using var tx=first.RuntimeSql.BeginTransaction();first.RuntimeSql.CreateTable("dbo","t",Columns());first.RuntimeSql.InsertRow("dbo","t",[1,"a",1m]);tx.Commit();}
+        // 2 つ目の表(行)の保存したファイルをなくす。表は最初に使うときに開くので、そこで失敗し、行が黙って消えることはない
+        var root=Path.Combine(options.StorageDirectory!,"store-v2");
+        var rows=Path.Combine(root,"data","%7Eruntime-sql-v1.rows");
+        var saved=Directory.GetFiles(rows,"*",SearchOption.AllDirectories).ToDictionary(static file=>file,File.ReadAllBytes);
+        Assert.NotEmpty(saved);
+        foreach(var file in saved.Keys){File.Delete(file);}
+        Exception? failure=null;
+        try{
+            using var broken=new RuntimeSqlCatalogFixture(options);
+            _=broken.RuntimeSql.ReadRows("dbo","t",broken.RuntimeSql.SchemaRevision).Count();
+        }catch(InvalidDataException error){
+            failure=error;
+        }
+        Assert.NotNull(failure);
+        using(var handle=new FileStream(Path.Combine(root,"store.lock"),FileMode.Open,FileAccess.Read,FileShare.None)){}
+        foreach(var pair in saved){File.WriteAllBytes(pair.Key,pair.Value);}
         using(var reopened=new RuntimeSqlCatalogFixture(options)){Assert.Single(reopened.RuntimeSql.ReadRows("dbo","t",reopened.RuntimeSql.SchemaRevision));}
     }
     [Fact,Trait("Category","Integration")]

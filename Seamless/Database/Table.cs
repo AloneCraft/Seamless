@@ -1,6 +1,4 @@
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>
@@ -27,7 +25,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
     private readonly Func<CurrentRows>? sharedFactory;
 
     internal sealed record CurrentRows(IEnumerable<TRecord> Items,Func<long> GetLongCount,Func<TRecord,bool> Add,
-        Func<TRecord,bool> Contains,Func<TRecord,bool> Remove,Action Clear,Action Dispose,Func<TRecord,int> GetEncodedKeyLength);
+        Func<TRecord,bool> Contains,Func<TRecord,bool> Remove,Action Clear,Action Dispose);
     private bool disposed;
     internal StoredTable(DatabaseContainer database,IDisposable versionedOwner,string name){this.database=database;this.versionedOwner=versionedOwner;this.Name=name;}
 
@@ -82,16 +80,7 @@ public sealed class StoredTable<TRecord>:Table<TRecord>,
             }
             return added;
         }
-        this.CheckNativeInlineKey(item);
         return this.database.WithWriteGate(()=>this.rows.Add(item));
-    }
-
-    internal void CheckNativeInlineKey(TRecord key){
-        if(this.database.Options.GatewayProfile is not null||this.legacyRows is not{} rows){return;}
-        var length=rows.GetEncodedKeyLength(key);
-        if(length>RecordDataHeader.MaximumInlineKeySize){
-            throw new InvalidOperationException($"The encoded key for '{this.Name}' requires {length} bytes. The storage format can hold up to {RecordDataHeader.MaximumInlineKeySize} bytes.");
-        }
     }
 
     internal override int AddRange(IEnumerable<TRecord> rows){

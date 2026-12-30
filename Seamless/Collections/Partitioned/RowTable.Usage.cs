@@ -32,6 +32,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         /// <summary>予算から借りた量と、そのうちまだ使っていない量。</summary>
         public long Charged;
         public long Spare;
+        /// <summary><see cref="Charged"/> が、表が先に確保した読み取りの置き場から来ているか。</summary>
+        public bool FromScanReserve;
         /// <summary>覚えた行を写す場所の分も、借りてあるか。</summary>
         public bool CanRemember;
         /// <summary>錠を離した後にファイルへ書く塊。</summary>
@@ -209,6 +211,42 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             return this.largestBlock*2L;
         }
     }
+    /// <summary>塊を写して読むための置き場として、表が先に確保した量。0 は確保していない。</summary>
+    private long scanReserve;
+    private int scanReserveLent;
+    /// <summary>
+    /// 読み取りの置き場を、塊1つ分だけ先に確保する。確保してあれば、最初の列挙はほかに予算を借りずに読める。
+    /// 予算が足りなければ何もしない。表が閉じるまで持つ。
+    /// </summary>
+    internal void EnsureScanReserve(){
+        if(Volatile.Read(ref this.scanReserve)==0&&this.memory.TryAdd(BlockBytes)){
+            if(Interlocked.CompareExchange(ref this.scanReserve,BlockBytes,0)!=0){
+                this.memory.Return(BlockBytes);
+            }else{
+            }
+        }else{
+        }
+    }
+    /// <summary>写しながら読む列挙の置き場を借りる。先に確保した分が空いていて足りれば、それを使う。</summary>
+    private void ReserveCopy(Usage u){
+        var reserve=Volatile.Read(ref this.scanReserve);
+        if(u.Charged==0&&this.Need(true)<=reserve&&Interlocked.CompareExchange(ref this.scanReserveLent,1,0)==0){
+            u.Charged=reserve;
+            u.FromScanReserve=true;
+        }else{
+            this.Reserve(u,true);
+        }
+    }
+    /// <summary>借りた分を返す。先に確保した分は予算へ戻さず、次の列挙のために空ける。</summary>
+    private void ReturnCopy(Usage u){
+        if(u.FromScanReserve){
+            u.FromScanReserve=false;
+            this.memory.Return(u.Charged-this.scanReserve);
+            Volatile.Write(ref this.scanReserveLent,0);
+        }else{
+            this.memory.Return(u.Charged);
+        }
+    }
     private void Cancel(Usage u){
         this.memory.Return(u.Charged);
         if(this.single==u){
@@ -282,7 +320,9 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }
         if(u.Charged!=0){
             // 大きな塊や全件読みのために多く借りた分は、手元に残さない
-            if(CanMove(u)||u.Charged>this.largestBlock*2L+RememberBytes||Interlocked.CompareExchange(ref this.lent[u.Slot].Value,u.Charged,0)!=0){
+            if(u.FromScanReserve){
+                this.ReturnCopy(u);
+            }else if(CanMove(u)||u.Charged>this.largestBlock*2L+RememberBytes||Interlocked.CompareExchange(ref this.lent[u.Slot].Value,u.Charged,0)!=0){
                 this.memory.Return(u.Charged);
             }else{
             }
@@ -348,6 +388,28 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             return false;
         }else{
             return true;
+        }
+    }
+    /// <summary>
+    /// ファイルにある塊を、予算の空きの範囲でメモリへ写す。開き直した表の全件読みを、ファイルから読まずに済むようにする。
+    /// 空きがなくなったらそこで止める。ほかの表の行は追い出さない。
+    /// </summary>
+    internal void LoadResident(){
+        var u=this.Begin(true,true);
+        try{
+            foreach(var p in this.partitions){
+                for(var number=1;number<p.Top;number++){
+                    ref var block=ref p.Blocks[number];
+                    if(block.Size==0||block.Memory!=null||block.File<0){
+                    }else if(!this.HasRoom(block.Size+SpareBytes)){
+                        return;
+                    }else{
+                        this.LoadWhole(p,number);
+                    }
+                }
+            }
+        }finally{
+            this.End(u);
         }
     }
     /// <summary>塊をメモリへ写す。場所が足りなければ何もしない。表を変えてよい人が呼ぶ。</summary>

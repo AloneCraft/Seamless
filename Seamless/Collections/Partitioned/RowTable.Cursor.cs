@@ -127,7 +127,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 this.EnterGate();
                 try{
                     foreach(var part in parts){
-                        this.Reserve(part.Usage,true);
+                        this.ReserveCopy(part.Usage);
                     }
                     var snapshot=++this.version;
                     foreach(var part in parts){
@@ -152,7 +152,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }catch{
             foreach(var part in parts){
-                this.memory.Return(part.Usage.Charged);
+                this.ReturnCopy(part.Usage);
             }
             throw;
         }

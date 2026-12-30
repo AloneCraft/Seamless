@@ -107,13 +107,14 @@ public sealed class ImportedPrimaryKeyLookupTests{
                     if(physical is IRelationStorage relation){physical=relation.BackingTable;}
                     var storageRows=physical.GetType().GetProperty("rows",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(physical)!;
                     var workload=storageRows.GetType().GetInterface("Seamless.Execution.IQueryStorageSource")!.GetMethod("TryGetStorageWorkload")!;
+                    // 独自の保存先は、表ごとのページ設定を使わない。全体の上限に収まるので、全部メモリにある
                     object?[] outputs=[0L,false];
-                    Assert.False(Assert.IsType<bool>(workload.Invoke(storageRows,outputs)));
+                    Assert.True(Assert.IsType<bool>(workload.Invoke(storageRows,outputs)));
                     Assert.False(Assert.IsType<bool>(outputs[1]));
                     var joinWorkload=collection.GetType().GetMethod("結合の入力条件を取得する",BindingFlags.Instance|BindingFlags.NonPublic)!;
                     var actual=Assert.IsType<(long Rows,ulong Residency)>(joinWorkload.Invoke(collection,null));
                     Assert.Equal(4096,actual.Rows);
-                    Assert.Equal((ulong)global::Seamless.Execution.QueryStorageResidency.PartiallyResident,actual.Residency);
+                    Assert.Equal((ulong)global::Seamless.Execution.QueryStorageResidency.Resident,actual.Residency);
                 }
                 var count=collection.GetType().GetMethod("TryGetKnownRowCount",BindingFlags.Instance|BindingFlags.NonPublic)!.Invoke(collection,null);
                 if(known){

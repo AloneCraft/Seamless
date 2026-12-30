@@ -99,7 +99,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     /// <summary>索引をファイルに置かない表では null。</summary>
     private readonly MappedIndexFile? indexFile;
     /// <summary>同じコンテナーの表。この表も含む。</summary>
-    private readonly List<IMemorySharer>? sharers;
+    private readonly IReadOnlyCollection<IMemorySharer>? sharers;
     private Partition[] partitions;
     /// <summary>全件を消した後も、開いている列挙が読む区画。</summary>
     private readonly List<Partition[]> cleared=[];
@@ -118,7 +118,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private int largestRow;
     internal bool IsDisposed{get;private set;}
     public string Name{get;}
-    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,List<IMemorySharer>? sharers=null,IndexPlacement placement=IndexPlacement.Memory){
+    internal RowTable(string name,ResourceBudget budget,string? spillDirectory,global::Seamless.Execution.Store? owner,long expectedCount,PrefetchMode prefetch,SharedLock? gate,IReadOnlyCollection<IMemorySharer>? sharers=null,IndexPlacement placement=IndexPlacement.Memory){
         ArgumentOutOfRangeException.ThrowIfNegative(expectedCount);
         this.Name=name;
         this.budget=budget;

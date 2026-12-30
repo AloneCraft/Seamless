@@ -374,7 +374,7 @@ public sealed class StoredValue{
             ["Collections/FieldValues.cs"]=1,
             ["Collections/Partitioned/ContentLayout.cs"]=1,
             ["Collections/Partitioned/RowLayout.cs"]=2,
-            ["Collections/Partitioned/RowStrategy.cs"]=3,
+            ["Collections/Partitioned/RowStrategy.cs"]=6,
             ["Collections/Partitioned/RowTable.Range.cs"]=1,
             ["Collections/Partitioned/RowTable.Stored.cs"]=1,
             ["Collections/Partitioned/RowTable.cs"]=5,

@@ -3,7 +3,10 @@ using Microsoft.CodeAnalysis;
 
 namespace Test.SourceGenerator;
 
-/// <summary>保存の形が持てる長さを超えるキーと行を、「同じキーがある」という違う結果にせず、理由を出して断ることを確かめる。</summary>
+/// <summary>
+/// 版の履歴を持たない表は、長いキーと行も持てることを確かめる。版の履歴を持つ表は、長さの上限を超えるものを、
+/// 「同じキーがある」という違う結果にせず、理由を出して断ることを確かめる。
+/// </summary>
 public sealed class StoredEntryLimits{
     private const string source="""
         #nullable enable
@@ -28,36 +31,42 @@ public sealed class StoredEntryLimits{
                 public static void Writes(){
                     using var db=new Catalog(Large);
                     db.dbo.Item.Insert(new(new(LongestKey),LargeBody));
-                    Fails("1022",()=>db.dbo.Item.Insert(new(new(TooLongKey),"")));
-                    Fails("16777214",()=>db.dbo.Item.Insert(new(new("a"),TooLargeBody)));
-                    Fails("16777214",()=>db.dbo.Item.Update(new(LongestKey),row=>row with{Body=TooLargeBody}));
-                    Same(db.dbo.Item.Count,1);
-                    Same(db.dbo.Item[new(LongestKey)].Body.Length,LargeBody.Length);
+                    db.dbo.Item.Insert(new(new(TooLongKey),""));
+                    db.dbo.Item.Insert(new(new("a"),TooLargeBody));
+                    db.dbo.Item.Update(new(LongestKey),row=>row with{Body=TooLargeBody});
+                    Same(db.dbo.Item.Count,3);
+                    Same(db.dbo.Item[new(LongestKey)].Body.Length,TooLargeBody.Length);
+                    Same(db.dbo.Item[new("a")].Body.Length,TooLargeBody.Length);
                 }
                 public static void Transactions(){
                     using var db=new Catalog(Large);
                     using(var tx=db.BeginTransaction()){
-                        tx.dbo.Item.Insert(new(new("before"),""));
-                        Fails("dbo.Item: ",()=>tx.dbo.Item.Insert(new(new(TooLongKey),"")));
-                    }
-                    using(var tx=db.BeginTransaction()){
-                        tx.dbo.Item.Insert(new(new("before"),""));
-                        Fails("dbo.Item: ",()=>tx.dbo.Item.Insert(new(new("large"),TooLargeBody)));
+                        tx.dbo.Item.Insert(new(new(TooLongKey),""));
+                        tx.dbo.Item.Insert(new(new("large"),TooLargeBody));
                     }
                     // 確定しなかった行は残らず、次の取引は使える。
                     Same(db.dbo.Item.Count,0);
-                    using(var tx=db.BeginTransaction()){tx.dbo.Item.Insert(new(new("after"),""));tx.Commit();}
-                    Same(db.dbo.Item.Count,1);
+                    using(var tx=db.BeginTransaction()){
+                        tx.dbo.Item.Insert(new(new(TooLongKey),""));
+                        tx.dbo.Item.Insert(new(new("large"),TooLargeBody));
+                        tx.Commit();
+                    }
+                    Same(db.dbo.Item.Count,2);
+                    Same(db.dbo.Item[new("large")].Body.Length,TooLargeBody.Length);
                 }
                 public static void Snapshots(){
-                    foreach(var options in new[]{Large,Versions}){
-                        Snapshot(options,"1022",new(new(TooLongKey),""));
-                        using var db=new Catalog(options);
+                    using(var db=new Catalog(Large)){
                         using var snapshot=db.BeginUnpublishedSnapshot();
-                        snapshot.Insert(db.dbo.Item,new Tables.dbo.Item(new(LongestKey),""));
+                        snapshot.Insert(db.dbo.Item,new Tables.dbo.Item(new(TooLongKey),""));
+                        snapshot.Insert(db.dbo.Item,new Tables.dbo.Item(new("a"),TooLargeBody));
                         snapshot.Complete();
                     }
-                    Snapshot(Large,"16777214",new(new("a"),TooLargeBody));
+                    // 版の履歴を持つ保存だけは、長さの上限がある
+                    Snapshot(Versions,"1022",new(new(TooLongKey),""));
+                    using var versions=new Catalog(Versions);
+                    using var fill=versions.BeginUnpublishedSnapshot();
+                    fill.Insert(versions.dbo.Item,new Tables.dbo.Item(new(LongestKey),""));
+                    fill.Complete();
                 }
                 private static void Snapshot(DatabaseContainerOptions options,string limit,Tables.dbo.Item row){
                     using var db=new Catalog(options);
@@ -88,7 +97,7 @@ public sealed class StoredEntryLimits{
     [InlineData("Writes")]
     [InlineData("Transactions")]
     [InlineData("Snapshots")]
-    public void TooLongEntriesAreRefusedWithTheReason(string method){
+    public void LongEntriesAreKeptOrRefusedWithTheReason(string method){
         var compilation=GeneratorTestHelpers.CreateCompilation([("Database.cs",source)]);
         GeneratorTestHelpers.CreateDatabaseDriver().RunGeneratorsAndUpdateCompilation(compilation,out var output,out var diagnostics);
         Assert.DoesNotContain(diagnostics,static diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error);

@@ -2,7 +2,6 @@ using System.Collections.Immutable;
 using System.Diagnostics;
 using System.Text.Json;
 using System.Threading.Channels;
-using Seamless.Collections.Tsavorite;
 using Seamless.Management;
 using Seamless.Management.Server;
 using Service=Seamless.Management.Server.ManagementService;
@@ -888,7 +887,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     var newReaderEntered=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     var releaseNewReader=new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     Task? newReader=null;
-                    var originalRows=db.Rows.DirectRows;
+                    var originalRows=db.Rows.StorageIdentity;
                     var reader=Task.Run(async()=>{
                         if(planned){
                             await using var read=await db.BeginRowsReader(deadline.Token);
@@ -902,10 +901,10 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                         }
 
                         async Task Observe(Func<CopyRow> read){
-                            DatabaseAssertions.Same(originalRows,db.Rows.DirectRows);
+                            DatabaseAssertions.Same(originalRows,db.Rows.StorageIdentity);
                             reading.SetResult();
                             await verifyOld.Task.WaitAsync(deadline.Token);
-                            DatabaseAssertions.Same(originalRows,db.Rows.DirectRows);
+                            DatabaseAssertions.Same(originalRows,db.Rows.StorageIdentity);
                             Assert.Equal(new CopyRow(1,10),read());
                         }
                     });
@@ -921,7 +920,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                         if(planned){
                             newReader=Task.Run(async()=>{
                                 await using var read=await db.BeginRowsReader(deadline.Token);
-                                DatabaseAssertions.NotSame(originalRows,db.Rows.DirectRows);
+                                DatabaseAssertions.NotSame(originalRows,db.Rows.StorageIdentity);
                                 Assert.Null(read.取り込み結合校正を取得する("affected",assembly));
                                 Assert.Null(read.取り込み結合校正を取得する("unknown",assembly));
                                 Assert.Equal(retained.Value,read.取り込み結合校正を取得する("unrelated",assembly));
@@ -955,7 +954,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                         await reader;
                         if(newReader is not null){await newReader;}
                     }
-                    DatabaseAssertions.NotSame(originalRows,db.Rows.DirectRows);
+                    DatabaseAssertions.NotSame(originalRows,db.Rows.StorageIdentity);
                 }finally{if(!installed){stage.Dispose();}}
                 using(var transaction=db.BeginTransaction()){
                     db.Rows[1]=new(1,20);
@@ -1040,9 +1039,14 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                 }
             }
             using(var reopened=global::Seamless.Execution.Store.Open(destination)){
-                var tuning=new TsavoriteTuning{IndexSize=4096,PageSize=4096,SegmentSize=1<<20,LogMemorySize=1<<20};
-                var data=reopened.CreateTsavorite<int,CopyRow>(tableName,tuning,0,null,static ()=>global::Seamless.Collections.RowShape.With<int,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<int>,CopyRow,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<CopyRow>>());
-                using var copied=data.Create<global::Seamless.Execution.Codecs.CanonicalSerializer<int>,global::Seamless.Execution.Codecs.CanonicalSerializer<CopyRow>>();
+                using var table=global::Seamless.Collections.Partitioned.StoreExtensions.CreateTable<int,CopyRow,KeyValuePair<int,CopyRow>,global::Seamless.Collections.Partitioned.CodecRow<int,CopyRow,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<int>,global::Seamless.Database.SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<CopyRow>>,global::Seamless.Collections.Partitioned.SingleUser>(
+                    reopened,tableName,0,global::Seamless.Collections.Partitioned.PrefetchMode.Auto,usesCodecs:true);
+                var copied=new Dictionary<int,CopyRow>();
+                using(var rows=table.GetSnapshotEnumerator()){
+                    while(rows.MoveNext()){
+                        copied.Add(rows.Current.Key,rows.Current.Value);
+                    }
+                }
                 Assert.Equal(2,copied.Count);
                 Assert.Equal(new CopyRow(1,11),copied[1]);
                 Assert.False(copied.ContainsKey(2));

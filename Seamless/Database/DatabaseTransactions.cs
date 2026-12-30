@@ -1,5 +1,5 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
+using PrefetchMode=global::Seamless.Collections.Partitioned.PrefetchMode;
+using RangeLock=global::Seamless.Collections.Partitioned.RangeLock;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Data;
@@ -274,7 +274,7 @@ public abstract partial class DatabaseContainer{
     }
     private ITransactionParticipant ResolveParticipant(string path)=>this.sharedParticipants.TryGetValue(path,out var participant)
         ?participant:throw new ArgumentException("Unknown transaction table: "+path,nameof(path));
-    internal TransactionCoordinator.StoreCopySource<IndexedStoreSnapshot<TKey,TRecord>> BeginStoreCopy<TKey,TRecord>(
+    internal TransactionCoordinator.StoreCopySource<TableSnapshot<TKey,TRecord>> BeginStoreCopy<TKey,TRecord>(
         StoredTable<TKey,TRecord> table,CancellationToken cancellationToken) where TKey:struct where TRecord:struct{
         this.EnsureAvailable();
         if(!ReferenceEquals(table.Database,this)||this.Options.SharedStoreOptions?.ComponentDirectories?.ContainsKey(table.Name)!=true||
@@ -300,10 +300,8 @@ public abstract partial class DatabaseContainer{
                 Directory.EnumerateFileSystemEntries(newPath).Any()){
                 throw new InvalidOperationException("A store copy requires an empty unpublished destination directory.");
             }
-            var tuning=this.CurrentTableTuning(table.Name);
-            var data=destination.CreateTsavorite<TKey,TRecord>(table.Name,tuning,0,null,this.TableShape<TKey,TRecord>);
-            var rows=this.CreateCurrentDictionary(data);
-            return new(this,table,currentPath,this.sharedCoordinator!,source,destination,data,rows,
+            var rows=this.CreateTableStorage<TKey,TRecord>(destination,table.Name);
+            return new(this,table,currentPath,this.sharedCoordinator!,source,destination,rows,
                 (TransactionalTable<TKey,TRecord>)this.ResolveParticipant(table.Name));
         }catch{source.Dispose();throw;}
     }
@@ -368,8 +366,8 @@ public abstract partial class DatabaseContainer{
 
     internal sealed class StoreTransfer<TKey,TRecord>(
         DatabaseContainer owner,StoredTable<TKey,TRecord> table,string sourcePath,TransactionCoordinator coordinator,
-        TransactionCoordinator.StoreCopySource<IndexedStoreSnapshot<TKey,TRecord>> source,ExecutionStore destination,
-        DictionaryStore<TKey,TRecord> destinationData,global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> rows,
+        TransactionCoordinator.StoreCopySource<TableSnapshot<TKey,TRecord>> source,ExecutionStore destination,
+        ITableStorage<TKey,TRecord> rows,
         TransactionalTable<TKey,TRecord> participant):IDisposable
         where TKey:struct where TRecord:struct{
         private WalFileDevice.ReplayPosition? position;
@@ -393,11 +391,11 @@ public abstract partial class DatabaseContainer{
                 for(var batch=source.Snapshot.ReadNext();!batch.IsEmpty;batch=source.Snapshot.ReadNext()){
                     foreach(var pair in batch.Span){
                         cancellationToken.ThrowIfCancellationRequested();
-                        rows.Add(pair.Key,pair.Value);
+                        rows.TryAdd(pair.Key,pair.Value);
                     }
                     this.initialRows+=batch.Length;
                 }
-                this.initialPayloadBytes=source.Snapshot.AcceptedPayloadBytes;
+                this.initialPayloadBytes=source.Snapshot.PayloadBytes;
                 source.ReleaseSnapshot();
                 this.copied=true;
             }catch{this.failed=true;throw;}
@@ -521,7 +519,7 @@ public abstract partial class DatabaseContainer{
             this.walPayloadBytes+=(long)entry.Key.Length+(entry.Row?.Length??0);
         }
 
-        private void Write(TKey key,TRecord record)=>rows[key]=record;
+        private void Write(TKey key,TRecord record)=>rows.Set(key,record);
         private void Remove(TKey key)=>rows.Remove(key);
 
         // 成功すると、宛先 Store と操作ハンドルの寿命を DB に移す。
@@ -538,8 +536,8 @@ public abstract partial class DatabaseContainer{
             var placement=this.prepared.Value;
             readyForCutover?.Invoke();
             this.CatchUp(cancellationToken);
-            var liveComponent=new AdoptedStoreComponent(destination,destinationData);
-            global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Open()=>owner.CreateCurrentDictionary(destinationData);
+            var liveComponent=new AdoptedStoreComponent(destination,rows.Component);
+            ITableStorage<TKey,TRecord> Open()=>rows;
             return await this.TryFinishCatchUpAsync((through,withinBudget)=>{
                 if(!Monitor.TryEnter(owner.gate)){return false;}
                 try{
@@ -600,7 +598,11 @@ public abstract partial class DatabaseContainer{
         }
     }
 
-    private sealed class AdoptedStoreComponent(ExecutionStore staging,IStoreComponent component):IStoreComponent{
+    private sealed class AdoptedStoreComponent(ExecutionStore staging,IStoreComponent component):IStoreComponent,global::Seamless.Collections.Partitioned.ISteppedSave{
+        private global::Seamless.Collections.Partitioned.ISteppedSave Stepped=>(global::Seamless.Collections.Partitioned.ISteppedSave)component;
+        public void Prepare()=>this.Stepped.Prepare();
+        public void Capture()=>this.Stepped.Capture();
+        public void Finish(bool committed)=>this.Stepped.Finish(committed);
         public string Name=>component.Name;
         public string Save()=>component.Save();
         public void Flush()=>component.Flush();
@@ -698,12 +700,8 @@ public abstract partial class DatabaseContainer{
         if(this.Options.TransactionHistory is not null){var versioned=this.CreateVersionedParticipant(keySelector,name);return new(this,keySelector,versioned,name);}
         this.EnsureSharedStorage();
         var identity=this.TransactionCodecIdentity<TKey,TRecord>(name);this.CheckRecordGraphContract(name,identity);
-        var tuning=this.CurrentTableTuning(name);
-        global::Seamless.Collections.Tsavorite.DictionaryStore<TKey,TRecord>? data=null;
-        global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> Create(){
-            data??=this.sharedStore!.CreateTsavorite<TKey,TRecord>(name,tuning,0,null,this.TableShape<TKey,TRecord>);
-            return this.CreateCurrentDictionary(data);
-        }
+        ITableStorage<TKey,TRecord>? data=null;
+        ITableStorage<TKey,TRecord> Create()=>data??=this.CreateTableStorage<TKey,TRecord>(this.sharedStore!,name);
         var id=TransactionTableId(name);
         // 使う表だけを開く(設計 20261116-使う表だけを開く.md)：条件に合えば、保存の仕組み(メモリを取り置く)は初めて使うときに開き、
         // そのときに、この表の分の変更の記録だけを当て直す。登録(取引の調停への参加)は今までどおり最初の取引の前に行う。
@@ -717,25 +715,56 @@ public abstract partial class DatabaseContainer{
         }
         participant=new TransactionalTable<TKey,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>{var found=table.DirectTryGetValue(key,out var row);return(found,row);},table.DirectSet,key=>table.DirectRemove(key),keySelector,
-            ()=>{
-                using var scan=global::Seamless.Collections.Tsavorite.Scans.Lookup.RequestSequential();
-                return table.DirectRows.GetEnumerator();
-            },checkWrite:table.CheckStoredLength,
+            ()=>table.DirectRows.GetEnumerator(),checkWrite:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1,
             knownRowCount:table.TryGetKnownRowCount,joinWorkload:table.結合の入力条件を取得する);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);
         if(this.lazyTables.ContainsKey(name)){this.sharedCoordinator.DeferReplay(participant,this.TableCheckpointLsn(name));}
         this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
-    private TsavoriteTuning CurrentTableTuning(string name){
-        var sizing=this.ResolveTableStorage(name);
-        return new(){IndexSize=checked(sizing.IndexSize*64),PageSize=sizing.PageSize,SegmentSize=sizing.SegmentSize,LogMemorySize=sizing.MemorySize};
+    private readonly global::System.Runtime.CompilerServices.ConditionalWeakTable<ExecutionStore,TableMemory> tableMemory=new();
+    /// <summary>
+    /// ストアごとに、表の行が使うメモリをまとめる。全体の上限の半分までにして、残りは取引の記録などが使う。
+    /// 表は自分が確保するときだけ古い行をファイルへ移すので、上限を分けないと、表以外が確保できなくなる。
+    /// </summary>
+    private sealed class TableMemory(ResourceBudget budget){
+        internal ResourceBudget Budget{get;}=budget.CreateChild(Math.Max(1,budget.MemoryLimitBytes/2),budget.TemporaryStorageLimitBytes);
+        internal global::System.Collections.Concurrent.ConcurrentQueue<global::Seamless.Collections.Partitioned.IMemorySharer> Sharers{get;}=new();
     }
-
-    private global::Seamless.Collections.Tsavorite.IDictionary<TKey,TRecord> CreateCurrentDictionary<TKey,TRecord>(DictionaryStore<TKey,TRecord> data){
-        if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){return data.Create<global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>();}
-        if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){return data.Create<SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>();}
-        return data.Create();
+    /// <summary>直列化の指定に合う行の形で、キーのない表を作る。返す関数は、呼ぶたびに同じ表への操作を返す。</summary>
+    private Func<StoredTable<TRecord>.CurrentRows> CreateKeyRows<TRecord>(ExecutionStore store,string name) where TRecord:notnull{
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
+            return OpenKeyRows<TRecord,global::Seamless.Collections.Partitioned.CodecKeyRow<TRecord,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>>(store,name,true);
+        }else if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){
+            return OpenKeyRows<TRecord,global::Seamless.Collections.Partitioned.CodecKeyRow<TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>>(store,name,true);
+        }else{
+            return OpenKeyRows<TRecord,global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>>(store,name,false);
+        }
+    }
+    private Func<StoredTable<TRecord>.CurrentRows> OpenKeyRows<TRecord,TStrategy>(ExecutionStore store,string name,bool usesCodecs) where TRecord:notnull where TStrategy:struct,global::Seamless.Collections.Partitioned.IRowStrategy<TRecord,TRecord,TRecord>{
+        var memory=this.tableMemory.GetValue(store,static store=>new(store.Budget));
+        var table=global::Seamless.Collections.Partitioned.StoreExtensions.CreateTable<TRecord,TRecord,TRecord,TStrategy,RangeLock>(store,name,0,PrefetchMode.Auto,sharers:memory.Sharers,usesCodecs:usesCodecs,budget:memory.Budget);
+        memory.Sharers.Enqueue(table);
+        if(table.Count>0){table.EnsureScanReserve();table.LoadResident();}
+        var storage=new PartitionedKeyStorage<TRecord,TStrategy>(table);
+        return storage.Rows;
+    }
+    /// <summary>直列化の指定に合う行の形で、表の保存先を作る。</summary>
+    private ITableStorage<TKey,TRecord> CreateTableStorage<TKey,TRecord>(ExecutionStore store,string name) where TKey:notnull{
+        if(this.Options.RecordSerialization==DatabaseRecordSerialization.RecordGraphV1){
+            return OpenTableStorage<TKey,TRecord,global::Seamless.Collections.Partitioned.CodecRow<TKey,TRecord,global::Seamless.Execution.Codecs.RecordGraphSerializer<TKey>,global::Seamless.Execution.Codecs.RecordGraphSerializer<TRecord>>>(store,name,true);
+        }else if(this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1){
+            return OpenTableStorage<TKey,TRecord,global::Seamless.Collections.Partitioned.CodecRow<TKey,TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>>(store,name,true);
+        }else{
+            return OpenTableStorage<TKey,TRecord,global::Seamless.Collections.Partitioned.PairRow<TKey,TRecord>>(store,name,false);
+        }
+    }
+    private ITableStorage<TKey,TRecord> OpenTableStorage<TKey,TRecord,TStrategy>(ExecutionStore store,string name,bool usesCodecs) where TKey:notnull where TStrategy:struct,global::Seamless.Collections.Partitioned.IRowStrategy<TKey,TRecord,KeyValuePair<TKey,TRecord>>{
+        var memory=this.tableMemory.GetValue(store,static store=>new(store.Budget));
+        var table=global::Seamless.Collections.Partitioned.StoreExtensions.CreateTable<TKey,TRecord,KeyValuePair<TKey,TRecord>,TStrategy,RangeLock>(store,name,0,PrefetchMode.Auto,sharers:memory.Sharers,usesCodecs:usesCodecs,budget:memory.Budget);
+        memory.Sharers.Enqueue(table);
+        if(table.Count>0){table.EnsureScanReserve();table.LoadResident();}
+        return new PartitionedTableStorage<TKey,TRecord,TStrategy>(table,store.DirectoryPath,store.Budget);
     }
     public TransactionCollection<TKey,TRecord> GetTransactionCollection<TKey,TRecord>(TransactionScope scope,StoredTable<TKey,TRecord> table) where TKey:struct where TRecord:struct{
         this.EnsureAvailable();
@@ -953,33 +982,12 @@ public abstract partial class DatabaseContainer{
         this.EnsureSharedStorage();
         var identity=this.TransactionCodecIdentity<TRecord,TRecord>(name);
         this.CheckRecordGraphContract(name,identity);
-        var tuning=this.CurrentTableTuning(name);
-        Func<StoredTable<TRecord>.CurrentRows> create;
-        if(this.Options.RecordSerialization==DatabaseRecordSerialization.Default){
-            var data=this.sharedStore!.CreateTsavoriteHashSet<TRecord>(name,tuning);
-            create=()=>{
-                var rows=data.Create();
-                return new(rows,rows.GetLongCount,rows.Add,rows.Contains,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
-            };
-        }else{
-            var data=this.sharedStore!.CreateTsavorite<TRecord,EqualityEmpty>(name,tuning,0,"FullRowKey|"+identity,this.TableShape<TRecord>);
-            create=()=>{
-                var rows=this.CreateCurrentDictionary(data);
-                return new(rows.Keys,rows.GetLongCount,Add,rows.ContainsKey,rows.Remove,rows.Clear,rows.Dispose,((IEncodedKeyLength<TRecord>)rows).GetEncodedKeyLength);
-                bool Add(TRecord row)=>rows.TryAdd(row,EqualityEmpty.Default) switch{
-                    TryAddResult.Success=>true,
-                    TryAddResult.KeyAlreadyExists=>false,
-                    TryAddResult.LogFull=>throw new TsavoriteLogFullException($"Table '{name}' storage is full."),
-                    _=>throw new InvalidOperationException()
-                };
-            };
-        }
+        Func<StoredTable<TRecord>.CurrentRows> create=this.CreateKeyRows<TRecord>(this.sharedStore!,name);
         var table=new StoredTable<TRecord>(this,create(),name,create);
         var id=TransactionTableId(name);
         var participant=new TransactionalTable<TRecord,TRecord>(0,id,identity,this.executionResources,this.Options.TransactionMemoryLimit,
             key=>(table.DirectContains(key),key),(key,row)=>table.DirectAdd(row),key=>table.DirectRemove(key),static row=>row,
-            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)).GetEnumerator(),
-            this.Options.GatewayProfile is null?(_,row)=>table.CheckNativeInlineKey(row):null,
+            ()=>EnumerateTableRows(()=>table.DirectRows.GetEnumerator()).Select(static row=>new KeyValuePair<TRecord,TRecord>(row,row)).GetEnumerator(),checkWrite:null,
             detachedBaseRows:this.Options.RecordSerialization==DatabaseRecordSerialization.CanonicalV1);
         this.sharedCoordinator!.Register(participant);this.sharedParticipants.Add(name,participant);this.sharedHandles.Add((table.ReleaseSharedHandle,table.AcquireSharedHandle));return table;
     }
@@ -1201,18 +1209,11 @@ public abstract partial class DatabaseContainer{
     private sealed class SharedLegacyChanges(DatabaseContainer owner,ITransactionOverlay[] overlays):ITransactionChanges{
         private readonly ResourceReservation walMemory=owner.executionResources.Budget.ReserveMemory(0);
         public IReadOnlyList<WalEntry> Encode()=>this.EncodeBounded(int.MaxValue);
-        public IEnumerable<WalEntry> EnumerateEncoded(bool checkGatewayPageSize=false){
+        public IEnumerable<WalEntry> EnumerateEncoded(){
             try{
                 foreach(var overlay in overlays){
                     foreach(var operation in overlay.CreateWalOperations(this.walMemory)){
                         var entry=this.CreateEntry(operation);
-                        if(checkGatewayPageSize&&entry.Row is{} row){
-                            // Gateway の Canonical レコードは SpanByte ログの1ページ内に格納される。
-                            // ページの有効サイズはレコードのアラインメントの倍数なので、丸める前に比較できる。
-                            var available=owner.ResolveTableStorage(operation.TableName).PageSize-PageHeader.Size;
-                            var required=(long)entry.Key.Length+row.Length+RecordInfo.Size+RecordDataHeader.Size;
-                            if(required>available){throw new GatewayRecordPageSizeException(operation.TableName,required,available);}
-                        }
                         // 次の項目を作る間は内側の列挙子が前の Current を保持し得る。
                         this.walMemory.Resize(DatabaseWalOperation.MemoryBytes(entry.Key.Length,entry.Row?.Length??0));
                         yield return entry;

@@ -145,11 +145,11 @@ public abstract partial class DatabaseContainer{
     private static RowShape DirectShape<TKey,TRecord>() where TRecord:global::Seamless.Collections.IRecord<TKey> =>global::Seamless.Collections.Partitioned.RecordRow<TKey,TRecord>.Describe();
     private static RowShape DirectShape<TRecord>()=>global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>.Describe();
     private RowShape TableShape<TKey,TRecord>()=>TableShape<TKey,TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
-    private RowShape TableShape<TRecord>()=>TableShape<TRecord>(this.Options.RecordSerialization,this.Options.TransactionHistory is not null);
     private static RowShape TableShape<TKey,TRecord>(DatabaseRecordSerialization serialization,bool versioned)=>serialization switch{
         DatabaseRecordSerialization.CanonicalV1=>RowShape.With<TKey,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>(),
         DatabaseRecordSerialization.RecordGraphV1=>RowShape.With<TKey,RecordGraphSerializer<TKey>,TRecord,RecordGraphSerializer<TRecord>>(),
-        _=>RowShape.Of<TKey,TRecord>()
+        // 版の履歴を持つ保存は Tsavorite のまま。排他方式の表は、独自の保存先の形
+        _=>versioned?RowShape.Of<TKey,TRecord>():global::Seamless.Collections.Partitioned.PairRow<TKey,TRecord>.Describe()
     };
     /// <summary>キーのない表。版の履歴を持つ保存では、行の全体をキーとしても書く。</summary>
     private static RowShape TableShape<TRecord>(DatabaseRecordSerialization serialization,bool versioned){
@@ -159,7 +159,7 @@ public abstract partial class DatabaseContainer{
             return serialization switch{
                 DatabaseRecordSerialization.CanonicalV1=>RowShape.KeyWith<TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>(),
                 DatabaseRecordSerialization.RecordGraphV1=>RowShape.KeyWith<TRecord,RecordGraphSerializer<TRecord>>(),
-                _=>RowShape.Of<TRecord>()
+                _=>global::Seamless.Collections.Partitioned.WholeKeyRow<TRecord>.Describe()
             };
         }
     }
