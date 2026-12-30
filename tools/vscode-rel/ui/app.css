@@ -24,6 +24,10 @@
     --注意: var(--vscode-editorWarning-foreground, #b80);
     --良好: var(--vscode-testing-iconPassed, #2a2);
     --強調: var(--vscode-focusBorder, #07c);
+    /* タブと、タブがつながる枠の線。重なっても濃くならないように、透かさない。 */
+    --タブの線: color-mix(in srgb, var(--文字) 38%, var(--背景));
+    --タブの帯: color-mix(in srgb, var(--文字) 5%, var(--背景));
+    --選ばないタブ: color-mix(in srgb, var(--文字) 11%, var(--背景));
 }
 * { box-sizing: border-box; line-height: calc(1em + var(--行間隔)); }
 /* 欄や道具は display を指定するので、隠す指定が打ち消されないようにする。 */
@@ -37,20 +41,38 @@ main { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min
 /* 知らせは本文に重ね、出たり消えたりしても本文の位置を動かさない。 */
 .浮く { position: fixed; right: 16px; bottom: 12px; z-index: 4; margin: 0; padding: 6px 12px; max-width: min(520px, 90vw); background: var(--側面); border: 1px solid var(--枠); box-shadow: 0 2px 8px #0004; white-space: pre-wrap; }
 #本体 > section[hidden] { display: none; }
-#見出し { display: flex; overflow-x: auto; border-bottom: 1px solid var(--枠); }
-#見出し > div { display: flex; align-items: center; white-space: nowrap; border-right: 1px solid var(--枠); border-top: 2px solid transparent; }
-#見出し > div.選択 { background: var(--背景); border-top-color: var(--強調); }
-#見出し button { border: 0; background: none; color: inherit; padding: 5px 4px 5px 10px; }
-#見出し button.閉じる { padding: 5px 8px 5px 4px; color: var(--薄い); }
+/* 選んだタブは下の線を消し、中身の枠と1つにつなげる。帯の下の線は内側の影で引き、選ばないタブはその手前で止める。 */
+#見出し, .枠の上 { background: var(--タブの帯); box-shadow: inset 0 -1px var(--タブの線); }
+#見出し, .タブ列 { display: flex; align-items: flex-end; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+#見出し { padding: 5px 8px 0; }
+.タブ { flex: none; display: flex; align-items: center; white-space: nowrap; margin: 0 0 1px -1px; border: 1px solid var(--タブの線); border-bottom: 0; border-radius: 7px 7px 0 0; background: var(--選ばないタブ); color: var(--文字); }
+.タブ:first-child { margin-left: 0; }
+.タブ:hover { background: color-mix(in srgb, var(--文字) 18%, var(--背景)); }
+.タブ.選択 { background: var(--背景); margin-bottom: 0; padding-bottom: 1px; font-weight: 600; }
+button.タブ { padding: 4px 14px; }
+button.タブ.選択 { padding-bottom: 5px; }
+.タブ > button { border: 0; background: none; color: inherit; font-weight: inherit; padding: 4px 4px 4px 12px; }
+.タブ > button.閉じる { padding: 4px 9px 4px 4px; color: var(--薄い); }
+.タブ button:focus-visible, button.タブ:focus-visible { outline-offset: -3px; }
+/* 狭いときは対象を上の行へ送り、タブは必ず枠に付ける。並びが下からなので、flex-start が下端になる。 */
+.枠の上 { display: flex; flex-wrap: wrap-reverse; align-items: flex-start; margin-top: 6px; padding: 5px 8px 0; border: 1px solid var(--タブの線); border-bottom: 0; border-radius: 8px 8px 0 0; }
+.枠の中 { border: 1px solid var(--タブの線); border-top: 0; border-radius: 0 0 8px 8px; padding: 10px 12px; }
+.タブ列 { min-width: 0; }
+.対象欄 { flex: none; display: flex; align-items: center; gap: 6px; width: fit-content; white-space: nowrap; }
+.枠の上 > .対象欄 { margin-left: auto; padding: 0 0 4px 12px; }
+section > .対象欄 { margin: 4px 0 8px; }
+.対象欄 select { padding: 1px 4px; border-color: var(--対象色); }
 .運用用 { --対象色: color-mix(in srgb, #d9541e 75%, var(--文字)); }
 .開発用 { --対象色: color-mix(in srgb, #2f7ed8 75%, var(--文字)); }
 .札 { display: inline-block; font-size: 12px; padding: 0 6px; border-radius: 3px; border: 1px solid var(--対象色, var(--枠)); color: var(--対象色, var(--薄い)); margin-right: 6px; }
 section.運用用 { box-shadow: inset 3px 0 0 var(--対象色); }
-.対象 { display: flex; gap: 4px; padding: 0 8px 8px; }
-.対象 button { flex: 1; border: 0; background: var(--控えめ); color: var(--控えめ文字); border-bottom: 3px solid transparent; }
-.対象 button[aria-pressed=true] { border-bottom-color: var(--対象色); font-weight: 600; }
+/* 対象のタブは、下の一覧全体とつながる。 */
+nav:has(> .対象) { padding-top: 0; }
+.対象 { display: flex; align-items: flex-end; padding: 5px 8px 0; margin-bottom: 6px; background: var(--タブの帯); box-shadow: inset 0 -1px var(--タブの線); }
+nav .対象 button { flex: 1; text-align: center; padding: 4px; margin: 0 0 1px -1px; border: 1px solid var(--タブの線); border-bottom: 0; border-radius: 7px 7px 0 0; background: var(--選ばないタブ); }
+nav .対象 button:first-child { margin-left: 0; }
+nav .対象 button[aria-pressed=true] { background: var(--側面); color: var(--対象色); font-weight: 600; margin-bottom: 0; padding-bottom: 5px; }
 body.一覧なし { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
-.切替 button[aria-pressed=true] { border-bottom: 3px solid var(--対象色, var(--強調)); font-weight: 600; }
 .状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 13px; }
 h1 { font-size: 17px; margin: 0 0 10px; }
 h2 { font-size: 15px; margin: 18px 0 6px; }
@@ -59,7 +81,6 @@ h2:first-child { margin-top: 0; }
 nav > details:first-of-type, nav > div:has(> details) { margin-top: 6px; }
 /* 行を詰めても p や g の下が切れないように、横だけを省略する。 */
 nav button, .枝 { display: block; width: 100%; text-align: left; background: none; color: inherit; padding: 0 8px; overflow-x: clip; overflow-y: visible; text-overflow: ellipsis; white-space: nowrap; }
-nav .対象 button { text-align: center; padding: 4px; }
 nav button:hover { background: var(--重ね); }
 nav summary { display: flex; align-items: center; gap: var(--行間隔); padding: 0 8px; cursor: default; list-style: none; }
 nav summary::-webkit-details-marker { display: none; }
@@ -98,7 +119,7 @@ nav :is(.行, summary.物):hover > .行の操作, nav button.行の操作:focus-
 nav .追加 { color: var(--vscode-gitDecoration-addedResourceForeground, #2b8a57); }
 nav .変更 { color: var(--vscode-gitDecoration-modifiedResourceForeground, #b8860b); }
 nav .削除 { color: var(--vscode-gitDecoration-deletedResourceForeground, #c23b5e); }
-#見出し > div.未保存 button[role=tab]::after { content: ' ●'; color: var(--注意); }
+#見出し > .未保存 button[role=tab]::after { content: ' ●'; color: var(--注意); }
 button.リンク { display: inline; background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; text-align: left; white-space: inherit; }
 button { font: inherit; border: 1px solid transparent; border-radius: 2px; padding: 3px 11px; background: var(--ボタン); color: var(--ボタン文字); cursor: pointer; }
 button.控えめ { background: color-mix(in srgb, currentColor 14%, transparent); color: var(--控えめ文字); border: 1px solid color-mix(in srgb, currentColor 45%, transparent); }

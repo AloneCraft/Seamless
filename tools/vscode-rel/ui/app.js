@@ -21,6 +21,8 @@ const 見出し = document.getElementById('見出し');
 const 本体 = document.getElementById('本体');
 export const 対象名 = { production: '運用用', development: '開発用' };
 const 開いた = new Map();
+// 上の段のタブ。組になった画面と、対象だけが違う画面は、1つのタブにまとめる。
+const 枠々 = new Map();
 let 対象 = 'development';
 let 状態 = null;
 let 選択中 = null;
@@ -45,7 +47,7 @@ const 文脈 = (対象, 項目) => ({
     未保存(件数) {
         if (項目 && 項目.未保存 !== 件数) {
             項目.未保存 = 件数;
-            項目.札.classList.toggle('未保存', 件数 > 0);
+            項目.枠.札.classList.toggle('未保存', 件数 > 0);
             未保存を伝える();
         }
     },
@@ -103,25 +105,38 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
     if (!項目) {
         const 題 = 定義.題(引数);
         const 場所 = 要素('section' + (共通 ? '' : '.' + 対象名[先]), { role: 'tabpanel', 'aria-label': 題 });
-        const 札 = 要素('div' + (共通 ? '' : '.' + 対象名[先]), {},
-            要素('button', { type: 'button', role: 'tab', onclick: () => 選ぶ(鍵) }, !共通 && 要素('span.札', {}, 対象名[先]), 題),
-            要素('button.閉じる', { type: 'button', 'aria-label': 題 + 'を閉じる', onclick: () => 閉じる(鍵) }, '×'));
-        項目 = { 場所, 札, 操作: null, 描き直す: null, 読めなかった: false, 古い: false };
-        開いた.set(鍵, 項目);
-        見出し.append(札);
-        本体.append(場所);
         const 組 = 組々.find(候補 => Object.hasOwn(候補.画面, 名前));
-        // 対象を持たない画面からは、今選んでいる DB の画面へ移る。
-        const 切替 = [
-            組 && Object.entries(組.画面).map(([別, 別の題]) => 要素('button.控えめ', { type: 'button', 'aria-pressed': String(別 === 名前), onclick: () => 開く(別, {}, 共通 ? 対象 : 先) }, 別の題)),
-            // VS Code は画面の中にメニューがないので、対象の切り替えを画面の上に置く。
-            VSCodeである && !共通 && !引数.名 && ['development', 'production'].map(値 => 要素('button.控えめ.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 先), onclick: () => 開く(名前, 引数, 値) }, 対象名[値]))
-        ];
-        if (組 || (VSCodeである && !共通 && !引数.名)) {
-            場所.append(要素('div.道具.切替', {}, 切替));
-        }
+        // VS Code は画面の中にメニューがないので、対象の切り替えを画面の上に置く。
+        const 対象を選べる = VSCodeである && !共通 && !引数.名;
+        const 枠の鍵 = 組 ? '組|' + 組.題 : 対象を選べる ? 鍵を作る(名前, 引数, '') : 鍵;
+        項目 = { 場所, 枠: 枠を作る(枠の鍵), 題, 先: 共通 ? null : 先, 操作: null, 描き直す: null, 読めなかった: false, 古い: false };
+        開いた.set(鍵, 項目);
+        本体.append(場所);
         const 中 = 要素('div');
-        場所.append(中);
+        // 対象を持たない画面からは、今選んでいる DB の画面へ移る。
+        const タブ々 = 組 && Object.entries(組.画面).map(([別, 別の題]) => {
+            const 選んだ = 別 === 名前;
+            const タブ = 要素('button.タブ' + (選んだ ? '.選択' : ''), { type: 'button', role: 'tab', 'aria-selected': String(選んだ), tabindex: 選んだ ? '0' : '-1', onclick: () => { 開く(別, {}, 共通 ? 対象 : 先); 開いた.get(選択中).組のタブ.focus?.(); } }, 別の題);
+            if (選んだ) {
+                項目.組のタブ = タブ;
+            }
+            return タブ;
+        });
+        項目.対象欄 = 対象を選べる && 要素('select.' + 対象名[先], { 'aria-label': '対象', onchange: () => {
+            const 値 = 項目.対象欄.value;
+            項目.対象欄.value = 先;
+            開く(名前, 引数, 値);
+            開いた.get(選択中).対象欄.focus?.();
+        } }, Object.keys(対象名).reverse().map(値 => 要素('option', { value: 値 }, 対象名[値])));
+        if (項目.対象欄) {
+            項目.対象欄.value = 先;
+        }
+        const 対象の札 = 項目.対象欄 && 要素('label.対象欄', {}, '対象', 項目.対象欄);
+        if (組) {
+            場所.append(要素('div.枠の上', {}, 要素('div.タブ列', { role: 'tablist', 'aria-label': 組.題, onkeydown: タブのキー }, タブ々), 対象の札), 要素('div.枠の中', {}, 中));
+        } else {
+            場所.append(...[対象の札, 中].filter(Boolean));
+        }
         const 今の項目 = 項目;
         const 描く = () => {
             今の項目.読めなかった = false;
@@ -145,12 +160,49 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
     }
     選ぶ(鍵);
 }
+/** 左右・Home・End で隣のタブへ移る。 */
+function タブのキー(出来事) {
+    const タブ々 = [...出来事.currentTarget.querySelectorAll('button[role=tab]')];
+    const 今 = タブ々.indexOf(出来事.target);
+    const 次 = { ArrowLeft: 今 - 1, ArrowRight: 今 + 1, Home: 0, End: タブ々.length - 1 }[出来事.key];
+    if (今 < 0 || 次 === undefined || 出来事.ctrlKey || 出来事.altKey) {
+        return;
+    }
+    出来事.preventDefault();
+    const 移る先 = タブ々[(次 + タブ々.length) % タブ々.length];
+    移る先.focus();
+    移る先.click();
+}
+function 枠を作る(枠の鍵) {
+    let 枠 = 枠々.get(枠の鍵);
+    if (!枠) {
+        const 題 = 要素('button', { type: 'button', role: 'tab', onclick: () => 選ぶ(枠.今) });
+        const 閉じ = 要素('button.閉じる', { type: 'button', onclick: () => 閉じる(枠.今) }, '×');
+        枠 = { 鍵: 枠の鍵, 今: null, 題, 閉じ, 札: 要素('div.タブ', { onauxclick: 出来事 => 出来事.button === 1 && 閉じる(枠.今) }, 題, 閉じ) };
+        枠々.set(枠の鍵, 枠);
+        見出し.append(枠.札);
+    }
+    return 枠;
+}
 function 選ぶ(鍵) {
     選択中 = 鍵;
-    for (const [別, { 場所, 札 }] of 開いた) {
+    const { 枠: 選んだ枠, 題, 先 } = 開いた.get(鍵);
+    if (選んだ枠.今 !== 鍵) {
+        選んだ枠.今 = 鍵;
+        選んだ枠.題.replaceChildren(...[先 && 要素('span.札.' + 対象名[先], {}, 対象名[先]), 題].filter(Boolean));
+        選んだ枠.閉じ.setAttribute('aria-label', 題 + 'を閉じる');
+    }
+    for (const [別, { 場所 }] of 開いた) {
         場所.hidden = 別 !== 鍵;
-        札.classList.toggle('選択', 別 === 鍵);
-        札.firstChild.setAttribute('aria-selected', String(別 === 鍵));
+    }
+    for (const 枠 of 枠々.values()) {
+        const 選んだ = 枠 === 選んだ枠;
+        枠.札.classList.toggle('選択', 選んだ);
+        枠.題.setAttribute('aria-selected', String(選んだ));
+        枠.題.setAttribute('tabindex', 選んだ ? '0' : '-1');
+    }
+    for (const タブ of [選んだ枠.札, 開いた.get(鍵).組のタブ]) {
+        タブ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
     選択を示す();
     新しくする(開いた.get(鍵));
@@ -168,24 +220,30 @@ function 新しくする(項目) {
         項目.操作?.状態が変わった?.()?.catch(() => { });
     }
 }
+/** 上の段のタブを閉じる。まとめた画面もすべて閉じる。閉じられない画面が1つでもあれば、どれも閉じない。 */
 function 閉じる(鍵) {
-    const 項目 = 開いた.get(鍵);
-    if (!項目) {
+    const 枠 = 開いた.get(鍵)?.枠;
+    if (!枠) {
         return;
     }
-    if (項目.操作?.閉じてよいか && !項目.操作.閉じてよいか()) {
-        選ぶ(鍵);
+    const 中の画面 = [...開いた].filter(([, 項目]) => 項目.枠 === 枠);
+    const 残す = 中の画面.find(([, { 操作 }]) => 操作?.閉じてよいか && !操作.閉じてよいか());
+    if (残す) {
+        選ぶ(残す[0]);
         return;
     }
-    項目.操作?.片付ける?.();
-    項目.場所.remove();
-    項目.札.remove();
-    開いた.delete(鍵);
+    for (const [別, { 操作, 場所 }] of 中の画面) {
+        操作?.片付ける?.();
+        場所.remove();
+        開いた.delete(別);
+    }
+    枠.札.remove();
+    枠々.delete(枠.鍵);
     未保存を伝える();
-    if (選択中 === 鍵) {
-        const 残り = [...開いた.keys()].at(-1);
+    if (!開いた.has(選択中)) {
+        const 残り = [...枠々.values()].at(-1);
         if (残り) {
-            選ぶ(残り);
+            選ぶ(残り.今);
         } else {
             開く(未作成 ? '作成' : 'ホーム');
         }
@@ -353,6 +411,7 @@ async function 案内を描く() {
 知らせを受ける('refresh', () => 案内を更新());
 知らせを受ける('sourceChanged', () => 変更を調べる());
 案内.addEventListener('keydown', 案内のキー);
+見出し.addEventListener('keydown', タブのキー);
 知らせを受ける('theme', ({ colors }) => {
     for (const [名前, 値] of Object.entries(colors)) {
         document.documentElement.style.setProperty('--vscode-' + 名前, 値);

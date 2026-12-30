@@ -150,4 +150,34 @@ test('書き出し画面: Oracle を出さず、ビューなども示し、起�
         assert.doesNotMatch(公開.文, /開発用 稼働中/);
         IDE.running = true;
     });
+    await t.test('組になった画面と対象の違いは、上の段の1つのタブにまとめ、閉じるとすべて閉じる', async () => {
+        const 前の数 = 場所々.見出し.子.length;
+        for (const [view, target] of [['状態', 'development'], ['校正', 'development'], ['校正', 'production']]) {
+            知らせる({ type: 'open', view, target });
+            await 待つ();
+        }
+        assert.equal(場所々.見出し.子.length, 前の数 + 1);
+        const 札 = 場所々.見出し.子.at(-1);
+        assert.match(札.文, /運用用 校正の設定/);
+        const 見える = 場所々.本体.子.filter(子 => !子.hidden);
+        assert.equal(見える.length, 1);
+        const 選んだ = 見える[0].全部.filter(子 => 子.属性['aria-selected'] === 'true' || 子['aria-selected'] === 'true');
+        assert.deepEqual(選んだ.map(子 => 子.文), ['校正の設定']);
+
+        // 対象の欄で移っても、タブは増えず、元の画面の欄は元の対象のまま。
+        const 欄 = 見える[0].全部.find(子 => 子.属性['aria-label'] === '対象');
+        欄.value = 'development';
+        欄.処理.change();
+        await 待つ();
+        assert.equal(欄.value, 'production');
+        assert.match(札.文, /開発用 校正の設定/);
+        assert.equal(場所々.見出し.子.length, 前の数 + 1);
+
+        const 画面の数 = 場所々.本体.子.length;
+        札.子.at(-1).処理.click();
+        await 待つ();
+        assert.equal(場所々.見出し.子.length, 前の数);
+        assert.equal(場所々.本体.子.length, 画面の数 - 3);
+        assert.equal(場所々.本体.子.filter(子 => !子.hidden).length, 1);
+    });
 });
