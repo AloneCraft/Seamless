@@ -29,8 +29,8 @@ public sealed class HistoryStore{
     private const byte Kept=2;
     /// <summary><see cref="Kept"/> と同じで、中身より前の版もある。その番号を、中身の後ろの8バイトに置く。</summary>
     private const byte KeptWithOlder=3;
-    private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> latest;
-    private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> old;
+    private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,HistoryRow,RangeLock> latest;
+    private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,HistoryRow,RangeLock> old;
     private readonly ResourceBudget budget;
     private readonly object writes=new();
     private long maximumCommittedVersion;
@@ -109,7 +109,7 @@ public sealed class HistoryStore{
         return value;
     }
     private static (long Version,long Previous,bool Deleted) Header(ReadOnlySpan<byte> value){
-        if(value.Length<ValueHeader||value[16]>KeptWithOlder||value[16]==KeptWithOlder&&value.Length<ValueHeader+8){
+        if(value.Length<ValueHeader||value[16]>KeptWithOlder){
             throw new InvalidDataException("The versioned row format is invalid.");
         }else{
         }
@@ -149,12 +149,16 @@ public sealed class HistoryStore{
         if(value[16]==Kept){
             return EncodeValue(value.AsSpan(ValueHeader),version,-1,false);
         }else if(value[16]==KeptWithOlder){
+            if(value.Length<ValueHeader+8){
+                throw new InvalidDataException("The versioned row format is invalid.");
+            }else{
+            }
             return EncodeValue(value.AsSpan(ValueHeader..^8),version,BinaryPrimitives.ReadInt64LittleEndian(value.AsSpan(^8)),false);
         }else{
             return null;
         }
     }
-    private static bool TryRead(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> table,byte[] key,out byte[] value){
+    private static bool TryRead(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,HistoryRow,RangeLock> table,byte[] key,out byte[] value){
         var use=table.Begin(false);
         try{
             return table.TryGet(use,key,out value!);
@@ -162,7 +166,7 @@ public sealed class HistoryStore{
             table.End(use);
         }
     }
-    private static void Put(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> table,byte[] key,byte[] value){
+    private static void Put(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,HistoryRow,RangeLock> table,byte[] key,byte[] value){
         var use=table.Begin(true);
         try{
             table.Put(use,key,value);
@@ -206,6 +210,18 @@ public sealed class HistoryStore{
             }
         }
     }
+    /// <summary>
+    /// 全件読みで受け取った行の、<paramref name="readVersion"/> の時点の姿。消した行は中身を読み出していないので、消す前の行が要るときだけ引き直す。
+    /// 引き直しは確定番号をたどるので、読み始めた後に足し直されていても、同じ行に着く。
+    /// </summary>
+    private HistoryRecord? VisibleItem(KeyValuePair<byte[],byte[]> item,long readVersion){
+        if(HasKeptRow(item.Value)&&Header(item.Value).Version>readVersion){
+            return this.ReadVisibleRecord(item.Key,readVersion);
+        }else{
+            return this.Visible(item.Key,item.Value,readVersion);
+        }
+    }
+    private static bool HasKeptRow(ReadOnlySpan<byte> value)=>value.Length>=ValueHeader&&value[16] is (Kept or KeptWithOlder);
     /// <summary>確定番号を付けて行を足す。<paramref name="deleted"/> は、消した印を足す。</summary>
     public void AppendCommittedVersion(ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long commitVersion,bool deleted){
         ArgumentOutOfRangeException.ThrowIfNegative(commitVersion);
@@ -280,7 +296,7 @@ public sealed class HistoryStore{
         }
     }
     internal bool Invoke<TStrategy>(ref TStrategy strategy,long readVersion,KeyValuePair<byte[],byte[]> item) where TStrategy:struct,IHistoryStrategy<TStrategy>{
-        if(this.Visible(item.Key,item.Value,readVersion) is {} record){
+        if(this.VisibleItem(item,readVersion) is {} record){
             return TStrategy.Invoke(ref strategy,record.Key,record.Row,record.CommitVersion,record.Deleted);
         }else{
             return true;
@@ -295,7 +311,7 @@ public sealed class HistoryStore{
     /// <summary>始めた時点の最新の行を、<paramref name="count"/> 個に分けて読む列挙。</summary>
     internal IEnumerator<KeyValuePair<byte[],byte[]>>[] OpenParts(int count)=>this.latest.GetSnapshotParts(count);
     internal IEnumerator<KeyValuePair<byte[],byte[]>> OpenItems()=>this.latest.GetSnapshotEnumerator();
-    internal HistoryRecord? VisibleRecord(KeyValuePair<byte[],byte[]> item,long readVersion)=>this.Visible(item.Key,item.Value,readVersion);
+    internal HistoryRecord? VisibleRecord(KeyValuePair<byte[],byte[]> item,long readVersion)=>this.VisibleItem(item,readVersion);
 
     /// <summary>読み手がいないときに呼ぶ。消した行と、古い版を捨てる。</summary>
     public void Reclaim(){
@@ -340,7 +356,36 @@ public sealed class HistoryStore{
         public void Dispose()=>history.old.Dispose();
     }
 
-    /// <summary>バイトの列を、そのまま書く。</summary>
+    /// <summary>キーと行を、そのままのバイトで置く。全件読みでは、消した行に残した中身を写さず、先頭の印だけを渡す。</summary>
+    private readonly struct HistoryRow:IRowStrategy<byte[],byte[],KeyValuePair<byte[],byte[]>>{
+        public static string Kind=>CodecRow<byte[],byte[],RawBytes,RawBytes>.Kind;
+        public static RowShape Describe()=>CodecRow<byte[],byte[],RawBytes,RawBytes>.Describe();
+        public static int Size=>0;
+        public static bool IsCopied=>false;
+        public static bool HasRow=>true;
+        public static int RowAt=>0;
+        public static RowLayout<byte[]>? Layout=>null;
+        public static bool Matches(ref byte row,ref byte[] key)=>throw FixedOnly();
+        public static ulong Hash(ref byte row)=>throw FixedOnly();
+        public static ulong HashKey(ref byte[] key)=>throw FixedOnly();
+        public static void Write(ref byte to,ref byte[] key,ref byte[] row)=>throw FixedOnly();
+        public static byte[] Read(ref byte row)=>throw FixedOnly();
+        public static void Read(ref byte row,ref byte[] to)=>throw FixedOnly();
+        public static void ReadItem(ref byte row,ref KeyValuePair<byte[],byte[]> to)=>throw FixedOnly();
+        public static byte[] ReadKey(ref byte row)=>throw FixedOnly();
+        public static ReadOnlySpan<byte> EncodeKey(ref byte[] key)=>key;
+        public static ReadOnlySpan<byte> EncodeRow(scoped ReadOnlySpan<byte> key,ref byte[] row)=>row;
+        public static byte[] Decode(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest)=>rest.ToArray();
+        public static KeyValuePair<byte[],byte[]> DecodeItem(ReadOnlySpan<byte> key,ReadOnlySpan<byte> rest){
+            if(HasKeptRow(rest)){
+                rest=rest[..ValueHeader];
+            }else{
+            }
+            return new(key.ToArray(),rest.ToArray());
+        }
+        private static NotSupportedException FixedOnly()=>new("A versioned row has no fixed length.");
+    }
+    /// <summary>バイトの列を、そのまま書く。保存の目録に載せる形を、前と同じに保つ。</summary>
     private readonly struct RawBytes:global::Seamless.Collections.Serializers.IStrategy<byte[]>{
         public static ReadOnlySpan<byte> Serialize(ref byte[] value)=>value;
         public static byte[] Deserialize(ReadOnlySpan<byte> bytes)=>bytes.ToArray();

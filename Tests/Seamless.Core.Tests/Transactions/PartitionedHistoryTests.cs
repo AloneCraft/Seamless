@@ -122,6 +122,44 @@ public sealed partial class PartitionedHistoryTests{
         }
     }
 
+    /// <summary>全件読みは、消した行の中身を引き直す。読んでいる途中に消され、足し直されても、始めた時点の行が読める。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScanReadsErasedRowsThatAreAddedAgainWhileItIsOpen(bool updated){
+        using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});
+        var history=store.CreatePartitionedHistory("rows","test");
+        void Append(long version,long? value){
+            for(var key=0;key<Keys;key++){
+                if(value is {} balance){
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(balance+key),version,false);
+                }else{
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),[],version,true);
+                }
+            }
+        }
+        Append(1,100);
+        var read=1L;
+        if(updated){
+            Append(2,200);
+            read=2;
+        }else{
+        }
+        Append(3,null);
+        using var cursor=history.OpenSnapshot(read);
+        var rows=new List<(int Key,long Balance)>();
+        var version=4L;
+        while(cursor.ReadBatch(5) is{Count:>0} batch){
+            rows.AddRange(batch.Select(static record=>(BitConverter.ToInt32(record.Key),BitConverter.ToInt64(record.Row))));
+            Append(version,version*1000);
+            Append(version+1,null);
+            version+=2;
+        }
+        Assert.Equal(Enumerable.Range(0,Keys).Select(key=>(key,read*100+key)),rows.OrderBy(static row=>row.Key));
+        using var last=history.OpenSnapshot(version);
+        Assert.All(last.ReadBatch(Keys),static record=>Assert.True(record.Deleted&&record.Row.Length==0));
+    }
+
     [Fact]
     public void SavedStoreKeepsTheLatestRowsAndTheLargestVersion(){
         var path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"history-"+Guid.NewGuid().ToString("N"));
