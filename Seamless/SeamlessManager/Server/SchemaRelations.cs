@@ -145,16 +145,24 @@ internal static class SchemaRelations{
         if(!edit.ChangeType&&(!SyntaxFacts.IsValidIdentifier(name)||SyntaxFacts.GetKeywordKind(name)!=SyntaxKind.None)){
             throw new ManagementException("Validation","有効な C# の名前を入力してください。");
         }
-        var compilation=DatabaseDesigner.Compilation(before);
+        // クエリの受け手は生成される型なので、生成も通して解析しないと参照を見落とす。
+        var compilation=SchemaRenames.Analyze(before);
         var database=compilation.GetTypeByMetadataName(before.EntryType)!;
         var tables=DatabaseDesigner.ReadRelationshipModel(before).Tables;
         var table=tables.SingleOrDefault(item=>item.Path==path);
         if(table is null){
-            if(edit.Column is not null||edit.ChangeType){throw new ManagementException("NotFound","指定した表がありません。");}
+            if(edit.ChangeType){throw new ManagementException("NotFound","指定した表がありません。");}
+            if(edit.Column is{} member){
+                var rows=tables.Select(item=>RowType(database,item.Path)).ToArray();
+                return SchemaRenames.ResultColumn(before,compilation,rows,path,member,name);
+            }
             var language=RelationalLanguageModel.ForTree(before);
             if(language?.RenameFromTree(before,path,name,true) is{} renamed){return renamed;}
+            if(SchemaRenames.Procedure(before,compilation,path,name) is{} procedure){return procedure;}
             var query=DatabaseDesigner.RenameQuery(before,path,name,compilation);
-            return query with{Source=query.Source with{Files=query.Source.Files.Select((file,i)=>file with{Path=before.Source.Files[i].Path}).ToArray()}};
+            query=query with{Source=query.Source with{Files=query.Source.Files.Select((file,i)=>file with{Path=before.Source.Files[i].Path}).ToArray()}};
+            SchemaRenames.CheckErrors(compilation,query);
+            return query;
         }
         var row=RowType(database,path)??throw new ManagementException("NotFound","行型がありません。");
         var targets=new HashSet<ISymbol>(SymbolEqualityComparer.Default);
@@ -206,29 +214,10 @@ internal static class SchemaRelations{
             }
             targets.Add(owner.GetMembers(table.Name).OfType<IPropertySymbol>().Single());
             targets.Add(row);
+            SchemaRenames.AddGeneratedReaders(targets,before,compilation,table.Name,row);
         }
-        var files=before.Source.Files.Select(file=>{
-            if(!SourceEditor.IsCSharp(file)){return file;}
-            var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
-            var model=compilation.GetSemanticModel(tree);
-            var root=tree.GetRoot();
-            var changes=new List<Microsoft.CodeAnalysis.Text.TextChange>();
-            foreach(var node in root.DescendantNodes()){
-                if(node is PropertyDeclarationSyntax property&&model.GetDeclaredSymbol(property) is{} field&&types.TryGetValue(field,out var type)){
-                    changes.Add(new(property.Type.Span,type.ToString()));
-                    continue;
-                }
-                if(targets.Count==0){continue;}
-                var token=node switch{
-                    TypeDeclarationSyntax declaration when model.GetDeclaredSymbol(declaration) is{} symbol&&targets.Contains(symbol)=>declaration.Identifier,
-                    PropertyDeclarationSyntax declaration when model.GetDeclaredSymbol(declaration) is{} symbol&&targets.Contains(symbol)=>declaration.Identifier,
-                    SimpleNameSyntax simple when model.GetSymbolInfo(simple).Symbol is{} symbol&&targets.Contains(symbol)=>simple.Identifier,
-                    _=>default
-                };
-                if(token.RawKind!=0){changes.Add(new(token.Span,name));}
-            }
-            return changes.Count==0?file:file with{Text=tree.GetText().WithChanges(changes).ToString()};
-        }).ToArray();
+        if(edit.Column is{} renamedColumn&&!edit.ChangeType){SchemaRenames.AddGeneratedKeys(targets,before,row,renamedColumn);}
+        var files=SchemaRenames.Rewrite(before,compilation,targets,types,name);
         var updated=before with{Source=before.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
         if(table.UsesRelation&&RelationalLanguageModel.ForTree(before) is{} relational){
             if(edit.ChangeType){_=RelationalLanguageModel.ForTree(updated);}
@@ -240,6 +229,7 @@ internal static class SchemaRelations{
             throw new ManagementException("Validation","変更した宣言を読み取れません。");
         }
         if(edit.ChangeType){return updated;}
+        SchemaRenames.CheckErrors(compilation,updated);
         return RenameRecords.Append(updated,path,edit.Column,name);
     }
     internal static Task<SourceProjectService.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>

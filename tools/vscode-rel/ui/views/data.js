@@ -52,6 +52,8 @@ export async function ツリー(文脈, システム = false, 受信) {
             事象.dataTransfer.setData('application/x-seamless-column', JSON.stringify([ソース名(物), 行.dataset.column]));
         }
     };
+    // 列の名前を変えられる物。型を変えられるのは表の列だけ。
+    const 列に名前がある = ['Table', 'View', 'TableFunction'];
     const 編集 = (物, 表示, 型か) => {
         if (!表示 || 表示.hidden || 文脈.対象 !== 'development') return;
         const 行 = 表示.closest('.枝,button');
@@ -68,7 +70,11 @@ export async function ツリー(文脈, システム = false, 受信) {
         表示.hidden = true;
         表示.after(欄);
         let 完了 = false;
+        let 閉じた = false;
         const 終了 = () => {
+            // 入力欄を外すと blur が出て、もう一度呼ばれる。
+            if (閉じた) return;
+            閉じた = true;
             完了 = true;
             欄.dispatchEvent(new Event('編集終了'));
             欄.remove();
@@ -172,7 +178,7 @@ export async function ツリー(文脈, システム = false, 受信) {
             const 列の行 = 行.dataset.column !== undefined || 行.classList.contains('列');
             右クリック(出来事, [
                 !列の行 && !物.未反映 && { 文: '開く', 処理: () => { const { 画面, 引数 } = 開く先(物); 文脈.開く(画面, 引数); } },
-                { 文: '定義を開く', 鍵: 'Enter', 処理: () => 定義へ(文脈, ソース名(物), 行.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)) },
+                { 文: '定義を開く', 鍵: 'Enter', 処理: () => 定義へ(文脈, ソース名(物), 物.kind === 'Table' ? 行.dataset.column ?? 列 : 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)) },
                 編集できる && 名前欄 && { 文: '名前を変更', 鍵: 'F2', 処理: () => 編集(物, 名前欄, false) },
                 編集できる && 型欄 && { 文: '型を変更', 処理: () => 編集(物, 型欄, true) }
             ]);
@@ -180,7 +186,7 @@ export async function ツリー(文脈, システム = false, 受信) {
         const 開く = 出来事 => {
             出来事.preventDefault();
             出来事.stopPropagation();
-            定義へ(文脈, ソース名(物), 出来事.currentTarget.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
+            定義へ(文脈, ソース名(物), 物.kind === 'Table' ? 出来事.currentTarget.dataset.column ?? 列 : 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
         };
         return {
             oncontextmenu: 右の操作,
@@ -215,7 +221,7 @@ export async function ツリー(文脈, システム = false, 受信) {
         }
         const 変更 = 変更の印[状態(物)];
         const { 画面, 引数 } = 開く先(物);
-        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), 'data-object': 物.id, type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2 && !物.未反映) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
+        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), 'data-object': 物.id, type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2 && !物.未反映) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction', 'StoredProcedure'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
         if (値だけ(物)) {
             return 要素('div.行', {}, 釦, 定義の釦(物));
         }
@@ -233,7 +239,7 @@ export async function ツリー(文脈, システム = false, 受信) {
                     return;
                 }
                 const 詳細 = 物.ソース表 ? { ...保存, columns: 物.ソース表.columns, keyMembers: 物.ソース表.columns.filter(列 => 列.primaryKey), foreignKeys: 物.ソース表.relations } : 保存;
-                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), 'data-object': 物.id, tabIndex: 0, 'data-column': 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(物.kind === 'Table' ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
+                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), 'data-object': 物.id, tabIndex: 0, 'data-column': 列に名前がある.includes(物.kind) ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(列に名前がある.includes(物.kind) ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
                     制約々(詳細).map(({ 名, 文 }) => 要素('p.枝.列', { title: `${名}: ${文}` }, 要素('span.印', {}, アイコン('確認')), 名, 要素('span.薄い', {}, ' ' + 文))));
             } catch (誤り) {
                 列々.読んだ = false;

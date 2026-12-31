@@ -132,6 +132,8 @@ public static partial class DatabaseDesigner{
             return actual.DeclaringSyntaxReferences.Any(reference=>spans.Any(item=>item.SyntaxTree==reference.SyntaxTree&&item.Span==reference.Span));
         }
     }
+    /// <summary>ビュー・関数が返す1行の型。C# で宣言した問い合わせでなければ null。</summary>
+    internal static ITypeSymbol? QueryResultType(Definition definition,CSharpCompilation compilation,string path)=>FindQueryMember(compilation,definition,path)?.Result;
     // 改名で追従する行型は、選択した問い合わせが所有する宣言に限る。
     internal static INamedTypeSymbol? OwnedQueryResultType(Definition definition,CSharpCompilation compilation,string path){
         if(FindQueryMember(compilation,definition,path) is not{} query){return null;}
