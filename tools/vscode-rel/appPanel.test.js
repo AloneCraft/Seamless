@@ -157,6 +157,38 @@ test('未保存のソースを送り、C# と .rel を一つの履歴で変更�
     await assert.rejects(bridge.schemaBuffers(send, { revision: '1' }), /ソースが変わりました/);
     assert.equal(calls.length, 1);
 });
+test('記録ファイルを新しく作り、Server の参照も一つの履歴で直す。ソリューションの外は直さない', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-rename-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (const role of ['Schema', 'Server', 'Other']) {
+        fs.mkdirSync(path.join(root, 'Test.' + role));
+        fs.writeFileSync(path.join(root, 'Test.' + role, 'Test.' + role + '.csproj'), '');
+        fs.writeFileSync(path.join(root, 'Test.' + role, 'Program.cs'), 'a Old b');
+    }
+    const document = (role, dirty) => ({ uri: { scheme: 'file', fsPath: path.join(root, 'Test.' + role, 'Program.cs') }, isDirty: dirty, positionAt: n => n, getText: () => 'a Old b' });
+    const documents = [document('Server', true)];
+    const applied = [];
+    const { bridge } = create(() => {}, {}, root);
+    Object.assign(bridge.vscode, {
+        Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+        Position: class { },
+        WorkspaceEdit: class {
+            changes = [];
+            replace(uri, range, value) { this.changes.push(['直す', path.relative(root, uri.fsPath), value]); }
+            createFile(uri) { this.changes.push(['作る', path.relative(root, uri.fsPath)]); }
+            insert(uri, position, value) { this.changes.push(['書く', path.relative(root, uri.fsPath), value]); }
+        },
+        workspace: { textDocuments: documents, openTextDocument: uri => documents.find(doc => doc.uri.fsPath === uri.fsPath), applyEdit: edit => { applied.push(...edit.changes); return true; } }
+    });
+    const record = { path: '名前の変更の記録.cs', before: null, after: 'x' };
+    const answer = changes => async (method, params) => {
+        assert.equal(params.documents['../Test.Server/Program.cs'], 'a Old b');
+        return { diagram: { revision: '2' }, changes };
+    };
+    await bridge.schemaBuffers(answer([record, { path: '../Test.Server/Program.cs', before: 'a Old b', after: 'a New b' }]), { revision: '1' });
+    assert.deepEqual(applied, [['作る', path.join('Test.Schema', record.path)], ['書く', path.join('Test.Schema', record.path), 'x'], ['直す', path.join('Test.Server', 'Program.cs'), 'New']]);
+    await assert.rejects(bridge.schemaBuffers(answer([{ path: '../Test.Other/Program.cs', before: 'a Old b', after: 'a New b' }]), { revision: '1' }), /外は編集できません/);
+});
 test('クエリを言語に合わせた未保存のエディターへ開き、既存ファイルを変更しない', async () => {
     const shown = [];
     const { bridge } = create(() => {}, { showTextDocument(doc, options) { shown.push([doc, options]); } });

@@ -159,9 +159,14 @@ class AppBridge {
     schemaDocuments() {
         const { workspace } = this.vscode;
         const root = findProjectFile(this.solutionRoot, 'Schema', '.');
+        // 名前の変更は Server・Client・Migration の参照も直す。パスはどれも Schema から見た形にする。
+        const siblings = ['Server', 'Client', 'Migration'].map(role => path.basename(root).replace(/\.Schema$/, '.' + role));
         function relative(file) {
             const name = path.relative(root, file);
-            return !path.isAbsolute(name) && !name.startsWith('..') && /\.(cs|rel)$/i.test(name) ? name.split(path.sep).join('/') : null;
+            if (path.isAbsolute(name)) return null;
+            const parts = name.split(path.sep);
+            if (parts[0] !== '..') return !name.startsWith('..') && /\.(cs|rel)$/i.test(name) ? parts.join('/') : null;
+            return siblings.includes(parts[1]) && /\.cs$/i.test(name) && !parts.some(part => part === 'bin' || part === 'obj') ? parts.join('/') : null;
         }
         const documents = Object.create(null);
         for (const doc of workspace.textDocuments) {
@@ -246,7 +251,8 @@ class AppBridge {
         const updates = new WorkspaceEdit();
         const loaded = await Promise.all(changes.map(change => {
             const file = path.resolve(root, change.path);
-            if (relative(file) !== change.path || !relative(fs.realpathSync(file))) throw new Error('Schema の外は編集できません。');
+            // これから作るファイルは、まだたどれない。
+            if (relative(file) !== change.path || change.before !== null && !relative(fs.realpathSync(file))) throw new Error('このソリューションの外は編集できません。');
             // before がないのは、名前の変更の記録を新しく作るとき。
             return change.before === null ? null : workspace.openTextDocument(Uri.file(file));
         }));
@@ -280,8 +286,8 @@ class AppBridge {
             });
             // 直る場所を先に見せるため、書き換えずに変更内容だけを返す。
             if (method === 'previewSchemaEdit') {
-                const { changes } = await send('previewSchemaBuffers', { documents: this.schemaDocuments().documents, edit: params });
-                return { changes };
+                const { changes, unresolved } = await send('previewSchemaBuffers', { documents: this.schemaDocuments().documents, edit: params });
+                return { changes, unresolved };
             }
             if (method === 'schemaDiagram' || method === 'editSchemaDiagram') {
                 return await this.schemaBuffers(send, method === 'editSchemaDiagram' ? params : undefined);

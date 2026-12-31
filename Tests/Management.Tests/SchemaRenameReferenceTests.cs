@@ -9,6 +9,7 @@ public sealed class SchemaRenameReferenceTests{
         using System.Linq;
         using Seamless.Database;
         namespace Demo{
+            internal static partial class DatabaseGenerator;
             public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
             public readonly record struct Cheap(int Id,int Amount);
             public static class Queries{
@@ -56,5 +57,49 @@ public sealed class SchemaRenameReferenceTests{
         var before=SchemaRelations.Define(new("1",[new("Schema.cs",Source.Replace("public static int Use(",broken+"public static int Use(",StringComparison.Ordinal))],[]));
         var error=Assert.Throws<ManagementException>(()=>SchemaRelations.EditMember(before,"Product",new("Cost","Price")));
         Assert.Equal("Validation",error.Code);
+    }
+    [Fact]
+    public void TableRenameAlsoRenamesTheGeneratedKeyType(){
+        const string source="""
+            using Seamless.Database;
+            namespace Demo.Tables{
+                public partial struct Item{[Key]public partial int Id{get;}public partial int Price{get;}}
+            }
+            namespace Demo{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
+                    public partial Table<Keys.Item,Tables.Item>Item{get;}
+                }
+            }
+            """;
+        var before=SchemaRelations.Define(new("1",[new("Schema.cs",source)],[]));
+        var updated=Schema(SchemaRelations.EditMember(before,"Item",new("Goods")));
+        Assert.Equal(source.Replace("struct Item{","struct Goods{").Replace("<Keys.Item,Tables.Item>Item{","<Keys.Goods,Tables.Goods>Goods{"),updated);
+    }
+    [Fact]
+    public async Task RenameFollowsReferencesInOtherProjects(){
+        var root=Directory.CreateTempSubdirectory("rename-projects").FullName;
+        foreach(var role in new[]{"Schema","Server","Client","Migration"}){
+            Directory.CreateDirectory(Path.Combine(root,"Demo."+role));
+            File.WriteAllText(Path.Combine(root,"Demo."+role,"Demo."+role+".csproj"),"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><LangVersion>14</LangVersion></PropertyGroup></Project>");
+        }
+        File.WriteAllText(Path.Combine(root,"Demo.slnx"),"<Solution/>");
+        File.WriteAllText(Path.Combine(root,"Demo.Schema","Schema.cs"),Source);
+        const string server="using Demo;\nnamespace Server{static class Use{public static int Sum(Db.IReader q)=>q.Product.Sum(p=>p.Price);}}\n";
+        const string client="namespace Client{static class Use{public static object Read(Missing item)=>item.Price;}}\n";
+        File.WriteAllText(Path.Combine(root,"Demo.Server","Program.cs"),server);
+        File.WriteAllText(Path.Combine(root,"Demo.Client","Program.cs"),client);
+        var projects=DevelopmentProjects.Read(root)!;
+        var opened=await SchemaRelations.PreviewAsync(projects,new([],null),default);
+        var edit=new SchemaDiagramEdit(opened.Diagram.Revision,"Product",Member:new("Cost","Price"));
+        var preview=await SchemaRelations.PreviewAsync(projects,new([],edit),default);
+        var change=Assert.Single(preview.Changes,item=>item.Path=="../Demo.Server/Program.cs");
+        Assert.Equal(server.Replace("p.Price","p.Cost"),change.After);
+        var doubt=Assert.Single(preview.Unresolved);
+        Assert.Equal(("../Demo.Client/Program.cs",1),(doubt.Path,doubt.Line));
+        var saved=await SchemaRelations.ReadAsync(projects,default);
+        await SchemaRelations.EditAsync(projects,edit with{Revision=saved.Revision},default);
+        Assert.Equal(server.Replace("p.Price","p.Cost"),File.ReadAllText(Path.Combine(root,"Demo.Server","Program.cs")));
+        Assert.Equal(client,File.ReadAllText(Path.Combine(root,"Demo.Client","Program.cs")));
     }
 }

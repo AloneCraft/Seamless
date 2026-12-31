@@ -17,9 +17,12 @@ internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKey
 /// <summary>Schema プロジェクトの C# を、関係図として読み書きする。DB には触れない。</summary>
 internal sealed record SchemaBufferRequest(Dictionary<string,string> Documents,SchemaDiagramEdit? Edit);
 internal sealed record SchemaBufferChange(string Path,string? Before,string After);
-internal sealed record SchemaBufferResult(SchemaDiagram Diagram,SchemaBufferChange[] Changes,CatalogObject[] Objects);
+internal sealed record SchemaBufferResult(SchemaDiagram Diagram,SchemaBufferChange[] Changes,CatalogObject[] Objects){
+    /// <summary>名前の変更で、同じ名前を使っているが参照先を確かめられず、直していない場所。</summary>
+    public RenameDoubt[] Unresolved{get;init;}=[];
+}
 internal static class SchemaRelations{
-    private static Definition Change(SourceProjectService.SolutionInput input,Definition before,SchemaDiagramEdit edit){
+    private static Definition Change(SourceProjectService.SolutionInput input,Definition before,SchemaDiagramEdit edit,RenameTargets found){
         if(RevisionOf(input)!=edit.Revision){throw new ManagementException("Conflict","図を開いた後にソースが変わりました。読み直してください。");}
         // 誤りがある間は、読めなかった表や列を無い物として書き換えてしまう。
         if(SyntaxErrors(input) is [var error,..]){
@@ -42,7 +45,7 @@ internal static class SchemaRelations{
         return edit switch{
             {Positions:{Count:>0} positions,Member:null,Add:null,Remove:null,Move:null,Rename:null}=>EditPositions(before,positions),
             {Positions:not null}=>throw new ManagementException("InvalidRequest","位置変更だけを指定してください。"),
-            {Member:{} member,Add:null,Remove:null,Move:null,Rename:null}=>EditMember(before,edit.Table,member),
+            {Member:{} member,Add:null,Remove:null,Move:null,Rename:null}=>EditMember(before,edit.Table,member,found),
             {Member:not null}=>throw new ManagementException("InvalidRequest","編集対象を1つ指定してください。"),
             {Add:{} relation,Remove:null,Move:null,Rename:null}=>Add(before,edit.Table,relation),
             {Add:null,Remove:{} name,Move:null,Rename:null}=>Remove(before,edit.Table,name),
@@ -64,7 +67,8 @@ internal static class SchemaRelations{
         var source=input.Source;
         var before=Define(source);
         if(request.Edit is not{} edit){return new(Create(input,before,SyntaxErrors(input)),[],DatabaseDesigner.Objects(before));}
-        var after=Change(input,before,edit);
+        var found=new RenameTargets();
+        var after=Change(input,before,edit,found);
         // 名前の変更の記録は、最初の変更で新しいファイルになる。
         var texts=source.Files.ToDictionary(file=>file.Path,file=>file.Text,StringComparer.Ordinal);
         var updates=after.Source.Files.Select(file=>new SchemaBufferChange(file.Path,texts.GetValueOrDefault(file.Path),file.Text))
@@ -72,7 +76,8 @@ internal static class SchemaRelations{
         var next=input with{Source=after.Source,Hashes=after.Source.Files.Select(file=>ManagementJson.Hash(new{file.Path,file.Text})).ToArray()};
         var errors=SyntaxErrors(next);
         if(errors.Length!=0){throw new ManagementException("Validation",errors[0].Message);}
-        return new(Create(next,after,errors),updates,DatabaseDesigner.Objects(after));
+        var others=SchemaRenames.OtherProjects(projects,found,after,request.Documents);
+        return new(Create(next,after,errors),[..updates,..others.Changes],DatabaseDesigner.Objects(after)){Unresolved=others.Unresolved};
     }
     internal static async Task<SchemaDiagram> ReadAsync(DevelopmentProjects projects,CancellationToken cancellation){
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
@@ -87,7 +92,9 @@ internal static class SchemaRelations{
     internal static async Task<SchemaDiagram> EditAsync(DevelopmentProjects projects,SchemaDiagramEdit edit,CancellationToken cancellation){
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
         var before=Define(input.Source);
-        var after=Change(input,before,edit);
+        var found=new RenameTargets();
+        var after=Change(input,before,edit,found);
+        var others=SchemaRenames.OtherProjects(projects,found,after,new Dictionary<string,string>());
         var changes=new List<(string Path,string? Hash,byte[] Original,byte[] Updated)>();
         for(var index=0;index<input.Files.Length;index++){
             if(after.Source.Files[index].Text==before.Source.Files[index].Text){continue;}
@@ -99,6 +106,12 @@ internal static class SchemaRelations{
         foreach(var file in after.Source.Files.Skip(input.Files.Length)){
             var path=Path.Combine(Path.GetDirectoryName(projects.SchemaProject)!,file.Path);
             changes.Add((path,null,[],new UTF8Encoding(false).GetBytes(file.Text)));
+        }
+        foreach(var change in others.Changes){
+            var path=Path.GetFullPath(change.Path,projects.SchemaDirectory);
+            var original=await File.ReadAllBytesAsync(path,cancellation).ConfigureAwait(false);
+            var encoding=new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.Preamble));
+            changes.Add((path,SourceProjectService.HashSourceFile(path),original,[..encoding.GetPreamble(),..encoding.GetBytes(change.After)]));
         }
         var written=0;
         try{
@@ -140,7 +153,7 @@ internal static class SchemaRelations{
         }
         return definition;
     }
-    internal static Definition EditMember(Definition before,string path,SchemaMemberEdit edit){
+    internal static Definition EditMember(Definition before,string path,SchemaMemberEdit edit,RenameTargets? found=null){
         var name=edit.Value.Trim();
         if(!edit.ChangeType&&(!SyntaxFacts.IsValidIdentifier(name)||SyntaxFacts.GetKeywordKind(name)!=SyntaxKind.None)){
             throw new ManagementException("Validation","有効な C# の名前を入力してください。");
@@ -154,11 +167,12 @@ internal static class SchemaRelations{
             if(edit.ChangeType){throw new ManagementException("NotFound","指定した表がありません。");}
             if(edit.Column is{} member){
                 var rows=tables.Select(item=>RowType(database,item.Path)).ToArray();
-                return SchemaRenames.ResultColumn(before,compilation,rows,path,member,name);
+                return SchemaRenames.ResultColumn(before,compilation,rows,path,member,name,found);
             }
             var language=RelationalLanguageModel.ForTree(before);
             if(language?.RenameFromTree(before,path,name,true) is{} renamed){return renamed;}
-            if(SchemaRenames.Procedure(before,compilation,path,name) is{} procedure){return procedure;}
+            if(SchemaRenames.Procedure(before,compilation,path,name,found) is{} procedure){return procedure;}
+            found?.Set(compilation,DatabaseDesigner.QuerySymbols(before,compilation,path),name);
             var query=DatabaseDesigner.RenameQuery(before,path,name,compilation);
             query=query with{Source=query.Source with{Files=query.Source.Files.Select((file,i)=>file with{Path=before.Source.Files[i].Path}).ToArray()}};
             SchemaRenames.CheckErrors(compilation,query);
@@ -212,11 +226,15 @@ internal static class SchemaRelations{
             if(name=="Database"||owner.GetMembers(name).Length>0||row.ContainingNamespace.GetTypeMembers(name).Length>0){
                 throw new ManagementException("Conflict","同じ名前の表か型があります。");
             }
-            targets.Add(owner.GetMembers(table.Name).OfType<IPropertySymbol>().Single());
+            var declared=owner.GetMembers(table.Name).OfType<IPropertySymbol>().Single();
+            targets.Add(declared);
             targets.Add(row);
+            // キーの型を行の型の名前に合わせて生成しているときは、キーの型の名前も変わる。
+            if(declared.Type is INamedTypeSymbol{TypeArguments:[INamedTypeSymbol key,_]}&&key.Name==row.Name&&SchemaRenames.IsGenerated(before,key)){targets.Add(key);}
             SchemaRenames.AddGeneratedReaders(targets,before,compilation,table.Name,row);
         }
         if(edit.Column is{} renamedColumn&&!edit.ChangeType){SchemaRenames.AddGeneratedKeys(targets,before,row,renamedColumn);}
+        if(!edit.ChangeType){found?.Set(compilation,targets,name);}
         var files=SchemaRenames.Rewrite(before,compilation,targets,types,name);
         var updated=before with{Source=before.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
         if(table.UsesRelation&&RelationalLanguageModel.ForTree(before) is{} relational){

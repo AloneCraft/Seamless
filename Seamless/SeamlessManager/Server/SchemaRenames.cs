@@ -3,13 +3,14 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management.Server;
 /// <summary>一覧からの名前の変更で、宣言と参照を書き換える。</summary>
-internal static class SchemaRenames{
+internal static partial class SchemaRenames{
     internal static CSharpCompilation Analyze(Definition definition)=>new RuntimeCompiler().CompileSchemaForCodeAssistance(definition.Source);
     /// <summary>書き換えでコンパイルエラーが増えるときは、直しきれない参照があるので変更しない。</summary>
-    internal static void CheckErrors(CSharpCompilation before,Definition updated){
+    internal static void CheckErrors(CSharpCompilation before,Definition updated)=>CheckAddedErrors(before,Analyze(updated));
+    private static void CheckAddedErrors(CSharpCompilation before,CSharpCompilation after){
         static Diagnostic[] Errors(CSharpCompilation compilation)=>compilation.GetDiagnostics().Where(item=>item.Severity==DiagnosticSeverity.Error).ToArray();
         var previous=Errors(before).GroupBy(item=>item.Id).ToDictionary(group=>group.Key,group=>group.Count());
-        var added=Errors(Analyze(updated)).GroupBy(item=>item.Id).FirstOrDefault(group=>group.Count()>previous.GetValueOrDefault(group.Key));
+        var added=Errors(after).GroupBy(item=>item.Id).FirstOrDefault(group=>group.Count()>previous.GetValueOrDefault(group.Key));
         if(added is null){return;}
         throw new ManagementException("Validation","直しきれない参照があるため変更しません。"+added.Last().GetMessage());
     }
@@ -44,7 +45,7 @@ internal static class SchemaRenames{
                     target.DeclaringSyntaxReferences.Any(item=>item.SyntaxTree==reference.SyntaxTree&&item.Span==reference.Span)));
             }
         }).ToArray();
-    private static bool IsGenerated(Definition definition,ISymbol symbol)=>symbol.DeclaringSyntaxReferences.Length>0&&
+    internal static bool IsGenerated(Definition definition,ISymbol symbol)=>symbol.DeclaringSyntaxReferences.Length>0&&
         symbol.DeclaringSyntaxReferences.All(reference=>definition.Source.Files.All(file=>file.Path!=reference.SyntaxTree.FilePath));
     /// <summary>生成される受け手の、同じ表を指すプロパティ。</summary>
     internal static void AddGeneratedReaders(HashSet<ISymbol> targets,Definition definition,CSharpCompilation compilation,string table,INamedTypeSymbol row){
@@ -63,7 +64,7 @@ internal static class SchemaRenames{
             foreach(var property in type.GetMembers(column).OfType<IPropertySymbol>().Where(item=>IsGenerated(definition,item))){targets.Add(property);}
         }
     }
-    internal static Definition ResultColumn(Definition definition,CSharpCompilation compilation,IReadOnlyCollection<INamedTypeSymbol?> tableRows,string path,string column,string name){
+    internal static Definition ResultColumn(Definition definition,CSharpCompilation compilation,IReadOnlyCollection<INamedTypeSymbol?> tableRows,string path,string column,string name,RenameTargets? found){
         if(DatabaseDesigner.QueryResultType(definition,compilation,path) is not INamedTypeSymbol row){
             throw new ManagementException("Unsupported","この列の名前は一覧から変えられません。ソースで直してください。");
         }
@@ -77,10 +78,11 @@ internal static class SchemaRenames{
         // 位置指定の record では、引数の名前が列の名前になる。
         foreach(var parameter in row.InstanceConstructors.SelectMany(item=>item.Parameters).Where(item=>item.Name==column&&
             item.DeclaringSyntaxReferences.Any(reference=>reference.GetSyntax().Parent?.Parent is RecordDeclarationSyntax))){targets.Add(parameter);}
+        found?.Set(compilation,targets,name);
         return Apply(definition,compilation,targets,name);
     }
     /// <summary>path が手続きでなければ null。</summary>
-    internal static Definition? Procedure(Definition definition,CSharpCompilation compilation,string path,string name){
+    internal static Definition? Procedure(Definition definition,CSharpCompilation compilation,string path,string name,RenameTargets? renaming){
         var separator=path.LastIndexOf('.');
         var schema=path[..Math.Max(0,separator)];
         var old=path[(separator+1)..];
@@ -98,6 +100,7 @@ internal static class SchemaRenames{
         if(found.Length>1){throw new ManagementException("Validation","同じ名前の手続きが複数あり、対象を決められません。");}
         if(old==name){return definition;}
         if(found[0].ContainingType.GetMembers(name).Length>0){throw new ManagementException("Conflict","同じ名前の手続きかメンバーがあります。");}
+        renaming?.Set(compilation,[found[0]],name);
         return Apply(definition,compilation,new(SymbolEqualityComparer.Default){found[0]},name);
     }
     private static Definition Apply(Definition definition,CSharpCompilation compilation,HashSet<ISymbol> targets,string name){

@@ -130,13 +130,13 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             var parameters=this.WithConnection(message["params"]);
             // 直る場所を先に見せるため、書き換えずに変更内容だけを返す。
             if(method=="previewSchemaEdit"){
-                var preview=new JObject{["documents"]=this.host.SchemaDocuments(this.ProjectFolder("Schema")),["edit"]=parameters??throw new InvalidDataException("変更を指定してください。")};
+                var preview=new JObject{["documents"]=this.EditableDocuments(this.ProjectFolder("Schema")),["edit"]=parameters??throw new InvalidDataException("変更を指定してください。")};
                 var proposed=await this.send("previewSchemaBuffers",preview,source.Token,target,Progress,false);
-                return new JObject{["changes"]=proposed?["changes"] as JArray??throw new InvalidDataException("スキーマの解析結果が不正です。")};
+                return new JObject{["changes"]=proposed?["changes"] as JArray??throw new InvalidDataException("スキーマの解析結果が不正です。"),["unresolved"]=proposed["unresolved"]};
             }
             if(method is "schemaDiagram" or "editSchemaDiagram"){
                 var folder=this.ProjectFolder("Schema");
-                var documents=this.host.SchemaDocuments(folder);
+                var documents=this.EditableDocuments(folder);
                 var request=new JObject{["documents"]=documents};
                 if(method=="editSchemaDiagram"){request["edit"]=parameters??throw new InvalidDataException("変更を指定してください。");}
                 var result=await this.send("previewSchemaBuffers",request,source.Token,target,Progress,false);
@@ -145,7 +145,7 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                 if(result?["diagram"] is not JObject diagram||result["changes"] is not JArray changes){throw new InvalidDataException("スキーマの解析結果が不正です。");}
                 if(changes.Count!=0){
                     if(method!="editSchemaDiagram"){throw new InvalidDataException("読み取り要求に変更が含まれています。");}
-                    if(!JToken.DeepEquals(documents,this.host.SchemaDocuments(folder))){throw new InvalidOperationException("編集中にソースが変わりました。読み直してください。");}
+                    if(!JToken.DeepEquals(documents,this.EditableDocuments(folder))){throw new InvalidOperationException("編集中にソースが変わりました。読み直してください。");}
                     var files=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     var edits=new List<(string Path,string Before,string After)>();
                     foreach(var change in changes){
@@ -153,8 +153,8 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                         // before がないのは、名前の変更の記録を新しく作るとき。ほかの名前のファイルは作らせない。
                         var created=change["before"]?.Type==JTokenType.Null&&relative=="名前の変更の記録.cs"&&!File.Exists(Path.Combine(folder,relative));
                         if(created){File.WriteAllText(Path.Combine(folder,relative),"");}
-                        var path=this.SourceFile("Schema",relative);
-                        if(SchemaPath(folder,path)!=relative||!files.Add(path)||!created&&change["before"]?.Type!=JTokenType.String||change["after"]?.Type!=JTokenType.String){
+                        var path=this.EditableFile(folder,relative);
+                        if(!files.Add(path)||!created&&change["before"]?.Type!=JTokenType.String||change["after"]?.Type!=JTokenType.String){
                             throw new InvalidDataException("スキーマの変更対象が不正です。");
                         }
                         edits.Add((path,created?"":(string)change["before"],(string)change["after"]));
@@ -249,6 +249,33 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
         }
     }
     private string ProjectFolder(string role)=>FindProjectFolder(this.solutionRoot,role)??throw new FileNotFoundException(role+" プロジェクトが見つかりません。");
+    // 名前の変更は Server・Client・Migration の参照も直す。パスはどれも Schema から見た形にする。
+    private IEnumerable<(string Folder,string Prefix)> SiblingFolders(){
+        foreach(var role in new[]{"Server","Client","Migration"}){
+            var sibling=FindProjectFolder(this.solutionRoot,role);
+            if(sibling!=null){yield return (sibling,"../"+Path.GetFileName(sibling)+"/");}
+        }
+    }
+    private JObject EditableDocuments(string schema){
+        var documents=this.host.SchemaDocuments(schema);
+        foreach(var (sibling,prefix) in this.SiblingFolders()){
+            foreach(var item in this.host.SchemaDocuments(sibling).Properties()){documents[prefix+item.Name]=item.Value;}
+        }
+        return documents;
+    }
+    private string EditableFile(string schema,string file){
+        var owner=schema;
+        var name=file??"";
+        foreach(var (sibling,prefix) in this.SiblingFolders()){
+            if(name.StartsWith(prefix,StringComparison.Ordinal)){
+                owner=sibling;
+                name=name.Substring(prefix.Length);
+            }
+        }
+        var full=Path.GetFullPath(Path.Combine(owner,name));
+        if(SchemaPath(owner,full)!=name){throw new InvalidDataException("スキーマの変更対象が不正です。");}
+        return full;
+    }
     private string SourceFile(string project,string file){
         if(project!="Schema"&&project!="Migration"){throw new InvalidOperationException("開けないプロジェクトです: "+project);}
         var root=this.ProjectFolder(project)+Path.DirectorySeparatorChar;

@@ -86,7 +86,7 @@ internal static class SeamlessDbAppTests{
                 var changes=new JArray();
                 if(mode!="read"){
                     changes.Add(new JObject{["path"]="Views.cs",["before"]="編集中",["after"]="更新"});
-                    changes.Add(new JObject{["path"]=mode=="outside"?"../Shop.slnx":"Data.rel",["before"]="注文",["after"]="受注"});
+                    changes.Add(new JObject{["path"]=mode=="outside"?"../Shop.slnx":mode=="server"?"../Shop.Server/Program.cs":"Data.rel",["before"]="注文",["after"]="受注"});
                 }
                 if(mode=="stale"){host.Documents["Views.cs"]="新しい文";}
                 return new JObject{["diagram"]=new JObject{["revision"]="1"},["objects"]=new JArray("受注"),["changes"]=changes};
@@ -131,10 +131,13 @@ internal static class SeamlessDbAppTests{
         Check(proposed.Value<bool>("ok")&&((JArray)proposed["result"]["changes"]).Count==2&&host.Applied==0,"確認の前に書き換えました。");
         Check(!(await Host(read)).Value<bool>("ok")&&host.Applied==0,"読み取りで書き込みました。");
         Check((await Host(edit)).Value<bool>("ok")&&host.Applied==1&&(string)sent.Last().Parameters["edit"]["revision"]=="1","複数ファイルを一括で渡せません。");
+        File.WriteAllText(Path.Combine(root,"Shop.Server","Program.cs"),"注文");
+        mode="server";
+        Check((await Host(edit)).Value<bool>("ok")&&host.Applied==2,"Server の参照を直せません。");
         mode="outside";
-        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"範囲外を含む編集を受け付けました。");
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==2,"範囲外を含む編集を受け付けました。");
         mode="stale";
-        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"競合した編集を適用しました。");
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==2,"競合した編集を適用しました。");
         posted.Clear();
         bridge.SchemaChanged();
         Check((string)posted.Single()["type"]=="schemaChanged","編集中の変更を通知できません。");

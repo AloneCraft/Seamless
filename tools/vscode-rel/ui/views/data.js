@@ -108,12 +108,16 @@ export async function ツリー(文脈, システム = false, 受信) {
                 }
                 const 変更 = { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } };
                 if (!型か) {
-                    const { changes } = await 文脈.要求('previewSchemaEdit', 変更);
+                    const { changes, unresolved = [] } = await 文脈.要求('previewSchemaEdit', 変更);
                     // ほかの所へ移って入力を取り消したときは、何もしない。
                     if (!欄.isConnected) return;
                     const 場所 = 直る場所(changes);
                     // 宣言の1行だけなら、使っている場所はない。
-                    if (場所.length > 1 && !await 確認('使っている場所も直します', 要素('div.直る場所', {}, 場所.map(({ path, line, before, after }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span.前', {}, before), 要素('span', {}, after)))), [{ 文: 場所.length + 'か所を直す', 値: true }])) {
+                    const 本文 = 要素('div.直る場所', {},
+                        場所.map(({ path, line, before, after }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span.前', {}, before), 要素('span', {}, after))),
+                        unresolved.length > 0 && 要素('h2', {}, '直せたか分からない場所（自分で確かめてください）'),
+                        unresolved.map(({ path, line, text }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span', {}, text))));
+                    if ((場所.length > 1 || unresolved.length > 0) && !await 確認('使っている場所も直します', 本文, [{ 文: 場所.length + 'か所を直す', 値: true }])) {
                         終了();
                         return;
                     }
