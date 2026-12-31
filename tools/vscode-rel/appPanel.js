@@ -247,11 +247,18 @@ class AppBridge {
         const loaded = await Promise.all(changes.map(change => {
             const file = path.resolve(root, change.path);
             if (relative(file) !== change.path || !relative(fs.realpathSync(file))) throw new Error('Schema の外は編集できません。');
-            return workspace.openTextDocument(Uri.file(file));
+            // before がないのは、名前の変更の記録を新しく作るとき。
+            return change.before === null ? null : workspace.openTextDocument(Uri.file(file));
         }));
         if (proposal && (proposal.doc.isClosed || proposal.doc.getText() !== proposal.after)) throw new Error('確認中にソースが変わりました。読み直してください。');
         loaded.forEach((doc, i) => {
             const { before, after } = changes[i];
+            if (!doc) {
+                const uri = Uri.file(path.resolve(root, changes[i].path));
+                updates.createFile(uri);
+                updates.insert(uri, new this.vscode.Position(0, 0), after);
+                return;
+            }
             if (doc.isClosed || doc.getText() !== before) throw new Error('編集中にソースが変わりました。読み直してください。');
             let start = 0, end = 0;
             while (start < before.length && before[start] === after[start]) start++;
@@ -260,7 +267,7 @@ class AppBridge {
         });
         if (!await workspace.applyEdit(updates)) throw new Error('エディターに変更を適用できませんでした。');
         this.lastDiagram = diagram;
-        loaded.forEach((doc, i) => this.schemaTexts.set(doc, changes[i].after));
+        loaded.forEach((doc, i) => { if (doc) this.schemaTexts.set(doc, changes[i].after); });
         if (proposal) this.schemaTexts.set(proposal.doc, proposal.after);
         return diagram;
     }

@@ -43,6 +43,10 @@ public sealed class SchemaRelationsTests{
         var table=SchemaRelations.EditMember(before,"Product",new("Article"));
         var column=SchemaRelations.EditMember(table,"Article",new("Title","Name"));
         var renamed=SchemaRelations.EditMember(column,"Visible",new("Available"));
+        var record=renamed.Source.Files.Single(file=>file.Path=="名前の変更の記録.cs").Text;
+        Assert.Contains("\"Product\",null,\"Article\")]",record,StringComparison.Ordinal);
+        Assert.Contains("\"Article\",\"Name\",\"Title\")]",record,StringComparison.Ordinal);
+        Assert.DoesNotContain("Available",record,StringComparison.Ordinal);
         var updated=renamed.Source.Files.Single(file=>file.Path=="Data.rel").Text;
         Assert.Equal(rel.Replace("    Product","    Article",StringComparison.Ordinal)
             .Replace("Name == \"Product\"","Title == \"Product\"",StringComparison.Ordinal)
@@ -62,15 +66,21 @@ public sealed class SchemaRelationsTests{
         Assert.Contains("OwnerId",dirty.Split('\n')[position.Line-1],StringComparison.Ordinal);
         var edit=new SchemaDiagramEdit(opened.Diagram.Revision,"Children",Member:new("AccountId","OwnerId"));
         var preview=await SchemaRelations.PreviewAsync(projects,new(buffers,edit),default);
-        var change=Assert.Single(preview.Changes);
+        Assert.Equal(2,preview.Changes.Length);
+        var change=Assert.Single(preview.Changes,item=>item.Path=="Children.cs");
         Assert.Equal(dirty,change.Before);
         Assert.Equal(dirty.Replace("OwnerId","AccountId",StringComparison.Ordinal),change.After);
+        var record=Assert.Single(preview.Changes,item=>item.Path=="名前の変更の記録.cs");
+        Assert.Null(record.Before);
+        Assert.Contains("\"Children\",\"OwnerId\",\"AccountId\")]",record.After,StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(folder,record.Path)));
         buffers["Children.cs"]=change.After;
-        var reopened=await SchemaRelations.PreviewAsync(projects,new(buffers,null),default);
-        Assert.Equal(preview.Diagram.Revision,reopened.Diagram.Revision);
         var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.PreviewAsync(projects,new(buffers,edit),default));
         Assert.Equal("Conflict",error.Code);
         Assert.Equal(Children,File.ReadAllText(Path.Combine(folder,"Children.cs")));
+        var saved=await SchemaRelations.ReadAsync(projects,default);
+        await SchemaRelations.EditAsync(projects,new(saved.Revision,"Children",Member:new("AccountId","ParentId")),default);
+        Assert.Contains("\"Children\",\"ParentId\",\"AccountId\")]",File.ReadAllText(Path.Combine(folder,record.Path)),StringComparison.Ordinal);
     }
     private const string Database="""
         using Seamless.Database;

@@ -150,11 +150,14 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                     var edits=new List<(string Path,string Before,string After)>();
                     foreach(var change in changes){
                         var relative=change.Value<string>("path");
+                        // before がないのは、名前の変更の記録を新しく作るとき。ほかの名前のファイルは作らせない。
+                        var created=change["before"]?.Type==JTokenType.Null&&relative=="名前の変更の記録.cs"&&!File.Exists(Path.Combine(folder,relative));
+                        if(created){File.WriteAllText(Path.Combine(folder,relative),"");}
                         var path=this.SourceFile("Schema",relative);
-                        if(SchemaPath(folder,path)!=relative||!files.Add(path)||change["before"]?.Type!=JTokenType.String||change["after"]?.Type!=JTokenType.String){
+                        if(SchemaPath(folder,path)!=relative||!files.Add(path)||!created&&change["before"]?.Type!=JTokenType.String||change["after"]?.Type!=JTokenType.String){
                             throw new InvalidDataException("スキーマの変更対象が不正です。");
                         }
-                        edits.Add((path,(string)change["before"],(string)change["after"]));
+                        edits.Add((path,created?"":(string)change["before"],(string)change["after"]));
                     }
                     this.host.ApplySchemaChanges(edits);
                 }

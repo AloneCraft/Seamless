@@ -16,7 +16,7 @@ internal sealed record SchemaMemberEdit(string Value,string? Column=null,bool Ch
 internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKeyDesign? Add=null,string? Remove=null,int[]? Move=null,SchemaRelationRename? Rename=null,SchemaMemberEdit? Member=null,Dictionary<string,int[]?>? Positions=null,SchemaMapping[]? Mappings=null);
 /// <summary>Schema プロジェクトの C# を、関係図として読み書きする。DB には触れない。</summary>
 internal sealed record SchemaBufferRequest(Dictionary<string,string> Documents,SchemaDiagramEdit? Edit);
-internal sealed record SchemaBufferChange(string Path,string Before,string After);
+internal sealed record SchemaBufferChange(string Path,string? Before,string After);
 internal sealed record SchemaBufferResult(SchemaDiagram Diagram,SchemaBufferChange[] Changes,CatalogObject[] Objects);
 internal static class SchemaRelations{
     private static Definition Change(SourceProjectService.SolutionInput input,Definition before,SchemaDiagramEdit edit){
@@ -65,7 +65,9 @@ internal static class SchemaRelations{
         var before=Define(source);
         if(request.Edit is not{} edit){return new(Create(input,before,SyntaxErrors(input)),[],DatabaseDesigner.Objects(before));}
         var after=Change(input,before,edit);
-        var updates=after.Source.Files.Select((file,i)=>new SchemaBufferChange(file.Path,source.Files[i].Text,file.Text))
+        // 名前の変更の記録は、最初の変更で新しいファイルになる。
+        var texts=source.Files.ToDictionary(file=>file.Path,file=>file.Text,StringComparer.Ordinal);
+        var updates=after.Source.Files.Select(file=>new SchemaBufferChange(file.Path,texts.GetValueOrDefault(file.Path),file.Text))
             .Where(change=>change.Before!=change.After).ToArray();
         var next=input with{Source=after.Source,Hashes=after.Source.Files.Select(file=>ManagementJson.Hash(new{file.Path,file.Text})).ToArray()};
         var errors=SyntaxErrors(next);
@@ -86,7 +88,7 @@ internal static class SchemaRelations{
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
         var before=Define(input.Source);
         var after=Change(input,before,edit);
-        var changes=new List<(string Path,string Hash,byte[] Original,byte[] Updated)>();
+        var changes=new List<(string Path,string? Hash,byte[] Original,byte[] Updated)>();
         for(var index=0;index<input.Files.Length;index++){
             if(after.Source.Files[index].Text==before.Source.Files[index].Text){continue;}
             var path=input.Files[index].FullPath;
@@ -94,11 +96,15 @@ internal static class SchemaRelations{
             var encoding=new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.Preamble));
             changes.Add((path,input.Hashes[index],original,[..encoding.GetPreamble(),..encoding.GetBytes(after.Source.Files[index].Text)]));
         }
+        foreach(var file in after.Source.Files.Skip(input.Files.Length)){
+            var path=Path.Combine(Path.GetDirectoryName(projects.SchemaProject)!,file.Path);
+            changes.Add((path,null,[],new UTF8Encoding(false).GetBytes(file.Text)));
+        }
         var written=0;
         try{
             foreach(var change in changes){
                 cancellation.ThrowIfCancellationRequested();
-                if(SourceProjectService.HashSourceFile(change.Path)!=change.Hash){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
+                if(change.Hash is null?File.Exists(change.Path):SourceProjectService.HashSourceFile(change.Path)!=change.Hash){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
                 Replace(change.Path,change.Updated);
                 written++;
             }
@@ -108,7 +114,8 @@ internal static class SchemaRelations{
                 var change=changes[i];
                 try{
                     if(!File.ReadAllBytes(change.Path).AsSpan().SequenceEqual(change.Updated)){throw new IOException("外部の変更を保護したため復元できません: "+change.Path);}
-                    Replace(change.Path,change.Original);
+                    if(change.Hash is null){File.Delete(change.Path);}
+                    else{Replace(change.Path,change.Original);}
                 }catch(Exception rollback){errors.Add(rollback);}
             }
             if(errors.Count>1){throw new AggregateException(errors);}
@@ -232,7 +239,8 @@ internal static class SchemaRelations{
         if(result is null||edit.Column is not null&&!result.Columns.Any(item=>item.Name==(edit.ChangeType?edit.Column:name))){
             throw new ManagementException("Validation","変更した宣言を読み取れません。");
         }
-        return updated;
+        if(edit.ChangeType){return updated;}
+        return RenameRecords.Append(updated,path,edit.Column,name);
     }
     internal static Task<SourceProjectService.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
         SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation);

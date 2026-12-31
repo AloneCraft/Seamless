@@ -8,7 +8,8 @@ import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制�
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
 /** 変更の前と後で違う行。行の数が変わるファイルは、違う範囲をまとめて1つにする。 */
 export function 直る場所(changes) {
-    return changes.flatMap(({ path, before, after }) => {
+    // 名前の変更の記録は、使っている場所ではない。
+    return changes.filter(({ path }) => path !== '名前の変更の記録.cs').flatMap(({ path, before, after }) => {
         const 前 = before.split(/\r?\n/);
         const 後 = after.split(/\r?\n/);
         if (前.length === 後.length) {
