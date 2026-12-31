@@ -143,7 +143,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     }
                     var snapshot=++this.version;
                     foreach(var part in parts){
-                        part.Begin(snapshot);
+                        part.Begin(snapshot,parts[0]);
                     }
                 }finally{
                     this.ExitGate();
@@ -155,7 +155,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     lock(this.cursors){
                         var snapshot=Interlocked.Increment(ref this.version);
                         foreach(var part in parts){
-                            part.Begin(snapshot);
+                            part.Begin(snapshot,parts[0]);
                         }
                     }
                 }finally{
@@ -168,8 +168,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             throw;
         }
-        foreach(var part in parts){
-            part.Ready();
+        for(var i=0;i<parts.Length;i++){
+            parts[i].Ready();
+            if(parts.Length!=1){
+                parts[i].TakePlan(i,parts.Length);
+            }else{
+            }
         }
     }
     /// <summary>読む側の錠を取る。塊を写す置き場の分を、先に借りてから入る。</summary>
@@ -226,20 +230,36 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         internal long Snapshot{get;private set;}
         /// <summary>写しながら読む列挙が、置き場の分のメモリを借りている使用区間。</summary>
         internal virtual Usage CopyUsage=>throw new InvalidOperationException("This enumeration does not copy the blocks.");
-        protected void Start(long snapshot){
+        /// <param name="first">分けて読む仲間の、最初の列挙。ファイルの塊の一覧は、これが作る。</param>
+        protected void Start(long snapshot,Cursor first){
             this.partitions=this.table.partitions;
             for(var i=0;i<this.ends.Length;i++){
                 var p=this.partitions[i];
                 this.ends[i]=(p.Current,p.Blocks[p.Current].Used);
             }
             this.Snapshot=snapshot;
+            if(first==this){
+                this.PlanFiles();
+            }else if(first.marks is {} marks){
+                this.plan=first.plan;
+                this.endPlan=first.endPlan;
+                this.marks=Array.ConvertAll(marks,static each=>(byte[]?)each?.Clone());
+            }else{
+            }
         }
         /// <summary>この行がまだ先にあるか。通り過ぎた行と、開いた後に足された行は false。</summary>
         internal bool WillRead(Partition p,int block,int offset){
-            if(p.Number<this.partition||p.Number>=this.last||this.partitions[p.Number]!=p||p.Blocks[block].Born>=this.Snapshot){
+            if(this.partitions[p.Number]!=p||p.Blocks[block].Born>=this.Snapshot){
                 return false;
             }else if(this.ends[p.Number].Block==block&&offset>=this.ends[p.Number].Used){
                 return false;
+            }else if(this.MarkOf(p.Number,block) is var mark&&mark==Planned){
+                return true;
+            }else if((mark==Passed)!=this.inFiles||p.Number<this.partition||p.Number>=this.last&&!this.inFiles){
+                return false;
+            }else if(this.inFiles){
+                // まとめて読むときは、いまの塊の残りだけ
+                return p.Number==this.partition&&block==this.block&&offset>=this.offset;
             }else if(p.Number>this.partition||block>this.block){
                 return true;
             }else{
@@ -247,11 +267,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }
         /// <summary>開いた時点での塊の長さ。読む行がなければ0。</summary>
-        protected int LengthOf(ref Block block){
+        protected int LengthOf(ref Block block)=>this.LengthOf(this.partition,this.block,ref block);
+        private int LengthOf(int partition,int number,ref Block block){
             if(block.Born>=this.Snapshot){
                 return 0;
-            }else if(this.ends[this.partition].Block==this.block){
-                return this.ends[this.partition].Used;
+            }else if(this.ends[partition].Block==number){
+                return this.ends[partition].Used;
             }else{
                 return block.Used;
             }
@@ -269,11 +290,201 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         internal void Abandon(){
             this.abandoned=true;
             this.closed=true;
+            this.CloseWindow();
         }
         protected void CheckAbandoned(){
             if(this.abandoned){
                 throw new InvalidOperationException("The use of the table that this enumeration belongs to has ended.");
             }else{
+            }
+        }
+        // ---- ファイルにある塊 ----
+        // 塊は、溢れた順にファイルへ並ぶので、区画の順に読むと位置が飛ぶ。メモリの塊を先に読み、ファイルの塊は並び順に、隣どうしをまとめて読む
+        private const byte Planned=1;
+        private const byte Passed=2;
+        /// <summary>開いた時点でファイルだけにあった塊の印。区画、塊の番号の順。なければ null。</summary>
+        private byte[]?[]? marks;
+        private (long File,int Partition,int Block)[] plan=[];
+        private int nextPlan;
+        private int endPlan;
+        private bool isSorted;
+        /// <summary>メモリの塊を読み終えて、ファイルの塊を読んでいるか。</summary>
+        protected bool inFiles;
+        private FileWindow? window;
+        private long windowBytes;
+        private bool triedWindow;
+        /// <summary>いま使っている1回分と、別のスレッドで読んでいる1回分。</summary>
+        protected List<Planning> items=[];
+        private List<Planning> nextItems=[];
+        protected int item;
+        private bool isNextRead;
+        /// <param name="At">まとめて読む置き場の中の位置。まとめずに読むなら -1。</param>
+        protected readonly record struct Planning(int Partition,int Block,int Used,int At,ulong[]? Dead,global::System.Collections.Generic.Dictionary<int,Old>? Olds);
+        private int MarkOf(int partition,int block){
+            if(this.marks?[partition] is {} marks&&block<marks.Length){
+                return marks[block];
+            }else{
+                return 0;
+            }
+        }
+        protected bool IsInPlan(int partition,int block)=>this.MarkOf(partition,block)!=0;
+        private void PlanFiles(){
+            if(this.table.files is null||this.table.spilledBytes==0){
+                return;
+            }else{
+            }
+            var found=new List<(long,int,int)>();
+            for(var i=0;i<PartitionCount;i++){
+                var p=this.partitions[i];
+                byte[]? each=null;
+                for(var number=1;number<p.Top;number++){
+                    ref var block=ref p.Blocks[number];
+                    if(block.Memory!=null||block.File<0||block.Born>=this.Snapshot){
+                        continue;
+                    }else{
+                    }
+                    if(each is null){
+                        each=new byte[p.Top];
+                        (this.marks??=new byte[PartitionCount][])[i]=each;
+                    }else{
+                    }
+                    each[number]=Planned;
+                    found.Add((block.File,i,number));
+                }
+            }
+            this.plan=[..found];
+            this.endPlan=this.plan.Length;
+        }
+        private static void SortPlan((long File,int Partition,int Block)[] plan)=>Array.Sort(plan,static (a,b)=>a.File.CompareTo(b.File));
+        /// <summary>
+        /// ファイルの塊を、並び順に続いた範囲で仲間と分ける。区画で分けると、全員がファイルの全体を飛び飛びに読むことになる。
+        /// 表の錠を持たずに呼ぶ。その間に表を変える人は、どの仲間も全部を読むものとして、前の行を残す。
+        /// </summary>
+        internal void TakePlan(int part,int count){
+            if(part==0){
+                SortPlan(this.plan);
+            }else{
+            }
+            this.isSorted=true;
+            var length=(long)this.plan.Length;
+            this.nextPlan=(int)(length*part/count);
+            this.endPlan=(int)(length*(part+1)/count);
+            for(var i=0;i<this.plan.Length;i++){
+                if(i<this.nextPlan||i>=this.endPlan){
+                    this.Pass(this.plan[i].Partition,this.plan[i].Block);
+                }else{
+                }
+            }
+        }
+        /// <summary>メモリの塊を読み終えた。</summary>
+        /// <returns>ファイルの塊があるか。</returns>
+        protected bool StartFiles(){
+            if(this.nextPlan==this.endPlan){
+                return false;
+            }else{
+                if(!this.isSorted){
+                    SortPlan(this.plan);
+                }else{
+                }
+                this.inFiles=true;
+                return true;
+            }
+        }
+        /// <summary>読んだ塊の場所を手放し、続きがあればまとめて読む置き場を用意する。表の錠を持たずに呼ぶ。</summary>
+        protected void LeaveItems(){
+            if(this.window is not null){
+                this.window.Current.Release();
+            }else if(this.items.Count!=0&&!this.triedWindow){
+                // 最初の塊だけで終わる人のために、2つ目から用意する
+                this.triedWindow=true;
+                this.OpenWindow();
+            }else{
+            }
+        }
+        private void OpenWindow(){
+            // ほかの処理が使う分を残す
+            var size=Math.Min(Math.Min(FileWindow.LargestRead,(this.endPlan-this.nextPlan)*(long)BlockBytes/2),this.table.budget.AvailableMemoryBytes/4);
+            size-=size%BlockBytes;
+            if(size>=FileWindow.SmallestRead&&this.table.memory.TryAdd(size*2)){
+                this.windowBytes=size*2;
+                this.window=new(this.table.files!,(int)size);
+            }else{
+            }
+        }
+        protected void CloseWindow(){
+            this.items.Clear();
+            this.nextItems.Clear();
+            this.window?.Dispose();
+            this.window=null;
+            this.table.memory.Return(this.windowBytes);
+            this.windowBytes=0;
+        }
+        /// <summary>次に使う1回分と、その次に読む1回分を決める。写しながら読む列挙は、表の錠を持って呼ぶ。</summary>
+        protected bool Collect(){
+            this.item=0;
+            this.isNextRead=this.nextItems.Count!=0;
+            if(this.isNextRead){
+                (this.items,this.nextItems)=(this.nextItems,this.items);
+                this.window!.Swap();
+            }else{
+                this.Collect(this.window?.Current,this.items,false);
+            }
+            this.nextItems.Clear();
+            if(this.items.Count!=0&&this.window is not null){
+                this.Collect(this.window.Next,this.nextItems,true);
+            }else{
+            }
+            return this.items.Count!=0;
+        }
+        private void Collect(FileWindow.Part? part,List<Planning> to,bool ahead){
+            to.Clear();
+            for(;this.nextPlan<this.endPlan;this.nextPlan++){
+                var (file,partition,number)=this.plan[this.nextPlan];
+                var p=this.partitions[partition];
+                ref var block=ref p.Blocks[number];
+                var used=this.LengthOf(partition,number,ref block);
+                if(used==0){
+                    this.Pass(partition,number);
+                    continue;
+                }else{
+                }
+                var at=-1;
+                if(part is null||block.Memory!=null||block.File!=file||!part.TryAdd(file,used,out at)){
+                    // 続きでない塊、開いた後に動いた塊、大きな塊
+                    if(ahead||to.Count!=0){
+                        return;
+                    }else{
+                    }
+                    at=-1;
+                }else{
+                }
+                to.Add(this.Capture(p,number,used,at));
+                if(at<0){
+                    this.nextPlan++;
+                    return;
+                }else{
+                }
+            }
+        }
+        protected void Pass(int partition,int block)=>this.marks![partition]![block]=Passed;
+        protected virtual Planning Capture(Partition p,int number,int used,int at)=>new(p.Number,number,used,at,null,null);
+        /// <summary><see cref="Collect()"/> で決めた塊を読む。表の錠を持たずに呼ぶ。</summary>
+        /// <returns>置き場の先頭。まとめて読まなければ null。</returns>
+        protected byte* Fetch(){
+            if(this.window is null){
+                return null;
+            }else{
+            }
+            if(this.nextItems.Count!=0){
+                this.window.Next.ReadAside();
+            }else{
+            }
+            if(this.isNextRead){
+                return this.window.Current.Wait();
+            }else if(this.items[0].At>=0){
+                return this.window.Current.ReadNow();
+            }else{
+                return null;
             }
         }
     }
@@ -355,10 +566,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.usage=u;
             this.owns=owns;
             if(CanMove(u)){
-                this.Start(++table.version);
+                this.Start(++table.version,this);
                 table.cursors.Add(this);
             }else{
-                this.Start(Interlocked.Read(ref table.version)+1);
+                this.Start(Interlocked.Read(ref table.version)+1,this);
             }
             u.Cursors.Add(this);
         }
@@ -383,12 +594,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }else{
             }
             ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
+            if(this.inFiles){
+                return this.MoveNextInFiles();
+            }else{
+            }
             for(;this.partition<this.last;this.NextPartition()){
                 var p=this.partitions[this.partition];
                 for(;this.block<p.Top;this.NextBlock()){
                     ref var block=ref p.Blocks[this.block];
                     var used=this.LengthOf(ref block);
-                    if(this.offset>=used){
+                    if(this.offset>=used||this.offset==0&&this.IsInPlan(this.partition,this.block)){
                         continue;
                     }else{
                     }
@@ -397,28 +612,88 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                         data=this.Buffered(ref block);
                     }else{
                     }
-                    while(this.offset<used){
-                        var at=this.offset;
-                        var row=data+at;
-                        this.offset+=SizeOf(row);
-                        if(IsDead(ref block,at)){
-                            continue;
-                        }else{
-                        }
-                        Old? old=null;
-                        if(p.Olds is not null){
-                            old=OldOf(p,(long)this.block<<16|(uint)at>>3);
-                        }else{
-                        }
-                        if(this.Show(old,row)){
-                            return true;
-                        }else{
-                        }
+                    if(this.TryRow(p,ref block,data,used)){
+                        return true;
+                    }else{
                     }
                 }
             }
-            this.Dispose();
+            if(this.StartFiles()){
+                return this.MoveNextInFiles();
+            }else{
+                this.Dispose();
+                return false;
+            }
+        }
+        /// <summary>塊の続きから、開いた時点で生きていた行を1つ取り出す。</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]private bool TryRow(Partition p,ref Block block,byte* data,int used){
+            while(this.offset<used){
+                var at=this.offset;
+                var row=data+at;
+                this.offset+=SizeOf(row);
+                if(IsDead(ref block,at)){
+                    continue;
+                }else{
+                }
+                Old? old=null;
+                if(p.Olds is not null){
+                    old=OldOf(p,(long)this.block<<16|(uint)at>>3);
+                }else{
+                }
+                if(this.Show(old,row)){
+                    return true;
+                }else{
+                }
+            }
             return false;
+        }
+        /// <summary>まとめて読んだ置き場の先頭と、いまの塊の場所。まとめずに読むなら null。</summary>
+        private byte* read;
+        private byte* data;
+        private bool isInBlock;
+        private bool MoveNextInFiles(){
+            while(true){
+                if(this.isInBlock){
+                    var p=this.partitions[this.partition];
+                    ref var block=ref p.Blocks[this.block];
+                    // 返した行を全部消されると、塊はもう片付いている
+                    var used=this.LengthOf(ref block);
+                    // まとめて読んだ中身は、読んだ後に表の行が変わっても、残した前の値と合わせて開いた時点の行になる
+                    var data=this.data;
+                    if(data==null&&this.offset<used){
+                        data=block.Memory;
+                        if(data==null){
+                            data=this.Buffered(ref block);
+                        }else{
+                        }
+                    }else{
+                    }
+                    if(this.offset<used&&this.TryRow(p,ref block,data,used)){
+                        return true;
+                    }else{
+                    }
+                    this.isInBlock=false;
+                }else{
+                }
+                if(this.item==this.items.Count){
+                    this.LeaveItems();
+                    if(!this.Collect()){
+                        this.Dispose();
+                        return false;
+                    }else{
+                    }
+                    this.read=this.Fetch();
+                }else{
+                }
+                var next=this.items[this.item++];
+                this.Pass(next.Partition,next.Block);
+                (this.partition,this.block,this.offset,this.isInBlock)=(next.Partition,next.Block,0,true);
+                if(next.At<0){
+                    this.data=null;
+                }else{
+                    this.data=this.read+next.At;
+                }
+            }
         }
         private byte* Buffered(ref Block block){
             if(this.buffer.Length<block.Used){
@@ -448,6 +723,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }else{
             }
             this.closed=true;
+            this.CloseWindow();
             this.buffer=[];
             this.DropBuffer();
             this.usage.Cursors.Remove(this);
@@ -475,7 +751,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         internal readonly Usage Usage=new();
         internal override Usage CopyUsage=>this.Usage;
         private byte[] buffer=[];
-        private readonly ulong[] dead=new ulong[DeadMapBytes(BlockBytes)/8];
+        private readonly ulong[] ownDead=new ulong[DeadMapBytes(BlockBytes)/8];
+        private ulong[] dead=[];
+        /// <summary>まとめて読んだ置き場の先頭と、いまの塊の中身。</summary>
+        private byte* read;
+        private byte* data;
         private bool anyDead;
         private System.Collections.Generic.Dictionary<int,Old>? olds;
         private int at;
@@ -488,13 +768,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             this.last=last;
         }
         /// <summary>この時点から読む。表の錠を持って呼ぶ。</summary>
-        internal void Begin(long snapshot){
-            this.Start(snapshot);
+        internal void Begin(long snapshot,CopyCursor<TOut,TReader> first){
+            this.Start(snapshot,first);
             this.table.cursors.Add(this);
         }
         /// <summary>錠を離した後の支度。</summary>
         internal void Ready(){
             this.buffer=GC.AllocateUninitializedArray<byte>((int)this.Usage.Charged,true);
+            this.data=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.buffer,0);
             this.outer?.Cursors.Add(this);
             this.outer?.Return();
         }
@@ -527,8 +808,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 return false;
             }else{
             }
-            var data=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.buffer,0);
             do{
+                var data=this.data;
                 while(this.at<this.used){
                     var at=this.at;
                     var row=data+at;
@@ -544,19 +825,53 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     }else{
                     }
                 }
-            }while(this.Copy(data));
+            }while(this.Copy());
             this.Dispose();
             return false;
         }
         /// <summary>次の塊を写す。もうなければ false。</summary>
-        private bool Copy(byte* data){
+        private bool Copy(){
+            if(!this.inFiles){
+                if(this.CopyNext(false)){
+                    return true;
+                }else if(!this.StartFiles()){
+                    return false;
+                }else{
+                }
+            }else{
+            }
+            if(this.item==this.items.Count){
+                this.LeaveItems();
+                if(!this.CopyNext(true)){
+                    return false;
+                }else{
+                }
+                this.read=this.Fetch();
+            }else{
+            }
+            var next=this.items[this.item++];
+            if(next.At>=0){
+                this.at=0;
+                this.used=next.Used;
+                this.data=this.read+next.At;
+                this.olds=next.Olds;
+                this.anyDead=next.Dead is not null;
+                this.dead=next.Dead??[];
+            }else{
+                // 錠を持っている間に写した
+            }
+            return true;
+        }
+        /// <param name="planned">ファイルの塊の、次の1回分を決めるか。</param>
+        private bool CopyNext(bool planned){
             this.Leave();
+            this.data=(byte*)Marshal.UnsafeAddrOfPinnedArrayElement(this.buffer,0);
             var file=-1L;
             if(TLock.Ranges!=0){
                 this.table.EnterGate();
                 try{
                     ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
-                    file=this.CopyUnderLock(data);
+                    file=this.CopyUnderLock(planned);
                 }finally{
                     this.table.ExitGate();
                 }
@@ -565,14 +880,14 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 var slot=this.table.gate!.EnterRead();
                 try{
                     ObjectDisposedException.ThrowIf(this.table.IsDisposed,this.table);
-                    file=this.CopyUnderLock(data);
+                    file=this.CopyUnderLock(planned);
                 }finally{
                     this.table.gate.ExitRead(slot);
                 }
             }
             if(file>=0){
                 try{
-                    this.table.files!.Read(new(data,this.used),file);
+                    this.table.files!.Read(new(this.data,this.used),file);
                 }finally{
                     this.table.files!.Release(file);
                 }
@@ -580,42 +895,76 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             return this.used!=0;
         }
-        /// <returns>ファイルから読むなら、その位置。</returns>
-        private long CopyUnderLock(byte* data){
+        /// <returns>まとめずにファイルから読むなら、その位置。</returns>
+        private long CopyUnderLock(bool planned){
             this.at=0;
             this.used=0;
+            if(planned){
+                if(!this.Collect()){
+                    return -1;
+                }else if(this.items[0] is {At:<0} one){
+                    return this.CopyBlock(this.partitions[one.Partition],one.Block,one.Used);
+                }else{
+                    this.used=this.items[0].Used;
+                    return -1;
+                }
+            }else{
+            }
             for(;this.partition<this.last;this.NextPartition()){
                 var p=this.partitions[this.partition];
                 for(;this.block<p.Top;this.block++){
-                    ref var block=ref p.Blocks[this.block];
-                    this.used=this.LengthOf(ref block);
-                    if(this.used==0){
+                    var used=this.LengthOf(ref p.Blocks[this.block]);
+                    if(used==0||this.IsInPlan(this.partition,this.block)){
                         continue;
                     }else{
                     }
-                    this.anyDead=block.Dead!=null;
-                    if(this.anyDead){
-                        new ReadOnlySpan<ulong>(block.Dead,DeadMapBytes(block.Size)/8).CopyTo(this.dead);
-                    }else{
-                    }
-                    this.olds=null;
-                    if(p.Olds is {} all&&this.block<all.Length&&all[this.block] is {} kept){
-                        this.olds=new(kept);
-                    }else{
-                    }
-                    var file=-1L;
-                    if(block.Memory!=null){
-                        new ReadOnlySpan<byte>(block.Memory,this.used).CopyTo(new(data,this.used));
-                    }else{
-                        file=block.File;
-                        this.table.files!.Hold(file);
-                    }
+                    var file=this.CopyBlock(p,this.block,used);
                     // ここから先は、この塊の行を変える人は前の行を残さなくてよい
                     this.block++;
                     return file;
                 }
             }
             return -1;
+        }
+        private long CopyBlock(Partition p,int number,int used){
+            ref var block=ref p.Blocks[number];
+            this.used=used;
+            this.dead=this.ownDead;
+            this.anyDead=block.Dead!=null;
+            if(this.anyDead){
+                new ReadOnlySpan<ulong>(block.Dead,DeadMapBytes(block.Size)/8).CopyTo(this.dead);
+            }else{
+            }
+            this.olds=OldsOf(p,number);
+            if(block.Memory!=null){
+                new ReadOnlySpan<byte>(block.Memory,used).CopyTo(new(this.data,used));
+                return -1;
+            }else{
+                this.table.files!.Hold(block.File);
+                return block.File;
+            }
+        }
+        private static System.Collections.Generic.Dictionary<int,Old>? OldsOf(Partition p,int number){
+            if(p.Olds is {} all&&number<all.Length&&all[number] is {} kept){
+                return new(kept);
+            }else{
+                return null;
+            }
+        }
+        /// <summary>まとめて読む塊の、不要な行の印と残した前の行を控える。ここから先は、この塊の行を変える人は前の行を残さなくてよい。</summary>
+        protected override Planning Capture(Partition p,int number,int used,int at){
+            this.Pass(p.Number,number);
+            if(at<0){
+                return new(p.Number,number,used,at,null,null);
+            }else{
+            }
+            ulong[]? dead=null;
+            ref var block=ref p.Blocks[number];
+            if(block.Dead!=null){
+                dead=new ReadOnlySpan<ulong>(block.Dead,DeadMapBytes(block.Size)/8).ToArray();
+            }else{
+            }
+            return new(p.Number,number,used,at,dead,OldsOf(p,number));
         }
         void IEnumerator.Reset()=>throw new NotSupportedException();
         public void Dispose(){
@@ -625,6 +974,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
             this.Leave();
             this.closed=true;
+            this.CloseWindow();
             this.DropBuffer();
             this.outer?.Cursors.Remove(this);
             this.table.CloseSnapshot(this,this.Usage);
@@ -637,7 +987,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         try{
             var last=false;
             for(var i=-1;i<=PartitionCount;i++){
-                if(i>=0&&i<PartitionCount&&Volatile.Read(ref this.partitions[i].OldCount)==0){
+                if(i>=0&&i<PartitionCount&&Volatile.Read(ref this.partitions[i].OldCount)==0&&!IsSparse(this.partitions[i])){
                     continue;
                 }else{
                 }

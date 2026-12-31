@@ -47,9 +47,7 @@ internal sealed unsafe class MappedIndexFile:IDisposable{
             return place;
         }else{
         }
-        // ページより大きい索引はページの先頭から、小さい索引は自分の大きさの倍数の位置から始める
-        var align=Math.Min(bytes,PageBytes);
-        var skip=(align-((long)this.next&(align-1)))&(align-1);
+        var skip=this.SkipFor(bytes);
         if(this.left<skip+bytes){
             this.Open(bytes);
             skip=0;
@@ -60,6 +58,13 @@ internal sealed unsafe class MappedIndexFile:IDisposable{
         this.left-=skip+bytes;
         return (nint)at;
     }
+    /// <summary>ページより大きい索引はページの先頭から、小さい索引は自分の大きさの倍数の位置から始める。そのために空ける量。</summary>
+    private long SkipFor(long bytes){
+        var align=Math.Min(bytes,PageBytes);
+        return (align-((long)this.next&(align-1)))&(align-1);
+    }
+    /// <summary>ファイルを足さずに、この大きさの場所を取れるか。</summary>
+    internal bool HasRoom(long bytes)=>this.free.TryGetValue(bytes,out var places)&&places.Count!=0||this.left>=this.SkipFor(bytes)+bytes;
     /// <summary>この置き場が作ったファイルか。</summary>
     internal bool Owns(string path)=>Path.GetFileName(path).StartsWith(Prefix+this.id,StringComparison.Ordinal);
     internal void Free(nint place,long bytes){

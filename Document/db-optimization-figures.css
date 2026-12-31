@@ -1,0 +1,122 @@
+/* 「DB の最適化 図の一覧」の見た目。色と共通の部品は guide.css と table-store-guide.css にある。
+   仕事の種類の色だけ、ここで決める。並び順は、色の見え方が違う人にも隣どうしが見分けられる順。 */
+:root { --k-cpu: #257de0; --k-disk: #f47230; --k-memory: #00b894; --k-lock: #f2a600; --k-alloc: #ee7fac; --k-net: #008a17; --k-other: #8a94a0; }
+@media (prefers-color-scheme: dark) { :root { --k-cpu: #338ced; --k-disk: #e76624; --k-memory: #00a888; --k-lock: #d28e05; --k-alloc: #e24d8b; --k-net: #0aac23; } }
+:root[data-theme="light"] { --k-cpu: #257de0; --k-disk: #f47230; --k-memory: #00b894; --k-lock: #f2a600; --k-alloc: #ee7fac; --k-net: #008a17; }
+:root[data-theme="dark"] { --k-cpu: #338ced; --k-disk: #e76624; --k-memory: #00a888; --k-lock: #d28e05; --k-alloc: #e24d8b; --k-net: #0aac23; }
+.viewer { display: grid; grid-template-columns: 19rem minmax(0, 1fr); height: 100vh; }
+.pick { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); background: var(--panel); padding: 0.6rem 0 0; }
+.pick .crumb { padding: 0 0.8rem; }
+.find { display: grid; grid-template-columns: 1fr 1fr; gap: 0.3rem; padding: 0.4rem 0.8rem 0; }
+.find input { grid-column: 1 / -1; }
+.find input, .find select { min-width: 0; font: inherit; font-size: 0.88rem; padding: 0.2rem 0.4rem; color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 5px; }
+.found { margin: 0; padding: 0.1rem 0.8rem; font-size: 0.82rem; color: var(--muted); }
+.tree { flex: 1; min-height: 0; overflow-y: auto; border-top: 1px solid var(--line); padding-bottom: 1rem; }
+.tree summary { cursor: pointer; padding: 2px 0.8rem; font-weight: 700; font-size: 0.9rem; color: var(--strong); }
+.tree summary span { color: var(--muted); font-weight: 400; }
+.tree a { display: block; padding: 2px 0.8rem 2px 1.9rem; font-size: 0.86rem; line-height: 1.5; color: var(--ink); text-decoration: none; }
+.tree a:hover { background: var(--soft); }
+.tree a[aria-current] { background: var(--accent); color: var(--on-accent); }
+.tree a.s-no, .tree a.s-idea { font-style: normal; opacity: 0.8; }
+.stage { min-width: 0; overflow-y: auto; padding: 1rem 1.6rem 3rem; outline: none; }
+.stage > * { max-width: 62rem; }
+.stage h1 { font-size: 1.5rem; margin: 0; }
+.stage .how { margin: 0.2rem 0 0.8rem; }
+.knobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(17rem, 1fr)); gap: 0 1.6rem; }
+.knobs .knob { grid-template-columns: 7rem minmax(0, 1fr) 5.5rem; }
+.knobs .knob.is-choice { grid-template-columns: 7rem minmax(0, 1fr); }
+.knobs .stepping { display: flex; align-items: center; gap: 0.6rem; min-height: 1.9rem; font-size: 0.92rem; }
+.sides { display: grid; gap: 0.8rem; }
+.sides.is-wide { grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); }
+.side { min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 0.9rem 0.8rem; background: var(--bg); }
+.side h2 { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 1rem; margin: 0 0 0.3rem; font-size: 1rem; }
+.side h2 span { font-weight: 400; font-variant-numeric: tabular-nums; }
+.side p { margin: 0.4rem 0 0; font-size: 0.93rem; }
+.side pre { margin: 0.3rem 0; }
+.lanes text { font-size: 12px; }
+.lanes .is-path { stroke: var(--strong); stroke-width: 2.5; }
+.lanes rect { stroke: var(--bg); stroke-width: 1; }
+.lanes .in { fill: #10151b; pointer-events: none; }
+.lanes .clock { stroke: var(--bad); stroke-width: 2; }
+/* 操作の板。つまみを動かしながら、図もグラフも見られるように、いつも画面の下に出し続ける。 */
+.figure .dock { position: sticky; bottom: -3rem; z-index: 5; margin: 0.8rem 0 0; padding: 0.4rem 0.9rem; border: 2px solid var(--accent); border-radius: 8px; box-shadow: 0 -6px 16px rgb(0 0 0 / 0.16); }
+.figure .dock:not(:has(> :not([hidden]))) { display: none; }
+.dock .knobs { padding-top: 0.2rem; }
+.clock-bar { display: grid; grid-template-columns: auto minmax(0, 1fr) 7.5rem; align-items: center; gap: 0.8rem; margin: 0.2rem 0 0; font-size: 0.92rem; }
+.clock-bar[hidden], .knobs[hidden] { display: none; }
+.clock-bar output { font-variant-numeric: tabular-nums; }
+.clock-bar button { min-width: 5.5rem; }
+.flowmap { margin-bottom: 0.4rem; }
+.flowmap text { font-size: 13px; }
+.flowmap .who { font-weight: 700; }
+.flowmap .doing { fill: var(--muted); }
+.flowmap .node { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.flowmap .node.is-busy { fill: var(--bg); stroke-width: 3; }
+.flowmap .node.is-idle { stroke: var(--muted); stroke-dasharray: 5 4; }
+.flowmap .node.is-over { opacity: 0.6; }
+.flowmap .link { fill: none; stroke: var(--line); stroke-width: 2; }
+.flowmap .link.is-on { stroke: var(--strong); }
+.flowmap .tip { fill: var(--muted); }
+.flowmap .load { fill: var(--accent); stroke: var(--bg); stroke-width: 1.5; }
+.map-room { overflow-x: auto; }
+.rowmap { margin: 0.5rem 0; }
+.rowmap text { font-size: 13px; }
+.rowmap .who { font-weight: 700; }
+.rowmap .doing { fill: var(--muted); font-size: 12px; }
+.rowmap .count, .rowmap .lost { font-variant-numeric: tabular-nums; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; }
+.rowmap .count { font-weight: 700; }
+.rowmap .lost { fill: var(--bad); font-size: 12px; }
+.rowmap .ribbon { fill: none; stroke: var(--k-cpu); stroke-opacity: 0.38; }
+.rowmap .ribbon.is-none { stroke-dasharray: 3 4; stroke-opacity: 1; stroke: var(--muted); }
+.rowmap .dropped { stroke: var(--bad); stroke-opacity: 0.4; }
+.rowmap .node { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.rowmap .node.is-heavy { stroke: var(--strong); stroke-width: 2.5; }
+.rowmap .load-bar { fill: var(--k-disk); }
+.rowmap circle { fill: var(--strong); }
+.intro { margin: 0.4rem 0 0.9rem; max-width: 46rem; }
+.intro p { margin: 0.25rem 0; }
+.marks { list-style: none; display: flex; flex-wrap: wrap; gap: 0.2rem 1.2rem; margin: 0 0 0.8rem; padding: 0; font-size: 0.9rem; }
+.marks i { display: inline-block; width: 0.85rem; height: 0.85rem; margin-right: 0.4rem; vertical-align: -0.1rem; border: 1px solid var(--line); }
+.marks .mark-free { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.marks .mark-used { background: var(--accent); }
+.marks .mark-new { background: var(--strong); }
+.marks .mark-other { background: var(--k-memory); }
+.marks .mark-moving { background: var(--k-disk); }
+.places { display: block; max-width: 100%; margin: 0.6rem 0 0.2rem; }
+.places-say { min-height: 1.6em; font-variant-numeric: tabular-nums; }
+.kinds { list-style: none; display: flex; flex-wrap: wrap; gap: 0.1rem 1rem; margin: 0.2rem 0 0; padding: 0; font-size: 0.85rem; }
+.kinds i { display: inline-block; width: 0.8rem; height: 0.8rem; border-radius: 3px; margin-right: 0.3rem; vertical-align: -0.08rem; }
+.squares { display: grid; gap: 3px; margin: 0.5rem 0; }
+.squares i { min-width: 0; height: 1.45rem; border: 1px solid var(--line); border-radius: 3px; background: var(--bg); font: normal 0.7rem/1.35rem var(--ac-font-mono); text-align: center; color: var(--ink); overflow: hidden; white-space: nowrap; }
+.squares .use, .chip.use { background: var(--value); border-color: var(--accent); color: var(--strong); }
+.squares .waste, .chip.waste { background: var(--mark); border-color: var(--bad); color: var(--strong); }
+.squares .off, .chip.off { opacity: 0.4; }
+.squares .now, .chip.now { outline: 2px solid var(--strong); }
+.squares .head, .chip.head { background: var(--name); color: var(--strong); }
+.boxes { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.6rem; margin: 0.5rem 0; }
+.boxes section { min-width: 0; border: 1px solid var(--line); border-radius: 6px; padding: 0.4rem 0.6rem; }
+.boxes section.is-on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.boxes h3 { margin: 0; font-size: 0.86rem; }
+.boxes .chip { min-width: 0; font-size: 0.8rem; padding: 0 0.4rem; }
+.side .meter { margin: 0.35rem 0; }
+.side .meter .bar-track { height: 0.75rem; }
+.verdict { margin: 0.8rem 0; }
+.about { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: 0.25rem 1rem; margin: 1rem 0; font-size: 0.94rem; }
+.about dt { color: var(--muted); }
+.about dd { margin: 0; overflow-wrap: anywhere; }
+.curve { margin: 0.8rem 0; border: 1px solid var(--line); border-radius: 8px; padding: 0.6rem 0.9rem; }
+.curve text { font-size: 12px; }
+.curve path { fill: none; stroke-width: 2.5; }
+.moves { display: flex; justify-content: space-between; gap: 1rem; font-size: 0.92rem; }
+@media (max-width: 46rem) {
+  .viewer { display: block; height: auto; }
+  .pick { border-right: 0; border-bottom: 1px solid var(--line); }
+  .tree { max-height: 32vh; }
+  .stage { padding: 0.8rem 1rem 3rem; overflow: visible; }
+  .figure .dock { bottom: 0; padding: 0.3rem 0.7rem; }
+  .knobs .knob { grid-template-columns: 5.6rem minmax(0, 1fr) 4.6rem; }
+  .about { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .about dd { margin-bottom: 0.5rem; }
+}
+/* 背の低い画面では、板が図を隠しすぎるので浮かせない。 */
+@media (max-height: 26rem) { .figure .dock { position: static; } }

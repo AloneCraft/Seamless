@@ -173,6 +173,13 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         }
         private bool ReadNext(ScanState scan,out TRecord row){
             this.context.ThrowIfUnavailable();ObjectDisposedException.ThrowIf(this.disposed,this);ObjectDisposedException.ThrowIf(scan.Disposed,scan);
+            while(Trial.Rows&&!scan.NativeFinished){
+                scan.Borrowed??=this.table.data.OpenBorrowed();
+                if(!scan.Borrowed.MoveNext()){scan.NativeFinished=true;break;}
+                var reader=new BorrowedRead(this);
+                this.table.data.InvokeBorrowed(ref reader,this.context.ReadVersion,scan.Borrowed.Current);
+                if(reader.Found){scan.Timeline?.Emit();row=reader.Row;return true;}
+            }
             while(!scan.NativeFinished){
                 if(scan.Index>=scan.Batch.Count){
                     scan.ClearBatch();scan.Batch=scan.Cursor.ReadBatch();scan.Index=0;
@@ -196,18 +203,33 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             }
             row=default!;return false;
         }
+        private struct BorrowedRead(Changes changes):IHistoryStrategy<BorrowedRead>{
+            private readonly Changes owner=changes;
+            internal TRecord Row=default!;
+            internal bool Found;
+            public static bool Invoke(ref BorrowedRead self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+                var owner=self.owner;
+                if(!owner.changes.IsEmpty&&owner.changes.TryGetValue(owner.table.DecodeStoreKey(key),out var own)){
+                    if(!own.Deleted){self.Row=owner.table.Clone(own.Record);self.Found=true;}
+                }else if(!deleted){
+                    self.Row=owner.table.DecodeStoreRow(row);self.Found=true;
+                }
+                return true;
+            }
+        }
         private sealed class ScanState(HistorySnapshotCursor cursor,ResourceReservation memory,ScanTimeline? timeline):IDisposable{
             internal readonly ScanTimeline? Timeline=timeline;
             internal readonly HistorySnapshotCursor Cursor=cursor;
             internal IReadOnlyList<HistoryRecord> Batch=[];
             internal int Index;
             internal bool NativeFinished,Disposed;
+            internal IEnumerator<global::Seamless.Collections.Partitioned.BorrowedRow>? Borrowed;
             internal IEnumerator<KeyValuePair<TKey,TransactionChange<TRecord>>>? PrivateChanges;
             private readonly ResourceReservation memory=memory;
             internal void ClearBatch(){if(this.Batch is List<HistoryRecord> rows){rows.Clear();}this.Batch=[];}
             public void Dispose(){
                 if(this.Disposed){return;}this.Disposed=true;
-                try{this.PrivateChanges?.Dispose();}finally{this.PrivateChanges=null;this.ClearBatch();try{this.Cursor.Dispose();}finally{this.memory.Dispose();this.Timeline?.Dispose();}}
+                try{this.PrivateChanges?.Dispose();}finally{this.PrivateChanges=null;this.ClearBatch();try{this.Borrowed?.Dispose();this.Cursor.Dispose();}finally{this.memory.Dispose();this.Timeline?.Dispose();}}
             }
         }
         private void CloseScans(){

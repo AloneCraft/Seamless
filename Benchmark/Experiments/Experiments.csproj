@@ -300,6 +300,68 @@
         <Compile Include="UpdateMethods/**/*.cs" Exclude="UpdateMethods/bin/**;UpdateMethods/obj/**" />
       </ItemGroup>
     </When>
+    <When Condition="'$(ExperimentMode)'=='FileReadAhead'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>14</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <IsPackable>false</IsPackable>
+        <AssemblyName>FileReadAhead</AssemblyName>
+        <RootNamespace>FileReadAhead</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+      </ItemGroup>
+      <ItemGroup>
+        <Compile Include="FileReadAhead/**/*.cs" Exclude="FileReadAhead/bin/**;FileReadAhead/obj/**" />
+      </ItemGroup>
+    </When>
+    <When Condition="'$(ExperimentMode)'=='SpilledJoin'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>14</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <IsPackable>false</IsPackable>
+        <AssemblyName>SpilledJoin</AssemblyName>
+        <RootNamespace>SpilledJoin</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+      </ItemGroup>
+      <ItemGroup>
+        <Compile Include="SpilledJoin/**/*.cs" Exclude="SpilledJoin/bin/**;SpilledJoin/obj/**" />
+      </ItemGroup>
+    </When>
+    <When Condition="'$(ExperimentMode)'=='QueryExecution'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>preview</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+        <IsPackable>false</IsPackable>
+        <InterceptorsNamespaces>$(InterceptorsNamespaces);Intercept</InterceptorsNamespaces>
+        <InterceptorsPreviewNamespaces>$(InterceptorsPreviewNamespaces);Intercept</InterceptorsPreviewNamespaces>
+        <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+        <CompilerGeneratedFilesOutputPath>$(BaseIntermediateOutputPath)$(Configuration)/generated</CompilerGeneratedFilesOutputPath>
+        <AssemblyName>QueryExecution</AssemblyName>
+        <RootNamespace>QueryExecution</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <ProjectReference Include="../../Seamless/Database/Database.csproj" />
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+        <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <Compile Include="QueryExecution/**/*.cs" Exclude="QueryExecution/bin/**;QueryExecution/obj/**" />
+      </ItemGroup>
+    </When>
     <When Condition="'$(ExperimentMode)'=='GroupByLazyBench'">
       <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -352,13 +414,16 @@
     <None Include="SavedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='SavedRows'" />
     <None Include="QueryLookups/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='QueryLookups'" />
     <None Include="UpdateMethods/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdateMethods'" />
+    <None Include="FileReadAhead/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='FileReadAhead'" />
+    <None Include="SpilledJoin/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='SpilledJoin'" />
     <None Include="StoreComparison/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='StoreComparison'" />
+    <None Include="QueryExecution/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='QueryExecution'" />
     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
   </ItemGroup>
   <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" Condition="'$(ExperimentMode)'=='TransactionModes'" />
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench or StoreComparison." />
+    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='FileReadAhead' And '$(ExperimentMode)'!='SpilledJoin' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='QueryExecution' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, FileReadAhead, SpilledJoin, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, QueryExecution, GroupByLazyBench or StoreComparison." />
   </Target>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>

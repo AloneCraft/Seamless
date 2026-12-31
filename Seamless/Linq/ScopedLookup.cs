@@ -31,6 +31,8 @@ internal abstract class ScopedLookup<TKey,TElement>:IDisposable{
     /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
     internal abstract bool TryAddKey(TKey key,TElement element);
     internal abstract bool ContainsKey(TKey key);
+    /// <summary>一時ファイルへ書いた量。メモリにあれば0。</summary>
+    internal abstract long FileBytes{get;}
     /// <summary>キーの最初の要素の場所。なければ0。全部を足し終えてから使う。</summary>
     internal abstract long FindFirst(TKey key);
     /// <summary>要素を読み、<paramref name="at"/> を同じキーの次の要素へ進める。最後なら0にする。</summary>
@@ -115,6 +117,7 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
             this.Append(key,hash,this.Find(key,hash),element);
         }
     }
+    internal override long FileBytes=>this.disk?.Bytes??0;
     internal override bool TryAddKey(TKey key,TElement element){
         this.Check();
         if(this.disk is not null){

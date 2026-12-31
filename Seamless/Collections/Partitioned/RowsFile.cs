@@ -64,6 +64,7 @@ internal sealed class RowsFile:IDisposable{
             }else{
             }
             file.disk.Add(length);
+            lock(Trial.Files){Trial.Files.Add(new(file));}
             return file;
         }catch(Exception error) when(error is FileNotFoundException or DirectoryNotFoundException){
             file.Dispose();
@@ -90,7 +91,19 @@ internal sealed class RowsFile:IDisposable{
         this.Length=at+data.Length;
         return at;
     }
+    private bool closedForTrial;
+    internal void CloseForTrial(){
+        if(this.handle is {IsClosed:false}){this.handle.Dispose();this.closedForTrial=true;}
+    }
+    internal void OpenForTrial(){
+        if(this.closedForTrial){this.handle=File.OpenHandle(this.path,FileMode.Open,FileAccess.Read,FileShare.Read|FileShare.Delete,FileOptions.RandomAccess);this.closedForTrial=false;}
+    }
     internal void Read(Span<byte> to,long at){
+        var start=System.Diagnostics.Stopwatch.GetTimestamp();
+        this.ReadCore(to,at);
+        System.Threading.Interlocked.Add(ref Trial.ReadTicks,System.Diagnostics.Stopwatch.GetTimestamp()-start);
+    }
+    private void ReadCore(Span<byte> to,long at){
         while(!to.IsEmpty){
             var read=RandomAccess.Read(this.handle!,to,at);
             if(read==0){

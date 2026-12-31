@@ -64,6 +64,8 @@ internal sealed partial class PipelineTerminal{
         var scope=$"__joinResources{this.result}";var lookup=$"__joinLookup{this.result}";var result=$"__joinResult{this.result}";var built=$"__joinBuilt{this.result}";
         var lookupType=$"global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{innerType}>";
         var deferLookup=join is Join;
+        var deferred=$"__joinDeferred{this.result}";
+        var deferredType=$"global::Seamless.Linq.DeferredJoin<{keyType},{join.TransactionOuter.ElementType},{innerType}>";
         var 結合を計測するか=join is Join {段階の入出力を計測するか:true};
         var 探索経路を計測するか=join is Join {段階の入出力を計測するか:true,段階の探索経路を計測するか:true};
         var 結合の計測器=結合を計測するか?$"__結合の計測器{this.result}":null;
@@ -98,14 +100,14 @@ internal sealed partial class PipelineTerminal{
         }else if(deferLookup){
             builder.AppendLine("// [Join/索引構築] 最初の外側行で必要になった時点で、同じ読取スコープに索引を一度だけ確保する。");
             builder.AppendLine(PlanSourceLocation.JoinMethodMarker(join.TransactionNumber,indexKey is null?JoinPlanMethod.Hash:JoinPlanMethod.PointOrHash,lookup));
-            builder.AppendLine($"{lookupType}? {lookup}=null;");
+            builder.AppendLine($"{lookupType}? {lookup}=null;{deferredType}? {deferred}=null;");
             if(indexKey is not null){
                 builder.AppendLine($"// [Join/主キー] キー関数と符号化が一致する読取り専用の表を最大{JoinPointProbeLimit}回点照合する。超過後は同じsnapshotのLookupへ移り、外側行を再評価しない。");
                 builder.AppendLine($"global::Seamless.Transactions.Collections.TransactionRows<{keyType},{innerType}>.JoinIndex __joinIndex=default;");
                 builder.AppendLine("bool __joinUseIndex=false,__joinIndexHasRows=false;");
                 builder.AppendLine("int __joinPointProbes=0;");
             }
-            builder.AppendLine($"void __joinBuildLookup(){{{lookup}=new {lookupType}({scope},{lookup}Comparer,{parallelArgument});");
+            builder.AppendLine($"void __joinBuildLookup(){{{lookup}=new {lookupType}({scope},{lookup}Comparer,{parallelArgument});{deferred}=new({scope},{lookup},{lookup}Comparer);");
             builder.AppendLine($"{lookup}.Build(__target=>{{");
             builder.AppendLine(sinks.Value.Inner.GetDirectExecutionStatement("__target","void",結合の計測器));
             builder.AppendLine("});}");
@@ -170,6 +172,8 @@ internal sealed partial class PipelineTerminal{
                 }else{builder.AppendLine($"return {result}Consume(__pointJoined);}}");}
             }
             builder.AppendLine("// [照合/順序] 格納worker終了後、元の外側順と内側一致順で結果selectorを実行。未知のcallbackはworkerへ移さない。");
+            builder.AppendLine("// [照合/大きな退避] 索引が空きメモリに載りきらないときは、外側行を預け、両方をキーで分けて後でつなぐ。結果の順は変わらない。");
+            builder.AppendLine($"if({deferred}!.TryAdd(__outerKey,__outer)){{return true;}}");
             builder.AppendLine($"foreach(var __inner in {lookupAccess}.Match(__outerKey)){{");
             builder.AppendLine($"{join.ElementType} __joined=default!;");builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
             if(結合を計測するか){builder.AppendLine($"{結合の計測器}?.Output(__joined);");}
@@ -180,7 +184,13 @@ internal sealed partial class PipelineTerminal{
             :"// [同期/資源] 内外のselectorと件数配列は同じproducerが所有する。取消・例外でもusingで予約を返す。");
         if(deferLookup){builder.AppendLine("try{");}
         builder.AppendLine(sinks.Value.Outer.GetDirectExecutionStatement("__joinConsume","void"));
-        if(deferLookup){builder.AppendLine($"}}finally{{{lookup}?.Dispose();}}");}
+        if(deferLookup){
+            builder.AppendLine($"if({deferred} is not null){{foreach(var (__outer,__inner) in {deferred}.Read()){{{join.ElementType} __joined=default!;");
+            builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
+            if(結合を計測するか){builder.AppendLine($"{結合の計測器}?.Output(__joined);");}
+            builder.AppendLine($"if(!{result}Consume(__joined)){{{(結合を計測するか?$"{列挙を中断したか}=true;":"")}break;}}}}}}");
+            builder.AppendLine($"}}finally{{{deferred}?.Dispose();{lookup}?.Dispose();}}");
+        }
         if(結合を計測するか){builder.AppendLine($"if(!{列挙を中断したか}){{{結合の計測器}?.Complete();}}");}
         this.AppendTransactionalOutputReturn(builder,result,actualTypeName,pipeline.Stages);builder.AppendLine("}));");return builder.ToString();
     }

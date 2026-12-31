@@ -267,6 +267,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     }
     private void Settle(Usage u,Partition p){
         if(p.OldCount==0){
+            this.ShrinkIndexIfNeeded(u,p);
             return;
         }else{
         }
@@ -279,6 +280,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         this.Trim(p,oldest);
         if(this.cursors.Count==0){
             this.CompactIfNeeded(u,p);
+            this.ShrinkIndexIfNeeded(u,p);
         }else{
         }
     }

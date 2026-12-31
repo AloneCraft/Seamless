@@ -26,6 +26,8 @@ internal sealed partial class PipelineTerminal{
         builder.AppendLine("// [内側/並列/キュー] 最初の外側行の後に既存native producerから有界worker Lookupを構築。未知の比較器/codecは逐次格納し、全workerを排出する。");
         if(join is Join){builder.AppendLine(PlanSourceLocation.JoinMethodMarker(join.TransactionNumber,JoinPlanMethod.Hash,lookup));}
         builder.AppendLine($"using var {lookup}=new global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{innerType}>({scope},{lookup}Comparer,{parallelArgument});");
+        var deferred=$"__joinDeferred{this.result}";
+        if(join is Join){builder.AppendLine($"using var {deferred}=new global::Seamless.Linq.DeferredJoin<{keyType},{join.TransactionOuter.ElementType},{innerType}>({scope},{lookup},{lookup}Comparer);");}
         var outerMarker=PlanSourceLocation.JoinScanReceiverMarker(join.TransactionNumber,outer:true);
         var sequence=$"({outerMarker}{this.TransactionJoinOuter})";
         for(var index=0;index<outerStages.Length;index++){
@@ -47,10 +49,15 @@ internal sealed partial class PipelineTerminal{
             builder.AppendLine("yield return __joined;}}");
         }else{
             builder.AppendLine("if(!__joinHasKey(__outerKey)){continue;}");
+            builder.AppendLine($"if({deferred}.TryAdd(__outerKey,__outer)){{continue;}}");
             builder.AppendLine($"foreach(var __inner in {lookup}.Match(__outerKey)){{{join.ElementType} __joined=default!;");
             builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
             if(結合の計測器 is not null){builder.AppendLine($"{結合の計測器}?.Output(__joined);");}
             builder.AppendLine("yield return __joined;}}");
+            builder.AppendLine($"foreach(var (__outer,__inner) in {deferred}.Read()){{{join.ElementType} __joined=default!;");
+            builder.AppendLine(this.FuncAssignStatic(join.TransactionResult,"Join","__joined","__outer","__inner"));
+            if(結合の計測器 is not null){builder.AppendLine($"{結合の計測器}?.Output(__joined);");}
+            builder.AppendLine("yield return __joined;}");
             if(結合の計測器 is not null){builder.AppendLine($"{結合の計測器}?.Complete();");}
             builder.AppendLine("}");
         }

@@ -41,10 +41,14 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
     private readonly Worker[] workers;
     private readonly Batch?[] pending;
     private readonly int batchRows=MinimumBatchRows;
+    private readonly bool canSpill;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey>? keys;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TElement>? elements;
     private ExceptionDispatchInfo? failure;
     private long ordinal;
+    /// <summary>大きく溢れたときに分ける組の数。上限の約20倍まで溢れても、1つの組がメモリに入る。</summary>
+    private const int Partitions=64;
+    private long partitionLimit=long.MaxValue;
     private bool building,complete,disposed;
     public PartitionedLookupBuilder(ExecutionScope scope,IEqualityComparer<TKey>? comparer=null,bool allowParallel=false)
         :this(scope,comparer,allowParallel?scope.MaximumQueryWorkers:1){}
@@ -56,6 +60,7 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
         var valueCodec=scope.Codecs.CanUseParallelCodec<TKey>()&&scope.Codecs.CanUseParallelCodec<TElement>();
         // 退避で参照を持つ要素を複製しない。文字列キーだけは最初のキーを別途予算付きで保持する。
         var spill=valueCodec&&!RuntimeHelpers.IsReferenceOrContainsReferences<TElement>()&&(!RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()||typeof(TKey)==typeof(string));
+        this.canSpill=spill;
         var executionSlots=Math.Min(maxExecutionSlots,Math.Min(scope.MaximumQueryWorkers,CpuScheduler.Shared.Usage.Capacity));
         this.IsParallel=valueCodec&&this.keys is not null&&this.elements is not null&&executionSlots>1;
         var count=1;if(this.IsParallel){count=executionSlots-1;}
@@ -85,6 +90,30 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
     public bool IsParallel{get;}
     public int WorkerCount=>this.workers.Length;
     public long LongCount=>this.ordinal;
+    /// <summary>一時ファイルが <paramref name="bytes"/> を超えたら、検索表をやめて、キーで分けた組にする。作り始める前に呼ぶ。</summary>
+    internal void PartitionWhenLarger(long bytes){
+        // メモリに残すと決めた行は、分けて書くこともできない
+        if(this.canSpill){
+            this.partitionLimit=bytes;
+        }else{
+        }
+    }
+    /// <summary>組に分けたか。分けたときは、<see cref="Match"/> では引けない。</summary>
+    internal bool IsPartitioned{get;private set;}
+    internal int PartitionCount=>this.workers.Length*this.PartitionsOfWorker;
+    private int PartitionsOfWorker=>Math.Max(4,Partitions/this.workers.Length);
+    internal int PartitionOf(TKey key){
+        var hash=this.HashOf(key);
+        return (int)(hash%(uint)this.workers.Length)*this.PartitionsOfWorker+Worker.PartitionOf(hash,this.PartitionsOfWorker);
+    }
+    internal RowPartitions<(TKey Key,TElement Value)>.Reader ReadPartition(int part)=>this.workers[part/this.PartitionsOfWorker].Rows!.Read(part%this.PartitionsOfWorker);
+    private uint HashOf(TKey key){
+        if(key is null){
+            return 0;
+        }else{
+            return (uint)this.comparer.GetHashCode(key);
+        }
+    }
     private static int GetPreferredBatchRows(){
         if(inlineValues){
             return Math.Clamp(PreferredBatchPayloadBytes/inputSize,MinimumBatchRows,MaximumBatchRows);
@@ -105,13 +134,38 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
     public void Add(TKey key,TElement value){
         this.Check();if(!this.building||this.complete){throw new InvalidOperationException("Add rows from the Build producer.");}
         var ordinal=this.ordinal;this.ordinal=checked(ordinal+1);
-        if(!this.IsParallel){using var operation=this.workers[0].Scope.Enter();this.workers[0].Add(key,(ordinal,value));return;}
+        if(!this.IsParallel){using var operation=this.workers[0].Scope.Enter();this.Store(this.workers[0],key,ordinal,value);return;}
         var hash=0;if(key is not null){hash=this.comparer.GetHashCode(key);}
         var index=(int)((uint)hash%(uint)this.workers.Length);var batch=this.pending[index]??=new Batch(this.scope,this.batchRows);
         // Input[]の固定予約がインライン値とordinalを含む。参照先graphがある場合だけ追加予約する。
         long bytes=0;if(!inlineValues){bytes=checked(128L+4L*this.keys!.GetEncodedLength(key)+4L*this.elements!.GetEncodedLength(value));}
         batch.Add(new(key,value,ordinal),bytes);
         if(batch.Count==this.batchRows){this.Send(index,batch);this.pending[index]=null;}
+    }
+    private void Store(Worker worker,TKey key,long ordinal,TElement value){
+        if(worker.Rows is {} rows){
+            rows.Add(Worker.PartitionOf(this.HashOf(key),rows.Count),(key,value));
+        }else{
+            worker.Add(key,(ordinal,value));
+            // 1行ごとには調べない
+            if(++worker.Count%256==0&&worker.Lookup.FileBytes>this.partitionLimit/this.workers.Length){
+                this.Partition(worker);
+            }else{
+            }
+        }
+    }
+    /// <summary>検索表の行を、組に分けて書き直す。同じキーの行の順番は変わらない。</summary>
+    private void Partition(Worker worker){
+        var rows=new RowPartitions<(TKey Key,TElement Value)>(worker.Scope,this.PartitionsOfWorker);
+        foreach(var group in worker.Lookup.Groups()){
+            var key=group.Key;
+            var part=Worker.PartitionOf(this.HashOf(key),rows.Count);
+            foreach(var row in group){
+                rows.Add(part,(key,row.Value));
+            }
+        }
+        worker.Lookup.Dispose();
+        worker.Rows=rows;
     }
     private void Send(int index,Batch batch){
         var write=this.workers[index].Input!.Writer.WriteAsync(batch,this.stop.Token);
@@ -121,7 +175,20 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
         for(var index=0;index<this.workers.Length;index++){
             if(this.pending[index] is{} batch){this.Send(index,batch);this.pending[index]=null;}
         }
-        this.CloseWriters();this.WaitWorkers();this.Check();this.complete=true;
+        this.CloseWriters();this.WaitWorkers();this.Check();
+        if(Array.Exists(this.workers,static worker=>worker.Rows is not null)){
+            foreach(var worker in this.workers){
+                using var operation=worker.Scope.Enter();
+                if(worker.Rows is null){
+                    this.Partition(worker);
+                }else{
+                }
+                worker.Rows!.Finish();
+            }
+            this.IsPartitioned=true;
+        }else{
+        }
+        this.complete=true;
     }
     private async Task RunWorker(Worker worker){
         try{
@@ -129,7 +196,7 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
                 using(batch){
                     await CpuScheduler.Shared.RunAsync(()=>{
                         using var operation=worker.Scope.Enter();
-                        for(var index=0;index<batch.Count;index++){this.Check();var row=batch.Rows[index];worker.Add(row.Key,(row.Ordinal,row.Value));}
+                        for(var index=0;index<batch.Count;index++){this.Check();var row=batch.Rows[index];this.Store(worker,row.Key,row.Ordinal,row.Value);}
                         return true;
                     },this.stop.Token).ConfigureAwait(false);
                 }
@@ -221,6 +288,11 @@ public sealed class PartitionedLookupBuilder<TKey,TElement>:IDisposable{
         internal readonly Channel<Batch>? Input;
         internal readonly StringKeys? Keys;
         internal Task? Task;
+        /// <summary>組に分けた行。検索表のままなら null。</summary>
+        internal RowPartitions<(TKey Key,TElement Value)>? Rows;
+        internal int Count;
+        /// <summary>担当を分けるのに使った余りが偏らないように、混ぜてから分ける。</summary>
+        internal static int PartitionOf(uint hash,int count)=>(int)((hash*0x9E3779B97F4A7C15UL>>32)*(ulong)count>>32);
         internal Worker(ExecutionScope scope,ScopedLookup<TKey,(long Ordinal,TElement Value)> lookup,bool parallel,bool preserveStringKeys,IEqualityComparer<TKey> comparer){
             this.Scope=scope;this.Lookup=lookup;if(parallel){this.Input=Channel.CreateBounded<Batch>(new BoundedChannelOptions(1){SingleReader=true,SingleWriter=true,FullMode=BoundedChannelFullMode.Wait});}
             if(preserveStringKeys){this.Keys=new(scope,(IEqualityComparer<string>)(object)comparer);}

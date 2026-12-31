@@ -221,6 +221,16 @@ public sealed class HistoryStore{
     public HistorySnapshotCursor OpenSnapshot(long readVersion)=>new(this,readVersion);
     /// <summary><paramref name="readVersion"/> の時点の全件を1件ずつ渡す。消した行も渡す。</summary>
     public void IterateRecords<TStrategy>(ref TStrategy strategy,long readVersion) where TStrategy:struct,IHistoryStrategy<TStrategy>{
+        if(global::Seamless.Execution.Trial.Borrow){
+            var borrowed=new BorrowedVisit<TStrategy>(this,readVersion,strategy);
+            try{
+                this.latest.IterateBorrowed(ref borrowed);
+            }finally{
+                strategy=borrowed.Strategy;
+            }
+            return;
+        }else{
+        }
         var visit=new Visit<TStrategy>(this,readVersion,strategy);
         try{
             this.latest.IterateSnapshot(ref visit);
@@ -241,6 +251,23 @@ public sealed class HistoryStore{
         internal TStrategy Strategy=strategy;
         public static bool Invoke(ref Visit<TStrategy> self,KeyValuePair<byte[],byte[]> item)=>self.store.Invoke(ref self.Strategy,self.readVersion,item);
     }
+    /// <summary>行を写さずに渡す。古い版だけは、辞書から引いた写しを渡す。</summary>
+    internal bool InvokeBorrowed<TStrategy>(ref TStrategy strategy,long readVersion,BorrowedRow item) where TStrategy:struct,IHistoryStrategy<TStrategy>{
+        var header=Header(item.Rest);
+        if(header.Version<=readVersion){
+            return TStrategy.Invoke(ref strategy,item.Key,item.Rest[ValueHeader..],header.Version,header.Deleted);
+        }else{
+            return this.Invoke(ref strategy,readVersion,new(item.Key.ToArray(),item.Rest.ToArray()));
+        }
+    }
+    private struct BorrowedVisit<TStrategy>(HistoryStore store,long readVersion,TStrategy strategy):IStrategy<BorrowedVisit<TStrategy>,BorrowedRow> where TStrategy:struct,IHistoryStrategy<TStrategy>{
+        private readonly HistoryStore store=store;
+        private readonly long readVersion=readVersion;
+        internal TStrategy Strategy=strategy;
+        public static bool Invoke(ref BorrowedVisit<TStrategy> self,BorrowedRow item)=>self.store.InvokeBorrowed(ref self.Strategy,self.readVersion,item);
+    }
+    internal IEnumerator<BorrowedRow>[] OpenBorrowedParts(int count)=>this.latest.GetBorrowedParts(count);
+    internal IEnumerator<BorrowedRow> OpenBorrowed()=>this.latest.GetBorrowedEnumerator();
     /// <summary>始めた時点の最新の行を、<paramref name="count"/> 個に分けて読む列挙。</summary>
     internal IEnumerator<KeyValuePair<byte[],byte[]>>[] OpenParts(int count)=>this.latest.GetSnapshotParts(count);
     internal IEnumerator<KeyValuePair<byte[],byte[]>> OpenItems()=>this.latest.GetSnapshotEnumerator();

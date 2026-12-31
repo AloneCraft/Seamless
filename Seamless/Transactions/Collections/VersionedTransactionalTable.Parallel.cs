@@ -173,7 +173,10 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
             }
             using var stop=CancellationTokenSource.CreateLinkedTokenSource(this.table.resources.CancellationToken);
             // 同じ時点から、区画を分けて読む
-            var parts=this.table.Access().OpenParts(count);
+            IEnumerator<KeyValuePair<byte[],byte[]>>[]? items=null;
+            IEnumerator<global::Seamless.Collections.Partitioned.BorrowedRow>[]? borrowed=null;
+            if(Trial.Borrow){borrowed=this.table.Access().OpenBorrowedParts(count);}else{items=this.table.Access().OpenParts(count);}
+            IDisposable[] parts=borrowed is null?items!:borrowed;
             var tasks=new Task<TStrategy>[parts.Length];var seed=strategy;
             var timelines=new ScanTimeline?[parts.Length];
             if(input is not null){
@@ -188,11 +191,15 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
                         tasks[started]=Task.Run(async()=>{
                             try{
                                 var partial=TStrategy.CreatePartial(in seed);var overlay=new ParallelOverlay<TStrategy>(this,partial,stop.Token,timelines[worker]);
-                                var part=parts[worker];
+                                var part=items?[worker];var direct=borrowed?[worker];
                                 bool IterateRange(){
                                     this.context.ThrowIfUnavailable();stop.Token.ThrowIfCancellationRequested();
                                     for(var row=0;row<RowsPerTurn;row++){
-                                        if(!part.MoveNext()){return false;}
+                                        if(direct is not null){
+                                            if(!direct.MoveNext()){return false;}
+                                            overlay.Visit(direct.Current);continue;
+                                        }
+                                        if(!part!.MoveNext()){return false;}
                                         overlay.Visit(part.Current);
                                     }
                                     return true;
@@ -240,11 +247,22 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
         }
         private const int RowsPerTurn=1024;
 
-        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation,ScanTimeline? timeline) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
+        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation,ScanTimeline? timeline):IHistoryStrategy<ParallelOverlay<TStrategy>> where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             private readonly Changes owner=owner;
             private readonly CancellationToken cancellation=cancellation;
             private readonly ScanTimeline? timeline=timeline;
             internal TStrategy Strategy=strategy;
+            internal void Visit(global::Seamless.Collections.Partitioned.BorrowedRow item){
+                this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
+                this.owner.table.data.InvokeBorrowed(ref this,this.owner.context.ReadVersion,item);
+                this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
+            }
+            public static bool Invoke(ref ParallelOverlay<TStrategy> self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+                if(deleted){return true;}
+                self.timeline?.Emit();
+                if(!TStrategy.Invoke(ref self.Strategy,self.owner.table.DecodeStoreRow(row))){throw new InvalidOperationException("A parallel full-scan strategy must not request early termination.");}
+                return true;
+            }
             internal void Visit(KeyValuePair<byte[],byte[]> item){
                 this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
                 if(this.owner.table.data.VisibleRecord(item,this.owner.context.ReadVersion) is not{Deleted:false} record){return;}
