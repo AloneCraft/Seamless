@@ -1,6 +1,8 @@
 // 画面と IDE の間の受け渡し。VS Code と Visual Studio の違いは、このファイルの中だけで吸収する。
 /** VS Code では左端の一覧がメニューになるので、画面の中のメニューを出さない。 */
 export const VSCodeである = typeof acquireVsCodeApi === 'function';
+/** VS Code の左端に出す、一覧だけの形。画面は右側の大きな画面に開く。 */
+export const 一覧だけ = VSCodeである && document.body.classList.contains('一覧だけ');
 const 送る = VSCodeである
     ? (口 => 内容 => 口.postMessage(内容))(acquireVsCodeApi())
     : 内容 => globalThis.chrome.webview.postMessage(内容);

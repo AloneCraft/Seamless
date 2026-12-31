@@ -1,5 +1,5 @@
 import { 要素, ボタン, 入れ替え, ソースの開き方, エラーの出し方, エラー } from './dom.js';
-import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである } from './host.js';
+import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである, 一覧だけ } from './host.js';
 import { アイコン } from './icons.js';
 import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
 import { 主な画面, 組々 } from './menu.js';
@@ -29,12 +29,16 @@ let 選択中 = null;
 let 描いた回 = 0;
 let くわしい = false;
 let 前の稼働;
+// フォルダーにソリューションが複数あるときの、切り替えの欄。
+let ソリューション欄 = null;
 // 一覧の開閉と、DB と C# の違い。読み直しても残す。
 const 開閉 = new Map();
 const 変更々 = new Map();
 let 今のツリー = null;
 // SeamlessDB をまだ作っていない場所では、作る画面だけを出す。
 let 未作成 = false;
+// VS Code の大きな画面は一覧を持たない。
+const 一覧なし = VSCodeである && !一覧だけ;
 
 /** 画面へ渡す道具。対象は、画面を開いた時点のものに固定する。 */
 const 文脈 = (対象, 項目) => ({
@@ -67,8 +71,8 @@ const 文脈 = (対象, 項目) => ({
     async 作成した(次) {
         未作成 = false;
         閉じる('作成||{}');
-        document.body.classList.toggle('一覧なし', VSCodeである);
-        案内.hidden = VSCodeである;
+        document.body.classList.toggle('一覧なし', 一覧なし);
+        案内.hidden = 一覧なし;
         await 案内を更新();
         開く(次.view, 次.args);
     },
@@ -98,6 +102,12 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
     const 定義 = 画面表[名前];
     if (!定義) {
         throw new Error('画面が見つかりません: ' + 名前);
+    }
+    if (一覧だけ) {
+        選択中 = 鍵を作る(名前, 引数, 先);
+        選択を示す();
+        IDE('openView', { view: 名前, args: 引数, target: 先 }).catch(誤り => エラー(誤り.message));
+        return;
     }
     const 共通 = 定義.共通 === true;
     const 鍵 = 鍵を作る(名前, 引数, 先);
@@ -271,7 +281,7 @@ function 状態の変化を伝える() {
 /** 動いている DB と今の C# の違いを調べ、一覧に印を付ける。 */
 async function 変更を調べる(先 = 対象) {
     const 情報 = 状態?.[先];
-    if (VSCodeである || 未作成 || !情報?.exists || (先 === 'production' && !情報.running)) {
+    if (一覧なし || 未作成 || !情報?.exists || (先 === 'production' && !情報.running)) {
         return;
     }
     let 見つけた;
@@ -305,7 +315,7 @@ function 案内のキー(出来事) {
     if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key) || 出来事.ctrlKey || 出来事.altKey) {
         return;
     }
-    const 項目々 = [...案内.querySelectorAll('button:not(.行の操作), summary:not(.物)')].filter(項目 => 項目.offsetParent !== null && !項目.closest('.対象'));
+    const 項目々 = [...案内.querySelectorAll('button:not(.行の操作), summary:not(.物), .枝.列[tabindex]')].filter(項目 => 項目.offsetParent !== null && !項目.closest('.対象'));
     const 今 = 項目々.indexOf(target);
     if (今 < 0) {
         return;
@@ -334,7 +344,11 @@ function 案内のキー(出来事) {
 }
 async function 案内を更新() {
     if (未作成) {
-        return;
+        // 一覧は、右側の画面で DB を作った後に、自分で気付く。
+        if (!一覧だけ || (await 要求('workspaceStatus')).database === null) {
+            return;
+        }
+        未作成 = false;
     }
     const 今 = ++描いた回;
     try {
@@ -352,7 +366,7 @@ async function 案内を更新() {
     // ホームは状態で中身が変わるので、開いていれば読み直す。
     開いた.get('ホーム||{}')?.操作?.受け取る?.();
     状態の変化を伝える();
-    if (VSCodeである) {
+    if (一覧なし) {
         return;
     }
     await 案内を描く();
@@ -371,6 +385,7 @@ async function 案内を描く() {
     const 詳細 = 要素('details', { open: くわしい, ontoggle: () => { くわしい = 詳細.open; } }, 要素('summary', {}, 'くわしい機能'),
         組々.map(組 => 画面の釦(Object.keys(組.画面)[0], 組.題, '設定')), システム);
     入れ替え(案内,
+        ソリューション欄,
         要素('div.対象', { role: 'group', 'aria-label': '操作する DB' }, ['development', 'production'].map(値 =>
             要素('button.' + 対象名[値], { type: 'button', 'aria-pressed': String(値 === 対象), onclick: () => { 対象 = 値; 案内を更新(); } }, 対象名[値]))),
         要素('div.状態', {}, 状態.database, 情報?.generation ? ` 版 ${情報.generation}` : '', '・', 状態の文(情報), ' ', ボタン('一覧と状態を読み直す', () => 案内を更新(), '小さい'),
@@ -447,7 +462,7 @@ async function ソースを反映() {
         元.ツリー.prepend(要素('p.誤り.解析失敗', { role: 'alert' }, '前の表示を保持しています。' + 誤り.message));
     }
 }
-知らせを受ける('sourceChanged', () => 変更を調べる());
+知らせを受ける('sourceChanged', () => 変更を調べる(対象));
 案内.addEventListener('keydown', 案内のキー);
 見出し.addEventListener('keydown', タブのキー);
 知らせを受ける('theme', ({ colors }) => {
@@ -460,16 +475,31 @@ async function ソースを反映() {
 addEventListener('unhandledrejection', 出来事 => { エラー(出来事.reason?.message ?? String(出来事.reason)); });
 ソースの開き方(場所 => IDE('openSource', 場所));
 addEventListener('beforeunload', () => 開いた.forEach(({ 操作 }) => 操作?.片付ける?.()));
-if (VSCodeである) {
+if (一覧なし) {
     document.body.classList.add('一覧なし');
     案内.hidden = true;
+}
+if (一覧だけ) {
+    const { folders, current } = await IDE('solutions');
+    if (folders.length > 1) {
+        const 欄 = 要素('select', { 'aria-label': 'ソリューション', onchange: () => IDE('selectSolution', { root: 欄.value }) },
+            folders.map(({ name, root }) => 要素('option', { value: root }, name)));
+        欄.value = current;
+        ソリューション欄 = 要素('label.対象欄', {}, 'ソリューション', 欄);
+    }
 }
 try {
     未作成 = (await 要求('workspaceStatus')).database === null;
 } catch {
     // 古い形のソリューションなどは、これまでどおりホームを出して、そこで理由を示す。
 }
-if (未作成) {
+if (一覧だけ) {
+    if (未作成) {
+        入れ替え(案内, ソリューション欄, 要素('p', {}, 'DB はまだ作っていません。'), ボタン('DB を作る', () => 開く('作成')));
+    } else {
+        await 案内を更新();
+    }
+} else if (未作成) {
     document.body.classList.add('一覧なし');
     案内.hidden = true;
     開く('作成');

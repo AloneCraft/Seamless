@@ -14,7 +14,8 @@ class 仮の要素 {
         const 組 = this.組;
         this.classList = {
             add: (...名々) => 名々.forEach(名 => 組.add(名)),
-            toggle: (名, 付ける) => 付ける ? 組.add(名) : 組.delete(名)
+            toggle: (名, 付ける) => 付ける ? 組.add(名) : 組.delete(名),
+            contains: 名 => 組.has(名)
         };
         this.textContent = undefined;
         this.checked = false;

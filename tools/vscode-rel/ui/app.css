@@ -73,6 +73,12 @@ nav .対象 button { flex: 1; text-align: center; padding: 4px; margin: 0 0 1px 
 nav .対象 button:first-child { margin-left: 0; }
 nav .対象 button[aria-pressed=true] { background: var(--側面); color: var(--対象色); font-weight: 600; margin-bottom: 0; padding-bottom: 5px; }
 body.一覧なし { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+body.一覧だけ, body.一覧だけ:has(nav) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+body.一覧だけ > main { display: none; }
+body.一覧だけ > nav { max-height: none; border: 0; }
+.操作の一覧 { position: fixed; z-index: 10; min-width: 160px; padding: 4px 0; background: var(--側面); border: 1px solid var(--枠); box-shadow: 0 2px 8px #0004; }
+.操作の一覧 button { display: flex; justify-content: space-between; gap: 24px; width: 100%; padding: 3px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: left; }
+.操作の一覧 button:hover, .操作の一覧 button:focus-visible { background: var(--選択); color: var(--選択文字); }
 .状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 13px; }
 h1 { font-size: 17px; margin: 0 0 10px; }
 h2 { font-size: 15px; margin: 18px 0 6px; }

@@ -1,4 +1,4 @@
-import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー } from '../dom.js';
+import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー, 右クリック } from '../dom.js';
 import { 表, 一覧 } from '../grid.js';
 import { 行の変更, 入力値, 表示値 } from '../rows.js';
 import { IDE, VSCodeである } from '../host.js';
@@ -59,7 +59,7 @@ export async function ツリー(文脈, システム = false, 受信) {
             if (候補) 候補.remove();
             表示.hidden = false;
         };
-        const 確定 = async (離れた, 続き) => {
+        const 確定 = async 続き => {
             if (完了) return;
             const 値 = 欄.value.trim();
             if (!値 || 元 === 値) {
@@ -68,18 +68,12 @@ export async function ツリー(文脈, システム = false, 受信) {
                 return;
             }
             if (!型か && !/^[_\p{L}][\p{L}\p{N}_\p{M}]*$/u.test(値)) {
-                if (離れた) {
-                    終了();
-                    エラー('有効な名前を入力してください。');
-                } else {
-                    欄.setCustomValidity('有効な名前を入力してください。');
-                    欄.reportValidity();
-                }
+                欄.setCustomValidity('有効な名前を入力してください。');
+                欄.reportValidity();
                 return;
             }
             完了 = true;
-            if (離れた) 終了();
-            else 欄.readOnly = true;
+            欄.readOnly = true;
             try {
                 const { 図, 誤り } = await 読み;
                 if (誤り) throw 誤り;
@@ -102,7 +96,7 @@ export async function ツリー(文脈, システム = false, 受信) {
                 終了();
                 続き?.();
             } catch (失敗) {
-                if (!離れた && 欄.isConnected && document.activeElement === 欄) {
+                if (欄.isConnected && document.activeElement === 欄) {
                     完了 = false;
                     欄.readOnly = false;
                     欄.setCustomValidity(失敗.message);
@@ -114,10 +108,8 @@ export async function ツリー(文脈, システム = false, 受信) {
             }
         };
         欄.addEventListener('input', () => 欄.setCustomValidity(''));
-        欄.addEventListener('blur', () => {
-            if (完了) 終了();
-            else 確定(true);
-        });
+        // 確定するのは Enter と Tab だけ。ほかの所へ移ったら、入力は取り消す。
+        欄.addEventListener('blur', 終了);
         for (const 種 of ['click', 'dblclick', 'pointerdown']) 欄.addEventListener(種, 事象 => 事象.stopPropagation());
         欄.addEventListener('keydown', 事象 => {
             事象.stopPropagation();
@@ -128,10 +120,10 @@ export async function ツリー(文脈, システム = false, 受信) {
                 行.focus();
             } else if (事象.key === 'Enter') {
                 事象.preventDefault();
-                確定(false, () => 行.focus());
+                確定(() => 行.focus());
             } else if (事象.key === 'Tab' && 列 && 事象.shiftKey === 型か) {
                 事象.preventDefault();
-                確定(false, () => 編集(物, 行.querySelector(型か ? '.列名' : '.列型'), !型か));
+                確定(() => 編集(物, 行.querySelector(型か ? '.列名' : '.列型'), !型か));
             } else if (型か && ((事象.altKey && 事象.key === 'ArrowDown') || (事象.ctrlKey && 事象.code === 'Space'))) {
                 事象.preventDefault();
                 欄.showPicker?.();
@@ -142,12 +134,28 @@ export async function ツリー(文脈, システム = false, 受信) {
     };
     const 移動 = (物, 列) => {
         if (物.schema === 'System') return {};
+        const 右の操作 = 出来事 => {
+            出来事.preventDefault();
+            出来事.stopPropagation();
+            const 行 = 出来事.currentTarget;
+            const 名前欄 = 行.querySelector('.列名');
+            const 型欄 = 行.querySelector('.列型');
+            const 編集できる = 文脈.対象 === 'development';
+            const 列の行 = 行.dataset.column !== undefined || 行.classList.contains('列');
+            右クリック(出来事, [
+                !列の行 && !物.未反映 && { 文: '開く', 処理: () => { const { 画面, 引数 } = 開く先(物); 文脈.開く(画面, 引数); } },
+                { 文: '定義を開く', 鍵: 'Enter', 処理: () => 定義へ(文脈, ソース名(物), 行.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)) },
+                編集できる && 名前欄 && { 文: '名前を変更', 鍵: 'F2', 処理: () => 編集(物, 名前欄, false) },
+                編集できる && 型欄 && { 文: '型を変更', 処理: () => 編集(物, 型欄, true) }
+            ]);
+        };
         const 開く = 出来事 => {
             出来事.preventDefault();
             出来事.stopPropagation();
             定義へ(文脈, ソース名(物), 出来事.currentTarget.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
         };
         return {
+            oncontextmenu: 右の操作,
             ondblclick: 出来事 => {
                 const 表示 = 出来事.target.closest('.列名,.列型');
                 if (表示 && !出来事.ctrlKey && 文脈.対象 === 'development') {
