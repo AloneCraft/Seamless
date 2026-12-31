@@ -223,6 +223,17 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         using var result=new RuntimeCompiler().Compile(new("1",[new("Mixed.cs",source)],[]));
         Assert.Contains(result.Result.Diagnostics,item=>item.Code=="SDB015"&&item.Severity=="Error");
     }
+    private static DatabaseContainerOptions BenchmarkOptions(){
+        var large=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_MEMORY") switch{
+            null or "Standard"=>false,
+            "Large"=>true,
+            _=>throw new ArgumentException("SEAMLESS_SCHEMA_MEMORY は Standard または Large を指定してください。")
+        };
+        return DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+            ManagedMemoryLimitBytes=large?8L<<30:1L<<30,TransactionMemoryLimit=large?512L<<20:64L<<20,
+            RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
+            TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+    }
     private static (string Size,int Rows) Scale(){
         var size=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_SIZE")??"Demo";
         var rows=size switch{
@@ -245,9 +256,7 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         var context=new AssemblyLoadContext("Compare_"+Guid.NewGuid(),true);
         try{
             var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
-            var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
-                ManagedMemoryLimitBytes=1L<<30,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
-                TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+            var options=BenchmarkOptions();
             using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType(name+".ApplicationDatabase")!,options)!;
             var prepare=CompiledFixtureCall.Bind(assembly.GetType(name+".SampleData")!.GetMethod("Prepare")!);
             foreach(var relational in new[]{false,true}){((Func<int>)prepare.Invoke(null,[db,relational,count,42])!)();}
@@ -298,9 +307,7 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             var changes=CompiledFixtureCall.Bind(compare.GetMethod("Changes",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!);
             string[] operations=["FlatUpdate","JoinedUpdate","RelationUpdate"];
             for(var round=0;round<=3;round++){
-                var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
-                    ManagedMemoryLimitBytes=1L<<30,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
-                    TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+                var options=BenchmarkOptions();
                 using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType(name+".ApplicationDatabase")!,options)!;
                 foreach(var relational in new[]{false,true}){((Func<int>)prepare.Invoke(null,[db,relational,count,42])!)();}
                 var actions=(Action[])changes.Invoke(null,[db])!;
@@ -361,9 +368,7 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             var prepare=CompiledFixtureCall.Bind(assembly.GetType(name+".SampleData")!.GetMethod("Prepare")!);
             var expected=new Dictionary<string,string[]>();
             foreach(var relational in new[]{false,true}){
-                var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
-                    ManagedMemoryLimitBytes=1L<<30,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
-                    TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+                var options=BenchmarkOptions();
                 using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType(name+".ApplicationDatabase")!,options)!;
                 var timer=new System.Diagnostics.Stopwatch();
                 var allocated=GC.GetAllocatedBytesForCurrentThread();
