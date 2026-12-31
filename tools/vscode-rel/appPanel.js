@@ -67,7 +67,20 @@ async function showError(vscode, { text, actions = [] }) {
     return index >= 0 && index < actions.length ? index : null;
 }
 
-/** 画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。 */
+// 宣言の前後に別の変更があれば、利用者の入力を推測で書き換えない。
+function renamedIdentifier(before, after) {
+    let start = 0;
+    while (start < before.length && before[start] === after[start]) start++;
+    if (start === before.length && start === after.length) return;
+    const head = before.slice(0, start).match(/[\p{ID_Continue}]*$/u)[0];
+    start -= head.length;
+    const token = /^(?:_|\p{ID_Start})\p{ID_Continue}*/u;
+    const oldName = before.slice(start).match(token)?.[0];
+    const value = after.slice(start).match(token)?.[0];
+    if (!oldName || !value || oldName === value || before.slice(start + oldName.length) !== after.slice(start + value.length)) return;
+    const lines = before.slice(0, start).split(/\r\n|\n|\r/);
+    return { oldName, value, line: lines.length, column: lines.at(-1).length + 1 };
+}
 function changedMappings(previous, diagram) {
     if (!previous?.tables || !diagram.tables || previous.revision === diagram.revision) return [];
     const old = new Map(previous.tables.map(t => [t.path, t]));
@@ -102,6 +115,9 @@ class AppBridge {
         this.short = createClient();
         this.long = createClient();
         this.cancels = new Map();
+        this.schemaTexts = new WeakMap();
+        this.queryDocuments = new Map();
+        this.queryNumber = 0;
         this.queued = [];
         this.ready = false;
     }
@@ -154,15 +170,68 @@ class AppBridge {
         }
         return { root, relative, documents };
     }
+    rememberSchemaDocument(doc) {
+        if (doc.uri.scheme === 'file' && /\.(cs|rel)$/i.test(doc.uri.fsPath)) this.schemaTexts.set(doc, doc.getText());
+    }
+    async proposeRename(send, previous, doc, file, documents) {
+        const before = this.schemaTexts.get(doc);
+        const after = doc.getText();
+        if (before === undefined || !previous?.tables) return;
+        const change = renamedIdentifier(before, after);
+        if (!change) return;
+        const { oldName, value, line, column } = change;
+        const candidates = [];
+        // 同じ名前の列が多数あるときは、編集位置の直前の表から確認する。
+        const local = previous.tables.filter(t => !t.source || (t.source.file === file && t.source.line <= line));
+        local.sort((a, b) => (b.source?.line ?? 0) - (a.source?.line ?? 0));
+        for (const table of local) {
+            if (table.path.split('.').at(-1) === oldName) candidates.push({ objectId: table.path });
+            if (table.columns.some(c => c.name === oldName)) candidates.push({ objectId: table.path, column: oldName });
+        }
+        for (const item of previous.objects ?? []) {
+            if (['View', 'ScalarFunction', 'TableFunction'].includes(item.kind) && item.name === oldName) candidates.push({ objectId: item.id });
+        }
+        const original = { ...documents, [file]: before };
+        for (const candidate of candidates) {
+            const location = await send('sourceLocation', { ...candidate, documents: original });
+            if (location.file !== file || location.line !== line) continue;
+            if (location.column !== column) {
+                // .rel の宣言位置は rec やスキーマ修飾を含む宣言の先頭を示す。
+                if (!file.endsWith('.rel') || location.column > column) continue;
+                const prefix = before.split(/\r\n|\n|\r/)[line - 1].slice(location.column - 1, column - 1);
+                const qualifier = prefix.replace(/^rec(?:\(\d+\))?\s+/, '');
+                if (qualifier && qualifier + oldName !== candidate.objectId) continue;
+            }
+            const edit = { revision: previous.revision, table: candidate.objectId, member: { column: candidate.column, value } };
+            const preview = await send('previewSchemaBuffers', { documents: original, edit });
+            const declaration = preview.changes.find(c => c.path === file);
+            if (!declaration || declaration.before !== before) return;
+            declaration.before = after;
+            preview.changes = preview.changes.filter(c => c.before !== c.after);
+            if (!preview.changes.length || doc.isClosed || doc.getText() !== after || previous !== this.lastDiagram) return;
+            const choice = await this.vscode.window.showInformationMessage('「' + oldName + '」を参照している箇所も「' + value + '」に変更しますか？',
+                { modal: true, detail: preview.changes.map(c => c.path).join('\n') }, '参照も変更');
+            if (choice !== '参照も変更') return;
+            if (doc.isClosed || doc.getText() !== after || previous !== this.lastDiagram) throw new Error('確認中にソースが変わりました。読み直してください。');
+            return { preview, doc, after };
+        }
+    }
     async schemaBuffers(send, edit) {
         const { workspace, WorkspaceEdit, Range, Uri } = this.vscode;
         const { root, relative, documents } = this.schemaDocuments();
-        const { diagram, changes, objects } = await send('previewSchemaBuffers', { documents, edit });
+        const snapshot = (workspace?.textDocuments ?? []).filter(doc => doc.uri.scheme === 'file' && relative(doc.uri.fsPath))
+            .map(doc => [doc, documents[relative(doc.uri.fsPath)] ?? doc.getText()]);
+        const current = this.changedSchema;
+        this.changedSchema = undefined;
+        const file = current && !current.isClosed && relative(current.uri.fsPath);
+        const proposal = !edit && file ? await this.proposeRename(send, this.lastDiagram, current, file, documents) : undefined;
+        const { diagram, changes, objects } = proposal?.preview ?? await send('previewSchemaBuffers', { documents, edit });
         diagram.objects = objects;
         if (!changes.length) {
             if (!diagram.errors?.length) {
                 const mappings = edit ? [] : changedMappings(this.lastDiagram, diagram);
                 this.lastDiagram = diagram;
+                for (const [doc, text] of snapshot) this.schemaTexts.set(doc, text);
                 if (mappings.length) {
                     const detail = mappings.map(m => m.child + ' → ' + m.parent + '  ' + m.columns.map((c, i) => c + ' → ' + m.referencedColumns[i]).join(', ')).join('\n');
                     const choice = await this.vscode.window.showWarningMessage('主キーの順番が変わりました。以前の列対応を nameof で保持しますか？',
@@ -172,13 +241,14 @@ class AppBridge {
             }
             return diagram;
         }
-        if (!edit) throw new Error('読み取り要求で変更が返されました。');
+        if (!edit && !proposal) throw new Error('読み取り要求で変更が返されました。');
         const updates = new WorkspaceEdit();
         const loaded = await Promise.all(changes.map(change => {
             const file = path.resolve(root, change.path);
             if (relative(file) !== change.path || !relative(fs.realpathSync(file))) throw new Error('Schema の外は編集できません。');
             return workspace.openTextDocument(Uri.file(file));
         }));
+        if (proposal && (proposal.doc.isClosed || proposal.doc.getText() !== proposal.after)) throw new Error('確認中にソースが変わりました。読み直してください。');
         loaded.forEach((doc, i) => {
             const { before, after } = changes[i];
             if (doc.isClosed || doc.getText() !== before) throw new Error('編集中にソースが変わりました。読み直してください。');
@@ -189,6 +259,8 @@ class AppBridge {
         });
         if (!await workspace.applyEdit(updates)) throw new Error('エディターに変更を適用できませんでした。');
         this.lastDiagram = diagram;
+        loaded.forEach((doc, i) => this.schemaTexts.set(doc, changes[i].after));
+        if (proposal) this.schemaTexts.set(proposal.doc, proposal.after);
         return diagram;
     }
     async request({ id, method, params, target, long }) {
@@ -211,6 +283,13 @@ class AppBridge {
             }
         }
     }
+    queryChanged(doc, closed = false) {
+        for (const [link, current] of this.queryDocuments) {
+            if (doc !== current) continue;
+            if (closed) this.queryDocuments.delete(link);
+            this.post({ type: 'queryDocument', link, closed, version: doc.version, code: closed ? null : doc.getText().replace(/\r\n?/g, '\n') });
+        }
+    }
     async host(action, params) {
         const { window, env, Uri, workspace, commands } = this.vscode;
         const pick = async options => {
@@ -227,7 +306,28 @@ class AppBridge {
                 if (!language || typeof params.code !== 'string') throw new Error('クエリの言語と内容を確認してください。');
                 const doc = await workspace.openTextDocument({ language, content: params.code });
                 await window.showTextDocument(doc, { preview: false, viewColumn: this.vscode.ViewColumn.Beside });
-                return true;
+                if (doc.isClosed || !doc.isUntitled) throw new Error('未保存のクエリが閉じられました。');
+                const link = ++this.queryNumber;
+                this.queryDocuments.set(link, doc);
+                return { link, version: doc.version, code: doc.getText().replace(/\r\n?/g, '\n') };
+            }
+            case 'detachQueryEditor':
+                return this.queryDocuments.delete(params.link);
+            case 'syncQueryEditor': {
+                const doc = this.queryDocuments.get(params.link);
+                if (!doc || doc.isClosed || !doc.isUntitled) throw new Error('未保存のクエリが閉じられました。');
+                if (params.version !== doc.version || typeof params.code !== 'string') throw new Error('VS Code 側でも変更されました。');
+                const before = doc.getText();
+                const after = doc.eol === this.vscode.EndOfLine.CRLF ? params.code.replace(/\n/g, '\r\n') : params.code;
+                if (before !== after) {
+                    let start = 0, end = 0;
+                    while (start < before.length && before[start] === after[start]) start++;
+                    while (end < Math.min(before.length, after.length) - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+                    const edit = new this.vscode.WorkspaceEdit();
+                    edit.replace(doc.uri, new this.vscode.Range(doc.positionAt(start), doc.positionAt(before.length - end)), after.slice(start, after.length - end));
+                    if (!await workspace.applyEdit(edit) || doc.isClosed || doc.getText() !== after) throw new Error('クエリの変更が競合しました。');
+                }
+                return { version: doc.version };
             }
             case 'copy':
                 await env.clipboard.writeText(params.text);
@@ -286,6 +386,7 @@ class AppBridge {
         }
     }
     dispose() {
+        this.queryDocuments.clear();
         this.short.dispose();
         this.long.dispose();
     }
@@ -306,16 +407,28 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
         let pending;
-        function refreshDocument(doc) {
-            if (doc.uri.scheme !== 'file' || !/\.(cs|rel)$/i.test(doc.uri.fsPath)) return;
+        function isSchemaFile(doc) {
+            if (doc.uri.scheme !== 'file' || !/\.(cs|rel)$/i.test(doc.uri.fsPath)) return false;
             const file = path.relative(solutionRoot, doc.uri.fsPath);
-            if (path.isAbsolute(file) || file.startsWith('..') || !file.split(path.sep)[0].endsWith('.Schema')) return;
+            return !path.isAbsolute(file) && !file.startsWith('..') && file.split(path.sep)[0].endsWith('.Schema');
+        }
+        function refreshDocument(doc, reason) {
+            if (!isSchemaFile(doc)) return;
+            bridge.changedSchema = reason || doc.isClosed ? undefined : doc;
             clearTimeout(pending);
             pending = setTimeout(() => panel.webview.postMessage({ type: 'schemaChanged' }), 350);
         }
         const watchers = [
-            vscode.workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) refreshDocument(event.document); }),
-            vscode.workspace.onDidCloseTextDocument(refreshDocument)
+            vscode.workspace.onDidOpenTextDocument(doc => { if (isSchemaFile(doc)) bridge.rememberSchemaDocument(doc); }),
+            vscode.workspace.onDidChangeTextDocument(event => {
+                if (!event.contentChanges.length) return;
+                bridge.queryChanged(event.document);
+                refreshDocument(event.document, event.reason);
+            }),
+            vscode.workspace.onDidCloseTextDocument(doc => {
+                bridge.queryChanged(doc, true);
+                refreshDocument(doc);
+            })
         ];
         panel.onDidDispose(() => {
             clearTimeout(pending);

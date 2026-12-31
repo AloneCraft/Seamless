@@ -181,3 +181,22 @@ test('書き出し画面: Oracle を出さず、ビューなども示し、起�
         assert.equal(場所々.本体.子.filter(子 => !子.hidden).length, 1);
     });
 });
+test('SQL の検査は更新文でも実行要求を送らず、誤りの場所を表示する', async () => {
+    const { 画面 } = await import('./ui/views/query.js');
+    const 場所 = new 仮の要素('main');
+    const 履歴 = [];
+    const code = 'DELETE FROM 商品';
+    await 画面.クエリ.描く(場所, { code, sql: true }, {
+        要求: async (method, params) => {
+            履歴.push([method, params]);
+            return 履歴.length === 1 ? [] : [{ start: 7, length: 1, line: 1, column: 8, message: '構文エラー' }];
+        }
+    });
+    await 押す(場所, '検査');
+    assert.match(場所.文, /構文に誤りはありません/);
+    場所.全部.find(子 => 子.種類 === 'textarea').value = 'SELECT FROM';
+    await 押す(場所, '検査');
+    assert.deepEqual(履歴, [['checkSqlSyntax', { text: code }], ['checkSqlSyntax', { text: 'SELECT FROM' }]]);
+    assert.match(場所.文, /1 行 8 桁/);
+    assert.match(場所.文, /構文エラー/);
+});

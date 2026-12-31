@@ -36,3 +36,7 @@ EdgeCase と Enterprise は別々のソリューションで配布する。各�
 - JoinedRows は通常の Table 2表を C# で結合。EdgeCase では Child0 と Parent0 を複合キーで、Enterprise では受注明細と受注を受注番号で結合する。
 - RelationRows は Relational の同じ2表を .rel の自然結合で読み、同じ列を射影する。
 公開クエリの呼び出し、全行の列挙、結果配列の作成、読み取りの終了を計測する。コンパイル、データ投入、事前結合、照合を含めない。初回に全列を照合し、その後も3回の各試行で先頭を交替して同じ結果を確認する。割り当てバイト数は呼び出しスレッドのみ。事前結合を維持する書き込みコストは別途必要。この比較から DB 全体の優劣は判断できない。
+## 更新と子集合の読み取り
+Release では上の `dotnet test` に `-c Release` を加える。Custom は `$env:SEAMLESS_SCHEMA_ROWS='37'` のように指定する。
+- `FullyQualifiedName~WriteCostsPreserveAllRows` は seed 42 で毎回新しい DB を用意する。事前結合の作成は Join、配列化、InsertRange を含む。EdgeCase の Parent0.Value と Enterprise の受注明細.数量に対応する値を全行で1ずつ増やす。Table はキー列挙と UpdateRange、Relation は射影して集合全体を代入する。非正規化表を独立に更新するので、正規化表と同時に書き込む費用は含まない。更新前の結合結果から期待値を作り、3方式の全列・全行を照合する。初回を除外して更新順を交替し3回測定する。
+- `FullyQualifiedName~SchemaLookupTests` は該当する子を8行に固定し、全体を100、1,000、10,000行に変える。Children は親を取得して拡張プロパティで子を数え、Filtered は子の外部キーで直接絞る。DB を開く処理は含めず、初回を除いて順序を交替し4回ずつ実行する。最後に親を削除し、無関係の子が残ることも調べる。

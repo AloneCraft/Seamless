@@ -256,6 +256,11 @@
       "forkPoint": "28feb6f2b59f53896e5d0585c0ebaba5aee04937",
       "purpose": "Tsavorite を使わない、表専用の保存先を試作して現行と比べる(2026-12-25)。クラウドでは決まった名前の枝だけを使うため、この名前にした"
     },
+    "スキーマ編集と比較試験の残作業を進める": {
+      "parent": "main",
+      "forkPoint": "4c6444632c5fd1fe85e9ab5c7cbfaa197cdfb10d",
+      "purpose": "スキーマ編集の未対応箇所と大規模比較を検証する"
+    },
     "関係代数とスキーマの編集を同期する": {
       "parent": "main",
       "forkPoint": "c43988cf4b044556d680a2d18095467c143c5bb0",

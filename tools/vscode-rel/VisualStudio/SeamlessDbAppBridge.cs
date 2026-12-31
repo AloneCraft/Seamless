@@ -23,6 +23,8 @@ internal interface ISeamlessDbHost{
     void ShowInFolder(string path);
     /// <summary>find があり、その位置の文字と違うときは、近い所の同じ名前を選ぶ。line は1から数え、0なら start を使う。</summary>
     void OpenDocument(string path,int start,int length,string find=null,int line=0,int column=1);
+    JObject SchemaDocuments(string folder);
+    void ApplySchemaChanges(IReadOnlyList<(string Path,string Before,string After)> changes);
     void StartDevelopment();
     /// <summary>保存していない行の数を、画面の題に示す。</summary>
     void ShowUnsaved(int count);
@@ -67,6 +69,9 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
     }
     public void Refresh(){
         if(this.ready){this.Post(new JObject{["type"]="refresh"});}
+    }
+    internal void SchemaChanged(){
+        if(this.ready){this.Post(new JObject{["type"]="schemaChanged"});}
     }
     /// <summary>C# や .rel の保存を知らせる。画面は、DB との違いの印だけを付け直す。</summary>
     public void SourceChanged(){
@@ -120,7 +125,40 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             if(context==null){this.Post(progress);}else{context.Post(_=>this.Post(progress),null);}
         }
         try{
-            return await this.send(message.Value<string>("method"),this.WithConnection(message["params"]),source.Token,message.Value<string>("target"),Progress,message.Value<bool?>("long")==true);
+            var method=message.Value<string>("method");
+            var target=message.Value<string>("target");
+            var parameters=this.WithConnection(message["params"]);
+            if(method is "schemaDiagram" or "editSchemaDiagram"){
+                var folder=this.ProjectFolder("Schema");
+                var documents=this.host.SchemaDocuments(folder);
+                var request=new JObject{["documents"]=documents};
+                if(method=="editSchemaDiagram"){request["edit"]=parameters??throw new InvalidDataException("変更を指定してください。");}
+                var result=await this.send("previewSchemaBuffers",request,source.Token,target,Progress,false);
+                source.Token.ThrowIfCancellationRequested();
+                if(this.disposed){throw new OperationCanceledException();}
+                if(result?["diagram"] is not JObject diagram||result["changes"] is not JArray changes){throw new InvalidDataException("スキーマの解析結果が不正です。");}
+                if(changes.Count!=0){
+                    if(method!="editSchemaDiagram"){throw new InvalidDataException("読み取り要求に変更が含まれています。");}
+                    if(!JToken.DeepEquals(documents,this.host.SchemaDocuments(folder))){throw new InvalidOperationException("編集中にソースが変わりました。読み直してください。");}
+                    var files=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var edits=new List<(string Path,string Before,string After)>();
+                    foreach(var change in changes){
+                        var relative=change.Value<string>("path");
+                        var path=this.SourceFile("Schema",relative);
+                        if(SchemaPath(folder,path)!=relative||!files.Add(path)||change["before"]?.Type!=JTokenType.String||change["after"]?.Type!=JTokenType.String){
+                            throw new InvalidDataException("スキーマの変更対象が不正です。");
+                        }
+                        edits.Add((path,(string)change["before"],(string)change["after"]));
+                    }
+                    this.host.ApplySchemaChanges(edits);
+                }
+                diagram["objects"]=result["objects"];
+                return diagram;
+            }
+            if(method=="sourceLocation"&&target!="production"&&parameters is JObject location){
+                location["documents"]=this.host.SchemaDocuments(this.ProjectFolder("Schema"));
+            }
+            return await this.send(method,parameters,source.Token,target,Progress,message.Value<bool?>("long")==true);
         }finally{this.cancels.Remove(id);}
     }
     // 画面は、登録済みの接続を番号で指す。接続文字列は画面へ渡さず、ここで置き換える。
@@ -208,6 +246,34 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
         var full=Path.GetFullPath(Path.Combine(root,file));
         if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase)||!File.Exists(full)){throw new FileNotFoundException("ソースが見つかりません: "+file);}
         return full;
+    }
+    // サーバーとのパスは Schema からの相対パスを使う。リンクをたどって外部のファイルを変更しない。
+    internal static string SchemaPath(string folder,string path){
+        if(string.IsNullOrEmpty(path)||!Path.IsPathRooted(path)){return null;}
+        var root=Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;
+        var full=Path.GetFullPath(path);
+        if(!full.StartsWith(root,StringComparison.OrdinalIgnoreCase)||!File.Exists(full)||
+            !(full.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)||full.EndsWith(".rel",StringComparison.OrdinalIgnoreCase))){return null;}
+        var relative=full.Substring(root.Length);
+        var current=folder;
+        foreach(var part in relative.Split(Path.DirectorySeparatorChar)){
+            current=Path.Combine(current,part);
+            if(part.Equals("bin",StringComparison.OrdinalIgnoreCase)||part.Equals("obj",StringComparison.OrdinalIgnoreCase)||
+                (File.GetAttributes(current)&FileAttributes.ReparsePoint)!=0){return null;}
+        }
+        return relative.Replace('\\','/');
+    }
+    internal static (int Start,int End,string Replacement) Difference(string before,string after){
+        static bool Splits(string text,int offset)=>offset>0&&offset<text.Length&&
+            (text[offset-1]=='\r'&&text[offset]=='\n'||char.IsSurrogatePair(text,offset-1));
+        var length=Math.Min(before.Length,after.Length);
+        var start=0;
+        var end=0;
+        while(start<length&&before[start]==after[start]){start++;}
+        if(Splits(before,start)||Splits(after,start)){start--;}
+        while(end<length-start&&before[before.Length-end-1]==after[after.Length-end-1]){end++;}
+        if(Splits(before,before.Length-end)||Splits(after,after.Length-end)){end--;}
+        return(start,before.Length-end,after.Substring(start,after.Length-start-end));
     }
     /// <summary>表の定義を書くプロジェクトのフォルダー。無ければ null。</summary>
     internal static string SchemaFolder(string root)=>FindProjectFolder(root,"Schema");

@@ -6,6 +6,15 @@ namespace Management.Tests;
 /// <summary>関係図での編集が、Schema プロジェクトの C# の必要な所だけを変えることを確かめる。</summary>
 public sealed class SchemaRelationsTests{
     [Fact]
+    public void SqlSyntaxCheckWorksWithoutDatabaseAndLocatesInvalidToken(){
+        Assert.Empty(Seamless.Management.Server.Program.CheckSqlSyntax("UPDATE [存在しない表] SET [列]=1;\r\nGO\r\nDELETE FROM [別の表];"));
+        const string text="SELECT N'日本語';\r\nSELECT FROM [商品];";
+        var issue=Assert.Single(Seamless.Management.Server.Program.CheckSqlSyntax(text));
+        Assert.Equal(2,issue.Line);
+        Assert.Equal(text.IndexOf("FROM",StringComparison.Ordinal),issue.Start);
+        Assert.InRange(issue.Start+issue.Length,0,text.Length);
+    }
+    [Fact]
     public void TreeRenameUpdatesOnlyBoundReferencesInRelationalSource(){
         const string source="""
             using Seamless.Database;

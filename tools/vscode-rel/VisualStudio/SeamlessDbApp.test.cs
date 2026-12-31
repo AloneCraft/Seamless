@@ -13,6 +13,13 @@ namespace Seamless.VisualStudio;
 internal static class SeamlessDbAppTests{
     private sealed class FakeHost:ISeamlessDbHost{
         internal string Saved;
+        internal readonly JObject Documents=new JObject{["Views.cs"]="編集中"};
+        internal int Applied;
+        public JObject SchemaDocuments(string folder)=>(JObject)this.Documents.DeepClone();
+        public void ApplySchemaChanges(IReadOnlyList<(string Path,string Before,string After)> changes){
+            Check(changes.Count==2&&changes[0].Before=="編集中"&&changes[1].After=="受注","変更の受け渡しが違います。");
+            this.Applied++;
+        }
         internal string Opened;
         public string[] ConnectionNames()=>new[]{"社内の DB"};
         public string ConnectionString(int index)=>index==0?"Data Source=.;Password=秘密":throw new InvalidOperationException("範囲外");
@@ -71,8 +78,19 @@ internal static class SeamlessDbAppTests{
         var posted=new List<JObject>();
         var sent=new List<(string Method,JToken Parameters,bool Long)>();
         var host=new FakeHost();
+        File.WriteAllText(Path.Combine(root,"Shop.Schema","Data.rel"),"注文");
+        var mode="read";
         using var bridge=new SeamlessDbAppBridge(root,text=>posted.Add(JObject.Parse(text)),host,async(method,parameters,token,target,progress,isLong)=>{
             sent.Add((method,parameters,isLong));
+            if(method=="previewSchemaBuffers"){
+                var changes=new JArray();
+                if(mode!="read"){
+                    changes.Add(new JObject{["path"]="Views.cs",["before"]="編集中",["after"]="更新"});
+                    changes.Add(new JObject{["path"]=mode=="outside"?"../Shop.slnx":"Data.rel",["before"]="注文",["after"]="受注"});
+                }
+                if(mode=="stale"){host.Documents["Views.cs"]="新しい文";}
+                return new JObject{["diagram"]=new JObject{["revision"]="1"},["objects"]=new JArray("受注"),["changes"]=changes};
+            }
             if(method=="applyRelease"){
                 progress("写しています");
                 await Task.Delay(Timeout.Infinite,token);
@@ -98,6 +116,27 @@ internal static class SeamlessDbAppTests{
             await bridge.ReceiveAsync(json);
             return posted.Single();
         }
+        Check(SeamlessDbAppBridge.Difference("a😀b","a😁b")==(1,3,"😁"),"サロゲートペアを分割しました。");
+        Check(SeamlessDbAppBridge.Difference("a\r\nb","a\nb")==(1,3,"\n"),"改行を分割しました。");
+        Check(SeamlessDbAppBridge.Difference("","列")==(0,0,"列"),"空ファイルへ追記できません。");
+        Check(SeamlessDbAppBridge.Difference("列","")==(0,1,""),"空にできません。");
+        const string read="{type:'request',id:20,method:'schemaDiagram',target:'development'}";
+        const string edit="{type:'request',id:21,method:'editSchemaDiagram',params:{revision:'1'},target:'development'}";
+        var diagram=await Host(read);
+        Check(diagram.Value<bool>("ok")&&(string)diagram["result"]["objects"][0]=="受注"&&sent.Last().Method=="previewSchemaBuffers"&&(string)sent.Last().Parameters["documents"]["Views.cs"]=="編集中","未保存の文を反映できません。");
+        await Host("{type:'request',id:22,method:'sourceLocation',params:{objectId:'受注'},target:'development'}");
+        Check((string)sent.Last().Parameters["documents"]["Views.cs"]=="編集中","未保存の宣言へ移動できません。");
+        mode="edit";
+        Check(!(await Host(read)).Value<bool>("ok")&&host.Applied==0,"読み取りで書き込みました。");
+        Check((await Host(edit)).Value<bool>("ok")&&host.Applied==1&&(string)sent.Last().Parameters["edit"]["revision"]=="1","複数ファイルを一括で渡せません。");
+        mode="outside";
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"範囲外を含む編集を受け付けました。");
+        mode="stale";
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"競合した編集を適用しました。");
+        posted.Clear();
+        bridge.SchemaChanged();
+        Check((string)posted.Single()["type"]=="schemaChanged","編集中の変更を通知できません。");
+        Console.WriteLine("PASS: schema buffer preview, linked edit request, conflict and path checks, UTF-16 boundaries");
         var connections=await Host("{type:'host',id:3,action:'connections'}");
         Check(connections["result"][0].Value<string>("name")=="社内の DB"&&!connections.ToString().Contains("秘密"),"接続文字列を画面へ渡しました。");
         var shown=await Host("{type:'host',id:10,action:'showError',params:{text:'整数を入力してください。',actions:['読み直す']}}");

@@ -47,6 +47,60 @@ export function 補完候補(前, 関係, 物々) {
     }
     return 候補;
 }
+export function クエリ同期(送信, 読む, 反映, 通知) {
+    let 相手, 世代 = 0, 変換中 = false;
+    function 解除(理由) {
+        世代++;
+        if (相手) 送信('detachQueryEditor', { link: 相手.link }).catch(誤り => 通知(誤り.message));
+        相手 = null;
+        if (理由) 通知(理由);
+    }
+    function 競合(理由) {
+        解除(理由 + ' 双方の入力を残して同期を停止しました。');
+    }
+    async function 開く(language) {
+        解除();
+        const 版 = 世代, code = 読む();
+        const 文書 = await 送信('openQueryEditor', { language, code });
+        if (版 !== 世代) return 送信('detachQueryEditor', { link: 文書.link });
+        相手 = 文書;
+        if (読む() !== code && 文書.code !== code) return 競合('開いている間に両方で変更されました。');
+        if (文書.code !== code) 反映(文書.code);
+        await 入力();
+    }
+    async function 入力() {
+        const 先 = 相手;
+        if (!先 || 先.送信中 || 変換中) return;
+        try {
+            while (先 === 相手 && !変換中 && 読む() !== 先.code) {
+                先.送信中 = true;
+                先.送信文 = 読む();
+                const 結果 = await 送信('syncQueryEditor', { link: 先.link, version: 先.version, code: 先.送信文 });
+                先.version = 結果.version;
+                先.code = 先.送信文;
+            }
+        } catch (誤り) {
+            if (先 === 相手) 競合(誤り.message);
+        } finally {
+            先.送信中 = false;
+        }
+    }
+    function 受信({ link, version, code, closed }) {
+        if (相手?.link !== link) return;
+        if (closed) return 解除('VS Code の未保存文書との同期を終了しました。クエリ欄の入力は残っています。');
+        if (version <= 相手.version || (相手.送信中 && code === 相手.送信文)) return;
+        if (変換中 || 相手.送信中 || 読む() !== 相手.code) return 競合('同時に変更されました。');
+        相手.version = version;
+        相手.code = code;
+        if (読む() !== code) 反映(code);
+    }
+    return { 開く, 入力, 受信, 解除, 変換(中) { 変換中 = 中; if (!中) return 入力(); },
+        閉じてよいか() {
+            if (!相手 || (!相手.送信中 && 読む() === 相手.code && !変換中)) return true;
+            通知('同期中です。完了してから閉じてください。');
+            return false;
+        } };
+}
 async function 描く(場所, 引数, 文脈) {
     const 作業 = 作業欄();
     const 結果 = 要素('div');
@@ -71,12 +125,26 @@ async function 描く(場所, 引数, 文脈) {
     const 計画も = 要素('input', { type: 'checkbox' });
     const 段階も = 要素('input', { type: 'checkbox' });
     const 実行ボタン = ボタン('実行', () => 実行());
+    const 同期 = クエリ同期(IDE, () => 文.value, 値 => {
+        let 始 = 0, 末 = 0;
+        const 前 = 文.value;
+        while (始 < 前.length && 前[始] === 値[始]) 始++;
+        while (末 < Math.min(前.length, 値.length) - 始 && 前[前.length - 1 - 末] === 値[値.length - 1 - 末]) 末++;
+        文.setRangeText(値.slice(始, 値.length - 末), 始, 前.length - 末, 'preserve');
+        取消();
+        更新();
+    }, 説明 => 作業.知らせる(説明, '注意'));
     const IDEで編集 = VSCodeである && ボタン('VS Code で編集', async () => {
-        try { await IDE('openQueryEditor', { code: 文.value, language: 言語.value }); }
+        IDEで編集.disabled = true;
+        try { await 同期.開く(言語.value); }
         catch (誤り) { 作業.場所.textContent = 誤り.message; }
+        finally { IDEで編集.disabled = false; }
     });
+    文.addEventListener('compositionstart', () => 同期.変換(true));
+    文.addEventListener('compositionend', () => 同期.変換(false));
+    文.addEventListener('input', 同期.入力);
+    言語.addEventListener('change', () => 同期.解除());
     const 検査ボタン = ボタン('検査', () => 実行(true));
-    検査ボタン.title = '実行せずに検査（Ctrl+Shift+Enter）';
     const 候補欄 = 要素('select', { hidden: true, size: 6, 'aria-label': 'クエリの入力候補' });
     let 世代 = 0;
     function 取消() { 世代++; 候補欄.hidden = true; }
@@ -86,7 +154,8 @@ async function 描く(場所, 引数, 文脈) {
         const sql = 言語.value === 'sql';
         段階も.disabled = 言語.value !== 'cs';
         計画も.disabled = sql;
-        検査ボタン.disabled = sql || 実行ボタン.disabled;
+        検査ボタン.disabled = 実行ボタン.disabled;
+        検査ボタン.title = sql ? 'SQL の構文だけを検査（Ctrl+Shift+Enter）' : '実行せずに検査（Ctrl+Shift+Enter）';
         案内.textContent = sql ? 'SQL Server 方言。更新文も実行できます。' : 言語.value === 'rel' ? 'リレーションを読む式を入力します。' : 'q は DB を表します';
         文.placeholder = sql ? 'SELECT * FROM [Row].[商品]' : 言語.value === 'rel' ? 'Relational.商品' : 'q.Row.商品.Where(p=>p.単価>100)';
         取消();
@@ -217,10 +286,23 @@ async function 描く(場所, 引数, 文脈) {
         }
         const 送った文 = 文.value;
         if (言語.value === 'sql') {
-            if (検査) { 作業.場所.textContent = 'SQL の検査のみの操作は未対応です。'; return; }
+            if (検査) {
+                検査ボタン.disabled = 実行ボタン.disabled = true;
+                try {
+                    const 診断 = await 作業.実行('SQL の構文を検査しています。', () => 文脈.要求('checkSqlSyntax', { text: 送った文 }));
+                    if (!診断 || 文.value !== 送った文 || 言語.value !== 'sql') return;
+                    入れ替え(結果, 診断.length ? 診断.map(項目 => 要素('p.誤り', {},
+                        場所の釦({ ...項目, path: 'Query.sql' }, 送った文), ' ' + 項目.message))
+                        : [要素('p', {}, 'SQL の構文に誤りはありません。表名・列名や権限は検査していません。')]);
+                } finally {
+                    実行ボタン.disabled = false;
+                    言語を反映();
+                }
+                return;
+            }
             if (!await 確認('SQL を実行しますか？', 要素('div', {}, 要素('p', {}, 文脈.対象名 + 'の DB に対して実行します。更新文は保存されます。'), 要素('pre', {}, 送った文)), [{ 文: '実行', 値: true, 組: '危険' }], 文脈.対象名)) return;
             if (文.value !== 送った文 || 言語.value !== 'sql' || 実行ボタン.disabled) return;
-            実行ボタン.disabled = true;
+            検査ボタン.disabled = 実行ボタン.disabled = true;
             try {
                 const 応答 = await 作業.実行('SQL を実行しています。', async 残り => {
                     const DB = await 文脈.DB();
@@ -276,6 +358,7 @@ async function 描く(場所, 引数, 文脈) {
         if (code === undefined) {
             return;
         }
+        同期.解除();
         文.value = code;
         更新();
         言語.value = sql ? 'sql' : relational ? 'rel' : 'cs';
@@ -285,7 +368,7 @@ async function 描く(場所, 引数, 文脈) {
         }
     }
     await 受け取る(引数);
-    return { 受け取る };
+    return { 受け取る, クエリ更新: 同期.受信, 片付ける: 同期.解除, 閉じてよいか: 同期.閉じてよいか };
 }
 export const 画面 = { クエリ: { 題: () => 'クエリ', 一つだけ: true, 描く } };
 export function 字下げ(文, 始, 終, キー, 戻す) {

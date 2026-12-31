@@ -161,10 +161,11 @@ test('クエリを言語に合わせた未保存のエディターへ開き、�
     const shown = [];
     const { bridge } = create(() => {}, { showTextDocument(doc, options) { shown.push([doc, options]); } });
     bridge.vscode.ViewColumn = { Beside: -2 };
-    bridge.vscode.workspace = { openTextDocument: options => options };
+    bridge.vscode.workspace = { openTextDocument: options => ({ options, version: 1, isUntitled: true, getText: () => options.content }) };
     for (const [language, id] of [['sql', 'sql'], ['cs', 'csharp'], ['rel', 'seamless-rel']]) {
         await bridge.host('openQueryEditor', { language, code: '商品' });
-        assert.deepEqual(shown.at(-1), [{ language: id, content: '商品' }, { preview: false, viewColumn: -2 }]);
+        assert.deepEqual(shown.at(-1)[0].options, { language: id, content: '商品' });
+        assert.deepEqual(shown.at(-1)[1], { preview: false, viewColumn: -2 });
     }
     await assert.rejects(bridge.host('openQueryEditor', { language: 'unknown', code: 'x' }));
     assert.equal(shown.length, 3);
@@ -193,4 +194,179 @@ test('親キーの順序変更で対応が変わった子だけをまとめて�
     current = diagram('4', first, first);
     await bridge.schemaBuffers(send);
     assert.equal(prompts.length, 1);
+});
+test('直接入力した宣言の改名は確認後に残りの参照だけを一括変更する', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-rename-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const dir = path.join(root, 'Test.Schema');
+    fs.mkdirSync(dir);
+    const before = '// 商品名\nstring 商品名{get;}';
+    const after = '// 商品名\nstring 商品名称{get;}';
+    const docs = ['Rows.cs', 'Queries.rel'].map((name, i) => ({
+        uri: { scheme: 'file', fsPath: path.join(dir, name) }, text: i ? '商品名' : before,
+        isDirty: true, positionAt: n => n, getText() { return this.text; }
+    }));
+    for (const name of ['Test.Schema.csproj', 'Rows.cs', 'Queries.rel']) fs.writeFileSync(path.join(dir, name), '');
+    const prompts = [], applied = [];
+    let accept = false, conflict = false;
+    const { bridge } = create(() => {}, { showInformationMessage(message, options, yes) {
+        prompts.push(options.detail);
+        if (conflict) docs[0].text += ' ';
+        if (accept) return yes;
+    } }, root);
+    Object.assign(bridge.vscode, {
+        Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+        WorkspaceEdit: class { changes = []; replace(uri, range, value) { this.changes.push([uri.fsPath, range.start, range.end, value]); } },
+        workspace: { textDocuments: docs, openTextDocument: uri => docs.find(doc => doc.uri.fsPath === uri.fsPath), applyEdit: edit => { applied.push(edit.changes); return true; } }
+    });
+    const send = async (method, params) => {
+        const diagram = { revision: '1', errors: [], tables: [{ path: '商品', columns: [{ name: '商品名' }], relations: [] }] };
+        if (method === 'sourceLocation') {
+            assert.equal(params.documents['Rows.cs'], before);
+            return { file: 'Rows.cs', line: 2, column: 8 };
+        }
+        if (!params.edit) return { diagram, changes: [] };
+        assert.deepEqual(params.edit, { revision: '1', table: '商品', member: { column: '商品名', value: '商品名称' } });
+        return { diagram, changes: [{ path: 'Rows.cs', before, after }, { path: 'Queries.rel', before: '商品名', after: '商品名称' }] };
+    };
+    async function change(text) {
+        docs[0].text = before;
+        await bridge.schemaBuffers(send);
+        docs[0].text = text;
+        bridge.changedSchema = docs[0];
+        return bridge.schemaBuffers(send);
+    }
+    await change(before.replace('商品名', '商品名称'));
+    await change(after + ' ');
+    assert.equal(prompts.length, 0);
+    await change(after);
+    assert.deepEqual(prompts, ['Queries.rel']);
+    assert.equal(applied.length, 0);
+    accept = true;
+    conflict = true;
+    await assert.rejects(change(after), /確認中にソースが変わりました/);
+    assert.equal(applied.length, 0);
+    conflict = false;
+    docs[0].text = before;
+    await bridge.schemaBuffers(async (method, params) => {
+        docs[0].text = after;
+        bridge.changedSchema = docs[0];
+        return send(method, params);
+    });
+    await bridge.schemaBuffers(send);
+    assert.deepEqual(applied, [[[docs[1].uri.fsPath, 3, 3, '称']]]);
+});
+test('クエリの同期は未保存文書だけを履歴に記録し、古い版と切断後の書き込みを拒否する', async () => {
+    const { bridge, posted } = create(() => {}, { showTextDocument() {} });
+    let value = 'あ\r\nい';
+    const doc = { uri: {}, version: 1, isUntitled: true, getText: () => value, eol: 2, positionAt: i => i };
+    const edits = [];
+    Object.assign(bridge.vscode, {
+        ViewColumn: { Beside: -2 }, EndOfLine: { CRLF: 2 },
+        Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+        WorkspaceEdit: class { replace(uri, range, text) { assert.equal(uri, doc.uri); this.change = [range.start, range.end, text]; } },
+        workspace: { openTextDocument: () => doc, applyEdit(edit) {
+            edits.push(edit.change);
+            const [a, b, text] = edit.change;
+            value = value.slice(0, a) + text + value.slice(b);
+            doc.version++;
+            bridge.queryChanged(doc);
+            return true;
+        } }
+    });
+    const opened = await bridge.host('openQueryEditor', { language: 'sql', code: 'あ\nい' });
+    assert.equal(opened.code, 'あ\nい');
+    const change = { ...opened, code: 'あ\n商品\nい' };
+    assert.equal((await bridge.host('syncQueryEditor', change)).version, 2);
+    assert.deepEqual(edits, [[3, 3, '商品\r\n']]);
+    assert.equal(posted[0].code, change.code);
+    await assert.rejects(bridge.host('syncQueryEditor', change), /変更/);
+    bridge.queryChanged({ ...doc });
+    assert.equal(posted.length, 1);
+    bridge.queryChanged(doc, true);
+    assert.equal(posted[1].closed, true);
+    await assert.rejects(bridge.host('syncQueryEditor', { ...change, version: 2 }), /閉じ/);
+    assert.equal(edits.length, 1);
+});
+test('クエリの入力を順番に同期し、取り消しを反映し、同時入力時はどちらも上書きしない', async () => {
+    const old = globalThis.chrome;
+    globalThis.chrome = { webview: { addEventListener() {}, postMessage() {} } };
+    const { クエリ同期 } = await import('./ui/views/query.js').finally(() => { globalThis.chrome = old; });
+    const calls = [], messages = [];
+    let text = 'A', release;
+    const sync = クエリ同期(async (action, params) => {
+        if (action === 'openQueryEditor') return { link: 1, code: text, version: 1 };
+        if (action === 'syncQueryEditor') {
+            calls.push(params);
+            if (calls.length === 1) await new Promise(resolve => { release = resolve; });
+            sync.受信({ link: 1, version: params.version + 1, code: params.code });
+            return { version: params.version + 1 };
+        }
+    }, () => text, value => { text = value; }, message => messages.push(message));
+    await sync.開く('sql');
+    text = 'AB';
+    const first = sync.入力();
+    text = 'ABC';
+    await sync.入力();
+    assert.equal(sync.閉じてよいか(), false);
+    release();
+    await first;
+    assert.deepEqual(calls.map(c => [c.version, c.code]), [[1, 'AB'], [2, 'ABC']]);
+    assert.equal(sync.閉じてよいか(), true);
+    sync.受信({ link: 1, version: 4, code: 'AB' });
+    sync.受信({ link: 1, version: 3, code: 'ABC' });
+    assert.equal(text, 'AB');
+    sync.変換(true);
+    text = '入力中';
+    await sync.入力();
+    sync.受信({ link: 1, version: 5, code: '別の変更' });
+    await sync.変換(false);
+    assert.equal(text, '入力中');
+    assert.match(messages.at(-1), /同期を停止/);
+    assert.equal(calls.length, 2);
+});
+test('エディターを開く途中でクエリを切り替えた場合と閉じた後は遅れた通知を破棄する', async () => {
+    const old = globalThis.chrome;
+    globalThis.chrome = { webview: { addEventListener() {}, postMessage() {} } };
+    const { クエリ同期 } = await import('./ui/views/query.js').finally(() => { globalThis.chrome = old; });
+    const detached = [];
+    let text = '元', finish;
+    const sync = クエリ同期(async (action, params) => {
+        if (action === 'openQueryEditor') return new Promise(resolve => { finish = resolve; });
+        if (action === 'detachQueryEditor') detached.push(params.link);
+        else assert.fail('切断後に書き込みました');
+    }, () => text, code => { text = code; }, () => {});
+    const first = sync.開く('cs');
+    sync.解除();
+    text = '次';
+    finish({ link: 1, version: 1, code: '元' });
+    await first;
+    const next = sync.開く('sql');
+    finish({ link: 2, version: 1, code: '次' });
+    await next;
+    sync.受信({ link: 1, version: 2, code: '遅延' });
+    assert.equal(text, '次');
+    sync.受信({ link: 2, closed: true });
+    sync.受信({ link: 2, version: 2, code: '閉じた後' });
+    assert.equal(text, '次');
+    text = '単独で続行';
+    await sync.入力();
+    assert.deepEqual(detached, [1, 2]);
+});
+test('同一 .rel 内の改名では入力済みの宣言に触れず、参照だけを変更する', async () => {
+    const { bridge } = create(() => {}, { showInformationMessage: (_, _options, accept) => accept });
+    const before = '販売.商品\n    在庫\n一覧\n    販売.商品';
+    const after = before.replace('販売.商品', '販売.製品');
+    const doc = { getText: () => after };
+    const original = { revision: 'base', tables: [], objects: [{ id: '販売.商品', name: '商品', kind: 'View' }] };
+    bridge.lastDiagram = original;
+    bridge.schemaTexts.set(doc, before);
+    const send = async (method, params) => {
+        if (method === 'sourceLocation') return { file: 'List.rel', line: 1, column: 1 };
+        assert.equal(params.documents['List.rel'], before);
+        assert.equal(params.edit.table, '販売.商品');
+        return { changes: [{ path: 'List.rel', before, after: before.replaceAll('商品', '製品') }] };
+    };
+    const proposal = await bridge.proposeRename(send, original, doc, 'List.rel', { 'List.rel': after });
+    assert.deepEqual(proposal.preview.changes, [{ path: 'List.rel', before: after, after: after.replace('商品', '製品') }]);
 });

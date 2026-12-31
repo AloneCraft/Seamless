@@ -14,6 +14,16 @@ public static partial class Program{
     private sealed record IdeBridgePingResult(int ProtocolVersion,string Platform,int ProcessId);
     private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
     private sealed record IdeBridgeDefinitionParams(string? Id);
+    private sealed record SqlSyntaxRequest(string Text);
+    internal sealed record SqlSyntaxError(int Start,int Length,int Line,int Column,string Message);
+    internal static SqlSyntaxError[] CheckSqlSyntax(string text){
+        using var reader=new StringReader(text);
+        _=new Microsoft.SqlServer.TransactSql.ScriptDom.TSql170Parser(true).Parse(reader,out var errors);
+        return errors.Select(error=>{
+            var offset=Math.Clamp(error.Offset,0,text.Length);
+            return new SqlSyntaxError(offset,offset==text.Length?0:char.IsSurrogatePair(text,offset)?2:1,error.Line,error.Column,error.Message);
+        }).ToArray();
+    }
     private sealed record IdeCreateRequest(string Name,bool Sample);
     private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null,Dictionary<string,string>? Documents=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
@@ -107,6 +117,11 @@ public static partial class Program{
         // 画面で選べる製品。取り込みと書き出しの両方ができる製品だけを返す。
         if(request.Method=="externalVendors"){return new(request.Id,true,ExternalVendor.All.Select(static vendor=>new{id=vendor.Id,name=vendor.Name}));}
         // この2つは、SeamlessDB をまだ作っていないソリューションやフォルダーでも使う。
+        if(request.Method=="checkSqlSyntax"){
+            var text=request.Read<SqlSyntaxRequest>()?.Text;
+            if(string.IsNullOrWhiteSpace(text)){throw new ManagementException("InvalidRequest","SQL を指定してください。");}
+            return new(request.Id,true,CheckSqlSyntax(text));
+        }
         if(request.Method=="workspaceStatus"){return new(request.Id,true,SolutionScaffold.Inspect(OpenedFolder(solutionArg)));}
         if(request.Method=="createSolution"){
             var create=request.Read<IdeCreateRequest>()??throw new ManagementException("InvalidRequest","作る内容を指定してください。");

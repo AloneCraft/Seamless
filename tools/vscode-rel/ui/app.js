@@ -413,6 +413,9 @@ async function 案内を描く() {
 知らせを受ける('refresh', () => 案内を更新());
 let ソースの版 = 0;
 知らせを受ける('schemaChanged', ソースを反映);
+知らせを受ける('queryDocument', 消息 => {
+    for (const 項目 of 開いた.values()) 項目.操作?.クエリ更新?.(消息);
+});
 async function ソースを反映() {
     if (対象 !== 'development' || !今のツリー || 今のツリー.対象 !== 対象) return;
     const 版 = ++ソースの版;
