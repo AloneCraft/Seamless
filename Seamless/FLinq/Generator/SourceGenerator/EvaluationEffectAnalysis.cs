@@ -1093,7 +1093,7 @@ internal static class EvaluationEffectAnalysis{
     private static bool IsNullable(ITypeSymbol type)=>type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T;
 
     // 本体を書かないプロパティ(位置 record の分を含む)。参照先のアセンブリでは、コンパイラが付ける印で見分ける。
-    private static bool IsAutoProperty(IPropertySymbol property){
+    internal static bool IsAutoProperty(IPropertySymbol property){
         if(property.IsAbstract||(property.IsVirtual||property.IsOverride)&&!property.IsSealed&&!property.ContainingType.IsSealed||property.IsIndexer){
             return false;
         }else if(property.OriginalDefinition.PartialImplementationPart is not null){

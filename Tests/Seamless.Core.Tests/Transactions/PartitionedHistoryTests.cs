@@ -46,11 +46,10 @@ public sealed partial class PartitionedHistoryTests{
         store.IterateRecords(ref collected,version);
         Assert.Equal(model.Select(static pair=>(pair.Key,pair.Value)),collected.Rows.OrderBy(static row=>row.Key));
         using var cursor=store.OpenSnapshot(version);
-        var batched=new List<(int Key,long Balance)>();
-        while(cursor.ReadBatch(7) is{Count:>0} batch){
-            batched.AddRange(batch.Where(static record=>!record.Deleted).Select(static record=>(BitConverter.ToInt32(record.Key),BitConverter.ToInt64(record.Row))));
-        }
-        Assert.Equal(model.Select(static pair=>(pair.Key,pair.Value)),batched.OrderBy(static row=>row.Key));
+        var read=new Collect([]);
+        while(cursor.Read(ref read)){}
+        Assert.False(cursor.Read(ref read));
+        Assert.Equal(model.Select(static pair=>(pair.Key,pair.Value)),read.Rows.OrderBy(static row=>row.Key));
         for(var key=0;key<Keys;key++){
             var record=store.ReadVisibleRecord(BitConverter.GetBytes(key),version);
             if(model.TryGetValue(key,out var expected)){
@@ -98,6 +97,65 @@ public sealed partial class PartitionedHistoryTests{
             Assert.Equal(-1L,BitConverter.ToInt64(history.ReadRecord(BitConverter.GetBytes(0))!.Value.Row));
             store.Save();
         }
+    }
+
+    /// <summary>列挙が返す場所は、次へ進むまで動かない。残した前の行の配列は動くことがあるので、そのままは返せない。</summary>
+    [Fact]
+    public void RowsReplacedDuringAScanDoNotMoveWithMemory(){
+        using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});
+        for(var round=0;round<20;round++){
+            var history=store.CreatePartitionedHistory("rows"+round,"test");
+            for(var key=0;key<Keys;key++){
+                history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(key*10L),1,false);
+            }
+            using var rows=history.OpenItems();
+            for(var key=0;key<Keys;key++){
+                history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(-1L),2,false);
+            }
+            Assert.True(rows.MoveNext());
+            // 前の行を動かし、元の場所を別の中身で埋める
+            GC.Collect(GC.MaxGeneration,GCCollectionMode.Forced,true,true);
+            var filled=new byte[100000][];
+            for(var i=0;i<filled.Length;i++){
+                filled[i]=new byte[64];
+                filled[i].AsSpan().Fill(0xFF);
+            }
+            var found=BitConverter.ToInt32(rows.Current.Key);
+            Assert.InRange(found,0,Keys-1);
+            Assert.Equal(found*10L,BitConverter.ToInt64(rows.Current.Rest[17..]));
+            GC.KeepAlive(filled);
+        }
+    }
+
+    private struct Sum:Seamless.Collections.Partitioned.IHistoryStrategy<Sum>{
+        internal long Value;
+        public static bool Invoke(ref Sum self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+            self.Value+=BitConverter.ToInt64(row);
+            return true;
+        }
+    }
+    [Fact]
+    public void ScanDoesNotAllocateForEachRow(){
+        const int count=20000;
+        using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});
+        var history=store.CreatePartitionedHistory("rows","test");
+        for(var key=0;key<count;key++){
+            history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes((long)key),1,false);
+        }
+        var before=GC.GetAllocatedBytesForCurrentThread();
+        var all=new Sum();
+        history.IterateRecords(ref all,1);
+        var middle=GC.GetAllocatedBytesForCurrentThread();
+        var one=new Sum();
+        using(var cursor=history.OpenSnapshot(1)){
+            while(cursor.Read(ref one)){}
+        }
+        var after=GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(count*(count-1L)/2,all.Value);
+        Assert.Equal(all.Value,one.Value);
+        // 1行に1つでも物を作れば、24バイトを超える
+        Assert.InRange(middle-before,0,count*24L-1);
+        Assert.InRange(after-middle,0,count*24L-1);
     }
 
     [Fact]

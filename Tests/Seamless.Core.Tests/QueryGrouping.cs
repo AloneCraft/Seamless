@@ -70,7 +70,13 @@ public sealed class QueryGrouping{
     [InlineData(1)]
     [InlineData(3)]
     public void KnownInternalGroupCountsMaterializeBothMemoryAndSpilledGroups(int workers){
-        foreach(var limit in new[]{128<<10,2<<20}){
+        // 1本のときは、メモリの分け前が多いので、小さくしないと溢れない
+        var small=128<<10;
+        if(workers==1){
+            small=64<<10;
+        }else{
+        }
+        foreach(var limit in new[]{small,2<<20}){
             var parent=new Budget(2<<20,4<<20);IGrouping<int,int>[] results;
             IGrouping<int,int> ownedMatch;
             using(var scope=new Scope(new(){MemoryLimitBytes=2<<20,TemporaryStorageLimitBytes=4<<20,MaximumQueryWorkers=workers,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,ParentBudget=parent})){
@@ -85,7 +91,7 @@ public sealed class QueryGrouping{
                 Assert.Equal(identity,repeatedIdentity);
                 Assert.Same(ownedMatch,materializer.MaterializeShared(repeatedIdentity,repeated!));
                 Assert.Null(lookup.FindGroup(-1,out _));
-                if(limit==(128<<10)){Assert.True(parent.PeakTemporaryStorageBytes>0);}
+                if(limit==small){Assert.True(parent.PeakTemporaryStorageBytes>0);}
             }
             Assert.Equal(0,parent.MemoryBytes);Assert.Equal(0,parent.TemporaryStorageBytes);
             Assert.Equal(results[0],ownedMatch);

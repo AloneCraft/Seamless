@@ -78,7 +78,7 @@ internal static partial class PipelineBuilder {
             case "Index":
                 return TryBuildIndexFragment(semanticModel,invocation,method,services,ref uniqueNumber,sourceFragment,out nextSource,ref currentElementType);
             case "Join":
-                return TryBuildJoinFragment(invocation,method,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
+                return TryBuildJoinFragment(invocation,method,semanticModel,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
             case "GroupJoin":
                 return TryBuildGroupJoinFragment(invocation,method,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
             default:
@@ -232,13 +232,14 @@ internal static partial class PipelineBuilder {
     private static bool TryBuildJoinFragment(
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
+        SemanticModel semanticModel,
         PipelineBuildServices services,
         ref int uniqueNumber,
         Enumerable sourceFragment,
         out Enumerable nextSource,
         out string staticMethods,
         ref string currentElementType) {
-        return TryBuildJoinLikeFragment(false,invocation,method,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
+        return TryBuildJoinLikeFragment(false,invocation,method,semanticModel,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
     }
 
     private static bool TryBuildGroupJoinFragment(
@@ -250,13 +251,14 @@ internal static partial class PipelineBuilder {
         out Enumerable nextSource,
         out string staticMethods,
         ref string currentElementType) {
-        return TryBuildJoinLikeFragment(true,invocation,method,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
+        return TryBuildJoinLikeFragment(true,invocation,method,null,services,ref uniqueNumber,sourceFragment,out nextSource,out staticMethods,ref currentElementType);
     }
 
     private static bool TryBuildJoinLikeFragment(
         bool groupJoin,
         InvocationExpressionSyntax invocation,
         IMethodSymbol method,
+        SemanticModel? semanticModel,
         PipelineBuildServices services,
         ref int uniqueNumber,
         Enumerable sourceFragment,
@@ -296,6 +298,9 @@ internal static partial class PipelineBuilder {
         } else {
             var join=new Join(uniqueNumber++,sourceFragment,innerSource,KeySelector.Of(outerKeySelector),KeySelector.Of(innerKeySelector),resultSelector,comparer);
             join.取り込み表の主キー探索を使う(services.取り込み表の主キー探索を証明する(invocation));
+            if(semanticModel is not null){
+                join.Columns=JoinColumns.Create(invocation,semanticModel);
+            }
             nextSource=join;
         }
         currentElementType=nextSource.ElementType;

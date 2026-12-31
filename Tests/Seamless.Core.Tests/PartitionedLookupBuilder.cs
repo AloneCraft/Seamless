@@ -44,10 +44,10 @@ public sealed class PartitionedLookupBuilder{
         Assert.Equal(0,scope.Budget.MemoryBytes);Assert.Equal(0,scope.Budget.TemporaryStorageBytes);Assert.Equal(0,global::Seamless.Execution.CpuScheduler.Shared.Usage.Outstanding);
     }
     [Theory]
-    [InlineData(1)]
-    [InlineData(3)]
-    public void GroupOrderAndElementOrderMatchSequentialGroupingWithSmallSpillBudgets(int maximumWorkers){
-        using var scope=new Scope(new(){MemoryLimitBytes=128<<10,TemporaryStorageLimitBytes=4<<20,MaximumQueryWorkers=maximumWorkers,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
+    [InlineData(1,64)]
+    [InlineData(3,128)]
+    public void GroupOrderAndElementOrderMatchSequentialGroupingWithSmallSpillBudgets(int maximumWorkers,int memoryKilobytes){
+        using var scope=new Scope(new(){MemoryLimitBytes=memoryKilobytes<<10,TemporaryStorageLimitBytes=4<<20,MaximumQueryWorkers=maximumWorkers,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!});
         foreach(var skewed in new[]{false,true}){
             int Key(int value)=>skewed&&value<1000?0:(value*7)%17;
             var expected=Enumerable.Range(0,1024).GroupBy(Key).ToArray();

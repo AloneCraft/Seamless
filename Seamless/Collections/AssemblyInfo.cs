@@ -23,5 +23,7 @@ using System.Runtime.CompilerServices;
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("LockModes")]
 // 書き出した形のキーを、測定の中で作る
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("StoredRows")]
+// 溢れた結合の比較の実験。組に分ける境目を変えて測る
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("SpilledJoin")]
 // 取引を通さない表と取引の表が、表を直接使う
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Database")]

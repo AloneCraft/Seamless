@@ -67,7 +67,15 @@ internal abstract class ProviderNativeExecutionBase(
         if(terminalFunc2 is { } __visitorChild_terminalFunc2) {
             yield return __visitorChild_terminalFunc2;
         }
+        foreach(var function in this.TotalFunctions) {
+            yield return function;
+        }
     }
+    /// <summary>グループごとの途中の値へ直接足すときの計画。行を貯めるなら null。</summary>
+    internal GroupByAggregatePlan? Totals{get;init;}
+    private IEnumerable<FuncFragment> TotalFunctions=>this.Totals is null
+        ?global::System.Linq.Enumerable.Empty<FuncFragment>()
+        :this.Totals.Items.Where(static item=>item.InnerFunc is not null).Select(static item=>item.InnerFunc!);
 
     private readonly   int        number          =number;
     private string StateTypeBaseName => $"{this.Struct}_{providerName}{operationName}State";
@@ -259,7 +267,9 @@ internal abstract class ProviderNativeExecutionBase(
         &&terminalPredicate is null&&pipeline.Stages.All(static stage=>stage.Kind==PipelineStageKind.AsEnumerable);
     private bool UsesBudgetedResult=>this.UsesRowRuntime&&terminalKind is ProviderIterateTerminalKind.ToArray or ProviderIterateTerminalKind.ToList or ProviderIterateTerminalKind.ToDictionary;
     private bool IsLookupBuild=>terminalKind is ProviderIterateTerminalKind.GroupBuild or ProviderIterateTerminalKind.JoinBuild;
-    private string GroupElementType=>terminalFunc2?.ReturnTypeName??pipeline.ElementType;
+    /// <summary>結合の検索表へしまう列。null なら行の全部をしまう。</summary>
+    internal JoinColumns? Columns{get;set;}
+    private string GroupElementType=>this.Columns?.Type??terminalFunc2?.ReturnTypeName??pipeline.ElementType;
     private string GroupBuilderField{
         get{
             var name="__FLinqGroupBuilder";var used=new HashSet<string>(this.ClosureParameters().Select(static capture=>capture.Name),StringComparer.Ordinal);
@@ -299,7 +309,8 @@ internal abstract class ProviderNativeExecutionBase(
         builder.AppendLine("    public "+countType+" Count;");
         builder.AppendLine("    public bool Found;");
         builder.AppendLine($"    public {pipeline.ElementType} Value;");
-        if(this.IsLookupBuild){builder.AppendLine($"    public global::Seamless.Linq.PartitionedLookupBuilder<{terminalFunc1!.ReturnTypeName},{this.GroupElementType}>? {this.GroupBuilderField};");}
+        if(this.Totals is{} totals){builder.AppendLine($"    public global::Seamless.Linq.GroupTotals<{terminalFunc1!.ReturnTypeName},{this.GroupElementType},{totals.AccumulatorType}>? {this.GroupBuilderField};");}
+        else if(this.IsLookupBuild){builder.AppendLine($"    public global::Seamless.Linq.PartitionedLookupBuilder<{terminalFunc1!.ReturnTypeName},{this.GroupElementType}>? {this.GroupBuilderField};");}
         if(this.結合構築を計測するか){builder.AppendLine("    public global::Seamless.Linq.JoinStageMeasurement.GeneratedCounter? __結合の計測器;");}
         if(terminalKind==ProviderIterateTerminalKind.Consume){builder.AppendLine($"    public global::System.Func<{pipeline.ElementType},bool>? __FLinqConsumer;");}
         if(terminalKind==ProviderIterateTerminalKind.JoinBuild){builder.AppendLine("    private static bool IsNullJoinKey<TKey>(TKey key)=>key is null;");}
@@ -432,8 +443,18 @@ internal abstract class ProviderNativeExecutionBase(
             GeneratedCodeWriter.AppendIndented(builder,this.FuncAssignStatic(terminalFunc1,"GroupBy","groupKey",new[]{currentName}),"    ");
             if(terminalKind==ProviderIterateTerminalKind.JoinBuild){builder.AppendLine("    if(IsNullJoinKey(groupKey)){return true;}");}
             var element=currentName;
+            if(this.Columns is{} columns){element=columns.Read(currentName);}
             if(terminalFunc2 is not null){element="groupElement";builder.AppendLine($"    {this.GroupElementType} {element}=default!;");GeneratedCodeWriter.AppendIndented(builder,this.FuncAssignStatic(terminalFunc2,"GroupBy",element,new[]{currentName}),"    ");}
-            builder.AppendLine($"    state.{this.GroupBuilderField}!.Add(groupKey,({this.GroupElementType}){element});checked{{state.Count++;}}return true;");
+            if(this.Totals is{} totals){
+                var exists="_";
+                if(GeneratedNames.Current?.CanUseDiscard!=true||totals.Items.Any(static item=>item.Kind is GroupAggregateKind.Min or GroupAggregateKind.Max)){exists="var __exists";}
+                builder.AppendLine("    // [集計] 行は貯めず、グループの途中の値へ足す。上限に達した後の新しいグループの行だけを、貯める側へ渡す。");
+                builder.AppendLine($"    ref var __total=ref state.{this.GroupBuilderField}!.Find(groupKey,out {exists});");
+                builder.AppendLine($"    if(global::System.Runtime.CompilerServices.Unsafe.IsNullRef(ref __total)){{state.{this.GroupBuilderField}!.AddRest(groupKey,({this.GroupElementType}){element});}}else{{");
+                builder.AppendLine(totals.RenderAccumulatorUpdate("__total",element,"        ",(function,destination,argument)=>this.FuncAssignStatic(function,"GroupBy",destination,argument)));
+                builder.AppendLine("    }");
+                builder.AppendLine("    checked{state.Count++;}return true;");
+            }else{builder.AppendLine($"    state.{this.GroupBuilderField}!.Add(groupKey,({this.GroupElementType}){element});checked{{state.Count++;}}return true;");}
         }else if(terminalKind==ProviderIterateTerminalKind.Consume){
             builder.AppendLine($"    checked{{state.Count++;}}return state.__FLinqConsumer!({currentName});");
         }else if(this.UsesBudgetedResult&&terminalKind is ProviderIterateTerminalKind.ToArray or ProviderIterateTerminalKind.ToList){
@@ -550,7 +571,8 @@ internal abstract class ProviderNativeExecutionBase(
             .Select(static func => func!)
             .Concat(terminalPredicate is null ? global::System.Linq.Enumerable.Empty<FuncFragment>() : new[] { terminalPredicate })
             .Concat(terminalFunc1 is null ? global::System.Linq.Enumerable.Empty<FuncFragment>() : new[] { terminalFunc1 })
-            .Concat(terminalFunc2 is null ? global::System.Linq.Enumerable.Empty<FuncFragment>() : new[] { terminalFunc2 });
+            .Concat(terminalFunc2 is null ? global::System.Linq.Enumerable.Empty<FuncFragment>() : new[] { terminalFunc2 })
+            .Concat(this.TotalFunctions);
 
     private string DictionaryKeyType => terminalFunc1?.ReturnTypeName??"object";
     private string DictionaryValueType => terminalFunc2?.ReturnTypeName??pipeline.ElementType;
@@ -577,7 +599,7 @@ internal abstract class ProviderNativeExecutionBase(
 
 
 internal sealed class ProviderIterateTerminal:ProviderNativeExecutionBase {
-    internal static ProviderIterateTerminal GroupBuilder(int number,PipelineEnumerable pipeline,TransactionRowsRoot root,FuncFragment keySelector,FuncFragment? elementSelector)=>new(number,pipeline,ProviderIterateTerminalKind.GroupBuild,root,terminalFunc1:keySelector,terminalFunc2:elementSelector);
+    internal static ProviderIterateTerminal GroupBuilder(int number,PipelineEnumerable pipeline,TransactionRowsRoot root,FuncFragment keySelector,FuncFragment? elementSelector,GroupByAggregatePlan? totals)=>new(number,pipeline,ProviderIterateTerminalKind.GroupBuild,root,terminalFunc1:keySelector,terminalFunc2:elementSelector){Totals=totals};
     internal static ProviderIterateTerminal JoinBuilder(int number,PipelineEnumerable pipeline,TransactionRowsRoot root,FuncFragment keySelector)=>new(number,pipeline,ProviderIterateTerminalKind.JoinBuild,root,terminalFunc1:keySelector);
     internal static ProviderIterateTerminal Consumer(int number,PipelineEnumerable pipeline,TransactionRowsRoot root)=>new(number,pipeline,ProviderIterateTerminalKind.Consume,root);
     private ProviderIterateTerminal(

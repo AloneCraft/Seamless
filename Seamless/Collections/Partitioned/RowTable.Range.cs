@@ -93,6 +93,12 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     }
                 }
                 this.CompactIfNeeded(u,p);
+                this.ShrinkIndexIfNeeded(u,p);
+            }else{
+            }
+            if(p.Count<p.NextShrink){
+                // いまは縮められなかった。行がもっと減るまで、このために表全体を押さえない
+                p.NextShrink=Math.Max(1,p.Count/2);
             }else{
             }
             // 大きな表で、何も片付かないのに何度も表全体を押さえないようにする
@@ -338,7 +344,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                 this.ranges.ExitWrite(range);
             }
             if(step==Step.Done){
-                if(p.DeadBytes>=p.NextSweep){
+                if(p.DeadBytes>=p.NextSweep||change==Change.Remove&&result&&p.Count<p.NextShrink){
                     this.Sweep(u,p.Number);
                 }else{
                 }

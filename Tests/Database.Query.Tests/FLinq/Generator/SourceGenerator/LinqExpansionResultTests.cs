@@ -36,6 +36,19 @@ public sealed class LinqExpansionResultTests{
     [InlineData("names.SelectMany(v=>v).Where(c=>c!='b').ToArray()")]
     public void StringSourcesKeepTheirResult(string query)=>AssertSameResult(query);
 
+    // グループの最小と最大は、null を飛ばし、NaN をどの数よりも小さいとみなす。大小の演算子がない型も比べる。
+    [Theory]
+    [InlineData("new(int K,double V)[]{(1,double.NaN),(1,2),(2,3),(2,double.NaN),(2,1),(3,double.NaN),(4,0.0),(4,-0.0)}")]
+    [InlineData("new(int K,float V)[]{(1,float.NaN),(1,2),(2,3),(2,float.NaN),(2,1),(3,float.NaN)}")]
+    [InlineData("new(int K,int? V)[]{(1,null),(1,5),(1,3),(2,4),(2,null),(3,null)}")]
+    [InlineData("new(int K,double? V)[]{(1,null),(1,double.NaN),(1,3),(2,4),(2,null),(3,null)}")]
+    [InlineData("new(int K,string? V)[]{(1,null),(1,\"b\"),(1,\"a\"),(2,\"c\"),(2,null),(3,null)}")]
+    [InlineData("new(int K,DateTime V)[]{(1,new(5)),(1,new(3)),(1,new(9))}")]
+    [InlineData("new(int K,bool V)[]{(1,true),(1,false),(2,true)}")]
+    [InlineData("new(int K,long V)[]{(1,-5),(1,long.MaxValue),(2,0)}")]
+    public void GroupMinimumsAndMaximumsMatchLinq(string values)=>
+        AssertSameResult(values+".GroupBy(v=>v.K).Select(g=>(g.Key,g.Min(v=>v.V),g.Max(v=>v.V))).ToArray()");
+
     // メソッドの名前だけを渡す所は、条件式の枝でも、型引数を書いても、非公開でも、同じデリゲートになる。名前が別の名前の先頭と同じでも混ざらない。
     private const string Groups="""
         private static int Sum(Row row)=>row.N%2;

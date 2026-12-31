@@ -65,8 +65,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         public (ulong Hash,int Rows)[] Saved=new (ulong,int)[4];
         public int Top=1;
         public int Current;
-        /// <summary>範囲の錠のときだけ使う件数。</summary>
+        /// <summary>この区画の生きた行の数。</summary>
         public long Count;
+        /// <summary>行がこれより減ったら索引を縮める。いちばん小さい索引と、件数の見込みに合わせて先に作った索引では 0 で、縮めない。</summary>
+        public long NextShrink;
         /// <summary>不要な行がここまで増えたら片付ける。範囲の錠のときだけ使う。</summary>
         public long NextSweep=BlockBytes;
         public long LiveBytes;
@@ -153,7 +155,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             var slots=(int)BitOperations.RoundUpToPowerOf2((ulong)Math.Min(expectedCount/PartitionCount*3/2,1L<<29));
             if(slots>FirstIndexSlots){
                 foreach(var p in this.partitions){
-                    this.NewIndex(p,slots);
+                    this.NewIndex(p,slots,placement==IndexPlacement.Mapped);
+                    p.NextShrink=0;
                 }
             }else{
             }
@@ -475,10 +478,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }else{
         }
         Point(p,slot,hash,address);
-        if(TLock.Ranges!=0){
-            p.Count++;
-        }else{
+        p.Count++;
+        if(TLock.Ranges==0){
             this.count++;
+        }else{
         }
         return true;
     }
@@ -581,12 +584,16 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }else{
             p.Index[slot]=Removed;
         }
-        if(TLock.Ranges!=0){
-            p.Count--;
-        }else{
+        p.Count--;
+        if(TLock.Ranges==0){
             this.count--;
+        }else{
         }
         this.End(u,p,address,size);
+        if(p.Count<p.NextShrink){
+            this.ShrinkIndexIfNeeded(u,p);
+        }else{
+        }
         return true;
     }
     /// <summary>索引から外した行を不要にする。読み取りが開いていれば、閉じるまで元の場所に残す。</summary>
@@ -668,7 +675,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     }
     [MethodImpl(MethodImplOptions.NoInlining)]private void GrowIndex(Usage u,Partition p){
         if(p.Index==null){
-            this.NewIndex(p,FirstIndexSlots);
+            this.NewIndex(p,FirstIndexSlots,this.placement==IndexPlacement.Mapped);
             return;
         }else{
         }
@@ -689,11 +696,47 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             throw new InvalidOperationException("The index of one partition cannot hold more rows.");
         }else{
         }
+        this.RebuildIndex(u,p,(int)slots,this.placement==IndexPlacement.Mapped||p.IsIndexMapped);
+    }
+    /// <summary>行に比べて索引が大きすぎるか。錠を持たずに見るときは、目安としてだけ使う。</summary>
+    private static bool IsSparse(Partition p)=>p.NextShrink!=0&&p.Index!=null&&p.Count*8<p.Mask+1L;
+    /// <summary>
+    /// 行が枠の8分の1より減った区画の索引を、行の数の2倍から4倍の枠で作り直す。広げる境目からも縮める境目からも離れるので、足し引きを繰り返しても作り直しは続かない。
+    /// 列挙が開いているときと、場所の足りないときは、次の機会に回す。
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]private void ShrinkIndexIfNeeded(Usage u,Partition p){
+        if(!IsSparse(p)||this.cursors.Count!=0||p.OldCount!=0){
+            return;
+        }else{
+        }
+        if(p.Count==0){
+            // 次に足すときに、いちばん小さい索引から作る
+            this.FreeIndex(p);
+            return;
+        }else{
+        }
+        var slots=(int)Math.Max(FirstIndexSlots,(long)BitOperations.RoundUpToPowerOf2((ulong)p.Count*2+2));
+        // メモリが足りずにファイルへ移した索引も、小さくなって余裕があればメモリへ戻す
+        var mapped=this.placement==IndexPlacement.Mapped||!this.HasRoom(slots*8L+SpareBytes)||p.IsIndexMapped&&this.IsIndexLarge(slots*8L);
+        // 縮めてもファイルは小さくならない。ファイルを足さずに置けるときだけ使う
+        if(mapped&&!(p.IsIndexMapped&&this.indexFile!.HasRoom(slots*8L))){
+            return;
+        }else{
+        }
+        try{
+            this.RebuildIndex(u,p,slots,mapped);
+        }catch(ResourceLimitException){
+            // 空きを確かめた後に、ほかの表が使った。元の索引のまま使えるので、行がもっと減ってからやり直す
+            p.NextShrink=Math.Max(1,p.Count/2);
+        }
+    }
+    private void RebuildIndex(Usage u,Partition p,int slots,bool mapped){
         var before=p.Index;
         var beforeMapped=p.IsIndexMapped;
         var beforeBytes=(p.Mask+1L)*8;
         // 混ぜた数は枠に一部しか残らないので、行から求め直す
-        this.NewIndex(p,(int)slots);
+        var beforeShrink=p.NextShrink;
+        this.NewIndex(p,slots,mapped);
         try{
             for(var b=1;b<p.Top;b++){
                 if(p.Blocks[b].Size==0){
@@ -718,6 +761,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
             p.IsIndexMapped=beforeMapped;
             p.Mask=(int)(beforeBytes/8)-1;
             p.UsedSlots=this.CountSlots(p);
+            p.NextShrink=beforeShrink;
             throw;
         }
         this.ReleaseIndex(before,beforeBytes,beforeMapped);
@@ -741,9 +785,8 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         }
         return used;
     }
-    private void NewIndex(Partition p,int slots){
+    private void NewIndex(Partition p,int slots,bool mapped){
         var bytes=slots*8L;
-        var mapped=this.placement==IndexPlacement.Mapped||p.IsIndexMapped;
         if(this.placement==IndexPlacement.MoveWhenFull&&!mapped){
             mapped=!this.HasRoom(bytes+SpareBytes)&&this.IsIndexLarge(bytes)||!this.TryMakeRoom(bytes+SpareBytes)||!this.memory.TryAdd(bytes);
         }else if(!mapped){
@@ -761,6 +804,11 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
         this.indexBytes+=bytes;
         p.Mask=slots-1;
         p.UsedSlots=0;
+        if(slots>FirstIndexSlots){
+            p.NextShrink=slots/8;
+        }else{
+            p.NextShrink=0;
+        }
     }
     private void ReleaseIndex(ulong* index,long bytes,bool mapped){
         if(mapped){

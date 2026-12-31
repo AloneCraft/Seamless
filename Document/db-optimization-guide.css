@@ -1,0 +1,19 @@
+/* 「図で分かる DB の最適化」だけで使う見た目。色と共通の部品は guide.css と table-store-guide.css にある。 */
+.gantt { margin-top: 0.9rem; }
+.gantt .is-path { stroke: var(--strong); stroke-width: 2.5; }
+.gantt .now { stroke: var(--bad); stroke-width: 2; }
+.parts i.is-last { outline: 2px solid var(--strong); }
+.parts i.is-asked { background: var(--mark); color: var(--strong); }
+.join-stage { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.8rem; }
+.join-stage section { border: 1px solid var(--line); border-radius: 8px; background: var(--bg); padding: 0.6rem 0.8rem; }
+.join-stage h4 { margin: 0; }
+.chip.is-left { background: var(--mark); color: var(--strong); }
+#fig-all .limits { max-height: 70vh; overflow-y: auto; }
+#fig-all .dock-grid .knob { grid-template-columns: 5rem minmax(0, 1fr); }
+#fig-all summary .tag { margin-left: 0.4rem; font-weight: 400; }
+#fig-all summary .tag.s-use { color: var(--good); }
+#fig-all summary .tag.s-no { color: var(--bad); }
+#fig-all dl { display: grid; grid-template-columns: 6rem minmax(0, 1fr); gap: 0.2rem 0.8rem; margin: 0.6rem 0 0; font-size: 0.93rem; }
+#fig-all dt { color: var(--muted); }
+#fig-all dd { margin: 0; overflow-wrap: anywhere; }
+@media (max-width: 40rem) { #fig-all dl { grid-template-columns: minmax(0, 1fr); } }

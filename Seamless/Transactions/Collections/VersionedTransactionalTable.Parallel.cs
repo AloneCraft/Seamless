@@ -240,18 +240,22 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord> where TKey
         }
         private const int RowsPerTurn=1024;
 
-        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation,ScanTimeline? timeline) where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
+        private struct ParallelOverlay<TStrategy>(Changes owner,TStrategy strategy,CancellationToken cancellation,ScanTimeline? timeline):IHistoryStrategy<ParallelOverlay<TStrategy>> where TStrategy:struct,IParallelStrategy<TStrategy,TRecord>{
             private readonly Changes owner=owner;
             private readonly CancellationToken cancellation=cancellation;
             private readonly ScanTimeline? timeline=timeline;
             internal TStrategy Strategy=strategy;
-            internal void Visit(KeyValuePair<byte[],byte[]> item){
+            internal void Visit(BorrowedRow item){
                 this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
-                if(this.owner.table.data.VisibleRecord(item,this.owner.context.ReadVersion) is not{Deleted:false} record){return;}
-                this.timeline?.Emit();
-                var value=this.owner.table.DecodeStoreRow(record.Row);
-                if(!TStrategy.Invoke(ref this.Strategy,value)){throw new InvalidOperationException("A parallel full-scan strategy must not request early termination.");}
+                this.owner.table.data.Invoke(ref this,this.owner.context.ReadVersion,item);
                 this.owner.context.ThrowIfUnavailable();this.cancellation.ThrowIfCancellationRequested();
+            }
+            public static bool Invoke(ref ParallelOverlay<TStrategy> self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+                if(deleted){return true;}
+                self.timeline?.Emit();
+                var value=self.owner.table.DecodeStoreRow(row);
+                if(!TStrategy.Invoke(ref self.Strategy,value)){throw new InvalidOperationException("A parallel full-scan strategy must not request early termination.");}
+                return true;
             }
         }
     }

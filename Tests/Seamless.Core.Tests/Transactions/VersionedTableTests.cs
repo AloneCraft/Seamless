@@ -70,9 +70,9 @@ public sealed partial class VersionedTableTests{
     public async Task ReclamationReleasesAbortedReadersBuffersBeforeTheCallerDisposesItsEnumerator(){
         await using var fixture=new Fixture();await fixture.Seed();await using var old=await fixture.Owner.BeginReadOnlyAsync();var rows=fixture.Left.For(old);
         Assert.Equal(100,rows[1].Balance);var baseline=fixture.MemoryBytes;
-        using var iterator=rows.GetEnumerator();Assert.True(iterator.MoveNext());Assert.True(fixture.MemoryBytes>=baseline+(512<<10));
+        using var iterator=rows.GetEnumerator();Assert.True(iterator.MoveNext());Assert.True(fixture.MemoryBytes>baseline,"An open enumeration must reserve its scan buffer.");
         await OutsideCurrent(async()=>await fixture.Owner.ReclaimHistoryAsync());
-        Assert.True(fixture.MemoryBytes<baseline+(64<<10),"An aborted enumeration retained its private scan buffer reservation.");
+        Assert.True(fixture.MemoryBytes<=baseline,"An aborted enumeration retained its private scan buffer reservation.");
         Assert.Equal(TransactionAbortReason.HistoryPressure,Assert.Throws<TransactionAbortedException>(()=>iterator.MoveNext()).Reason);
     }
 

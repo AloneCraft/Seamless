@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>DB の最適化 図の一覧</title>
+  <meta name="claude:search" content="Seamless の DB の最適化を1件ずつ動かせる図で見る画面。左の一覧から手法を選ぶと、右に前と後の図、時間を決める道筋、詰まり、効く条件、測った値が出る。つまみで条件を変えられる。" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="guide.css" />
+  <link rel="stylesheet" href="table-store-guide.css" />
+  <link rel="stylesheet" href="db-optimization-figures.css" />
+</head>
+<body>
+  <div class="viewer">
+    <nav class="pick" aria-label="手法の一覧">
+      <p class="crumb"><a href="db-optimization-guide.html">図で分かる DB の最適化</a> › 図の一覧 › <a href="db-optimization-compare.html">ほかの AI の案との対応</a></p>
+      <div class="find">
+        <input type="search" id="find" placeholder="言葉で探す" aria-label="言葉で探す" />
+        <select id="state" aria-label="状態で絞り込む"></select>
+        <select id="cause" aria-label="詰まりで絞り込む"></select>
+      </div>
+      <p class="found" id="found" aria-live="polite"></p>
+      <div class="tree" id="tree"></div>
+    </nav>
+    <main class="stage" id="stage" tabindex="-1"></main>
+  </div>
+  <script src="guide-kit.js"></script>
+  <script src="db-optimization-catalog.js"></script>
+  <script src="db-optimization-figures.js"></script>
+  <script src="db-optimization-figures/01-rows.js"></script>
+  <script src="db-optimization-figures/02-spill.js"></script>
+  <script src="db-optimization-figures/03-locks.js"></script>
+  <script src="db-optimization-figures/04-save.js"></script>
+  <script src="db-optimization-figures/05-transactions.js"></script>
+  <script src="db-optimization-figures/06-joins.js"></script>
+  <script src="db-optimization-figures/07-groups.js"></script>
+  <script src="db-optimization-figures/08-rewrites.js"></script>
+  <script src="db-optimization-figures/09-plans.js"></script>
+  <script src="db-optimization-figures/10-calibration.js"></script>
+  <script src="db-optimization-figures/11-resources.js"></script>
+  <script src="db-optimization-figures/12-trials.js"></script>
+  <script src="db-optimization-figures/13-ideas.js"></script>
+  <script>window.OptimizationFigures.start();</script>
+</body>
+</html>

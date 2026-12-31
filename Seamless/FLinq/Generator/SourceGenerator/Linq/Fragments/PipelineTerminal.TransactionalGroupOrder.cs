@@ -24,10 +24,10 @@ internal sealed partial class PipelineTerminal{
         builder.AppendLine($"using var {scope}={this.TransactionalGroupSource}.CreateQueryScope();");
         this.AppendTransactionalGroupMaterializer(builder);
         builder.AppendLine("// [並列/キュー] selectorはproducer上。確認済みの比較/codecだけをworkerへ渡し、不明な処理は逐次格納。有界batchとworker専用scopeを全て排出する。");
-        builder.AppendLine($"using var {lookup}=new global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{elementType}>({scope},__groupComparer,{parallelArgument});");
+        builder.AppendLine($"using var {lookup}=new {this.TransactionalGroupStoreType(keyType,elementType)}({scope},__groupComparer,{parallelArgument});");
         builder.AppendLine($"{lookup}.Build(__target=>{{");builder.AppendLine(sink.GetDirectExecutionStatement("__target","void"));builder.AppendLine("});");
         builder.AppendLine($"global::System.Collections.Generic.IEnumerable<{inputType}> __orderInput(){{");
-        builder.AppendLine($"foreach(var __group in {lookup}.Groups()){{");
+        builder.AppendLine(this.TransactionalGroupLoop(lookup));
         var beforeOrder=tail.Take(order).ToArray();
         // 窓のない入力にif(!(true&&true)){yield break;}を出さない。常に到達不能な分岐は不要。
         var continuation=new[]{this.TransactionalContinue(result,beforeOrder),this.TransactionalContinue(result+"Groups",this.transactionalGroupBeforeProjection)}.Where(static condition=>condition!="true").ToArray();
