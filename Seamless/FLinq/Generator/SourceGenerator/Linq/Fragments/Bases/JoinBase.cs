@@ -34,6 +34,8 @@ internal abstract class JoinBase(int 番号,Enumerable outer,Enumerable inner,Ke
     internal FuncFragment TransactionResult=>this.resultSelector;
     internal string TransactionComparer=>this.comparerExpression;
     internal int TransactionNumber=>番号;
+    /// <summary>検索表へしまう列。null なら行の全部をしまう。</summary>
+    internal JoinColumns? Columns{get;set;}
     // Explicit Fragment child visitor
     protected override IEnumerable<Fragment> GetChildFragments() {
         foreach(var child in base.GetChildFragments()) {

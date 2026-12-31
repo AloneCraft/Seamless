@@ -47,6 +47,7 @@ internal static partial class PipelineBuilder {
                             &&services.CanUseFunc(selectFunc)) {
                             if(GroupByAggregateFusion.TryAnalyzeSelect(selectLambda,selectFunc,semanticModel,lastGroupBy.KeyType!,lastGroupBy.InnerElementType!,services,ref uniqueNumber,out var aggPlan)) {
                                 // 融合は後で決める(GroupByFusionPass)。ここでは、候補を持つ通常の Select の段にする。
+                                aggPlan.WritesInQuery=EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel);
                                 stages.Add(new PipelineStage(PipelineStageKind.Select,selectFunc,null,currentElementType,selectFunc.ReturnTypeName,aggregateCandidate: aggPlan));
                                 currentElementType=selectFunc.ReturnTypeName;
                                 return true;
@@ -687,6 +688,7 @@ internal static partial class PipelineBuilder {
                     &&GroupByAggregateFusion.TryAnalyzeResultSelector(resLambda,resultSelector,semanticModel,keySelector.ReturnTypeName,groupElementType,services,ref uniqueNumber,out var plan)) {
                     // 融合は後で決める(GroupByFusionPass)。
                     aggregateCandidate=plan;
+                    aggregateCandidate.WritesInQuery=EvaluationEffectAnalysis.HasWriteInQuery(invocation,semanticModel);
                     break;
                 }
             }

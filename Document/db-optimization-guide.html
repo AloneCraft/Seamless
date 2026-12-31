@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>図で分かる DB の最適化</title>
+  <meta name="claude:search" content="Seamless の DB が使う最適化を、動かせる図で説明する見本の文書。メモリから溢れた表の全件読みと結合を題材に、先読み、読む順番、組に分ける結合、方法の選び方、時間を決める道筋を扱う。最後に、最適化の一覧を状態と詰まりで絞り込める。" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="guide.css" />
+  <link rel="stylesheet" href="table-store-guide.css" />
+  <link rel="stylesheet" href="db-optimization-figures.css" />
+  <link rel="stylesheet" href="db-optimization-guide.css" />
+</head>
+<body>
+  <header class="guide-head">
+    <div class="wrap">
+      <p class="crumb">Seamless の DB › 最適化（見本：メモリから溢れたとき）</p>
+      <h1>図で分かる DB の最適化</h1>
+      <p class="lead">メモリから溢れた表は、読み方を変えるだけで数倍から100倍速くなります。待つ時間を、別の仕事の裏に隠すか、なくすからです。</p>
+      <p>この見本は、全件読みと結合の2つを最後まで説明します。残りの手法は、<a href="#all">8章の一覧</a>にすべて載せています。1件ずつ動かして見るには、<a href="db-optimization-figures.html">図の一覧</a>を開きます。<a href="db-optimization-compare.html">ほかの AI の案との対応</a>もあります。</p>
+      <div class="answers">
+        <a href="#path"><b>何が全体の時間を決める？</b><span>いちばん長い道筋です。そこに乗らない仕事を速くしても、全体は縮みません。</span></a>
+        <a href="#ahead"><b>先読みはなぜ効く？</b><span>いまの行を使っている間に、別のスレッドが次の1 MBを読むからです。</span></a>
+        <a href="#join"><b>内側のループでディスクを読むと？</b><span>1行ごとに待ちます。先に組へ分けて書けば、続けて読めます。</span></a>
+        <a href="#choose"><b>いつも組に分けるほうがよい？</b><span>いいえ。OS がファイルをメモリに覚えている間は、1行ずつ引くほうが速いです。</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="chapter" id="words">
+      <h2>1. 先に覚える言葉</h2>
+      <dl class="terms">
+        <div><dt>塊</dt><dd>行を詰めた64 KBの入れ物です。メモリに入りきらない塊は、ファイルへ書き出します。これを「溢れる」と呼びます。</dd></div>
+        <div><dt>先読み</dt><dd>使う前に、別のスレッドで読んでおくことです。</dd></div>
+        <div><dt>時間を決める道筋</dt><dd>始めから終わりまでの仕事のつながりのうち、いちばん長い物です。クリティカルパス（CPM）とも呼びます。</dd></div>
+        <div><dt>詰まり</dt><dd>その道筋でいちばん時間を使う所です。ディスク、計算、メモリ、錠待ちなどがあります。</dd></div>
+        <div><dt>OS の覚え</dt><dd>OS は、読み書きしたファイルを空いたメモリに覚えています。覚えている間は、ディスクを待ちません。</dd></div>
+        <div><dt>結合</dt><dd>2つの表の行を、同じキーどうしで組み合わせる処理です。</dd></div>
+      </dl>
+    </section>
+
+    <section class="chapter" id="path">
+      <h2>2. 全体の時間は、いちばん長い道筋で決まる</h2>
+      <p>表の一部がメモリ、残りがファイルにあるときの全件読みです。太い枠の仕事だけが、全体の時間を決めています。</p>
+      <figure class="fig" id="fig-path">
+        <figcaption><strong>読み方を変えると、道筋が変わる</strong><span>読み方とつまみを変えて、太い枠の仕事を見てください。</span></figcaption>
+        <div class="result-grid">
+          <div class="result"><span>全体の時間</span><b data-role="total"></b></div>
+          <div class="result"><span>道筋のうち、ディスク</span><b data-role="disk"></b></div>
+          <div class="result"><span>道筋のうち、計算</span><b data-role="cpu"></b></div>
+        </div>
+        <svg class="draw gantt" data-role="chart" role="img" aria-label="仕事の時間の並び"></svg>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <h4>どちらを2倍速くすると得か</h4>
+        <div data-role="whatif"></div>
+        <p class="note"><i class="key" style="background:var(--name)"></i>メモリの行を使う　<i class="key" style="background:var(--value)"></i>ファイルの行を使う　<i class="key" style="background:var(--mark)"></i>ディスクが動く　<i class="key" style="border:2px solid var(--strong)"></i>時間を決める道筋。<br />つまみの値で計算した図で、測定ではありません。1行の計算が軽いときの初めの値は、メモリの全件読みの測定（125 MBで17ミリ秒）から取りました。ドライブの値は、ファイルだけを読む測定から求めました。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="読み方" data-role="modes"></div>
+          <div class="seg-buttons" role="group" aria-label="ドライブ" data-role="drives"></div>
+          <label class="knob"><span>1 MBの計算</span><input type="range" min="0" max="100" value="22" id="path-cpu" data-role="work" /><output data-role="work-out"></output></label>
+          <label class="knob"><span>メモリの行</span><input type="range" min="0" max="32" value="8" id="path-memory" data-role="memory" /><output data-role="memory-out"></output></label>
+          <div class="seg-buttons"><button type="button" data-role="play">動かす</button><span class="step-count" data-role="now"></span></div>
+        </div>
+      </figure>
+      <p>計算を重くすると、先読みでは道筋からディスクが消えます。そこから先は、速いドライブに替えても全体は縮みません。次に速くするのは計算です。</p>
+
+      <h3 id="nested">二重ループの外側は、先読みで隠しやすい</h3>
+      <p>外側の1行ごとに、内側のループが何度も回ります。だから外側の1 MBを使い切るまでの時間が長くなり、その間に次の1 MBを読み終えられます。</p>
+      <figure class="fig" id="fig-nested">
+        <figcaption><strong>外側を読む、内側を回す、次を読む</strong><span>「動かす」を押すと、流れ図と時間の図が一緒に進みます。丸は、届いて使われるのを待つデータです。</span></figcaption>
+        <div data-role="flow"></div>
+        <p class="note">つまみの値で計算した図で、測定ではありません。外側の表のうち4 MB分を描き、1 MBの中は4回にまとめています。内側がディスクを読むときは、同じドライブを取り合う遅れを入れていません。</p>
+      </figure>
+      <p>外側が隠れた後に残るのは、最初の1回の読み取りと、内側の時間です。内側が長いほど、先読みで縮む割合は小さくなります。次に速くするのは内側です。内側もディスクを読むなら、<a href="#join">5章</a>のように組へ分けます。</p>
+    </section>
+
+    <section class="chapter" id="ahead">
+      <h2>3. 全件読みの3つの工夫</h2>
+      <p>製品の全件読みは、次の順で動きます。</p>
+      <ol class="flow">
+        <li><b>メモリの塊</b><span>その場で読みます。ディスクは使いません。</span></li>
+        <li><b>並べ替え</b><span>ファイルの塊を、ファイルの中の並び順にします。</span></li>
+        <li><b>まとめて読む</b><span>隣り合う塊を、1 MBまで1回で読みます。</span></li>
+        <li><b>次を先に読む</b><span>使っている間に、別のスレッドが次の1 MBを読みます。</span></li>
+      </ol>
+      <figure class="fig" id="fig-order">
+        <figcaption><strong>ファイルの中を、どの順に読むか</strong><span>1マスが1つの塊です。数字は区画の番号です。つまみを右へ動かすと、読み進みます。</span></figcaption>
+        <div class="parts" data-role="cells"></div>
+        <div class="result-grid" style="margin-top:0.9rem">
+          <div class="result"><span>ディスクへ頼んだ回数</span><b data-role="requests"></b></div>
+          <div class="result"><span>離れた場所へ飛んだ回数</span><b data-role="jumps"></b></div>
+        </div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">区画8個、塊64個の例です。製品の区画は64個です。溢れた塊は、溢れた順にファイルへ並ぶので、区画の番号は混ざります。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="順番" data-role="modes"></div>
+          <label class="knob"><span>読んだ塊</span><input type="range" min="0" max="64" value="20" id="order-at" data-role="at" /><output data-role="at-out"></output></label>
+        </div>
+      </figure>
+      <h3>先読みを1つにした理由</h3>
+      <p>SSD でファイルだけを読むと、1 MBずつで毎秒1.6 GB、先読み1つで2.5 GB、先読み2つで2.9 GBでした。2つ目の上乗せは小さく、測るたびのばらつきも大きかったので、置き場が少なくて済む1つにしました。置き場は1 MBを2つ、空きが少なければ空きの4分の1までにします。</p>
+      <p>別のスレッドがまだ始めていなければ、使う人が自分で読みます。スレッドが足りないときに、待ち続けることがありません。</p>
+      <h3>まだ残っている待ち</h3>
+      <p>最初の1 MBだけは、メモリの塊を読み終えてから頼みます。2章の「メモリの間に始める」は、これをなくす案です。縮むのは読み取りおよそ1回分なので、溢れた量が少ない表ほど効きます。製品にはまだ入れていません。</p>
+    </section>
+
+    <section class="chapter" id="measured">
+      <h2>4. 全件読みを測った結果</h2>
+      <p>同じ PC で、変える前と後の製品を測りました。保存済みの表で差が大きいのは、塊がほぼ並び順にあり、まとめて読めるからです。</p>
+      <figure class="fig" id="fig-scan">
+        <figcaption><strong>全件読みの時間、変える前と後</strong><span>条件を選んでください。棒が短いほど速いです。</span></figcaption>
+        <div data-role="bars"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note">1行はおよそ104バイトです。値は中央値で、桁の目安として見てください。測り方は Benchmark/Experiments/FileReadAhead にあります。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="条件" data-role="places"></div>
+        </div>
+      </figure>
+      <div class="scroll">
+        <table class="facts wide">
+          <caption>構成ごとの仕組みと詰まり</caption>
+          <thead><tr><th>構成</th><th>読み方</th><th>主な詰まり</th></tr></thead>
+          <tbody>
+            <tr><td>1人だけで使う表</td><td>行をその場所で読む。ファイルの塊だけを置き場へ読む</td><td>メモリにあれば計算。溢れるとディスク</td></tr>
+            <tr><td>表の錠・範囲の錠</td><td>メモリの塊を、短い錠の間に写してから読む。書く人を止めない</td><td>写す分だけメモリの転送が増える。溢れるとディスク</td></tr>
+            <tr><td>何人かで分ける</td><td>ファイルの並びを人数で切り、それぞれが続きを読む</td><td>溢れた順がばらばらなら、ディスクが先に限界になる</td></tr>
+            <tr><td>保存済みの表</td><td>区画の順に並んだファイルを、1 MBずつ読む</td><td>SSD では計算に近づく。HDD ではディスクのまま</td></tr>
+            <tr><td>列挙中に行が変わる</td><td>前の中身を残し、読んだ塊と合わせて始めた時点の行を返す</td><td>変わった行の数だけメモリを使う</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>仕組みはコードで確かめました。詰まりの欄は、測った時間の差からの判断です。ディスクの待ち時間だけを直接は測っていません。</p>
+    </section>
+
+    <section class="chapter" id="join">
+      <h2>5. 内側のループからディスクを追い出す</h2>
+      <p>結合は、外側の1行ごとに、内側の相手を探します。相手がディスクにあると、1行ごとに待ちます。回数が行数と同じなので、ここが道筋のほぼすべてになります。</p>
+      <figure class="fig" id="fig-join">
+        <figcaption><strong>組に分けてつなぐ手順</strong><span>「次へ」で進んでください。同じ組の行だけが、同じ箱に入ります。</span></figcaption>
+        <p class="detail" data-role="title" aria-live="polite"></p>
+        <p data-role="explain"></p>
+        <div class="join-stage" data-role="stage"></div>
+        <p class="note">キーを4で割った余りで分ける例です。製品は64組に分けます。</p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons">
+            <button type="button" data-role="prev">戻る</button>
+            <button type="button" data-role="next">次へ</button>
+            <span class="step-count" data-role="count"></span>
+          </div>
+        </div>
+      </figure>
+      <h3>道筋はこう変わる</h3>
+      <div class="scroll">
+        <table class="facts wide">
+          <thead><tr><th>方法</th><th>時間を決める道筋</th><th>ディスクの使い方</th></tr></thead>
+          <tbody>
+            <tr><td>1行ずつ引く</td><td>外側の行 → 索引を読む → 相手の行を読む、を行数だけくり返す</td><td>ばらばらの場所を、行数だけ待つ</td></tr>
+            <tr><td>並べ替えてまとめる</td><td>外側をためる → 相手の場所の順に並べる → 続けて読む</td><td>場所の順に、飛ばしながら読む</td></tr>
+            <tr><td>組に分ける</td><td>両方を組へ書く → 組ごとに読んでつなぐ → 元の順に戻す</td><td>大きなまとまりで、続けて読み書きする</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <figure class="fig" id="fig-joined">
+        <figcaption><strong>結合の時間</strong><span>条件を選んでください。OS がファイルを覚えていない場合と、覚えている場合があります。</span></figcaption>
+        <div data-role="bars"></div>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p class="note" data-role="note"></p>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="seg-buttons" role="group" aria-label="条件" data-role="cases"></div>
+        </div>
+      </figure>
+    </section>
+
+    <section class="chapter" id="choose">
+      <h2>6. どの方法を使うかの決め方</h2>
+      <p>製品は、相手の行を集め終えた時点で決めます。見る物は、一時ファイルの大きさと、空いているメモリの2つです。一時ファイルには索引も入るので、行だけの量より少し大きくなります。</p>
+      <figure class="fig" id="fig-choose">
+        <figcaption><strong>この条件なら、どの方法になるか</strong><span>つまみを動かして、選ばれる方法を見てください。判定は製品と同じです。</span></figcaption>
+        <ol class="flow" data-role="ways"></ol>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <p data-role="reason"></p>
+        <div class="dock" role="group" aria-label="操作">
+          <label class="knob"><span>相手の行の量</span><input type="range" min="0" max="100" value="62" id="choose-size" data-role="size" /><output data-role="size-out"></output></label>
+          <label class="knob"><span>使ってよい量</span><input type="range" min="0" max="100" value="45" id="choose-limit" data-role="limit" /><output data-role="limit-out"></output></label>
+          <label class="knob"><span>PC の空き</span><input type="range" min="0" max="100" value="55" id="choose-free" data-role="free" /><output data-role="free-out"></output></label>
+        </div>
+      </figure>
+      <p>ドライブの速さは見ません。OS が覚えきれなくなると、SSD でも100倍ほど遅くなるためです。どのドライブでも同じ所で切り替えるのが正しく、事前の計測は要りません。</p>
+    </section>
+
+    <section class="chapter" id="limit">
+      <h2>7. 分かっていないこと</h2>
+      <ul>
+        <li>製品の結合を、OS がファイルを覚えていない状態で通した測定はまだありません。その条件の値は、同じ手順の実験用コードで測りました。</li>
+        <li>1行ずつ引く方法の長い時間は、途中まで測って行数で延ばした値です。</li>
+        <li>文字列などの参照を持つ行は、組に分けません。</li>
+        <li>全件読みと結合は、1台の PC だけで測りました。</li>
+      </ul>
+    </section>
+
+    <section class="chapter" id="all">
+      <h2>8. 最適化の一覧</h2>
+      <p>設計書とコードから集めた手法です。試してやめた物も載せています。「図あり」以外の手法は、この見本と同じ形でこれから書きます。</p>
+      <p>状態は、設計書とコードを読んで付けました。1件ずつ動かして確かめた物ではありません。測った値は、機械も条件も違うので、手法どうしで比べないでください。似た案は1件にまとめ、頭の番号は最適化の台帳の番号です。</p>
+      <figure class="fig" id="fig-all">
+        <figcaption><strong>どの詰まりを、どの手法でなくすか</strong><span>詰まりと状態で絞り込めます。手法を押すと、効く条件が開きます。</span></figcaption>
+        <p class="detail" data-role="detail" aria-live="polite"></p>
+        <div class="limits" data-role="items"></div>
+        <div class="dock" role="group" aria-label="操作">
+          <div class="dock-grid">
+            <label class="knob"><span>詰まり</span><select id="all-cause" data-role="causes"></select></label>
+            <label class="knob"><span>状態</span><select id="all-state" data-role="states"></select></label>
+            <label class="knob"><span>分野</span><select id="all-area" data-role="areas"></select></label>
+            <label class="knob"><span>言葉で探す</span><input type="search" id="all-word" data-role="word" /></label>
+          </div>
+        </div>
+      </figure>
+    </section>
+  </main>
+
+  <footer class="guide-foot">
+    <div class="wrap">ページの更新日: <time datetime="2026-12-31">2026-12-31</time> · 測定の記録は、リポジトリの Benchmark/Experiments/FileReadAhead と Benchmark/Experiments/SpilledJoin にあります。</div>
+  </footer>
+  <script src="guide-kit.js"></script>
+  <script src="db-optimization-catalog.js"></script>
+  <script src="db-optimization-figures.js"></script>
+  <script src="db-optimization-guide.js"></script>
+</body>
+</html>

@@ -217,34 +217,37 @@ public sealed class HistoryStore{
         }
     }
 
-    /// <summary>始めた時点の行を、まとめて読む写し。</summary>
+    /// <summary>始めた時点の行を、少しずつ読む列挙。</summary>
     public HistorySnapshotCursor OpenSnapshot(long readVersion)=>new(this,readVersion);
     /// <summary><paramref name="readVersion"/> の時点の全件を1件ずつ渡す。消した行も渡す。</summary>
     public void IterateRecords<TStrategy>(ref TStrategy strategy,long readVersion) where TStrategy:struct,IHistoryStrategy<TStrategy>{
         var visit=new Visit<TStrategy>(this,readVersion,strategy);
         try{
-            this.latest.IterateSnapshot(ref visit);
+            this.latest.IterateBorrowed(ref visit);
         }finally{
             strategy=visit.Strategy;
         }
     }
-    internal bool Invoke<TStrategy>(ref TStrategy strategy,long readVersion,KeyValuePair<byte[],byte[]> item) where TStrategy:struct,IHistoryStrategy<TStrategy>{
-        if(this.Visible(item.Key,item.Value,readVersion) is {} record){
+    /// <summary>1件を、<paramref name="readVersion"/> の時点の行にして渡す。いまの行は写さず、古い版だけを辞書から引いて渡す。</summary>
+    internal bool Invoke<TStrategy>(ref TStrategy strategy,long readVersion,BorrowedRow item) where TStrategy:struct,IHistoryStrategy<TStrategy>{
+        var header=Header(item.Rest);
+        if(header.Version<=readVersion){
+            return TStrategy.Invoke(ref strategy,item.Key,item.Rest[ValueHeader..],header.Version,header.Deleted);
+        }else if(this.Visible(item.Key.ToArray(),item.Rest.ToArray(),readVersion) is {} record){
             return TStrategy.Invoke(ref strategy,record.Key,record.Row,record.CommitVersion,record.Deleted);
         }else{
             return true;
         }
     }
-    private struct Visit<TStrategy>(HistoryStore store,long readVersion,TStrategy strategy):IStrategy<Visit<TStrategy>,KeyValuePair<byte[],byte[]>> where TStrategy:struct,IHistoryStrategy<TStrategy>{
+    private struct Visit<TStrategy>(HistoryStore store,long readVersion,TStrategy strategy):IStrategy<Visit<TStrategy>,BorrowedRow> where TStrategy:struct,IHistoryStrategy<TStrategy>{
         private readonly HistoryStore store=store;
         private readonly long readVersion=readVersion;
         internal TStrategy Strategy=strategy;
-        public static bool Invoke(ref Visit<TStrategy> self,KeyValuePair<byte[],byte[]> item)=>self.store.Invoke(ref self.Strategy,self.readVersion,item);
+        public static bool Invoke(ref Visit<TStrategy> self,BorrowedRow item)=>self.store.Invoke(ref self.Strategy,self.readVersion,item);
     }
     /// <summary>始めた時点の最新の行を、<paramref name="count"/> 個に分けて読む列挙。</summary>
-    internal IEnumerator<KeyValuePair<byte[],byte[]>>[] OpenParts(int count)=>this.latest.GetSnapshotParts(count);
-    internal IEnumerator<KeyValuePair<byte[],byte[]>> OpenItems()=>this.latest.GetSnapshotEnumerator();
-    internal HistoryRecord? VisibleRecord(KeyValuePair<byte[],byte[]> item,long readVersion)=>this.Visible(item.Key,item.Value,readVersion);
+    internal IEnumerator<BorrowedRow>[] OpenParts(int count)=>this.latest.GetSnapshotParts(count);
+    internal IEnumerator<BorrowedRow> OpenItems()=>this.latest.GetBorrowedEnumerator();
 
     /// <summary>読み手がいないときに呼ぶ。消した行と、古い版を捨てる。</summary>
     public void Reclaim(){
@@ -303,40 +306,37 @@ public sealed class HistoryAppendReservation:IDisposable{
     public void Dispose()=>Interlocked.Exchange(ref this.reservation,null)?.Dispose();
 }
 
-/// <summary>始めた時点の行を、まとめて読む写し。</summary>
+/// <summary>始めた時点の行を、1件ずつ読む列挙。</summary>
 public sealed class HistorySnapshotCursor:IDisposable{
     private readonly HistoryStore store;
     private readonly long version;
-    private IEnumerator<KeyValuePair<byte[],byte[]>>? rows;
+    private IEnumerator<BorrowedRow>? rows;
     private bool finished,disposed;
     internal HistorySnapshotCursor(HistoryStore store,long version){
         this.store=store;
         this.version=version;
     }
-    /// <summary>次のまとまりを読む。もうなければ空。</summary>
-    public IReadOnlyList<HistoryRecord> ReadBatch(int maximumRows=64){
+    /// <summary>
+    /// 次の1件を <paramref name="strategy"/> に渡す。始めた時点になかった行は、渡さずに true を返す。
+    /// 渡す場所は、受け取る処理が終わるまでしか読めない。
+    /// </summary>
+    /// <returns>もうなければ false。</returns>
+    public bool Read<TStrategy>(ref TStrategy strategy) where TStrategy:struct,IHistoryStrategy<TStrategy>{
         ObjectDisposedException.ThrowIf(this.disposed,this);
-        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumRows);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(maximumRows,256);
         if(this.finished){
-            return [];
+            return false;
         }else{
         }
         this.rows??=this.store.OpenItems();
-        var batch=new List<HistoryRecord>(maximumRows);
-        while(batch.Count<maximumRows&&this.rows.MoveNext()){
-            if(this.store.VisibleRecord(this.rows.Current,this.version) is {} record){
-                batch.Add(record);
-            }else{
-            }
-        }
-        if(batch.Count<maximumRows){
+        if(this.rows.MoveNext()){
+            this.store.Invoke(ref strategy,this.version,this.rows.Current);
+            return true;
+        }else{
             this.finished=true;
             this.rows.Dispose();
             this.rows=null;
-        }else{
+            return false;
         }
-        return batch;
     }
     public void Dispose(){
         if(this.disposed){

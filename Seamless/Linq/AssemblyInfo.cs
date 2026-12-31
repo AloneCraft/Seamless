@@ -25,3 +25,5 @@ using Seamless.Linq;
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Seamless.TestKit")]
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Seamless.Core.Tests")]
+
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Database.Query.Tests")]

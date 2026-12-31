@@ -559,7 +559,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
                     throw new InvalidOperationException("The index of one partition cannot hold more rows.");
                 }else{
                 }
-                this.NewIndex(this.partitions[i],(int)slots);
+                this.NewIndex(this.partitions[i],(int)slots,this.placement==IndexPlacement.Mapped);
             }else{
             }
         }
@@ -622,10 +622,10 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         this.AddCount(p,rows);
     }
     private void AddCount(Partition p,int rows){
-        if(TLock.Ranges!=0){
-            p.Count+=rows;
-        }else{
+        p.Count+=rows;
+        if(TLock.Ranges==0){
             this.count+=rows;
+        }else{
         }
     }
     /// <summary>キーの混ぜ方が変わったので、行を1件ずつ入れ直す。</summary>

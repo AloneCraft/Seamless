@@ -74,7 +74,7 @@ internal sealed class GroupByAggregatePlan {
     public GroupByAggregatePlan WithConsumption(GroupByConsumptionPlan consumption){
         var snapshot=new GroupByAggregatePlan{
             KeyType=this.KeyType,AccumulatorType=this.AccumulatorType,ProjectedResultExpression=this.ProjectedResultExpression,
-            ResultType=this.ResultType,Consumption=consumption
+            ResultType=this.ResultType,Consumption=consumption,WritesInQuery=this.WritesInQuery
         };
         snapshot.Items.AddRange(this.Items.Select(static item=>new GroupAggregateItem{
             Kind=item.Kind,FieldName=item.FieldName,AccumulatorFieldType=item.AccumulatorFieldType,ResultExpressionType=item.ResultExpressionType,
@@ -104,7 +104,25 @@ internal sealed class GroupByAggregatePlan {
         return sb.ToString();
     }
 
-    public string RenderAccumulatorUpdate(string accRefName,string elementVarName,string indent) {
+    // 問い合わせのどこかに、何かを書き換えるか、中身の分からないラムダがあるか。
+    internal bool WritesInQuery{get;set;}
+    // 取引の走査で、行を貯めずに集計してよいか。集計の選択子を、キーの選択子と交互に、グループの順ではなく行の順で呼ぶことになるので、
+    // 書き換えのない問い合わせに限る。Min/Max は、途中の値がメモリを余分に持たない数の型に限る。
+    internal bool CanAccumulateDuringScan=>!this.WritesInQuery&&this.GroupLimit is null&&this.Items.All(static item=>item.Kind is not (GroupAggregateKind.Min or GroupAggregateKind.Max)
+        ||IsPlainNumber(item.AccumulatorFieldType)||item.AccumulatorFieldType is "float" or "double");
+
+    // 大小の演算子だけで最小と最大が決まる型。NaN と null がない。
+    private static bool IsPlainNumber(string type)=>type is "int" or "long" or "decimal" or "short" or "byte" or "sbyte" or "ushort" or "uint" or "ulong";
+    private static string Replaces(GroupAggregateItem item,string symbol,string method,string value,string current){
+        if(IsPlainNumber(item.AccumulatorFieldType)){
+            return $"{value} {symbol} {current}";
+        }else{
+            return $"global::Seamless.Linq.GroupOrder.{method}({value},{current})";
+        }
+    }
+
+    // renderFunction は、集計の選択子を書き出す方法。省くと、呼び出し側のローカルをそのまま使う。
+    public string RenderAccumulatorUpdate(string accRefName,string elementVarName,string indent,Func<FuncFragment,string,string,string>? renderFunction=null) {
         var sb = new StringBuilder();
         for(var i = 0;i<this.Items.Count;i++) {
             var item = this.Items[i];
@@ -118,7 +136,13 @@ internal sealed class GroupByAggregatePlan {
             if(item.InnerFunc is not null) {
                 var innerVar = $"__aggVal_{i}";
                 sb.AppendLine($"{indent}{item.InnerFunc.ReturnTypeName} {innerVar}=default!;");
-                sb.AppendLine(PipelineEnumerable.IndentBlock(item.InnerFunc.RenderInlineAssign(innerVar,i,elementVarName),indent));
+                string assignment;
+                if(renderFunction is null){
+                    assignment=item.InnerFunc.RenderInlineAssign(innerVar,i,elementVarName);
+                }else{
+                    assignment=renderFunction(item.InnerFunc,innerVar,elementVarName);
+                }
+                sb.AppendLine(PipelineEnumerable.IndentBlock(assignment,indent));
                 valueExpr=innerVar;
             }
             switch(item.Kind) {
@@ -144,10 +168,10 @@ internal sealed class GroupByAggregatePlan {
                     }
                     break;
                 case GroupAggregateKind.Min:
-                    sb.AppendLine($"{indent}if(!__exists || {valueExpr} < {fieldAccess}) {fieldAccess}={valueExpr};");
+                    sb.AppendLine($"{indent}if(!__exists || {Replaces(item,"<","IsNewMin",valueExpr,fieldAccess)}) {fieldAccess}={valueExpr};");
                     break;
                 case GroupAggregateKind.Max:
-                    sb.AppendLine($"{indent}if(!__exists || {valueExpr} > {fieldAccess}) {fieldAccess}={valueExpr};");
+                    sb.AppendLine($"{indent}if(!__exists || {Replaces(item,">","IsNewMax",valueExpr,fieldAccess)}) {fieldAccess}={valueExpr};");
                     break;
                 case GroupAggregateKind.Average:
                     if(item.DeferredCheckedSum){

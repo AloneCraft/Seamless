@@ -164,7 +164,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         }
         public IEnumerable<TRecord> Rows(QueryScanInput? input=null){
             this.context.ThrowIfUnavailable();this.context.ObserveTableRead(this.table);
-            var memory=this.table.resources.Budget.ReserveMemory(checked(this.table.data.PageBytes*128+4096));ScanState scan;
+            var memory=this.table.resources.Budget.ReserveMemory(checked(this.table.data.PageBytes*4));ScanState scan;
             try{scan=new(this.table.Access().OpenSnapshot(this.context.ReadVersion),memory,ScanTimeline.Create(input));this.scans.Add(scan);}catch{memory.Dispose();throw;}
             try{
                 while(this.ReadNext(scan,out var row)){yield return row;}
@@ -174,19 +174,10 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         private bool ReadNext(ScanState scan,out TRecord row){
             this.context.ThrowIfUnavailable();ObjectDisposedException.ThrowIf(this.disposed,this);ObjectDisposedException.ThrowIf(scan.Disposed,scan);
             while(!scan.NativeFinished){
-                if(scan.Index>=scan.Batch.Count){
-                    scan.ClearBatch();scan.Batch=scan.Cursor.ReadBatch();scan.Index=0;
-                    // 保存先から受け取った時点の行を数える
-                    if(scan.Timeline is {} timeline){
-                        foreach(var read in scan.Batch){if(!read.Deleted){timeline.Emit();}}
-                    }
-                    if(scan.Batch.Count==0){scan.NativeFinished=true;break;}
-                }
-                var record=scan.Batch[scan.Index++];this.context.ThrowIfUnavailable();
-                if(!this.changes.IsEmpty&&this.changes.TryGetValue(this.table.DecodeStoreKey(record.Key),out var own)){
-                    if(own.Deleted){continue;}row=this.table.Clone(own.Record);return true;
-                }
-                if(record.Deleted){continue;}row=this.table.DecodeStoreRow(record.Row);return true;
+                var read=new RowRead(this,scan.Timeline);
+                if(!scan.Cursor.Read(ref read)){scan.NativeFinished=true;break;}
+                this.context.ThrowIfUnavailable();
+                if(read.Found){row=read.Row;return true;}
             }
             scan.PrivateChanges??=this.changes.Enumerate().GetEnumerator();
             while(scan.PrivateChanges.MoveNext()){
@@ -196,18 +187,33 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             }
             row=default!;return false;
         }
+        /// <summary>保存先の1件を、この取引から見える行に直す。</summary>
+        private struct RowRead(Changes changes,ScanTimeline? timeline):IHistoryStrategy<RowRead>{
+            private readonly Changes owner=changes;
+            private readonly ScanTimeline? timeline=timeline;
+            internal TRecord Row=default!;
+            internal bool Found;
+            public static bool Invoke(ref RowRead self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+                var owner=self.owner;
+                // 保存先から受け取った時点の行を数える
+                if(!deleted){self.timeline?.Emit();}
+                if(!owner.changes.IsEmpty&&owner.changes.TryGetValue(owner.table.DecodeStoreKey(key),out var own)){
+                    if(own.Deleted){return true;}self.Row=owner.table.Clone(own.Record);
+                }else{
+                    if(deleted){return true;}self.Row=owner.table.DecodeStoreRow(row);
+                }
+                self.Found=true;return true;
+            }
+        }
         private sealed class ScanState(HistorySnapshotCursor cursor,ResourceReservation memory,ScanTimeline? timeline):IDisposable{
             internal readonly ScanTimeline? Timeline=timeline;
             internal readonly HistorySnapshotCursor Cursor=cursor;
-            internal IReadOnlyList<HistoryRecord> Batch=[];
-            internal int Index;
             internal bool NativeFinished,Disposed;
             internal IEnumerator<KeyValuePair<TKey,TransactionChange<TRecord>>>? PrivateChanges;
             private readonly ResourceReservation memory=memory;
-            internal void ClearBatch(){if(this.Batch is List<HistoryRecord> rows){rows.Clear();}this.Batch=[];}
             public void Dispose(){
                 if(this.Disposed){return;}this.Disposed=true;
-                try{this.PrivateChanges?.Dispose();}finally{this.PrivateChanges=null;this.ClearBatch();try{this.Cursor.Dispose();}finally{this.memory.Dispose();this.Timeline?.Dispose();}}
+                try{this.PrivateChanges?.Dispose();}finally{this.PrivateChanges=null;try{this.Cursor.Dispose();}finally{this.memory.Dispose();this.Timeline?.Dispose();}}
             }
         }
         private void CloseScans(){

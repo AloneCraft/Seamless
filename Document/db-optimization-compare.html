@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <title>ほかの AI の最適化案との対応</title>
+  <meta name="claude:search" content="ほかの AI が書いた最適化の案21件を、SeamlessDB のコードと突き合わせた対応表。採用、近い物がある、ない、の区別と、違い、根拠のファイル、動かせる図を1件ずつ示す。" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="stylesheet" href="guide.css" />
+  <link rel="stylesheet" href="table-store-guide.css" />
+  <link rel="stylesheet" href="db-optimization-figures.css" />
+</head>
+<body>
+  <div class="viewer">
+    <nav class="pick" aria-label="手法の一覧">
+      <p class="crumb"><a href="db-optimization-guide.html">図で分かる DB の最適化</a> › <a href="db-optimization-figures.html">図の一覧</a> › ほかの AI の案との対応</p>
+      <div class="find">
+        <input type="search" id="find" placeholder="言葉で探す" aria-label="言葉で探す" />
+        <select id="state" aria-label="状態で絞り込む"></select>
+        <select id="cause" aria-label="詰まりで絞り込む"></select>
+      </div>
+      <p class="found" id="found" aria-live="polite"></p>
+      <div class="tree" id="tree"></div>
+    </nav>
+    <main class="stage" id="stage" tabindex="-1"></main>
+  </div>
+  <script src="guide-kit.js"></script>
+  <script src="db-optimization-figures.js"></script>
+  <script src="db-optimization-compare.js"></script>
+  <script>window.OptimizationFigures.start();</script>
+</body>
+</html>

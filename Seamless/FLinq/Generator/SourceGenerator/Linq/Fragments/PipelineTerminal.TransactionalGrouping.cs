@@ -9,6 +9,8 @@ internal sealed partial class PipelineTerminal{
     private FuncFragment? transactionalGroupProjection;
     private bool transactionalGroupOwnsValues;
     private int transactionalGroupOrder=-1;
+    // 行を貯めずに集計する計画。貯めるなら null。
+    private GroupByAggregatePlan? transactionalGroupTotals;
     private PipelineStage[] transactionalGroupBeforeProjection=[];
     private PipelineStage[] transactionalGroupTail=[];
     private string TransactionalGroupSource=>$"__transactionGroupSource{this.result}";
@@ -36,7 +38,8 @@ internal sealed partial class PipelineTerminal{
         var inputType=root.ElementType;if(before.Length>0){inputType=before[before.Length-1].OutputType;}
         var nativeRoot=root.WithSource(番号,this.TransactionalGroupSource,root.ElementType,$"global::System.Collections.Generic.IEnumerator<{root.ElementType}>");
         var input=new PipelineEnumerable(番号,nativeRoot,before,inputType);
-        this.transactionalGroupSink=ProviderIterateTerminal.GroupBuilder(番号,input,nativeRoot,keySelector,stage.SecondFunc);this.transactionalGroupSink.ApplyRenderContext(this.RenderContext);
+        if(projection is not null&&beforeProjection.Count==0&&stage.AggregatePlan is{CanAccumulateDuringScan:true} totals&&totals.Items.All(static item=>item.InnerFunc is not{HoistedLocals.Length:>0})){this.transactionalGroupTotals=totals;}
+        this.transactionalGroupSink=ProviderIterateTerminal.GroupBuilder(番号,input,nativeRoot,keySelector,stage.SecondFunc,this.transactionalGroupTotals);this.transactionalGroupSink.ApplyRenderContext(this.RenderContext);
         this.transactionalGroupIndex=index;this.transactionalGroupProjection=projection;this.transactionalGroupOwnsValues=aggregate is null;this.transactionalGroupBeforeProjection=beforeProjection.ToArray();this.transactionalGroupTail=tail;this.transactionalGroupOrder=order;return this.transactionalGroupSink;
     }
     private string? TryRenderTransactionalGrouping(string actualVariableName,string actualTypeName){
@@ -63,10 +66,10 @@ internal sealed partial class PipelineTerminal{
         this.AppendTransactionalGroupMaterializer(builder);
         this.AppendTransactionalOutputState(builder,scope,result,actualTypeName,projectionType,this.transactionalGroupTail);
         builder.AppendLine("// [並列判断] selectorは元順のproducer上。scalarキーの比較と既定codecのfield読取りを確認してworkerへ分担し、参照graph/独自policy/custom codec/CPU上限1は逐次へ戻る。");
-        builder.AppendLine($"using var {lookup}=new global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{elementType}>({scope},__groupComparer,{parallelArgument});");
+        builder.AppendLine($"using var {lookup}=new {this.TransactionalGroupStoreType(keyType,elementType)}({scope},__groupComparer,{parallelArgument});");
         builder.AppendLine("// [キュー/資源] 有界batchとworker専用scope/Lookupを所有。格納を予算へ計上し、参照を含まない値は退避できる。参照を持つ要素は複製せず予算内で保持。全worker終了後に初出順へ合成。");
         builder.AppendLine($"{lookup}.Build(__target=>{{");builder.AppendLine(sink.GetDirectExecutionStatement("__target","void"));builder.AppendLine("});");
-        if(terminalKind is PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault&&this.transactionalGroupTail.All(static item=>item.Kind!=PipelineStageKind.Where)){
+        if(this.transactionalGroupTotals is null&&terminalKind is PipelineTerminalKind.Last or PipelineTerminalKind.LastOrDefault&&this.transactionalGroupTail.All(static item=>item.Kind!=PipelineStageKind.Where)){
             builder.AppendLine("// [末尾/評価] 全groupの構築後、Skip/Takeで選ぶ最後のgroupだけを保持して投影。通常LINQと同じcallback回数を維持。逃避候補だけを予算付き所有配列へ移す。");
             builder.AppendLine($"global::System.Linq.IGrouping<{keyType},{elementType}>? __lastGroup=null;");
             builder.AppendLine($"foreach(var __candidate in {lookup}.Groups()){{");
@@ -83,7 +86,7 @@ internal sealed partial class PipelineTerminal{
             builder.AppendLine("}");this.AppendTransactionalOutputReturn(builder,result,actualTypeName,this.transactionalGroupTail);builder.AppendLine("}));");return builder.ToString();
         }
         this.AppendTransactionalOutputConsumer(builder,result,projectionType,this.transactionalGroupTail);
-        builder.AppendLine($"foreach(var __group in {lookup}.Groups()){{");
+        builder.AppendLine(this.TransactionalGroupLoop(lookup));
         this.AppendTransactionalGroupWindow(builder,result+"Groups");
         builder.AppendLine("// [数値/例外順序] 元のgroup投影を一度呼ぶ。複数の集計/短絡/selectorを行ごとに再配列せず、部分和を再結合しない。");
         builder.AppendLine($"{projectionType} __projected=default!;");
@@ -92,7 +95,26 @@ internal sealed partial class PipelineTerminal{
         builder.AppendLine("}");
         this.AppendTransactionalOutputReturn(builder,result,actualTypeName,this.transactionalGroupTail);builder.AppendLine("}));");return builder.ToString();
     }
+    private string TransactionalGroupStoreType(string keyType,string elementType){
+        if(this.transactionalGroupTotals is{} totals){return $"global::Seamless.Linq.GroupTotals<{keyType},{elementType},{totals.AccumulatorType}>";}
+        return $"global::Seamless.Linq.PartitionedLookupBuilder<{keyType},{elementType}>";
+    }
+    private string TransactionalGroupLoop(string lookup){
+        if(this.transactionalGroupTotals is not null){return $"foreach(var __slot in {lookup}){{";}
+        return $"foreach(var __group in {lookup}.Groups()){{";
+    }
     private void AppendTransactionalGroupProjection(StringBuilder builder,string scope,FuncFragment? projection,string destination,string group){
+        if(this.transactionalGroupTotals is{} totals&&group=="__group"){
+            builder.AppendLine("// [集計] 途中の値があればそれだけで結果を作る。溢れて行のまま残ったグループは、元の投影で集計する。");
+            builder.AppendLine("if(__slot.Rows is not{} __group){");
+            builder.AppendLine("var __key=__slot.Key;var __acc=__slot.Total;");
+            builder.AppendLine($"{destination}={totals.ProjectedResultExpressionWithoutReceiver};");
+            builder.AppendLine("}else{");
+            this.AppendTransactionalGroupRowsProjection(builder,scope,projection,destination,group);
+            builder.AppendLine("}");
+        }else{this.AppendTransactionalGroupRowsProjection(builder,scope,projection,destination,group);}
+    }
+    private void AppendTransactionalGroupRowsProjection(StringBuilder builder,string scope,FuncFragment? projection,string destination,string group){
         if(this.transactionalGroupOwnsValues){
             builder.AppendLine("// [group所有権/予算] query専用構築器でcodec解決と予約を共有し、最初の必要時だけ初期化。配列/payloadは割当前に予約し、返すgroupはkey/所有配列だけを保持する。");
             builder.AppendLine("// [所有化の最適化] 内部groupの確定countなら配列を一度で確保。既定codecの参照/nullableなし固定長field値だけ長さ計算とpayload予約をまとめ、未知count/可変値/custom codecは逐次計上する。");

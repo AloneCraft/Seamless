@@ -175,6 +175,8 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         this.scope.Budget.RecordTemporaryWrite((int)Math.Min(next-at,int.MaxValue));
         return true;
     }
+    /// <summary>書いた量。</summary>
+    internal long Bytes=>this.end+this.slots*sizeof(Slot);
     private TKey Compared(TKey key){
         if(this.comparer is null){
             return ComparedForm<TKey>.Of(key);
