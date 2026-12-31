@@ -130,3 +130,67 @@ test('エラーは独立したダイアログで出し、選んだ操作の番�
     assert.match(shown.at(-1).options.detail, /行20\nほか 9 行$/);
     assert.deepEqual(copied, [long]);
 });
+test('未保存のソースを送り、C# と .rel を一つの履歴で変更し、競合時は書き込まない', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-edit-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const dir = path.join(root, 'Test.Schema');
+    fs.mkdirSync(dir);
+    const documents = ['Data.cs', 'Data.rel'].map(name => ({
+        uri: { scheme: 'file', fsPath: path.join(dir, name) }, isDirty: true, positionAt: n => n, getText: () => 'a Old b'
+    }));
+    for (const file of ['Test.Schema.csproj', 'Data.cs', 'Data.rel']) fs.writeFileSync(path.join(dir, file), '');
+    const calls = [];
+    const { bridge } = create(() => {}, {}, root);
+    Object.assign(bridge.vscode, {
+        Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+        WorkspaceEdit: class { changes = []; replace(uri, range, value) { this.changes.push([range.start, range.end, value]); } },
+        workspace: { textDocuments: documents, openTextDocument: uri => documents.find(doc => doc.uri.fsPath === uri.fsPath), applyEdit: edit => { calls.push(edit.changes); return true; } }
+    });
+    const send = async (method, params) => {
+        assert.equal(method, 'previewSchemaBuffers');
+        assert.equal(params.documents['Data.cs'], 'a Old b');
+        return { diagram: { revision: '2' }, changes: ['Data.cs', 'Data.rel'].map(path => ({ path, before: 'a Old b', after: 'a New b' })) };
+    };
+    await bridge.schemaBuffers(send, { revision: '1' });
+    assert.deepEqual(calls, [[[2, 5, 'New'], [2, 5, 'New']]]);
+    documents[1].getText = () => 'changed';
+    await assert.rejects(bridge.schemaBuffers(send, { revision: '1' }), /ソースが変わりました/);
+    assert.equal(calls.length, 1);
+});
+test('クエリを言語に合わせた未保存のエディターへ開き、既存ファイルを変更しない', async () => {
+    const shown = [];
+    const { bridge } = create(() => {}, { showTextDocument(doc, options) { shown.push([doc, options]); } });
+    bridge.vscode.ViewColumn = { Beside: -2 };
+    bridge.vscode.workspace = { openTextDocument: options => options };
+    for (const [language, id] of [['sql', 'sql'], ['cs', 'csharp'], ['rel', 'seamless-rel']]) {
+        await bridge.host('openQueryEditor', { language, code: '商品' });
+        assert.deepEqual(shown.at(-1), [{ language: id, content: '商品' }, { preview: false, viewColumn: -2 }]);
+    }
+    await assert.rejects(bridge.host('openQueryEditor', { language: 'unknown', code: 'x' }));
+    assert.equal(shown.length, 3);
+});
+test('親キーの順序変更で対応が変わった子だけをまとめて提示する', async () => {
+    const prompts = [];
+    const { bridge } = create(() => {}, { showWarningMessage(message, options, choice) { prompts.push(options.detail); return choice; } });
+    bridge.schemaDocuments = () => ({ documents: {} });
+    const diagram = (revision, order, mapped) => ({ revision, errors: [], tables: [
+        { path: 'P', columns: order.map(name => ({ name, primaryKey: true })), relations: [] },
+        { path: 'C', columns: [], relations: [{ name: 'FK', referencedTable: 'P', columns: ['X', 'Y'], referencedColumns: mapped }] }
+    ] });
+    const first = ['A', 'B'], second = ['B', 'A'];
+    const edits = [];
+    let current = diagram('1', first, first);
+    const send = async (_, { edit }) => {
+        if (edit) { edits.push(edit); current = diagram('3', second, first); }
+        return { diagram: current, changes: [] };
+    };
+    await bridge.schemaBuffers(send);
+    current = diagram('2', second, second);
+    await bridge.schemaBuffers(send);
+    assert.deepEqual(prompts, ['C → P  X → A, Y → B']);
+    assert.equal(edits[0].revision, '2');
+    assert.deepEqual(edits[0].mappings[0].referencedColumns, first);
+    current = diagram('4', first, first);
+    await bridge.schemaBuffers(send);
+    assert.equal(prompts.length, 1);
+});

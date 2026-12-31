@@ -8,6 +8,40 @@ using Model=DatabaseModel::Shared.Database.Generation;
 using Kind=DatabaseModel::Shared.Database.Generation.RelationalTokenKind;
 namespace Seamless.Management.Server;
 internal sealed partial class RelationalLanguageModel{
+    internal static RelationalLanguageModel? ForTree(Definition definition){
+        var files=definition.Source.Files;
+        var relational=files.Where(file=>SourceEditor.IsRelationalPath(file.Path)).ToArray();
+        if(relational.Length==0){return null;}
+        if(relational.Length>1){throw new ManagementException("Validation","同じ DB の .rel は1ファイルにまとめてください。");}
+        var file=relational[0];
+        var root=Path.GetFullPath(".");
+        try{
+            var model=new RelationalLanguageModel(new Uri(Path.Combine(root,file.Path)),root,file.Text,0,[..files.Where(SourceEditor.IsCSharp)]);
+            var problem=model.parsed.Diagnostics.Concat(model.bound.Diagnostics).FirstOrDefault();
+            if(problem is not null){throw new ManagementException("Validation",problem.Message);}
+            return model;
+        }catch(ArgumentException e){throw new ManagementException("Validation",e.Message);}
+    }
+    internal Definition? RenameFromTree(Definition definition,string id,string name,bool query){
+        if(query&&!this.declarations.ContainsKey(id)){return null;}
+        var token=Model.RelationalLexer.Lex(name,[])[0];
+        if(token.Kind!=Kind.Identifier||token.Text!=name){throw new ManagementException("Validation","関係代数で使える名前を指定してください。");}
+        var target=id[..(id.LastIndexOf('.')+1)]+name;
+        if(target!=id&&(this.declarations.ContainsKey(target)||this.databaseNames.Contains(target))){
+            throw new ManagementException("Conflict","同名の宣言があります。");
+        }
+        var changes=this.references.Where(item=>item.Id==id).Select(item=>new TextChange(item.Span,name)).OrderBy(item=>item.Span.Start).ToArray();
+        var code=query?this.CSharpReferences(this.references.First(item=>item.Id==id&&item.Declaration)).ToLookup(item=>new Uri(item.Uri).LocalPath):null;
+        var files=definition.Source.Files.Select(file=>{
+            if(SourceEditor.IsRelationalPath(file.Path)){return file with{Text=this.text.WithChanges(changes).ToString()};}
+            if(code is null){return file;}
+            var spans=code[Path.Combine(this.root,file.Path)].Select(item=>item.Span).Distinct().OrderBy(span=>span.Start);
+            return file with{Text=SourceText.From(file.Text).WithChanges(spans.Select(span=>new TextChange(span,name))).ToString()};
+        }).ToArray();
+        var result=definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+        _=ForTree(result);
+        return result;
+    }
     private bool CanRename(Reference reference)=>this.parsed.Diagnostics.IsEmpty&&this.bound.Diagnostics.IsEmpty&&
         (this.references.Any(item=>item.Id==reference.Id&&item.Declaration)||this.external.ContainsKey(reference.Id));
     private object Rename(Reference reference,string name,bool checkEdits){

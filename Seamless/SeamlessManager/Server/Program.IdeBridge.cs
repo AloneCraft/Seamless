@@ -15,7 +15,7 @@ public static partial class Program{
     private sealed record IdeBridgeStatusResult(string SolutionRoot,string ServerRoot,bool Running,bool HasStore,int? ProcessId,Guid? InstanceId,string? PipeName);
     private sealed record IdeBridgeDefinitionParams(string? Id);
     private sealed record IdeCreateRequest(string Name,bool Sample);
-    private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null);
+    private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null,Dictionary<string,string>? Documents=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){
         string? solutionArg=null;
@@ -121,7 +121,7 @@ public static partial class Program{
         }else if(request.Target is not(null or "development")){
             throw new ManagementException("InvalidRequest","対象には production または development を指定してください。");
         }
-        if(request.Method is "applicationStatus" or "discardInterruptedImport" or "previewRelease" or "createMigrations" or "applyRelease" or "cloneDevelopment" or "resetDevelopment" or "startProduction" or "stopProduction" or "generations" or "restoreGeneration" or "schemaDiagram" or "editSchemaDiagram"){
+        if(request.Method is "applicationStatus" or "discardInterruptedImport" or "previewRelease" or "createMigrations" or "applyRelease" or "cloneDevelopment" or "resetDevelopment" or "startProduction" or "stopProduction" or "generations" or "restoreGeneration" or "schemaDiagram" or "previewSchemaBuffers" or "editSchemaDiagram"){
             var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
             return new(request.Id,true,await RunSolutionOperationAsync(request,projects,progress,cancellation).ConfigureAwait(false));
         }
@@ -137,7 +137,7 @@ public static partial class Program{
         if(request.Method=="sourceLocation"){
             var projects=DevelopmentProjects.Read(solutionRoot)??throw new ManagementException("Unsupported","4 プロジェクトのソリューションで使える操作です。");
             var wanted=request.Read<IdeSourceLocationRequest>()??throw new ManagementException("InvalidRequest","開く物を指定してください。");
-            return new(request.Id,true,await SourceLocations.FindAsync(projects,wanted.ObjectId,cancellation,wanted.Column).ConfigureAwait(false));
+            return new(request.Id,true,await SourceLocations.FindAsync(projects,wanted.ObjectId,cancellation,wanted.Column,wanted.Documents).ConfigureAwait(false));
         }
         if(request.Method=="call"){return await CallManagementAsync(request,serverRoot,cancellation).ConfigureAwait(false);}
         if(request.Method=="pendingRestores"){return new(request.Id,true,IdeRestore.Pending(solutionRoot,serverRoot));}
@@ -329,6 +329,9 @@ public static partial class Program{
                 // current は、確認画面に出した現行の版。確認の後に変わっていたら戻さない。
                 return await GenerationFiles.RestoreAsync(projects,request.Params!.Value.GetProperty("generation").GetInt32(),
                     request.Params.Value.GetProperty("current").GetInt32(),progress,cancellation).ConfigureAwait(false);
+            case "previewSchemaBuffers":
+                return await SchemaRelations.PreviewAsync(projects,request.Read<SchemaBufferRequest>()
+                    ??throw new ManagementException("InvalidRequest","ソースの内容が必要です。"),cancellation).ConfigureAwait(false);
             case "schemaDiagram":return await SchemaRelations.ReadAsync(projects,cancellation).ConfigureAwait(false);
             case "editSchemaDiagram":
                 return await SchemaRelations.EditAsync(projects,request.Read<SchemaDiagramEdit>()

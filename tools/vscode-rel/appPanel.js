@@ -68,6 +68,30 @@ async function showError(vscode, { text, actions = [] }) {
 }
 
 /** 画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。 */
+function changedMappings(previous, diagram) {
+    if (!previous?.tables || !diagram.tables || previous.revision === diagram.revision) return [];
+    const old = new Map(previous.tables.map(t => [t.path, t]));
+    const keys = t => t?.columns.filter(c => c.primaryKey).map(c => c.name) ?? [];
+    const same = (a, b) => a.length === b.length && a.every(c => b.includes(c));
+    const reordered = new Set(diagram.tables.filter(t => {
+        const a = keys(old.get(t.path)), b = keys(t);
+        return a.length > 1 && same(a, b) && a.some((c, i) => b[i] !== c);
+    }).map(t => t.path));
+    const result = [];
+    for (const table of diagram.tables) {
+        for (const key of table.relations) {
+            const parent = key.referencedTable;
+            if (!reordered.has(parent)) continue;
+            const matches = old.get(table.path)?.relations.filter(r => r.referencedTable === parent && same(r.columns, key.columns));
+            if (matches?.length !== 1) continue;
+            const { columns, referencedColumns } = matches[0];
+            if (columns.some((c, i) => key.referencedColumns[key.columns.indexOf(c)] !== referencedColumns[i])) {
+                result.push({ child: table.path, name: key.name, parent, columns, referencedColumns });
+            }
+        }
+    }
+    return result;
+}
 class AppBridge {
     constructor(vscode, solutionRoot, post, createClient, onChanged = () => { }, onUnsaved = () => { }) {
         this.vscode = vscode;
@@ -115,13 +139,70 @@ class AppBridge {
             this.post({ type: 'response', id, ok: false, code: error.code ?? 'Error', message: error.message });
         }
     }
+    schemaDocuments() {
+        const { workspace } = this.vscode;
+        const root = findProjectFile(this.solutionRoot, 'Schema', '.');
+        function relative(file) {
+            const name = path.relative(root, file);
+            return !path.isAbsolute(name) && !name.startsWith('..') && /\.(cs|rel)$/i.test(name) ? name.split(path.sep).join('/') : null;
+        }
+        const documents = Object.create(null);
+        for (const doc of workspace.textDocuments) {
+            if (!doc.isDirty || doc.uri.scheme !== 'file') continue;
+            const key = relative(doc.uri.fsPath);
+            if (key) documents[key] = doc.getText();
+        }
+        return { root, relative, documents };
+    }
+    async schemaBuffers(send, edit) {
+        const { workspace, WorkspaceEdit, Range, Uri } = this.vscode;
+        const { root, relative, documents } = this.schemaDocuments();
+        const { diagram, changes, objects } = await send('previewSchemaBuffers', { documents, edit });
+        diagram.objects = objects;
+        if (!changes.length) {
+            if (!diagram.errors?.length) {
+                const mappings = edit ? [] : changedMappings(this.lastDiagram, diagram);
+                this.lastDiagram = diagram;
+                if (mappings.length) {
+                    const detail = mappings.map(m => m.child + ' → ' + m.parent + '  ' + m.columns.map((c, i) => c + ' → ' + m.referencedColumns[i]).join(', ')).join('\n');
+                    const choice = await this.vscode.window.showWarningMessage('主キーの順番が変わりました。以前の列対応を nameof で保持しますか？',
+                        { modal: true, detail }, '以前の対応を保持');
+                    if (choice === '以前の対応を保持') return this.schemaBuffers(send, { revision: diagram.revision, table: '', mappings });
+                }
+            }
+            return diagram;
+        }
+        if (!edit) throw new Error('読み取り要求で変更が返されました。');
+        const updates = new WorkspaceEdit();
+        const loaded = await Promise.all(changes.map(change => {
+            const file = path.resolve(root, change.path);
+            if (relative(file) !== change.path || !relative(fs.realpathSync(file))) throw new Error('Schema の外は編集できません。');
+            return workspace.openTextDocument(Uri.file(file));
+        }));
+        loaded.forEach((doc, i) => {
+            const { before, after } = changes[i];
+            if (doc.isClosed || doc.getText() !== before) throw new Error('編集中にソースが変わりました。読み直してください。');
+            let start = 0, end = 0;
+            while (start < before.length && before[start] === after[start]) start++;
+            while (end < Math.min(before.length, after.length) - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
+            updates.replace(doc.uri, new Range(doc.positionAt(start), doc.positionAt(before.length - end)), after.slice(start, after.length - end));
+        });
+        if (!await workspace.applyEdit(updates)) throw new Error('エディターに変更を適用できませんでした。');
+        this.lastDiagram = diagram;
+        return diagram;
+    }
     async request({ id, method, params, target, long }) {
         const source = new this.vscode.CancellationTokenSource();
         this.cancels.set(id, source);
         try {
-            return await (long ? this.long : this.short).request(method, params, target, {
+            const send = (name, body) => (long ? this.long : this.short).request(name, body, target, {
                 token: source.token, progress: text => this.post({ type: 'progress', id, text })
             });
+            if (method === 'schemaDiagram' || method === 'editSchemaDiagram') {
+                return await this.schemaBuffers(send, method === 'editSchemaDiagram' ? params : undefined);
+            }
+            if (method === 'sourceLocation' && target !== 'production') params = { ...params, documents: this.schemaDocuments().documents };
+            return await send(method, params);
         } finally {
             this.cancels.delete(id);
             source.dispose();
@@ -141,6 +222,13 @@ class AppBridge {
         });
         const edit = async file => window.showTextDocument(await workspace.openTextDocument(Uri.file(file)));
         switch (action) {
+            case 'openQueryEditor': {
+                const language = new Map([['cs', 'csharp'], ['rel', 'seamless-rel'], ['sql', 'sql']]).get(params.language);
+                if (!language || typeof params.code !== 'string') throw new Error('クエリの言語と内容を確認してください。');
+                const doc = await workspace.openTextDocument({ language, content: params.code });
+                await window.showTextDocument(doc, { preview: false, viewColumn: this.vscode.ViewColumn.Beside });
+                return true;
+            }
             case 'copy':
                 await env.clipboard.writeText(params.text);
                 return true;
@@ -217,7 +305,21 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
         entry = { panel, bridge };
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
+        let pending;
+        function refreshDocument(doc) {
+            if (doc.uri.scheme !== 'file' || !/\.(cs|rel)$/i.test(doc.uri.fsPath)) return;
+            const file = path.relative(solutionRoot, doc.uri.fsPath);
+            if (path.isAbsolute(file) || file.startsWith('..') || !file.split(path.sep)[0].endsWith('.Schema')) return;
+            clearTimeout(pending);
+            pending = setTimeout(() => panel.webview.postMessage({ type: 'schemaChanged' }), 350);
+        }
+        const watchers = [
+            vscode.workspace.onDidChangeTextDocument(event => { if (event.contentChanges.length) refreshDocument(event.document); }),
+            vscode.workspace.onDidCloseTextDocument(refreshDocument)
+        ];
         panel.onDidDispose(() => {
+            clearTimeout(pending);
+            watchers.forEach(listener => listener.dispose());
             panels.delete(solutionRoot);
             bridge.dispose();
         });

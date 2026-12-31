@@ -74,6 +74,7 @@ public static partial class DatabaseDesigner{
         }
         var trees=compilation.SyntaxTrees.ToDictionary(tree=>tree.FilePath,StringComparer.Ordinal);
         var files=definition.Source.Files.Select(file=>{
+            if(!SourceEditor.IsCSharp(file)){return file;}
             var tree=trees[file.Path];
             var root=tree.GetRoot();
             var model=compilation.GetSemanticModel(tree);

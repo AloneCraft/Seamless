@@ -3,7 +3,7 @@ using System.Reflection;
 namespace Seamless.Database;
 
 /// <summary>行型に宣言した外部キー1本(実行時)。列は参照先のキーの順に並ぶ。</summary>
-internal sealed record DatabaseForeignKey(string? Name,Type Referenced,PropertyInfo[] Columns,PropertyInfo[] ReferencedColumns);
+internal sealed record DatabaseForeignKey(string? Name,Type Referenced,PropertyInfo[] Columns,PropertyInfo[] ReferencedColumns,ForeignKeyAction OnDelete,ForeignKeyAction OnUpdate);
 
 /// <summary>行型に宣言した副索引1つ(実行時)。</summary>
 internal sealed record DatabaseIndex(string? Name,PropertyInfo Column,bool UseColumnCollation,int Order,bool IsUnique,bool IsDescending);
@@ -114,7 +114,7 @@ internal static class DatabaseNames{
         var entries=Columns(row).SelectMany(static column=>column.GetCustomAttributesData()
             .Where(static data=>data.AttributeType is{IsGenericType:true} type&&type.GetGenericTypeDefinition().FullName=="Seamless.Database.ForeignKeyAttribute`1")
             .Select(data=>(Column:column,Referenced:data.AttributeType.GetGenericArguments()[0],
-                Target:data.ConstructorArguments.Count==0?null:data.ConstructorArguments[0].Value as string,Name:Named<string>(data,"Name")))).ToArray();
+                Target:data.ConstructorArguments.Count==0?null:data.ConstructorArguments[0].Value as string,Name:Named<string>(data,"Name"),Actions:data.NamedArguments))).ToArray();
         foreach(var byReferenced in entries.GroupBy(static entry=>entry.Referenced)){
             var keys=KeyColumns(byReferenced.Key);
             if(keys.Length==0){throw new InvalidOperationException("The referenced row has no [Key]: "+byReferenced.Key.FullName);}
@@ -134,7 +134,16 @@ internal static class DatabaseNames{
                     throw new InvalidOperationException("The foreign key columns do not match the referenced key: "+row.FullName+"."+items[0].Column.Name);
                 }
                 var order=keys.Select(key=>Array.IndexOf(targets,key)).ToArray();
-                result.Add(new(name,byReferenced.Key,order.Select(index=>items[index].Column).ToArray(),keys));
+                var actions=byReferenced.Where(entry=>entry.Name==name).SelectMany(entry=>entry.Actions).ToArray();
+                ForeignKeyAction Action(string member){
+                    var values=actions.Where(pair=>pair.MemberName==member).Select(pair=>pair.TypedValue.Value).ToArray();
+                    if(values.Length==0){return ForeignKeyAction.NoAction;}
+                    if(values.Length!=1||values[0] is not int value||value is <0 or >2){
+                        throw new InvalidOperationException("Invalid foreign key action: "+row.FullName+"."+member);
+                    }
+                    return (ForeignKeyAction)value;
+                }
+                result.Add(new(name,byReferenced.Key,order.Select(index=>items[index].Column).ToArray(),keys,Action("OnDelete"),Action("OnUpdate")));
             }
         }
         return result.ToArray();

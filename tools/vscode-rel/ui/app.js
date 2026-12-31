@@ -411,6 +411,39 @@ async function 案内を描く() {
     案内を更新();
 });
 知らせを受ける('refresh', () => 案内を更新());
+let ソースの版 = 0;
+知らせを受ける('schemaChanged', ソースを反映);
+async function ソースを反映() {
+    if (対象 !== 'development' || !今のツリー || 今のツリー.対象 !== 対象) return;
+    const 版 = ++ソースの版;
+    const 元 = 今のツリー;
+    const 文 = 文脈(対象);
+    try {
+        const 定義 = await 文.要求('schemaDiagram');
+        if (版 !== ソースの版 || 元 !== 今のツリー) return;
+        if (定義.errors.length) throw new Error(定義.errors[0].message);
+        for (const 項目 of 開いた.values()) 項目.操作?.ソース更新?.(定義);
+        const 新しい = await データ.ツリー(文, false, 定義);
+        if (版 !== ソースの版 || 元 !== 今のツリー) return;
+        const 編集 = 元.ツリー.querySelector('.名前編集');
+        if (編集) {
+            編集.addEventListener('編集終了', () => queueMicrotask(() => {
+                if (版 === ソースの版 && 元 === 今のツリー) ソースを反映();
+            }), { once: true });
+            return;
+        }
+        const 前 = 元.ツリー.contains(document.activeElement) && document.activeElement.closest('[data-object]')?.dataset;
+        const 位置 = 案内.scrollTop;
+        入れ替え(元.ツリー, 新しい);
+        選択を示す();
+        if (前) [...元.ツリー.querySelectorAll('[data-object]')].find(行 => 行.dataset.object === 前.object && 行.dataset.column === 前.column)?.focus({ preventScroll: true });
+        案内.scrollTop = 位置;
+    } catch (誤り) {
+        if (版 !== ソースの版 || 元 !== 今のツリー) return;
+        元.ツリー.querySelector('.解析失敗')?.remove();
+        元.ツリー.prepend(要素('p.誤り.解析失敗', { role: 'alert' }, '前の表示を保持しています。' + 誤り.message));
+    }
+}
 知らせを受ける('sourceChanged', () => 変更を調べる());
 案内.addEventListener('keydown', 案内のキー);
 見出し.addEventListener('keydown', タブのキー);

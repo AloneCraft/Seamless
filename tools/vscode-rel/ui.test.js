@@ -271,3 +271,39 @@ test('クエリ検索は文字列をそのまま検索し、前後の端で一�
     assert.equal(一致位置(文, '', 0, 0, true), -1);
     assert.equal(一致位置(文, '表2', 0, 0, false), -1);
 });
+test('未保存の宣言が表と関数を更新しても別スキーマと登録済み手続きを混ぜない', async () => {
+    const { ソースと合わせる } = await import('./ui/catalog.js');
+    const 元 = [{ kind: 'Table', id: 'S.Old' }, { kind: 'ScalarFunction', id: 'S.Total', parameters: [] }, { kind: 'StoredProcedure', id: 'S.Run' }];
+    const objects = [{ kind: 'Table', id: 'S.Entry', schema: 'S' }, { kind: 'ScalarFunction', id: 'S.Total', schema: 'S', parameters: [{ name: 'min', type: 'int' }] }, { kind: 'Table', id: 'T.Other', schema: 'T' }];
+    const tables = [{ path: 'S.Entry', columns: [{ name: 'Id' }] }];
+    const 更新 = ソースと合わせる(元, { objects, tables }, 'S');
+    assert.deepEqual(更新.map(物 => 物.id), ['S.Entry', 'S.Total', 'S.Run']);
+    assert.equal(更新[0].未反映, true);
+    assert.equal(更新[0].ソース表.columns[0].name, 'Id');
+    assert.equal(更新[1].parameters[0].name, 'min');
+    assert.equal(元[1].parameters.length, 0);
+});
+test('検査時に段階比較を送らず、関係代数の補完では Table を除外する', async () => {
+    const { 問いの条件, 補完候補 } = await import('./ui/views/query.js');
+    assert.deepEqual(問いの条件('x', false, true, true, true), { code: 'x', isRelational: false, validateOnly: true, includePlan: false });
+    assert.equal(問いの条件('x', true, false, false, true).optimizationStages, undefined);
+    assert.deepEqual(問いの条件('x', false, false, true, true).optimizationStages, [0, 1, 2, 3]);
+    const 物々 = [{ id: 'Row.商品', name: '商品', kind: 'Table' }, { id: 'Relational.商品', name: '商品', kind: 'Table', usesRelation: true }];
+    assert.deepEqual(補完候補('q.Row.商', false, 物々), [{ 表示: 'q.Row.商品', 挿入: 'q.Row.商品', 長さ: 7 }]);
+    assert.deepEqual(補完候補('    R', true, 物々).map(物 => 物.挿入), ['Relational.商品']);
+});
+test('SQL のエラー行へ移動するとき空行と日本語を数え、範囲外を選択しない', async () => {
+    const { SQL行 } = await import('./ui/views/query.js');
+    assert.deepEqual(SQL行('商品\n\nSELECT', 3), { start: 4, length: 6 });
+    assert.equal(SQL行('SELECT', 0), null);
+    assert.equal(SQL行('SELECT', 2), null);
+});
+test('SQL の候補は SQL 名を使い、入力済みのスキーマと開き括弧を置き換える', async () => {
+    const { SQL候補 } = await import('./ui/views/query.js');
+    const tables = [{ kind: 'Table', schema: '販売', name: '商品]名', id: 'Sales.Item' }];
+    for (const word of ['商', '販売.商', '[販売].[商']) {
+        assert.deepEqual(SQL候補('SELECT * FROM ' + word, tables), [{ 表示: '[販売].[商品]]名]', 挿入: '[販売].[商品]]名]', 長さ: word.length }]);
+    }
+    assert.equal(SQL候補('sel', tables)[0].挿入, 'SELECT');
+    assert.deepEqual(SQL候補('Sales.I', tables), []);
+});

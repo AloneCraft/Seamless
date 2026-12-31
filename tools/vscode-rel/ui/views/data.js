@@ -1,14 +1,19 @@
 import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー } from '../dom.js';
 import { 表, 一覧 } from '../grid.js';
 import { 行の変更, 入力値, 表示値 } from '../rows.js';
-import { IDE } from '../host.js';
+import { IDE, VSCodeである } from '../host.js';
 import { アイコン } from '../icons.js';
 import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, ツリー名, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
-export async function ツリー(文脈, システム = false) {
+export async function ツリー(文脈, システム = false, 受信) {
     const DB = await 文脈.DB();
     const items = (await 全部読む(条件 => 文脈.要求('schemas', 条件), { databaseId: DB.id })).filter(スキーマ => (スキーマ.name === 'System') === システム);
+    const 定義 = !システム && VSCodeである && 文脈.対象 === 'development' ? 受信 ?? await 文脈.要求('schemaDiagram') : null;
+    if (定義?.errors.length) throw new Error(定義.errors[0].message);
+    for (const 物 of 定義?.objects ?? []) {
+        if (物.schema !== 'System' && !items.some(項目 => 項目.name === 物.schema)) items.push({ name: 物.schema });
+    }
     // 名前のないスキーマ1つだけなら、段を作らずに中身を出す。
     const 段なし = items.length === 1 && !items[0].name;
     const 状態 = 変更を引く(文脈.変更?.());
@@ -49,6 +54,7 @@ export async function ツリー(文脈, システム = false) {
         let 完了 = false;
         const 終了 = () => {
             完了 = true;
+            欄.dispatchEvent(new Event('編集終了'));
             欄.remove();
             if (候補) 候補.remove();
             表示.hidden = false;
@@ -173,7 +179,7 @@ export async function ツリー(文脈, システム = false) {
         }
         const 変更 = 変更の印[状態(物)];
         const { 画面, 引数 } = 開く先(物);
-        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
+        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), 'data-object': 物.id, type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2 && !物.未反映) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
         if (値だけ(物)) {
             return 要素('div.行', {}, 釦, 定義の釦(物));
         }
@@ -185,8 +191,13 @@ export async function ツリー(文脈, システム = false) {
             }
             列々.読んだ = true;
             try {
-                const 詳細 = await 文脈.要求('objectDetails', { databaseId: DB.id, objectId: 物.id });
-                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), tabIndex: 0, 'data-column': 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(物.kind === 'Table' ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
+                const 保存 = 物.未反映 ? {} : await 文脈.要求('objectDetails', { databaseId: DB.id, objectId: 物.id });
+                if (物.未反映 && !物.ソース表) {
+                    入れ替え(列々, 要素('p.薄い', {}, '結果列はビルド後に表示します。'));
+                    return;
+                }
+                const 詳細 = 物.ソース表 ? { ...保存, columns: 物.ソース表.columns, keyMembers: 物.ソース表.columns.filter(列 => 列.primaryKey), foreignKeys: 物.ソース表.relations } : 保存;
+                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), 'data-object': 物.id, tabIndex: 0, 'data-column': 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(物.kind === 'Table' ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
                     制約々(詳細).map(({ 名, 文 }) => 要素('p.枝.列', { title: `${名}: ${文}` }, 要素('span.印', {}, アイコン('確認')), 名, 要素('span.薄い', {}, ' ' + 文))));
             } catch (誤り) {
                 列々.読んだ = false;
@@ -208,7 +219,7 @@ export async function ツリー(文脈, システム = false) {
             読んだ = true;
             try {
                 const 条件 = { databaseId: DB.id, schema: スキーマ.name };
-                入れ替え(中, (await 中身を読む(文脈.要求, 条件)).map(({ 鍵, 名, 文, 印, 物々, 開く }) =>
+                入れ替え(中, (await 中身を読む(文脈.要求, 条件, 定義)).map(({ 鍵, 名, 文, 印, 物々, 開く }) =>
                     開く枠('見出し ' + スキーマ.name + ' ' + 鍵, 開く, 要素('summary', { title: 文 ?? '' }, アイコン(印), 名, 要素('span.薄い', {}, ' ' + 物々.length)), 物々.map(項目))));
                 文脈.選択を示す?.();
             } catch (誤り) {

@@ -1,6 +1,7 @@
 using System;
 namespace Seamless.Database;
-
+/// <summary>参照行の変更を子の行へどう反映するかを指定する。</summary>
+public enum ForeignKeyAction{NoAction,Cascade,SetNull,SetDefault}
 /// <summary>行型の列が、参照先の行型の主キーを指すことを宣言する(外部キー)。</summary>
 /// <remarks>
 /// 同じ外部キーに参加する列の宣言順で、親のキー列に対応する。順番を変えるときは <c>nameof(参照先.列)</c> を指定する。
@@ -17,4 +18,6 @@ public sealed class ForeignKeyAttribute<TReferenced>(string? referencedColumn=nu
     public string? Parent{get;init;}
     /// <summary>親から子の集合を読む拡張プロパティの名前。外部キーの組ごとに一度だけ指定する。</summary>
     public string? Children{get;init;}
+    public ForeignKeyAction OnDelete{get;init;}
+    public ForeignKeyAction OnUpdate{get;init;}
 }

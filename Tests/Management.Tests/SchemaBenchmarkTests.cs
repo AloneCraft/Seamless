@@ -73,6 +73,113 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         Assert.True(intercepted.Any(file=>file.Text.Contains("FK_Child_Parent_Owner",StringComparison.Ordinal)),string.Join(", ",intercepted.Select(file=>file.Path)));
     }
     [Fact]
+    public void TableActionsFollowKeyUpdatesAndRollback(){
+        const string source="""
+            using Seamless.Database;
+            using System.Linq;
+            namespace Actions{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public static class Checks{
+                    public static int Exercise(Db db){
+                        db.Owner.Insert(new(new(7)));
+                        db.Detail.Insert(new(new(1),7,57));
+                        db.Note.Insert(new(new(2),7));
+                        db.Note.Insert(new(new(3),null));
+                        db.Line.Insert(new(new(7,9),61));
+                        db.Part.Insert(new(new(5),9,7));
+                        db.Pair.Insert(new(new(1),7,7));
+                        db.Owner.Update(new(7),row=>new(new(8)));
+                        if(db.Pair.Single().LeftId!=8||db.Pair.Single().RightId!=8)return 10;
+                        if(db.Line.Single().OwnerId!=8||db.Line.Single().Amount!=61||db.Part.Single().OwnerId!=8||db.Part.Single().Number!=9)return 6;
+                        db.Node.Insert(new(new(1),null));
+                        db.Node.Insert(new(new(2),1));
+                        db.Node.Update(new(1),row=>new(new(1),2));
+                        db.Node.Delete(new(1));
+                        if(db.Node.Any())return 7;
+                        if(db.Detail.Single().OwnerId!=8||db.Detail.Single().Amount!=57)return 1;
+                        if(db.Note.Any(row=>row.OwnerId!=null))return 2;
+                        db.Note.Insert(new(new(4),8));
+                        return 0;
+                    }
+                    public static bool Removed(Db db)=>!db.Owner.Any()&&!db.Node.Any()&&!db.Detail.Any()&&!db.Line.Any()&&!db.Part.Any()
+                        &&db.Note.Count()==3&&db.Note.All(n=>n.OwnerId==null)&&db.Pair.Single().LeftId==null&&db.Pair.Single().RightId==null;
+                    public static int Remove(Db db){
+                        if(db.Detail.Single().OwnerId!=8||db.Note.Single(row=>row.Id==4).OwnerId!=8)return 4;
+                        if(db.Line.Single().OwnerId!=8||db.Part.Single().OwnerId!=8)return 8;
+                        db.Owner.Delete(new(8));
+                        if(db.Line.Any()||db.Part.Any())return 9;
+                        if(db.Detail.Any()||db.Note.Count()!=3||db.Note.Any(row=>row.OwnerId!=null))return 5;
+                        return 0;
+                    }
+                }
+            }
+            namespace Actions.Tables{
+                public partial struct Owner{[Key]public partial int Id{get;}}
+                public partial struct Detail{
+                    [Key]public partial int Id{get;}
+                    [ForeignKey<Owner>(OnDelete=ForeignKeyAction.Cascade,OnUpdate=ForeignKeyAction.Cascade)]public partial int OwnerId{get;}
+                    public partial int Amount{get;}
+                }
+                public partial struct Node{
+                    [Key]public partial int Id{get;}
+                    [ForeignKey<Node>(Parent="Superior",Children="Subordinates",OnDelete=ForeignKeyAction.Cascade)]public partial int? ParentId{get;}
+                }
+                public partial struct Pair{
+                    [Key]public partial int Id{get;}
+                    [ForeignKey<Owner>(Name="Left",OnDelete=ForeignKeyAction.SetNull,OnUpdate=ForeignKeyAction.Cascade)]public partial int? LeftId{get;}
+                    [ForeignKey<Owner>(Name="Right",OnDelete=ForeignKeyAction.SetNull,OnUpdate=ForeignKeyAction.Cascade)]public partial int? RightId{get;}
+                }
+                public partial struct Line{
+                    [Key][ForeignKey<Owner>(OnDelete=ForeignKeyAction.Cascade,OnUpdate=ForeignKeyAction.Cascade)]public partial int OwnerId{get;}
+                    [Key]public partial int Number{get;}
+                    public partial int Amount{get;}
+                }
+                public partial struct Part{
+                    [Key]public partial int Id{get;}
+                    [ForeignKey<Line>(nameof(Line.Number),OnDelete=ForeignKeyAction.Cascade)]public partial int Number{get;}
+                    [ForeignKey<Line>(nameof(Line.OwnerId),OnUpdate=ForeignKeyAction.Cascade)]public partial int OwnerId{get;}
+                }
+                public partial struct Note{
+                    [Key]public partial int Id{get;}
+                    [ForeignKey<Owner>(OnDelete=ForeignKeyAction.SetNull,OnUpdate=ForeignKeyAction.SetNull)]public partial int? OwnerId{get;}
+                }
+            }
+            """;
+        var compiler=new RuntimeCompiler();
+        using var compiled=compiler.Compile(new("1",[new("Actions.cs",source)],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
+        var context=new AssemblyLoadContext("Actions_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
+            var options=DatabaseContainerOptions.OnStorage(Path.Combine(root,"data")) with{RecordSerialization=DatabaseRecordSerialization.CanonicalV1,IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+                TemporaryDirectory=Path.Combine(root,"temp")};
+            DatabaseContainer Open()=> (DatabaseContainer)Activator.CreateInstance(assembly.GetType("Actions.Db")!,options)!;
+            var checks=assembly.GetType("Actions.Checks")!;
+            var remove=CompiledFixtureCall.Bind(checks.GetMethod("Remove")!);
+            using(var db=Open()){
+                Assert.Equal(0,CompiledFixtureCall.Invoke(checks.GetMethod("Exercise")!,null,[db]));
+                using(var transaction=db.BeginTransaction()){
+                    Assert.Equal(0,remove.Invoke(null,[db]));
+                }
+            }
+            using(var reopened=Open()){
+                Assert.Equal(0,remove.Invoke(null,[reopened]));
+            }
+            using(var restored=Open()){
+                Assert.True(Assert.IsType<bool>(CompiledFixtureCall.Invoke(checks.GetMethod("Removed")!,null,[restored])));
+                restored.ValidateRelations();
+            }
+        }finally{context.Unload();}
+        var declarations=source[..source.IndexOf("public static class Checks",StringComparison.Ordinal)]+"}"+source[source.IndexOf("namespace Actions.Tables",StringComparison.Ordinal)..];
+        foreach(var invalid in new[]{declarations.Replace("int? OwnerId","int OwnerId",StringComparison.Ordinal),
+            declarations.Replace("Actions.Tables","Actions.Relations",StringComparison.Ordinal).Replace("int? OwnerId","int OwnerId",StringComparison.Ordinal).Replace("SetNull","Cascade",StringComparison.Ordinal)}){
+            using var rejected=compiler.Compile(new("2",[new("Actions.cs",invalid)],[]));
+            Assert.Contains(rejected.Result.Diagnostics,item=>item.Code=="SDB015"&&item.Severity=="Error");
+        }
+    }
+    [Fact]
     public void SelfReferenceNeedsBothDirections(){
         const string source="""
             using Seamless.Database;
@@ -109,16 +216,66 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         using var result=new RuntimeCompiler().Compile(new("1",[new("Mixed.cs",source)],[]));
         Assert.Contains(result.Result.Diagnostics,item=>item.Code=="SDB015"&&item.Severity=="Error");
     }
-    [Theory]
-    [InlineData("EdgeCase",9)]
-    [InlineData("Enterprise",14)]
-    public void BothWorldsCompileAndStoreEquivalentRows(string name,int count){
+    private static (string Size,int Rows) Scale(){
         var size=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_SIZE")??"Demo";
         var rows=size switch{
             "Empty"=>0,"Minimal"=>1,"Demo"=>6,"Small"=>100,"Medium"=>1000,"Large"=>10000,"XLarge"=>100000,"Stress"=>1000000,
             "Custom" when int.TryParse(Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_ROWS"),out var custom)&&custom>=0=>custom,
             _=>throw new ArgumentException("規模または Custom の行数が不正です。")
         };
+        return (size,rows);
+    }
+    [Theory]
+    [InlineData("EdgeCase","Id0,Id1,Id2,Value")]
+    [InlineData("Enterprise","受注番号,行番号,商品番号,数量,売価,取引先番号,拠点番号,受注日")]
+    public void ThreeQueriesReturnTheSameRows(string name,string fields){
+        var (size,count)=Scale();
+        var columns=fields.Split(',');
+        var files=new[]{"",".Seed",".Compare"}.Select(suffix=>new SourceFile(name+suffix+".cs",File.ReadAllText(PathOf(name+suffix)))).ToList();
+        files.Add(new(name+".rel",File.ReadAllText(Path.ChangeExtension(PathOf(name),".rel"))));
+        using var compiled=new RuntimeCompiler().Compile(new SourceSnapshot("1",[..files],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
+        var context=new AssemblyLoadContext("Compare_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+                ManagedMemoryLimitBytes=1L<<30,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
+                TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+            using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType(name+".ApplicationDatabase")!,options)!;
+            var prepare=CompiledFixtureCall.Bind(assembly.GetType(name+".SampleData")!.GetMethod("Prepare")!);
+            foreach(var relational in new[]{false,true}){((Func<int>)prepare.Invoke(null,[db,relational,count,42])!)();}
+            CompiledFixtureCall.Invoke(assembly.GetType(name+".Comparison")!.GetMethod("Materialize")!,null,[db]);
+            var queries=new[]{Assert.Single(db.Queries,item=>item.Name=="FlatRows"),
+                Assert.Single(db.Queries,item=>item.Name=="JoinedRows"),Assert.Single(db.Queries,item=>item.Name=="RelationRows")};
+            string[]? expected=null;
+            for(var round=0;round<=3;round++){
+                for(var step=0;step<queries.Length;step++){
+                    var query=queries[(step+round)%queries.Length];
+                    var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                    var allocated=GC.GetAllocatedBytesForCurrentThread();
+                    object[] rows;
+                    using(var result=query.Execute(db)){
+                        rows=((System.Collections.IEnumerable)result.Value!).Cast<object>().ToArray();
+                    }
+                    var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
+                    var time=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                    Assert.Equal(count,rows.Length);
+                    if(rows.Length!=0){
+                        var getters=columns.Select(field=>CompiledFixtureCall.Bind(rows[0].GetType().GetProperty(field)!.GetMethod!)).ToArray();
+                        var actual=rows.Select(row=>System.Text.Json.JsonSerializer.Serialize(getters.Select(get=>get.Invoke(row,[])).ToArray())).Order(StringComparer.Ordinal).ToArray();
+                        expected??=actual;
+                        Assert.Equal(expected,actual);
+                    }
+                    if(round!=0){output.WriteLine($"{name} {size} round {round} {query.Name} {rows.Length} rows {time.TotalMilliseconds:F3} ms {bytes} bytes");}
+                }
+            }
+        }finally{context.Unload();}
+    }
+    [Theory]
+    [InlineData("EdgeCase",9)]
+    [InlineData("Enterprise",14)]
+    public void BothWorldsCompileAndStoreEquivalentRows(string name,int count){
+        var (size,rows)=Scale();
         var text=File.ReadAllText(PathOf(name));
         var definition=new Definition("bench",name,DefinitionKind.Database,name+".ApplicationDatabase","",new("1",[new(name+".cs",text)],[]));
         using var compiled=new RuntimeCompiler().Compile(definition.Source with{Files=[..definition.Source.Files,new("Seed.cs",File.ReadAllText(PathOf(name+".Seed")))]});

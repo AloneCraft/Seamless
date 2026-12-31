@@ -186,7 +186,7 @@
       "editor/context": [
         {
           "command": "seamless.runSelectionQuery",
-          "when": "!seamless.isRemoteWorkspace && seamless.hasDatabaseProject && editorLangId =~ /^(csharp|seamless-rel)$/",
+          "when": "!seamless.isRemoteWorkspace && seamless.hasDatabaseProject && editorLangId =~ /^(csharp|seamless-rel|sql)$/",
           "group": "seamless"
         }
       ],

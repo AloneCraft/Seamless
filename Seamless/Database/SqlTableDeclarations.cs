@@ -12,9 +12,6 @@ public sealed record TableIdentity{
     public bool NotForReplication{get;init;}
 }
 
-/// <summary>参照行の変更を子の行へどう反映するかを指定する。</summary>
-public enum ForeignKeyAction{NoAction,Cascade,SetNull,SetDefault}
-
 /// <summary>複合外部キーの子列と参照先の列。</summary>
 public sealed record TableForeignKeyColumn(string Column,string ReferencedColumn);
 

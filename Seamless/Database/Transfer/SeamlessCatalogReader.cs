@@ -168,21 +168,21 @@ public static class SeamlessCatalogReader{
             var rules=SqlTableDeclarations.ForeignKeys(row);
             foreach(var key in DatabaseNames.ForeignKeys(row)){
                 if(rules.Any(rule=>rule.IsSameReference(key))){continue;}
-                Add(key.Referenced,key.Name,key.Columns.Zip(key.ReferencedColumns,(child,parent)=>(child.Name,parent.Name)));
+                Add(key.Referenced,key.Name,key.Columns.Zip(key.ReferencedColumns,(child,parent)=>(child.Name,parent.Name)),null,key.OnDelete,key.OnUpdate);
             }
             foreach(var key in rules){
                 Add(key.ReferencedRow,key.Name,key.Columns.Select(pair=>(pair.Column,pair.ReferencedColumn)),key);
             }
 
-            void Add(Type referenced,string? constraintName,IEnumerable<(string Child,string Parent)> pairs,TableForeignKey? options=null){
+            void Add(Type referenced,string? constraintName,IEnumerable<(string Child,string Parent)> pairs,TableForeignKey? options=null,ForeignKeyAction onDelete=ForeignKeyAction.NoAction,ForeignKeyAction onUpdate=ForeignKeyAction.NoAction){
                 var parents=pending.Where(item=>item.Declaration.Property.PropertyType.GetGenericArguments()[^1]==referenced).ToArray();
                 if(parents.Length!=1){throw new InvalidDataException($"表 {schema}.{name} の外部キーの参照先 {referenced.FullName} を一意に決められません。");}
                 var parent=parents[0];
                 var sqlPairs=pairs.Select(pair=>(Column:ColumnName(columns,pair.Child),ReferencedColumn:ColumnName(parent.Columns,pair.Parent))).ToArray();
                 var fkName=constraintName??DatabaseNames.ForeignKeyName(name,parent.Name,sqlPairs.Select(static pair=>pair.Column));
                 if(!native.TryGetValue((schema,name),out var list)){list=[];native.Add((schema,name),list);}
-                list.Add(new(fkName,parent.Schema,parent.Name,sqlPairs,TableForeignKey.ActionName(options?.Delete??ForeignKeyAction.NoAction),
-                    TableForeignKey.ActionName(options?.Update??ForeignKeyAction.NoAction)){
+                list.Add(new(fkName,parent.Schema,parent.Name,sqlPairs,TableForeignKey.ActionName(options?.Delete??onDelete),
+                    TableForeignKey.ActionName(options?.Update??onUpdate)){
                     IsSystemNamed=options?.IsSystemNamed??false,IsDisabled=options?.IsDisabled??false,IsNotTrusted=options?.IsNotTrusted??false
                 });
             }
