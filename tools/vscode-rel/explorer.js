@@ -389,7 +389,7 @@ function register(vscode, context, serverDll, open = openApp) {
         const root = await chooseSolution();
         if (root) {
             // エディターからの実行は、必ず開発用を対象にする。
-            show(root, { view: 'クエリ', target: 'development', args: { code, relational: editor.document.languageId === 'seamless-rel', run: true } });
+            show(root, { view: 'クエリ', target: 'development', args: { code, relational: editor.document.languageId === 'seamless-rel', ...editor.document.languageId === 'sql' ? { sql: true } : {}, run: true } });
         }
     });
     // Server は、使える間だけ接続用のファイルを置く。その出入りで、起動と停止を一覧へ映す。

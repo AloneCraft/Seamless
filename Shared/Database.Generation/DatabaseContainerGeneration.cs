@@ -205,7 +205,17 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                 foreach(var relation in relations.Keys){
                     var child=byRow[row].FirstOrDefault();
                     var parent=byRow[relation.Referenced].FirstOrDefault();
-                    if(child is null||parent is null){continue;}
+                    if(child is null||parent is null){
+                        if(relation.OnDelete!=0||relation.OnUpdate!=0){
+                            context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"連鎖操作には同じ DB 内の親表と子表が必要です。"));
+                            hasErrors=true;
+                        }
+                        continue;
+                    }
+                    if((relation.OnDelete!=0||relation.OnUpdate!=0)&&(byRow[row].Count()!=1||byRow[relation.Referenced].Count()!=1||child.KeyTypeName is null||parent.KeyTypeName is null)){
+                        context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"連鎖操作の親と子には主キーのある表を一つずつ指定してください。"));
+                        hasErrors=true;
+                    }
                     var self=SymbolEqualityComparer.Default.Equals(row,relation.Referenced);
                     if(self&&(relation.Parent is null||relation.Children is null)){
                         context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"自己参照には Parent と Children を指定してください。"));
@@ -219,6 +229,10 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
                     }
                     CheckName(row,relation.Parent??relation.Name??relation.Referenced.Name);
                     CheckName(relation.Referenced,relation.Children??relation.Name??row.Name);
+                    if((relation.OnDelete!=0||relation.OnUpdate!=0)&&IsRelation(child)){
+                        context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"Relation の外部キーに連鎖操作は指定できません。"));
+                        hasErrors=true;
+                    }
                     if(IsRelation(child)!=IsRelation(parent)){
                         context.ReportDiagnostic(Diagnostic.Create(ForeignKeyMismatch,relation.Columns[0].Locations.FirstOrDefault()??Location.None,"Table と Relation の間には外部キーを宣言できません。"));
                         hasErrors=true;
@@ -1476,6 +1490,7 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         var readerItems=declarations.Where(static item=>item.ImportKind=="Table").Concat(schemaMarkers).ToArray();
         var readerNamespace=namespaceReader&&namespaceName.Length>0?"global::"+namespaceName+".":null;
         AppendTransactions(builder,indent,className,declarations,readerItems,readerNamespace,containerType);
+        AppendReferentialActions(builder,indent,declarations);
         if(constraints.Length>0){
             builder.AppendLine($"{indent}    protected override global::System.Action<global::Seamless.Transactions.TransactionScope?> DatabaseConstraintValidator=>this.__ValidateDatabaseConstraints;");
             builder.AppendLine($"{indent}    private void __ValidateDatabaseConstraints(global::Seamless.Transactions.TransactionScope? scope){{");
@@ -1521,6 +1536,65 @@ internal sealed partial class DatabaseContainerGeneration:IIncrementalGenerator 
         return builder.ToString();
     }
 
+    private static void AppendReferentialActions(StringBuilder builder,string indent,ImmutableArray<ObjectDeclaration> objects){
+        var tables=objects.Where(table=>table.ImportKind=="Table"&&table.RowSymbol is not null).ToArray();
+        var rules=tables.SelectMany(child=>DatabaseSqlNames.ForeignKeys((INamedTypeSymbol)child.RowSymbol!).Keys
+            .Where(key=>key.OnDelete!=0||key.OnUpdate!=0)
+            .Select(key=>(Child:child,Key:key,Parent:tables.Single(item=>SymbolEqualityComparer.Default.Equals(item.RowSymbol,key.Referenced))))).ToArray();
+        foreach(var operation in new[]{"Delete","Update"}){
+            var update=operation=="Update";
+            var selected=rules.Where(rule=>(update?rule.Key.OnUpdate:rule.Key.OnDelete)!=0).ToArray();
+            if(selected.Length==0){continue;}
+            void Line(string text)=>builder.AppendLine(indent+"    "+text);
+            Line($"protected override global::System.Action<global::Seamless.Database.RowChanges<TRow>>? GetTableAfter{operation}<TRow>(string tableName){{");
+            Line($"    var next=base.GetTableAfter{operation}<TRow>(tableName);");
+            foreach(var (child,key,parent) in selected){
+                var action=update?key.OnUpdate:key.OnDelete;
+                var childRow=(INamedTypeSymbol)child.RowSymbol!;
+                var childKeys=DatabaseSqlNames.KeyColumns(childRow);
+                var others=childRow.GetMembers().OfType<IPropertySymbol>().Where(column=>column.IsPartialDefinition&&!column.IsStatic&&!column.IsIndexer&&!childKeys.Contains(column,SymbolEqualityComparer.Default)).ToArray();
+                string Value(IPropertySymbol column){
+                    var index=Array.FindIndex(key.Columns.ToArray(),item=>SymbolEqualityComparer.Default.Equals(item,column));
+                    if(index<0){return "row."+Identifier(column.Name);}
+                    return action==2?"null":"mapped."+Identifier(key.ReferencedColumns[index].Name);
+                }
+                var newKey="new "+child.KeyTypeName+"("+string.Join(",",childKeys.Select(Value))+")";
+                var arguments=string.Join(",",new[]{newKey}.Concat(others.Select(Value)));
+                var nullable=key.Columns.Where(column=>column.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T||column.NullableAnnotation==NullableAnnotation.Annotated);
+                var missing=string.Join("||",nullable.Select(column=>"row."+Identifier(column.Name)+" is null"));
+                var lookup=string.Join(",",key.Columns.Select(column=>"row."+Identifier(column.Name)+(column.Type.OriginalDefinition.SpecialType==SpecialType.System_Nullable_T?".Value":"")));
+                Line($"    if(tableName=={Literal(parent.Name)}&&typeof(TRow)==typeof({parent.RecordTypeName})){{");
+                Line($"        global::System.Action<global::Seamless.Database.RowChanges<{parent.RecordTypeName}>> apply=changes=>{{");
+                Line($"            var parent=this.{MemberAccess(parent.Name)};");
+                Line($"            var changed=new global::System.Collections.Generic.Dictionary<{parent.KeyTypeName},{parent.RecordTypeName}>();");
+                Line("            for(var i=0;i<changes.Deleted.Count;i++){");
+                Line("                var key=parent.GetKey(changes.Deleted[i]);");
+                if(update){Line("                if(changed.Comparer.Equals(key,parent.GetKey(changes.Inserted[i])))continue;");}
+                Line("                changed.Add(key,"+(update?"changes.Inserted[i]":"changes.Deleted[i]")+");");
+                Line("            }");
+                Line("            if(changed.Count==0)return;");
+                Line($"            var child=this.{MemberAccess(child.Name)};");
+                Line($"            var targets=new global::System.Collections.Generic.Dictionary<{child.KeyTypeName},{parent.RecordTypeName}>();");
+                Line("            foreach(var row in child){");
+                if(missing.Length>0){Line($"                if({missing})continue;");}
+                Line($"                if(changed.TryGetValue(new {parent.KeyTypeName}({lookup}),out var match))targets.Add(child.GetKey(row),match);");
+                Line("            }");
+                Line("            if(targets.Count==0)return;");
+                if(!update&&action==1){Line("            child.DeleteRange(targets.Keys);");}
+                else{
+                    Line("            child.UpdateRange(targets.Keys,row=>{");
+                    if(action==1){Line("                var mapped=targets[child.GetKey(row)];");}
+                    Line($"                return new {child.RecordTypeName}({arguments});");
+                    Line("            });");
+                }
+                Line("        };");
+                Line("        next=(global::System.Action<global::Seamless.Database.RowChanges<TRow>>)(object)apply+next;");
+                Line("    }");
+            }
+            Line("    return next;");
+            Line("}");
+        }
+    }
     private static void AppendForeignKeyExtensions(StringBuilder builder,string indent,INamedTypeSymbol database,ImmutableArray<ObjectDeclaration> objects){
         var tables=objects.Where(table=>table.ImportKind=="Table").ToDictionary(table=>table.Name,StringComparer.Ordinal);
         var methods=new StringBuilder();

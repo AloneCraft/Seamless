@@ -62,7 +62,9 @@ public static partial class DatabaseDesigner{
             if(objects.TryAdd(path,entry)){Remember(path,item.File,item.Start);}
         }
         foreach(var query in QueryMembers(compilation,container,schemas)){
-            if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)))){
+            if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)){
+                Parameters=query.Member is IMethodSymbol method?method.Parameters.Select(parameter=>new CatalogField(parameter.Name,TypeName(parameter.Type))).ToArray():null
+            })){
                 Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
             }
         }
@@ -111,7 +113,8 @@ public static partial class DatabaseDesigner{
                 if(declaration.Body.Source is global::Shared.Database.Generation.RelationalScalarBody){kind="ScalarFunction";}
                 else if(declaration.HasParameterList){kind="TableFunction";}
                 yield return (new CatalogObject(QualifyRelation(schema,name),name,schema,kind,""){
-                    UsesRelation=true,SourceDeclaration=(file.Path,declaration.Span.Start,declaration.Span.Length)
+                    UsesRelation=true,SourceDeclaration=(file.Path,declaration.Span.Start,declaration.Span.Length),
+                    Parameters=declaration.HasParameterList?declaration.Parameters.Select(parameter=>new CatalogField(parameter.Name.Name,parameter.Type.Text)).ToArray():null
                 },file,declaration);
             }
         }

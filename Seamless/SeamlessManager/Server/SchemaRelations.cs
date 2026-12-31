@@ -10,11 +10,68 @@ internal sealed record SchemaTable(string Path,int? X,int? Y,ColumnDesign[] Colu
 /// <summary>関係図。Errors があるときは構文の誤りで一部の宣言を読めていないので、Tables は足りないことがある。Source は DB クラスの位置。</summary>
 internal sealed record SchemaDiagram(string Revision,SchemaTable[] Tables,SourceProblem[] Errors,SchemaPosition? Source);
 internal sealed record SchemaRelationRename(string Name,string NewName);
+internal sealed record SchemaMapping(string Child,string Name,string Parent,string[] Columns,string[] ReferencedColumns);
 internal sealed record SchemaMemberEdit(string Value,string? Column=null,bool ChangeType=false);
 /// <summary>ソースへの変更。Add・Remove・Move・Rename・Member・Positions のうち1つを指定する。Revision は図を読んだときの値。</summary>
-internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKeyDesign? Add=null,string? Remove=null,int[]? Move=null,SchemaRelationRename? Rename=null,SchemaMemberEdit? Member=null,Dictionary<string,int[]?>? Positions=null);
+internal sealed record SchemaDiagramEdit(string Revision,string Table,ForeignKeyDesign? Add=null,string? Remove=null,int[]? Move=null,SchemaRelationRename? Rename=null,SchemaMemberEdit? Member=null,Dictionary<string,int[]?>? Positions=null,SchemaMapping[]? Mappings=null);
 /// <summary>Schema プロジェクトの C# を、関係図として読み書きする。DB には触れない。</summary>
+internal sealed record SchemaBufferRequest(Dictionary<string,string> Documents,SchemaDiagramEdit? Edit);
+internal sealed record SchemaBufferChange(string Path,string Before,string After);
+internal sealed record SchemaBufferResult(SchemaDiagram Diagram,SchemaBufferChange[] Changes,CatalogObject[] Objects);
 internal static class SchemaRelations{
+    private static Definition Change(SourceProjectService.SolutionInput input,Definition before,SchemaDiagramEdit edit){
+        if(RevisionOf(input)!=edit.Revision){throw new ManagementException("Conflict","図を開いた後にソースが変わりました。読み直してください。");}
+        // 誤りがある間は、読めなかった表や列を無い物として書き換えてしまう。
+        if(SyntaxErrors(input) is [var error,..]){
+            throw new ManagementException("Validation",$"ソースに構文の誤りがあります。直してから変更してください。{error.File}({error.Line},{error.Column}): {error.Message}");
+        }
+        if(edit.Mappings is{} mappings){
+            if(mappings.Length==0||edit with{Mappings=null}!=new SchemaDiagramEdit(edit.Revision,"")){throw new ManagementException("InvalidRequest","外部キーの列対応だけを指定してください。");}
+            foreach(var mapping in mappings){
+                var model=DatabaseDesigner.ReadRelationshipModel(before);
+                var relation=model.Tables.SingleOrDefault(t=>t.Path==mapping.Child)?.ForeignKeys.SingleOrDefault(r=>r.Name==mapping.Name&&r.ReferencedTable==mapping.Parent);
+                if(relation is null||model.ImportedRelations.Contains((mapping.Child,mapping.Name))||relation.Columns.Length!=mapping.Columns.Length
+                    ||!relation.Columns.ToHashSet(StringComparer.Ordinal).SetEquals(mapping.Columns)||mapping.Columns.Length!=mapping.ReferencedColumns.Length){
+                    throw new ManagementException("Conflict","列の対応を変更できません。外部キーを確認してください。");
+                }
+                var updated=relation with{Columns=mapping.Columns,ReferencedColumns=mapping.ReferencedColumns};
+                before=DatabaseDesigner.AddRelationship(DatabaseDesigner.RemoveRelationship(before,mapping.Child,mapping.Name),mapping.Child,updated);
+            }
+            return before;
+        }
+        return edit switch{
+            {Positions:{Count:>0} positions,Member:null,Add:null,Remove:null,Move:null,Rename:null}=>EditPositions(before,positions),
+            {Positions:not null}=>throw new ManagementException("InvalidRequest","位置変更だけを指定してください。"),
+            {Member:{} member,Add:null,Remove:null,Move:null,Rename:null}=>EditMember(before,edit.Table,member),
+            {Member:not null}=>throw new ManagementException("InvalidRequest","編集対象を1つ指定してください。"),
+            {Add:{} relation,Remove:null,Move:null,Rename:null}=>Add(before,edit.Table,relation),
+            {Add:null,Remove:{} name,Move:null,Rename:null}=>Remove(before,edit.Table,name),
+            {Add:null,Remove:null,Move:[var x,var y],Rename:null}=>DatabaseDesigner.ApplyRelationshipPosition(before,edit.Table,x,y),
+            {Add:null,Remove:null,Move:null,Rename:{} rename}=>Rename(before,edit.Table,rename),
+            _=>throw new ManagementException("InvalidRequest","関係図の変更を1つ指定してください。")
+        };
+    }
+    internal static SourceProjectService.SolutionInput WithDocuments(SourceProjectService.SolutionInput input,Dictionary<string,string> documents){
+        var files=input.Source.Files.Select(file=>documents.TryGetValue(file.Path,out var text)
+            ?file with{Text=text??throw new ManagementException("InvalidRequest","ソースがありません。")}:file).ToArray();
+        var source=input.Source with{Files=files};
+        return input with{Source=source,Hashes=files.Select(file=>ManagementJson.Hash(new{file.Path,file.Text})).ToArray()};
+    }
+    internal static async Task<SchemaBufferResult> PreviewAsync(DevelopmentProjects projects,SchemaBufferRequest request,CancellationToken cancellation){
+        var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
+        if(request.Documents is null){throw new ManagementException("InvalidRequest","エディターの内容を指定してください。");}
+        input=WithDocuments(input,request.Documents);
+        var source=input.Source;
+        var before=Define(source);
+        if(request.Edit is not{} edit){return new(Create(input,before,SyntaxErrors(input)),[],DatabaseDesigner.Objects(before));}
+        var after=Change(input,before,edit);
+        var updates=after.Source.Files.Select((file,i)=>new SchemaBufferChange(file.Path,source.Files[i].Text,file.Text))
+            .Where(change=>change.Before!=change.After).ToArray();
+        var next=input with{Source=after.Source,Hashes=after.Source.Files.Select(file=>ManagementJson.Hash(new{file.Path,file.Text})).ToArray()};
+        var errors=SyntaxErrors(next);
+        if(errors.Length!=0){throw new ManagementException("Validation",errors[0].Message);}
+        return new(Create(next,after,errors),updates,DatabaseDesigner.Objects(after));
+    }
     internal static async Task<SchemaDiagram> ReadAsync(DevelopmentProjects projects,CancellationToken cancellation){
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
         var errors=SyntaxErrors(input);
@@ -27,23 +84,8 @@ internal static class SchemaRelations{
     }
     internal static async Task<SchemaDiagram> EditAsync(DevelopmentProjects projects,SchemaDiagramEdit edit,CancellationToken cancellation){
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
-        if(RevisionOf(input)!=edit.Revision){throw new ManagementException("Conflict","図を開いた後にソースが変わりました。読み直してください。");}
-        // 誤りがある間は、読めなかった表や列を無い物として書き換えてしまう。
-        if(SyntaxErrors(input) is [var error,..]){
-            throw new ManagementException("Validation",$"ソースに構文の誤りがあります。直してから変更してください。{error.File}({error.Line},{error.Column}): {error.Message}");
-        }
         var before=Define(input.Source);
-        var after=edit switch{
-            {Positions:{Count:>0} positions,Member:null,Add:null,Remove:null,Move:null,Rename:null}=>EditPositions(before,positions),
-            {Positions:not null}=>throw new ManagementException("InvalidRequest","位置変更だけを指定してください。"),
-            {Member:{} member,Add:null,Remove:null,Move:null,Rename:null}=>EditMember(before,edit.Table,member),
-            {Member:not null}=>throw new ManagementException("InvalidRequest","編集対象を1つ指定してください。"),
-            {Add:{} relation,Remove:null,Move:null,Rename:null}=>Add(before,edit.Table,relation),
-            {Add:null,Remove:{} name,Move:null,Rename:null}=>Remove(before,edit.Table,name),
-            {Add:null,Remove:null,Move:[var x,var y],Rename:null}=>DatabaseDesigner.ApplyRelationshipPosition(before,edit.Table,x,y),
-            {Add:null,Remove:null,Move:null,Rename:{} rename}=>Rename(before,edit.Table,rename),
-            _=>throw new ManagementException("InvalidRequest","関係図の変更を1つ指定してください。")
-        };
+        var after=Change(input,before,edit);
         var changes=new List<(string Path,string Hash,byte[] Original,byte[] Updated)>();
         for(var index=0;index<input.Files.Length;index++){
             if(after.Source.Files[index].Text==before.Source.Files[index].Text){continue;}
@@ -102,7 +144,8 @@ internal static class SchemaRelations{
         var table=tables.SingleOrDefault(item=>item.Path==path);
         if(table is null){
             if(edit.Column is not null||edit.ChangeType){throw new ManagementException("NotFound","指定した表がありません。");}
-            if(before.Source.Files.Any(file=>!SourceEditor.IsCSharp(file))){throw new ManagementException("Unsupported","混在するソースは IDE の名前変更で参照を確認してください。");}
+            var language=RelationalLanguageModel.ForTree(before);
+            if(language?.RenameFromTree(before,path,name,true) is{} renamed){return renamed;}
             var query=DatabaseDesigner.RenameQuery(before,path,name,compilation);
             return query with{Source=query.Source with{Files=query.Source.Files.Select((file,i)=>file with{Path=before.Source.Files[i].Path}).ToArray()}};
         }
@@ -158,10 +201,7 @@ internal static class SchemaRelations{
             targets.Add(row);
         }
         var files=before.Source.Files.Select(file=>{
-            if(!SourceEditor.IsCSharp(file)){
-                if(targets.Any(item=>file.Text.Contains(item.Name,StringComparison.Ordinal))){throw new ManagementException("Unsupported","C# 以外の参照を IDE で確認してください。");}
-                return file;
-            }
+            if(!SourceEditor.IsCSharp(file)){return file;}
             var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
             var model=compilation.GetSemanticModel(tree);
             var root=tree.GetRoot();
@@ -183,6 +223,10 @@ internal static class SchemaRelations{
             return changes.Count==0?file:file with{Text=tree.GetText().WithChanges(changes).ToString()};
         }).ToArray();
         var updated=before with{Source=before.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
+        if(table.UsesRelation&&RelationalLanguageModel.ForTree(before) is{} relational){
+            if(edit.ChangeType){_=RelationalLanguageModel.ForTree(updated);}
+            else{updated=relational.RenameFromTree(updated,edit.Column is null?path:path+"."+edit.Column,name,false)!;}
+        }
         var expected=edit.Column is null?table with{Name=name}:table;
         var result=DatabaseDesigner.ReadRelationshipModel(updated).Tables.SingleOrDefault(item=>item.Path==expected.Path);
         if(result is null||edit.Column is not null&&!result.Columns.Any(item=>item.Name==(edit.ChangeType?edit.Column:name))){
@@ -242,7 +286,7 @@ internal static class SchemaRelations{
         var relation=model.Tables.SingleOrDefault(table=>table.Path==path)?.ForeignKeys.SingleOrDefault(relation=>relation.Name==rename.Name)
             ??throw new ManagementException("NotFound","外部キーがありません: "+rename.Name);
         if(rename.Name==rename.NewName){return definition;}
-        // 規則の一覧の外部キーは、設定を残すため名前だけを書き換える。列の属性は名前だけを持つので、その1本だけを書き直す。
+        // 規則の一覧の外部キーは、設定を残すため名前だけを書き換える。列の属性は参照名と連鎖設定を保持する。
         if(model.ImportedRelations.Contains((path,rename.Name))){return DatabaseDesigner.RenameRelationship(definition,path,rename.Name,rename.NewName);}
         return DatabaseDesigner.AddRelationship(DatabaseDesigner.RemoveRelationship(definition,path,rename.Name),path,relation with{Name=rename.NewName});
     }

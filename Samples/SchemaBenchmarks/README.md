@@ -30,3 +30,9 @@ EdgeCase と Enterprise は別々のソリューションで配布する。各�
 2. Row と Relational で同じ先頭の表を読む。AllRows と AllRelations の6行、FindRows(3) と FindRelations(3) の4行、CountRows(3) の4を照合する。
 3. 開発用ポートは EdgeCase が 51235、Enterprise が 51237。旧 Shop と EdgeCase は既定のポートが同じため同時に使う場合は起動引数で別の番号を指定する。
 4. リリースごとに ZIP とその SHA-256 を発行する。配布先で公開する前に DB や個人の接続設定が混ざっていないことを確認する。
+## 3方式での読み取りの比較
+同じプロジェクトのフィルターを `FullyQualifiedName~ThreeQueriesReturnTheSameRows` に変更する。定義と投入用のファイルに加え、比較時だけ同名の .Compare.cs と .rel を読み込む。
+- FlatRows は事前に結合して格納した Denormalized 表の読み取り。
+- JoinedRows は通常の Table 2表を C# で結合。EdgeCase では Child0 と Parent0 を複合キーで、Enterprise では受注明細と受注を受注番号で結合する。
+- RelationRows は Relational の同じ2表を .rel の自然結合で読み、同じ列を射影する。
+公開クエリの呼び出し、全行の列挙、結果配列の作成、読み取りの終了を計測する。コンパイル、データ投入、事前結合、照合を含めない。初回に全列を照合し、その後も3回の各試行で先頭を交替して同じ結果を確認する。割り当てバイト数は呼び出しスレッドのみ。事前結合を維持する書き込みコストは別途必要。この比較から DB 全体の優劣は判断できない。

@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Shared.Database.Generation;
 
 /// <summary>行型に宣言した外部キー1本。列は参照先のキーの順に並ぶ。</summary>
-internal sealed record DeclaredForeignKey(string? Name,INamedTypeSymbol Referenced,ImmutableArray<IPropertySymbol> Columns,ImmutableArray<IPropertySymbol> ReferencedColumns,string? Parent,string? Children);
+internal sealed record DeclaredForeignKey(string? Name,INamedTypeSymbol Referenced,ImmutableArray<IPropertySymbol> Columns,ImmutableArray<IPropertySymbol> ReferencedColumns,string? Parent,string? Children,int OnDelete,int OnUpdate);
 
 /// <summary>行型に宣言した副索引1つ。</summary>
 internal sealed record DeclaredIndex(string? Name,IPropertySymbol Column,bool UseColumnCollation);
@@ -376,7 +376,7 @@ internal static class DatabaseSqlNames{
         var entries=Columns(row).SelectMany(static column=>column.GetAttributes()
             .Where(static attribute=>attribute.AttributeClass is{IsGenericType:true} type&&type.OriginalDefinition.ToDisplayString()==ForeignKeyAttribute+"<TReferenced>")
             .Select(attribute=>(Column:column,Referenced:(INamedTypeSymbol)attribute.AttributeClass!.TypeArguments[0],
-                Target:attribute.ConstructorArguments.FirstOrDefault().Value as string,Name:Named<string>(attribute,"Name"),Parent:Named<string>(attribute,"Parent"),Children:Named<string>(attribute,"Children")))).ToArray();
+                Target:attribute.ConstructorArguments.FirstOrDefault().Value as string,Name:Named<string>(attribute,"Name"),Parent:Named<string>(attribute,"Parent"),Children:Named<string>(attribute,"Children"),Actions:attribute.NamedArguments))).ToArray();
         foreach(var byReferenced in entries.GroupBy(static entry=>entry.Referenced,SymbolEqualityComparer.Default)){
             var referenced=(INamedTypeSymbol)byReferenced.Key!;
             var referencedKeys=KeyColumns(referenced);
@@ -426,7 +426,17 @@ internal static class DatabaseSqlNames{
                     errors.Add((items[0].Column,"Parent と Children は各組に一度ずつ、有効な識別子で指定してください。"));
                     continue;
                 }
-                keys.Add(new(name,referenced,order.Select(index=>items[index].Column).ToImmutableArray(),referencedKeys,parents.FirstOrDefault(),children.FirstOrDefault()));
+                var actions=group.SelectMany(entry=>entry.Actions).Where(pair=>pair.Key is "OnDelete" or "OnUpdate").ToArray();
+                if(actions.GroupBy(pair=>pair.Key).Any(entries=>entries.Count()>1)||actions.Any(pair=>pair.Value.Value is not (0 or 1 or 2))){
+                    errors.Add((items[0].Column,"OnDelete と OnUpdate には各組一度ずつ NoAction、Cascade、SetNull を指定してください。"));
+                    continue;
+                }
+                if(actions.Any(pair=>pair.Value.Value is 2)&&items.Any(item=>item.Column.Type.OriginalDefinition.SpecialType!=SpecialType.System_Nullable_T&&item.Column.NullableAnnotation!=NullableAnnotation.Annotated)){
+                    errors.Add((items[0].Column,"SetNull は外部キーの全列が NULL を許す場合だけ指定できます。"));
+                    continue;
+                }
+                int Action(string key)=>(int?)actions.FirstOrDefault(pair=>pair.Key==key).Value.Value??0;
+                keys.Add(new(name,referenced,order.Select(index=>items[index].Column).ToImmutableArray(),referencedKeys,parents.FirstOrDefault(),children.FirstOrDefault(),Action("OnDelete"),Action("OnUpdate")));
             }
         }
         return (keys.ToImmutable(),errors.ToImmutable());

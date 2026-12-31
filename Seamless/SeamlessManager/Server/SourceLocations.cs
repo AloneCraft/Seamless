@@ -2,8 +2,10 @@ using Microsoft.CodeAnalysis;
 namespace Seamless.Management.Server;
 /// <summary>表・ビュー・関数・手続きの宣言が、Schema プロジェクトのどこにあるかを探す。動いている DB の定義はファイルの場所を持たない。</summary>
 internal static class SourceLocations{
-    internal static async Task<SchemaPosition> FindAsync(DevelopmentProjects projects,string objectId,CancellationToken cancellation,string? column=null)=>
-        Find(await SchemaRelations.ReadInputAsync(projects,cancellation).ConfigureAwait(false),objectId,column);
+    internal static async Task<SchemaPosition> FindAsync(DevelopmentProjects projects,string objectId,CancellationToken cancellation,string? column=null,Dictionary<string,string>? documents=null){
+        var input=await SchemaRelations.ReadInputAsync(projects,cancellation).ConfigureAwait(false);
+        return Find(documents is null?input:SchemaRelations.WithDocuments(input,documents),objectId,column);
+    }
     /// <summary>objectId は C# の経路。手続きはスキーマへ結び付いていないので、最後の名前で探す。</summary>
     internal static SchemaPosition Find(SourceProjectService.SolutionInput input,string objectId,string? column=null){
         var definition=SchemaRelations.Define(input.Source);

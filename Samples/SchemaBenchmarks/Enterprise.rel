@@ -1,0 +1,4 @@
+RelationRows
+    Relational.受注明細
+    join Relational.受注
+    project 受注番号, 行番号, 商品番号, 数量, 売価, 取引先番号, 拠点番号, 受注日

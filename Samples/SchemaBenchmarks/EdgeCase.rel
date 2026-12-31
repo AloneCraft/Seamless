@@ -1,0 +1,4 @@
+RelationRows
+    Relational.Child0
+    join Relational.Parent0
+    project Id0, Id1, Id2, Value

@@ -88,7 +88,18 @@ export async function 全部読む(読む, 条件) {
     }
 }
 /** スキーマ1つの中身を、見出しごとに分けて返す。DB の中の関数(origin が 0)は物の一覧に出ているので、別に登録した関数だけを足す。 */
-export async function 中身を読む(要求, 条件) {
+export function ソースと合わせる(一覧, 定義, 所属) {
+    if (!定義) return 一覧;
+    const 元 = new Map(一覧.map(物 => [物.id, 物]));
+    const 種別 = new Set(['Table', 'View', 'TableFunction', 'ScalarFunction', 'Property']);
+    const 宣言 = 定義.objects.filter(物 => 物.schema === 所属 && 種別.has(物.kind));
+    return [...宣言.map(物 => {
+        const 前 = 元.get(物.id);
+        const 表 = 物.kind === 'Table' && 定義.tables.find(表 => 表.path === 物.id);
+        return { ...前, ...物, parameters: 物.parameters ?? 前?.parameters, ソース表: 表, 未反映: !前 };
+    }), ...一覧.filter(物 => !種別.has(物.kind))];
+}
+export async function 中身を読む(要求, 条件, 定義) {
     const 物々 = await 全部読む(条件 => 要求('objects', 条件), 条件);
     const 関数 = await 全部読む(条件 => 要求('functions', 条件), 条件);
     const 登録 = [];
@@ -100,7 +111,7 @@ export async function 中身を読む(要求, 条件) {
             登録.push({ ...物, kind: 'Function', 引数エラー: 誤り.message });
         }
     }
-    return 分類する([...物々, ...登録]);
+    return 分類する([...ソースと合わせる(物々, 定義, 条件.schema), ...登録]);
 }
 
 /** C# と DB の違いの印。badge は VS Code の印。 */

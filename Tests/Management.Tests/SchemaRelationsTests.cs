@@ -5,6 +5,64 @@ namespace Management.Tests;
 
 /// <summary>関係図での編集が、Schema プロジェクトの C# の必要な所だけを変えることを確かめる。</summary>
 public sealed class SchemaRelationsTests{
+    [Fact]
+    public void TreeRenameUpdatesOnlyBoundReferencesInRelationalSource(){
+        const string source="""
+            using Seamless.Database;
+            namespace Demo{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+            }
+            namespace Demo.Relations{
+                public partial struct Product{[Key]public partial int Id{get;}public partial string Name{get;}}
+                public partial struct Other{[Key]public partial int Id{get;}public partial string Name{get;}}
+            }
+            """;
+        const string rel="""
+            // Product Name Visible
+            Visible
+                Product
+                where Name == "Product"
+            Filtered
+                Visible
+                where Id > 1
+            Separate
+                Other
+                where Name == "Visible"
+            """;
+        var before=SchemaRelations.Define(new("1",[new("Schema.cs",source),new("Data.rel",rel)],[]));
+        var table=SchemaRelations.EditMember(before,"Product",new("Article"));
+        var column=SchemaRelations.EditMember(table,"Article",new("Title","Name"));
+        var renamed=SchemaRelations.EditMember(column,"Visible",new("Available"));
+        var updated=renamed.Source.Files.Single(file=>file.Path=="Data.rel").Text;
+        Assert.Equal(rel.Replace("    Product","    Article",StringComparison.Ordinal)
+            .Replace("Name == \"Product\"","Title == \"Product\"",StringComparison.Ordinal)
+            .Replace("\nVisible","\nAvailable",StringComparison.Ordinal).Replace("    Visible","    Available",StringComparison.Ordinal),updated);
+        Assert.Throws<ManagementException>(()=>SchemaRelations.EditMember(renamed,"Available",new("Separate")));
+    }
+    [Fact]
+    public async Task PreviewUsesUnsavedDocumentsAndNeverWritesToDisk(){
+        var (projects,folder)=Create(Children);
+        var dirty=Children.Replace("ParentId","OwnerId",StringComparison.Ordinal);
+        var buffers=new Dictionary<string,string>{{"Children.cs",dirty}};
+        var opened=await SchemaRelations.PreviewAsync(projects,new(buffers,null),default);
+        Assert.Contains(opened.Objects,item=>item.Id=="Children"&&item.Kind=="Table");
+        Assert.Contains(Table(opened.Diagram,"Children").Columns,column=>column.Name=="OwnerId");
+        var position=await SourceLocations.FindAsync(projects,"Children",default,"OwnerId",buffers);
+        Assert.Equal("Children.cs",position.File);
+        Assert.Contains("OwnerId",dirty.Split('\n')[position.Line-1],StringComparison.Ordinal);
+        var edit=new SchemaDiagramEdit(opened.Diagram.Revision,"Children",Member:new("AccountId","OwnerId"));
+        var preview=await SchemaRelations.PreviewAsync(projects,new(buffers,edit),default);
+        var change=Assert.Single(preview.Changes);
+        Assert.Equal(dirty,change.Before);
+        Assert.Equal(dirty.Replace("OwnerId","AccountId",StringComparison.Ordinal),change.After);
+        buffers["Children.cs"]=change.After;
+        var reopened=await SchemaRelations.PreviewAsync(projects,new(buffers,null),default);
+        Assert.Equal(preview.Diagram.Revision,reopened.Diagram.Revision);
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.PreviewAsync(projects,new(buffers,edit),default));
+        Assert.Equal("Conflict",error.Code);
+        Assert.Equal(Children,File.ReadAllText(Path.Combine(folder,"Children.cs")));
+    }
     private const string Database="""
         using Seamless.Database;
         namespace Shop{
@@ -65,13 +123,29 @@ public sealed class SchemaRelationsTests{
     }
 
     [Fact]
+    public async Task PreserveCompositeMappingAfterReorder(){
+        var (projects,folder)=Create(Children.Replace("public partial int ParentId","[ForeignKey<Parents>]public partial int RegionId{get;}[ForeignKey<Parents>]public partial int ParentId",StringComparison.Ordinal));
+        File.WriteAllText(Path.Combine(folder,"Parents.cs"),Parents.Replace("[Key] public partial int Id{get;}","[Key]public partial int Id{get;}[Key]public partial int Region{get;}",StringComparison.Ordinal));
+        var opened=await SchemaRelations.ReadAsync(projects,default);
+        var key=Assert.Single(Table(opened,"Children").Relations);
+        var mapping=new SchemaMapping("Children",key.Name,"Parents",["RegionId","ParentId"],["Region","Id"]);
+        var changed=await SchemaRelations.EditAsync(projects,new(opened.Revision,"",Mappings:[mapping]),default);
+        var actual=Assert.Single(Table(changed,"Children").Relations);
+        Assert.Equal("Region",actual.ReferencedColumns[Array.IndexOf(actual.Columns,"RegionId")]);
+        Assert.Equal("Id",actual.ReferencedColumns[Array.IndexOf(actual.Columns,"ParentId")]);
+        Assert.Contains("nameof(",File.ReadAllText(Path.Combine(folder,"Children.cs")),StringComparison.Ordinal);
+        await Assert.ThrowsAsync<ManagementException>(()=>SchemaRelations.EditAsync(projects,new(changed.Revision,"",Mappings:[mapping with{Columns=["RegionId","Missing"]}]),default));
+    }
+    [Fact]
     public async Task RenameKeepsExplicitNavigationNames(){
-        var (projects,folder)=Create(Children.Replace("public partial int ParentId","[ForeignKey<Parents>(Name=\"FK_Test\",Parent=\"Owner\",Children=\"Entries\")]public partial int ParentId",StringComparison.Ordinal));
+        var (projects,folder)=Create(Children.Replace("public partial int ParentId","[ForeignKey<Parents>(Name=\"FK_Test\",Parent=\"Owner\",Children=\"Entries\",OnDelete=global::Seamless.Database.ForeignKeyAction.Cascade,OnUpdate=global::Seamless.Database.ForeignKeyAction.Cascade)]public partial int ParentId",StringComparison.Ordinal));
         var opened=await SchemaRelations.ReadAsync(projects,CancellationToken.None);
         await SchemaRelations.EditAsync(projects,new(opened.Revision,"Children",Rename:new("FK_Test","FK_Renamed")),CancellationToken.None);
         var text=File.ReadAllText(Path.Combine(folder,"Children.cs"));
         Assert.Contains("Parent=\"Owner\"",text,StringComparison.Ordinal);
         Assert.Contains("Children=\"Entries\"",text,StringComparison.Ordinal);
+        Assert.Contains("OnDelete=global::Seamless.Database.ForeignKeyAction.Cascade",text,StringComparison.Ordinal);
+        Assert.Contains("OnUpdate=global::Seamless.Database.ForeignKeyAction.Cascade",text,StringComparison.Ordinal);
     }
     [Fact]
     public async Task TreeEditsPreserveUnrelatedTextAndFollowBothEndsOfAKey(){

@@ -15,6 +15,8 @@ public sealed record ColumnDesign(string Name,string Type,bool PrimaryKey,string
 public sealed record ForeignKeyDesign(string Name,string ReferencedTable,string[] Columns,string[] ReferencedColumns){
     internal string? Parent{get;init;}
     internal string? Children{get;init;}
+    internal int OnDelete{get;init;}
+    internal int OnUpdate{get;init;}
 }
 internal sealed record TableTriggerDesign(string Name,TriggerEvent Events,bool Enabled);
 public sealed record TableDesign(string Name,string Schema,ColumnDesign[] Columns,ForeignKeyDesign[] ForeignKeys,string? OriginalPath=null){
@@ -418,6 +420,8 @@ public static partial class DatabaseDesigner{
                     var children=relation.Children??(role is null?null:"Children_"+role);
                     if(parent is not null){arguments.Add("Parent="+Literal(parent));}
                     if(children is not null){arguments.Add("Children="+Literal(children));}
+                    if(relation.OnDelete!=0){arguments.Add("OnDelete=global::Seamless.Database.ForeignKeyAction."+(ForeignKeyAction)relation.OnDelete);}
+                    if(relation.OnUpdate!=0){arguments.Add("OnUpdate=global::Seamless.Database.ForeignKeyAction."+(ForeignKeyAction)relation.OnUpdate);}
                 }
                 added[relation.Columns[index]].Add("[global::Seamless.Database.ForeignKey<"+type+">"+(arguments.Count==0?"":"("+string.Join(",",arguments)+")")+"]");
             }
@@ -627,7 +631,7 @@ public static partial class DatabaseDesigner{
                 SymbolEqualityComparer.Default.Equals(RowTypes(item.Value)[1],relation.Referenced)).Key)).Where(static item=>item.Target is not null)
             .Select(item=>new ForeignKeyDesign(item.relation.Name??DatabaseSqlNames.ForeignKeyName(DatabaseSqlNames.TableName(property),DatabaseSqlNames.TableName(tables[item.Target!]),
                 item.relation.Columns.Select(DatabaseSqlNames.Of)),item.Target!,item.relation.Columns.Select(static column=>column.Name).ToArray(),
-                item.relation.ReferencedColumns.Select(static column=>column.Name).ToArray()){Parent=item.relation.Parent,Children=item.relation.Children}).ToArray();
+                item.relation.ReferencedColumns.Select(static column=>column.Name).ToArray()){Parent=item.relation.Parent,Children=item.relation.Children,OnDelete=item.relation.OnDelete,OnUpdate=item.relation.OnUpdate}).ToArray();
         var split=path.LastIndexOf('.');
         var design=split<0?new TableDesign(path,"",columns,relations,path):new TableDesign(path[(split+1)..],path[..split],columns,relations,path);
         return design with{UsesRelation=property.Type.Name=="Relation"};

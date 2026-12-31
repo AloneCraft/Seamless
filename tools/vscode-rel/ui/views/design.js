@@ -718,7 +718,12 @@ async function 関係を描く(場所, 引数, 文脈) {
         }
     }
     await 読む();
-    return undefined;
+    return { ソース更新: 新しい => {
+        if (!新しい.errors.length && !待ちの数 && 図面?.revision !== 新しい.revision) {
+            戻す.length = やり直す.length = 0;
+            受ける(新しい);
+        }
+    } };
 }
 function 使い方() {
     return 要素('ul.関係の使い方', {}, ['変更は Schema プロジェクトの C# に書きます。DB には、F5 と公開で反映します。', '列を参照先の表へ引くと、外部キーを足せます。',
