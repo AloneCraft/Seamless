@@ -200,6 +200,7 @@ public sealed partial class TransactionCoordinator{
             var reserved=new Dictionary<ConflictKey,ResourceReservation>();CommitOrder? order=null;var accepted=false;var durable=false;var completed=false;var pending=false;long lsn=0;
             try{
                 await this.pending.WaitAsync(cancellationToken).ConfigureAwait(false);pending=true;
+                var began=global::Seamless.Execution.Trial.Start();
                 var walRequired=this.owner.journal is not null||this.owner.preparedJournal is not null;
                 var maximum=this.owner.journal?.Writer.MaximumFrameBytes??int.MaxValue;
                 foreach(var change in changes){
@@ -218,6 +219,7 @@ public sealed partial class TransactionCoordinator{
                     }
                     if(partitions.Count==0){partitions.Add(0);}draft=new(context.Id,partitions.ToArray(),entries,metadata.ToArray());
                 }
+                global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Encode,began);
                 lock(this.sync){
                     CheckCancellation(context,cancellationToken);
                     this.Validate(context);
@@ -240,15 +242,17 @@ public sealed partial class TransactionCoordinator{
                     var committed=await this.owner.preparedJournal.CommitAsync(context.Id,Entries(),metadata,cancellationToken).ConfigureAwait(false);lsn=committed.Lsn;accepted=true;durable=true;
                 }else if(this.owner.journal is not null){
                     var receipt=await this.owner.journal.AppendAsync(draft!,cancellationToken).ConfigureAwait(false);accepted=true;lsn=receipt.Lsn;order.Accepted.TrySetResult();
-                    await receipt.Durable.ConfigureAwait(false);durable=true;
+                    began=global::Seamless.Execution.Trial.Start();await receipt.Durable.ConfigureAwait(false);durable=true;global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Wait,began);
+                    global::Seamless.Execution.Trial.Crash?.Invoke("after-flush");
                 }
                 if(durable){TransactionCoordinator.ExperimentalAfterDurableWal?.Invoke(lsn);}
                 order.Accepted.TrySetResult();
                 if(accepted){await order.PreviousPublication.ConfigureAwait(false);}else{await order.PreviousPublication.WaitAsync(cancellationToken).ConfigureAwait(false);CheckCancellation(context,cancellationToken);}
                 this.owner.failure.ThrowIfFailed();
                 // Memoryの設置失敗も、途中まで適用した状態で続行させない。
-                accepted=true;
+                accepted=true;began=global::Seamless.Execution.Trial.Start();
                 foreach(var item in preparations){item.Changes.Install(new(context.Id,order.Version,lsn,this.Id),item.Prepared);}
+                global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Apply,began);
                 installed?.Invoke(new(context.Id,order.Version,lsn,this.Id));
                 lock(this.sync){
                     this.owner.failure.ThrowIfFailed();this.owner.AppliedLsn=Math.Max(this.owner.AppliedLsn,lsn);this.published=order.Version;

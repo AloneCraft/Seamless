@@ -270,6 +270,11 @@
       "parent": "main",
       "forkPoint": "1a19cc539c3e5603995061f46f47e9c84ab05257",
       "purpose": "表の保存先を Tsavorite から Seamless.Collections.Partitioned へ差し替え、最後に Tsavorite を削除する(2026-12-29)"
+    },
+    "書き込みと確定の検証": {
+      "parent": "main",
+      "forkPoint": "bb160452b427f8bdc25d962577e1994785771287",
+      "purpose": "書き込みと確定を手書き版と比べて測る(2026-12-31、作業途中。検証用の切り替えを含むので、このまま main へ取り込まない)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

@@ -390,6 +390,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
                 var committed=await this.preparedJournal.CommitAsync(id,Rows(),metadata,cancellationToken).ConfigureAwait(false);lsn=committed.Lsn;durable=true;
                 foreach(var change in changes){ApplyCommitted(change,lsn);}this.AppliedLsn=Math.Max(this.AppliedLsn,lsn);this.failure.ThrowIfFailed();return committed;
             }
+            var began=global::Seamless.Execution.Trial.Start();
             this.failure.ThrowIfFailed();var entries=new List<WalEntry>();var parts=new SortedSet<int>();long bytes=checked(60L+metadata.Length);
             foreach(var change in changes){
                 IReadOnlyList<WalEntry> encoded;
@@ -402,14 +403,17 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
             }
             if(entries.Count==0&&metadata.IsEmpty){return new(id,TransactionCommitKind.NoChanges,this.AppliedLsn);}
             if(parts.Count==0){parts.Add(0);}
+            global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Encode,began);
             if(this.journal is not null){
                 submissionAttempted=true;
                 var receipt=await this.journal.AppendAsync(new(id,parts.ToArray(),entries,metadata.ToArray())).ConfigureAwait(false);
-                lsn=receipt.Lsn;await receipt.Durable.ConfigureAwait(false);durable=true;
+                lsn=receipt.Lsn;began=global::Seamless.Execution.Trial.Start();await receipt.Durable.ConfigureAwait(false);durable=true;global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Wait,began);
+                global::Seamless.Execution.Trial.Crash?.Invoke("after-flush");
             }
-            installationStarted=true;
+            installationStarted=true;began=global::Seamless.Execution.Trial.Start();
             if(entries.Count!=0){this.DatabaseBudget?.すべての結合校正を失効させる();}
             foreach(var change in changes){ApplyCommitted(change,lsn);}
+            global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Apply,began);
             if(entries.Count!=0){Interlocked.Increment(ref this.dataRevision);}
             // 対象表の書き込み枠を返す前に、移動に必要な最後の更新を公開する。
             foreach(var copy in this.storeCopies){copy.Record(lsn,entries);}
@@ -796,7 +800,7 @@ public sealed partial class TransactionScope:IAsyncDisposable{
         try{
             if(this.state.Aborted){if(this.state.Context.Domain is not null){throw new TransactionAbortedException(this.Id,TransactionAbortReason.JoinedRollback);}throw new InvalidOperationException("The joined transaction was aborted.");}
             if(this.parent is not null){cancellationToken.ThrowIfCancellationRequested();this.closed=true;this.state.Current=this.parent;this.metadata?.Dispose();return new(this.Id,TransactionCommitKind.Voted,0);}
-            if(!this.IsReadOnly){var previous=this.state.QueryThread;this.state.QueryThread=Environment.CurrentManagedThreadId;try{this.state.Owner.ValidateCommit(this);}finally{this.state.QueryThread=previous;}}
+            if(!this.IsReadOnly){var previous=this.state.QueryThread;this.state.QueryThread=Environment.CurrentManagedThreadId;var began=global::Seamless.Execution.Trial.Start();try{this.state.Owner.ValidateCommit(this);global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Validate,began);}finally{this.state.QueryThread=previous;}}
             result=await this.state.Owner.Commit(this.Id,this.state.Changes.Values.Concat(this.state.Extra).ToArray(),metadata,this.IsReadOnly,this.state.Context,cancellationToken,installed:installed).ConfigureAwait(false);return result;
         }catch(Exception error){if(error is TransactionAbortedException||error is OperationCanceledException){this.state.Aborted=true;}operationError=error;throw;}
         finally{

@@ -42,7 +42,8 @@ public sealed class WalWriter:IAsyncDisposable,IDisposable{
                 if(this.queue.Count<this.options.QueueCapacity){
                     var lsn=checked(this.accepted+1);
                     byte[] frame;
-                    try{frame=WalFormat.Encode(new(lsn,draft),this.options.MaxFrameBytes);}catch(Exception error){this.Fail(error);throw;}
+                    var began=global::Seamless.Execution.Trial.Start();
+                    try{frame=WalFormat.Encode(new(lsn,draft),this.options.MaxFrameBytes);global::Seamless.Execution.Trial.Count(global::Seamless.Execution.Trial.Frame,frame.Length);global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Frame,began);}catch(Exception error){this.Fail(error);throw;}
                     if(frame.Length<=this.options.QueueBytes-this.queuedBytes){
                         var reservation=this.budget.ReserveMemory(frame.Length);
                         var pending=new Pending(lsn,frame,reservation);

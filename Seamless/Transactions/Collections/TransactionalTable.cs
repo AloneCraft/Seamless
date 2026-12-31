@@ -152,13 +152,14 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
                 using var rows=this.table.openRows();
                 while(rows.MoveNext()){
                     var pair=rows.Current;
-                    context.ThrowIfUnavailable();
+                    if(!global::Seamless.Execution.Trial.SkipsChecks){context.ThrowIfUnavailable();}
                     yield return detached?pair.Value:this.table.Snapshot(pair.Value);
                 }
                 yield break;
             }
             using(var rows=this.table.openRows()){
                 while(rows.MoveNext()){
+                    if(global::Seamless.Execution.Trial.SkipsReread){yield return rows.Current.Value;continue;}
                     var current=this.ReadNormalized(rows.Current.Key);if(current.Found){yield return current.Row;}
                 }
             }
@@ -167,6 +168,10 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             }
         }
         public void Iterate<TStrategy>(ref TStrategy strategy,QueryScanInput? input=null) where TStrategy:struct,global::Seamless.Collections.Iteration.IStrategy<TStrategy,TRecord>{
+            if(global::Seamless.Execution.Trial.SkipsChecks){
+                foreach(var row in this.Rows()){if(!TStrategy.Invoke(ref strategy,row)){return;}}
+                return;
+            }
             foreach(var row in this.Rows()){this.context?.ThrowIfUnavailable();if(!TStrategy.Invoke(ref strategy,row)){return;}this.context?.ThrowIfUnavailable();}
         }
         public void IterateParallel<TStrategy>(ref TStrategy strategy,QueryScanInput? input=null)
@@ -204,7 +209,7 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             }
             return entries;
         }
-        public void Apply(){this.context?.EnsureWritable();foreach(var pair in this.changes.Enumerate()){if(pair.Value.Deleted){this.table.remove(pair.Key);}else{this.table.write(pair.Key,pair.Value.Record);}}}
+        public void Apply(){this.context?.EnsureWritable();foreach(var pair in this.changes.Enumerate()){global::Seamless.Execution.Trial.Crash?.Invoke("applying");if(pair.Value.Deleted){this.table.remove(pair.Key);}else{this.table.write(pair.Key,pair.Value.Record);}}}
         public void Dispose(){
             if(this.disposed){return;}
             this.disposed=true;

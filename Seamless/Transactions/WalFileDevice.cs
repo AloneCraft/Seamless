@@ -162,14 +162,25 @@ public sealed partial class WalFileDevice:IWalDevice{
         return number>=this.firstSegment;
     }).Order(StringComparer.Ordinal).ToArray();
     private void RefreshStorage()=>this.storage.Resize(Directory.GetFiles(this.directory,"segment-*.wal").Sum(static path=>new FileInfo(path).Length));
-    private void WriteCurrent(byte[] bytes){
+    private void WriteCurrent(byte[] bytes,bool frame=false){
+        var began=global::Seamless.Execution.Trial.Start();
         this.storage.Resize(checked(this.storage.Bytes+Math.Max(0,this.current.Position+bytes.Length-this.current.Length)));
-        this.current.Write(bytes);
+        if(frame&&global::Seamless.Execution.Trial.Crash is{} crash){
+            crash("before-write");
+            this.current.Write(bytes,0,bytes.Length/2);this.current.Flush(true);
+            crash("half-write");
+            this.current.Write(bytes,bytes.Length/2,bytes.Length-bytes.Length/2);
+            crash("before-flush");
+        }else{
+            this.current.Write(bytes);
+        }
+        global::Seamless.Execution.Trial.Count(global::Seamless.Execution.Trial.Write,bytes.Length);
+        global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Write,began);
     }
     private string SegmentPath(long number)=>Path.Combine(this.directory,"segment-"+number.ToString("D20",System.Globalization.CultureInfo.InvariantCulture)+".wal");
     private void NewSegment(){
         this.ordinal=checked(this.ordinal+1);
-        this.current=new FileStream(this.SegmentPath(this.ordinal),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,4096,FileOptions.WriteThrough);
+        this.current=new FileStream(this.SegmentPath(this.ordinal),FileMode.CreateNew,FileAccess.ReadWrite,FileShare.Read,4096,global::Seamless.Execution.Trial.NoWriteThrough?FileOptions.None:FileOptions.WriteThrough);
         var header=new byte[this.options.SectorBytes];var span=header.AsSpan();
         this.CurrentSegmentMagic.CopyTo(span);BinaryPrimitives.WriteInt32LittleEndian(span[8..],this.SegmentFormat);
         BinaryPrimitives.WriteInt32LittleEndian(span[12..],header.Length);this.walId.TryWriteBytes(span[16..32]);
@@ -234,12 +245,14 @@ public sealed partial class WalFileDevice:IWalDevice{
     public void Write(byte[] frame){
         using(this.EnterDevice()){
             ObjectDisposedException.ThrowIf(this.disposed,this);
-            var transaction=WalFormat.Decode(frame,this.options.MaxFrameBytes);
-            if(transaction.Lsn!=checked(this.lastLsn+1)){throw new InvalidDataException("Writer LSN discontinuity.");}
+            var began=global::Seamless.Execution.Trial.Start();
+            var lsn=global::Seamless.Execution.Trial.NoVerify?WalFormat.ReadHeader(frame,this.options.MaxFrameBytes).Lsn:WalFormat.Decode(frame,this.options.MaxFrameBytes).Lsn;
+            global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Verify,began);
+            if(lsn!=checked(this.lastLsn+1)){throw new InvalidDataException("Writer LSN discontinuity.");}
             if(this.current.Position+frame.Length+this.options.SectorBytes+WalFormat.HeaderBytes>this.options.SegmentBytes){
                 this.SyncCore();this.current.Dispose();this.NewSegment();
             }
-            this.WriteCurrent(frame);this.lastLsn=transaction.Lsn;this.segmentEnds[this.ordinal]=this.lastLsn;
+            this.WriteCurrent(frame,true);this.lastLsn=lsn;this.segmentEnds[this.ordinal]=this.lastLsn;
         }
     }
     public void Sync(){
@@ -249,7 +262,10 @@ public sealed partial class WalFileDevice:IWalDevice{
         ObjectDisposedException.ThrowIf(this.disposed,this);
         var remainder=(int)(this.current.Position%this.options.SectorBytes);
         if(remainder!=0){var count=this.options.SectorBytes-remainder;if(count<WalFormat.HeaderBytes){count+=this.options.SectorBytes;}this.WriteCurrent(WalFormat.Pad(count));}
-        this.current.Flush(true);
+        var began=global::Seamless.Execution.Trial.Start();
+        this.current.Flush(!global::Seamless.Execution.Trial.NoFlush);
+        global::Seamless.Execution.Trial.Count(global::Seamless.Execution.Trial.Flush,1);
+        global::Seamless.Execution.Trial.Stop(global::Seamless.Execution.Trial.Flush,began);
     }
     /// <summary>全参加区画・結果台帳のcheckpointがcoverするprefixだけを、次の起動世代で削除する。</summary>
     public void PruneThrough(long checkpointLsn){

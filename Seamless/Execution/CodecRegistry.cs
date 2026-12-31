@@ -75,6 +75,15 @@ public sealed class CodecRegistry{
                 var graph=new Codecs.RecordGraphCodec<T>(this.graphBudget,this.graphCancellation);_=graph.FormatId;
                 this.frozen=true;this.codecs[typeof(T)]=graph;return graph;
             }
+            if(Trial.SharesCodecs&&this.registered.Count==0){
+                // 試し: 登録した変換がなければ、どの台帳でも同じコードになるので、型ごとに1回だけ作る
+                var parts=SharedCodec<T>.Parts??=Tuple.Create(SHA256.HashData(Encoding.UTF8.GetBytes(CanonicalFormat+"|"+this.Schema(typeof(T),new HashSet<Type>()))),this.PrepareValueReader<T>(),this.PrepareValueWriter<T>());
+                this.frozen=true;
+                var shared=new CanonicalCodec<T>(this,parts.Item1,parts.Item2,parts.Item3);
+                this.codecs[typeof(T)]=shared;
+                return shared;
+            }else{
+            }
             var schema=this.Schema(typeof(T),new HashSet<Type>());this.frozen=true;
             var codec=new CanonicalCodec<T>(this,SHA256.HashData(Encoding.UTF8.GetBytes(CanonicalFormat+"|"+schema)));
             this.codecs[typeof(T)]=codec;return codec;
@@ -657,11 +666,15 @@ public sealed class CodecRegistry{
         }
         public override object? Read(ref Decoder reader)=>this.codec.Decode(reader.Bytes(reader.Int32()));
     }
-    private sealed class CanonicalCodec<T>(CodecRegistry registry,byte[] header):global::Seamless.Execution.Codecs.IAdapter<T>{
+    private static class SharedCodec<T>{
+        internal static Tuple<byte[],CanonicalValueReader<T>?,CanonicalValueWriter<T>?>? Parts;
+    }
+    private sealed class CanonicalCodec<T>(CodecRegistry registry,byte[] header,CanonicalValueReader<T>? reader,CanonicalValueWriter<T>? writer):global::Seamless.Execution.Codecs.IAdapter<T>{
+        internal CanonicalCodec(CodecRegistry registry,byte[] header):this(registry,header,registry.PrepareValueReader<T>(),registry.PrepareValueWriter<T>()){}
         private readonly CodecRegistry registry=registry;
         private readonly byte[] header=header;
-        private readonly CanonicalValueReader<T>? unboxedRoot=registry.PrepareValueReader<T>();
-        private readonly CanonicalValueWriter<T>? unboxedWriter=registry.PrepareValueWriter<T>();
+        private readonly CanonicalValueReader<T>? unboxedRoot=reader;
+        private readonly CanonicalValueWriter<T>? unboxedWriter=writer;
         private void Write(T value,ref Encoder writer){
             writer.Bytes(this.header);
             if(this.unboxedWriter is{} write){write(this.registry,ref value,ref writer);}

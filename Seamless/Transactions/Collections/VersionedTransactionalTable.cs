@@ -270,7 +270,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
             // 借りた場所を返してから、行を足す
             prepared.Capacity.Dispose();
             foreach(var pair in this.changes.Enumerate()){
-                this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted);
+                global::Seamless.Execution.Trial.Crash?.Invoke("applying");this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted);
             }
             prepared.History.Retain();
         }

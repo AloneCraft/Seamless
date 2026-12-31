@@ -100,6 +100,40 @@ public sealed partial class PartitionedHistoryTests{
         }
     }
 
+    /// <summary>検証用: 消して足し直すことを繰り返す間も、読み手は自分の時点の行だけを見る。</summary>
+    [Fact]
+    public async Task ReadersSeeTheirVersionWhileRowsAreBeingDeletedAndAddedAgain(){
+        using var store=Store.CreateMemory(new(){MemoryBytes=256L<<20,DiskBytes=0});
+        var history=store.CreatePartitionedHistory("rows","test");
+        var published=1L;
+        for(var key=0;key<Keys;key++){
+            history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(1L),1,false);
+        }
+        var writer=Task.Run(()=>{
+            for(var version=2;version<=400;version++){
+                for(var key=0;key<Keys;key++){
+                    // 偶数の版で全部消し、奇数の版で全部足す
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes((long)version),version,version%2==0);
+                }
+                Volatile.Write(ref published,version);
+            }
+        });
+        do{
+            var version=Volatile.Read(ref published);
+            for(var back=0;back<3&&version-back>=1;back++){
+                var collected=new Collect([]);
+                history.IterateRecords(ref collected,version-back);
+                if((version-back)%2==0){
+                    Assert.Empty(collected.Rows);
+                }else{
+                    Assert.Equal(Keys,collected.Rows.Count);
+                    Assert.All(collected.Rows,row=>Assert.Equal(version-back,row.Balance));
+                }
+            }
+        }while(!writer.IsCompleted);
+        await writer;
+    }
+
     [Fact]
     public async Task ReadersSeeTheirVersionWhileRowsAreBeingAppended(){
         using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});

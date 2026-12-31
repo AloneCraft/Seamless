@@ -24,6 +24,11 @@ public sealed class HistoryStore{
     private const int ValueHeader=17;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> latest;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> old;
+    /// <summary>行の版ごとの、削除した確定番号。キーは <see cref="OldKey"/> と同じ。版ごとに1回しか書かないので、読み手は途中の値を見ない。</summary>
+    private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock>? deletions;
+    private readonly StoredRow<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>> peek=new();
+    /// <summary>削除の番号が1つでもあるか。番号を書く前に立てる。</summary>
+    private volatile bool hasDeletions;
     private readonly ResourceBudget budget;
     private readonly object writes=new();
     private long maximumCommittedVersion;
@@ -45,8 +50,22 @@ public sealed class HistoryStore{
         this.latest=new(name,store.Budget,directory,store,0,PrefetchMode.Auto,new());
         try{
             this.old=new(name+"-old-versions",store.Budget,oldDirectory,store,0,PrefetchMode.Auto,new());
+            if(Trial.Watches){
+                Trial.Usage.Add(()=>$"DB全体 {store.Budget.MemoryBytes>>20} MB / 最新の行 {this.latest.Count} 件 {this.latest.HeldMemoryForTrial>>20} MB / 古い版 {this.old.Count} 件 {this.old.HeldMemoryForTrial>>20} MB");
+            }else{
+            }
+            if(Trial.NumbersDeletions){
+                string? deletionDirectory=null;
+                if(store.Kind!=StoreKind.Memory){
+                    deletionDirectory=store.GetComponentDirectory(name+"-deletions",store.TryGetSavedState(name+"-deletions",out _));
+                }else{
+                }
+                this.deletions=new(name+"-deletions",store.Budget,deletionDirectory,store,0,PrefetchMode.Auto,new());
+            }else{
+            }
         }catch{
             this.latest.Dispose();
+            this.old?.Dispose();
             throw;
         }
     }
@@ -62,15 +81,22 @@ public sealed class HistoryStore{
         var history=new HistoryStore(store,name,schemaIdentity,pageBytes);
         try{
             store.Register(history.latest);
+            if(history.deletions is not null){
+                store.Register(history.deletions);
+                history.hasDeletions=history.deletions.Count!=0;
+            }else{
+            }
             store.Register(new Mark(history,name+"-version"));
             if(store.Kind==StoreKind.Persistent){
                 history.latest.DeleteLeftovers();
                 history.old.DeleteLeftovers();
+                history.deletions?.DeleteLeftovers();
             }else{
             }
         }catch{
             history.latest.Dispose();
             history.old.Dispose();
+            history.deletions?.Dispose();
             throw;
         }
         return history;
@@ -139,7 +165,12 @@ public sealed class HistoryStore{
     public HistoryRecord? ReadRecord(ReadOnlySpan<byte> key){
         var own=key.ToArray();
         if(TryRead(this.latest,own,out var value)){
-            return Record(own,value);
+            var header=Header(value);
+            if(!header.Deleted&&this.DeletedAt(own,header.Version,long.MaxValue) is {} deletedAt){
+                return new(own,[],deletedAt,true);
+            }else{
+                return Record(own,value);
+            }
         }else{
             return null;
         }
@@ -153,10 +184,55 @@ public sealed class HistoryStore{
             return null;
         }
     }
+    /// <summary>行の版を消した確定番号。読む時点より後の削除と、消していない行は null。</summary>
+    private long? DeletedAt(byte[] key,long version,long readVersion){
+        if(this.hasDeletions&&TryRead(this.deletions!,OldKey(key,version),out var number)){
+            var deletedAt=BinaryPrimitives.ReadInt64LittleEndian(number);
+            if(deletedAt<=readVersion){
+                return deletedAt;
+            }else{
+                return null;
+            }
+        }else{
+            return null;
+        }
+    }
+    /// <summary>最新の行に、削除の番号だけを付ける。付けられる行がなければ false。書く錠の中で呼ぶ。</summary>
+    private bool NumberDeletion(byte[] key,long commitVersion){
+        var use=this.latest.Begin(false);
+        try{
+            if(!this.latest.TryRead(use,key,this.peek)){
+                return false;
+            }else{
+            }
+        }finally{
+            this.latest.End(use);
+        }
+        var header=Header(this.peek.Rest);
+        if(header.Deleted||header.Version>=commitVersion){
+            return false;
+        }else{
+        }
+        var numbered=OldKey(key,header.Version);
+        if(this.hasDeletions&&TryRead(this.deletions!,numbered,out _)){
+            // もう消してある
+            return true;
+        }else{
+        }
+        var number=new byte[8];
+        BinaryPrimitives.WriteInt64LittleEndian(number,commitVersion);
+        this.hasDeletions=true;
+        Put(this.deletions!,numbered,number);
+        return true;
+    }
     private HistoryRecord? Visible(byte[] key,byte[] value,long readVersion){
         while(true){
             var header=Header(value);
             if(header.Version<=readVersion){
+                if(!header.Deleted&&this.DeletedAt(key,header.Version,readVersion) is {} deletedAt){
+                    return new(key,[],deletedAt,true);
+                }else{
+                }
                 return new(key,value[ValueHeader..],header.Version,header.Deleted);
             }else if(header.Previous<0){
                 return null;
@@ -171,6 +247,11 @@ public sealed class HistoryStore{
         ArgumentOutOfRangeException.ThrowIfNegative(commitVersion);
         var own=key.ToArray();
         lock(this.writes){
+            if(deleted&&this.deletions is not null&&this.NumberDeletion(own,commitVersion)){
+                this.Installed(commitVersion);
+                return;
+            }else{
+            }
             var previous=-1L;
             if(TryRead(this.latest,own,out var current)){
                 var header=Header(current);
@@ -263,6 +344,10 @@ public sealed class HistoryStore{
                     }
                 }
             }
+            if(this.hasDeletions){
+                this.RemoveNumbered();
+            }else{
+            }
             var clear=this.old.Begin(true,true);
             try{
                 this.old.Clear(clear);
@@ -270,6 +355,33 @@ public sealed class HistoryStore{
                 this.old.End(clear);
             }
         }
+    }
+
+    /// <summary>削除の番号が付いた最新の行を捨ててから、番号を捨てる。</summary>
+    private void RemoveNumbered(){
+        using(var numbers=this.deletions!.GetSnapshotEnumerator()){
+            while(numbers.MoveNext()){
+                var numbered=numbers.Current.Key;
+                var key=numbered[..^8];
+                var version=BinaryPrimitives.ReadInt64LittleEndian(numbered.AsSpan(numbered.Length-8));
+                var use=this.latest.Begin(true);
+                try{
+                    if(this.latest.TryRead(use,key,this.peek)&&Header(this.peek.Rest).Version==version){
+                        this.latest.Remove(use,key);
+                    }else{
+                    }
+                }finally{
+                    this.latest.End(use);
+                }
+            }
+        }
+        var clear=this.deletions.Begin(true,true);
+        try{
+            this.deletions.Clear(clear);
+        }finally{
+            this.deletions.End(clear);
+        }
+        this.hasDeletions=false;
     }
 
     /// <summary>いちばん大きい確定番号を保存し、古い行の表を片付ける子資源。</summary>

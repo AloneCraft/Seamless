@@ -92,6 +92,7 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     private readonly global::Seamless.Execution.Store? owner;
     private readonly ResourceBudget budget;
     private readonly ResourceReservation memory;
+    internal long HeldMemoryForTrial=>this.memory.Bytes;
     /// <summary>メモリだけのストアでは null。</summary>
     private readonly BlockFiles? files;
     private readonly PrefetchMode prefetch;
