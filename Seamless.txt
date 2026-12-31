@@ -1,0 +1,73 @@
+using Seamless.Linq;
+
+namespace Shop.Schema.Tables{
+    public partial struct Item{
+        [Key] public partial int Id{get;}
+        public partial decimal Price{get;}
+    }
+    /// <summary>売上。1行が、品物1種類の1回の売上。</summary>
+    public partial struct Sale{
+        [Key] public partial int Id{get;}
+        // Items にない品物の売上は、書き込むときに止まる。「表の関係」では Sales から Items への線になる。
+        [ForeignKey<Item>] public partial int ItemId{get;}
+        public partial int Quantity{get;}
+    }
+}
+
+// .rel が読む行。リレーション(Relation<…>)に入れる。NULL は使えない。
+namespace Shop.Schema.Relations{
+    public partial struct Customer{
+        [Key] public partial int CustomerId{get;}
+        public partial string Name{get;}
+        public partial string City{get;}
+    }
+    public partial struct Order{
+        [Key] public partial int OrderId{get;}
+        [ForeignKey<Customer>] public partial int CustomerId{get;}
+        public partial decimal Amount{get;}
+    }
+}
+
+生成コードも実際のコードも空行は無し
+テーブルツリービューの表名、列名と型をダブルクリック,F2で編集できるようにして。Web時代を参考にして。その時ソースコードと同期する。ソースコードからツリービューを反映させてもいい。ツリービューのフォーカス失ったらインプレースエディタは非表示になる。ツリービューダブルクリックでソースコードに飛ぶ
+関数、ビューツリービューの表名をダブルクリック,F2で編集できるようにして。Web時代を参考にして。その時ソースコードと同期する。ソースコードからツリービューを反映させてもいい。ツリービューのフォーカス失ったらインプレースエディタは非表示になる。ツリービューダブルクリックでソースコードに飛ぶ
+ビューツリービューの表名をダブルクリック,F2で編集できるようにして。Web時代を参考にして。その時ソースコードと同期する。ソースコードからツリービューを反映させてもいい。ツリービューのフォーカス失ったらインプレースエディタは非表示になる。ツリービューダブルクリックでソースコードに飛ぶ
+ツリービューのノード展開縮小は>をクリックするか選択しているときに←→で縮小展開する。エンターでソースコードに飛ぶ
+列名に対応する型はビューの右詰で表示する
+"表の関係"→"リレーションシップ"
+Webの拡大縮小100%のボタンはフローティングUIだったのでそうして。最大化ボタンがないので入れて。
+Ctrl+ホイールで拡大縮小するがするべきUIでできないものがあるのでできるようにして。
+Webの関数に引数が表示されているがこれにも入れて
+リレーションシップに"+外部キーを足す"ボタンは無し。ツリービューからドラッグして。"並べ直す"ボタンの意味は？
+リレーションシップに"関係のある表だけ"
+現在の"Shop"dbはなくして代わりになるdbを2つ作って
+	1つ目はあらゆる組み合わせのテストにもなるdbを作って。実用的ではないベンチマークで良い。キーを構成する列を外部キーの一部に使うとか、全ての列をキーにするとか全ての列を外部キーにするとか。仕様の限界を知るような仕様。例えば
+	Parent0.Id0:Child0.Id0
+	Parent0.Id1:Child0.Id1
+	Parent1.Id0:Child0.Id0
+	Parent1.Id1:Child0.Id1
+	Parent1.Id2:Child0.Id2
+	ForeignKey<Parent0>(ここには対応する親テーブルのキーの順番を入れる。省略したら親と子は同じ順番とする。親のキーを構成する列の順番を変えたら子も変えたほうがいい)
+    public partial struct Parent0{
+        [Key] public partial int Id0{get;}
+        [Key] public partial int Id1{get;}
+        public partial int Value{get;}
+    }
+    public partial struct Parent1{
+        [Key] public partial int Id0{get;}
+        [Key] public partial int Id1{get;}
+        [Key] public partial int Id2{get;}
+        public partial int Value{get;}
+    }
+    public partial struct Child0{
+        [Key][ForeignKey<Parent0>][ForeignKey<Parent1>(0)] public partial int Id0{get;}
+        [ForeignKey<Parent0>][ForeignKey<Parent1>(1)]public partial int Id1{get;}
+        [ForeignKey<Parent1>]public partial int Id2{get;}
+    }
+	2つ目はTPC-EやAdventureWorksのような実用を模擬しベンチマークになるdbを作って
+クエリ入力にエディターとしての機能を持たせて。VS,vs codeのエディターを埋め込めればそれでいい。Web版のエディターの機能はかなり充実していた。それをそのまま取り込めるならそうして
+グリッドの取り消しにCtrl+Z,Ctrl+Y用意して。エディターの履歴にも入れて
+グリッドのヘッダーの一番左のセルをクリックしたら全行選択して
+その他自然であるべき仕様になる提案して
+今回の仕様についてヒアリングして
+
