@@ -39,6 +39,10 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private readonly List<FileSystemWatcher> sources=new List<FileSystemWatcher>();
     private readonly System.Windows.Threading.DispatcherTimer saved=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(500)};
     private string root;
+    private string schemaPrefix;
+    private EnvDTE.TextEditorEvents textEvents;
+    private EnvDTE.DocumentEvents documentEvents;
+    private readonly System.Windows.Threading.DispatcherTimer typing=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(350)};
     private Tuple<string,object,string> requested;
     // 作るために閉じて開き直す間は、ソリューションの出入りに反応しない。
     private bool creating;
@@ -61,6 +65,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         VSColorTheme.ThemeChanged+=this.OnThemeChanged;
         this.changed.Tick+=this.OnRunningChanged;
         this.saved.Tick+=this.OnSourceSaved;
+        this.typing.Tick+=(_,__)=>{this.typing.Stop();this.bridge?.SchemaChanged();};
         KnownUIContexts.DebuggingContext.UIContextChanged+=this.OnDebuggingChanged;
         this.Reload();
     }
@@ -91,6 +96,12 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         this.running.Renamed+=(_,args)=>restart(_,args);
         this.running.EnableRaisingEvents=true;
         if(SeamlessDbAppBridge.SchemaFolder(folder) is not{} schema){return;}
+        this.schemaPrefix=schema+Path.DirectorySeparatorChar;
+        var events=Automation().Events;
+        this.textEvents=events.get_TextEditorEvents(null);
+        this.documentEvents=events.DocumentEvents;
+        this.textEvents.LineChanged+=this.OnLineChanged;
+        this.documentEvents.DocumentClosing+=this.ScheduleSchemaRefresh;
         // 保存した C# と DB の違いを、一覧の印へ映す。ビルドが作るファイルでは調べない。
         FileSystemEventHandler edited=(_,args)=>{
             var first=args.Name?.Split(Path.DirectorySeparatorChar)[0];
@@ -123,6 +134,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
     private void OnSourceSaved(object sender,EventArgs args){
         this.saved.Stop();
         this.bridge?.SourceChanged();
+        this.bridge?.SchemaChanged();
     }
     private void OnThemeChanged(ThemeChangedEventArgs args){
         if(this.view?.CoreWebView2 is{} core){
@@ -261,6 +273,10 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         this.running=null;
         this.sources.ForEach(watcher=>watcher.Dispose());
         this.sources.Clear();
+        if(this.textEvents!=null){this.textEvents.LineChanged-=this.OnLineChanged;this.textEvents=null;}
+        if(this.documentEvents!=null){this.documentEvents.DocumentClosing-=this.ScheduleSchemaRefresh;this.documentEvents=null;}
+        this.schemaPrefix=null;
+        this.typing.Stop();
         this.saved.Stop();
         this.changed.Stop();
         this.bridge?.Dispose();
@@ -420,6 +436,67 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
             OLEMSGICON.OLEMSGICON_QUERY,OLEMSGBUTTON.OLEMSGBUTTON_YESNO,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_SECOND)==yes;
     }
     void ISeamlessDbHost.ShowUnsaved(int count)=>this.Caption=(count>0?"● ":"")+"SeamlessDB";
+    private static EnvDTE.DTE Automation(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        return (EnvDTE.DTE)ServiceProvider.GlobalProvider.GetService(typeof(EnvDTE.DTE));
+    }
+    private void OnLineChanged(EnvDTE.TextPoint start,EnvDTE.TextPoint end,int hint)=>this.ScheduleSchemaRefresh(start?.Parent?.Parent);
+    private void ScheduleSchemaRefresh(EnvDTE.Document document){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        if(document==null||this.schemaPrefix==null||!document.FullName.StartsWith(this.schemaPrefix,StringComparison.OrdinalIgnoreCase)||!(document.Name.EndsWith(".cs",StringComparison.OrdinalIgnoreCase)||document.Name.EndsWith(".rel",StringComparison.OrdinalIgnoreCase))){return;}
+        this.typing.Stop();
+        this.typing.Start();
+    }
+    JObject ISeamlessDbHost.SchemaDocuments(string folder){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var documents=new JObject();
+        foreach(EnvDTE.Document doc in Automation().Documents){
+            if(doc.Saved||SeamlessDbAppBridge.SchemaPath(folder,doc.FullName) is not{} relative){continue;}
+            if(doc.Object("TextDocument") is not EnvDTE.TextDocument text){throw new InvalidOperationException(relative+" の編集内容を読み取れません。");}
+            documents[relative]=text.StartPoint.CreateEditPoint().GetText(text.EndPoint);
+        }
+        return documents;
+    }
+    private static string Contents(IVsTextLines lines){
+        ErrorHandler.ThrowOnFailure(lines.GetLastLineIndex(out var line,out var column));
+        ErrorHandler.ThrowOnFailure(lines.GetLineText(0,0,line,column,out var text));
+        return text;
+    }
+    void ISeamlessDbHost.ApplySchemaChanges(IReadOnlyList<(string Path,string Before,string After)> changes){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var buffers=new List<IVsTextLines>();
+        foreach(var change in changes){
+            VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider,change.Path,VSConstants.LOGVIEWID_Code,out _,out _,out IVsWindowFrame frame);
+            ErrorHandler.ThrowOnFailure(frame.ShowNoActivate());
+            var view=VsShellUtilities.GetTextView(frame)??throw new InvalidOperationException(change.Path+" の編集画面を開けません。");
+            ErrorHandler.ThrowOnFailure(view.GetBuffer(out var buffer));
+            buffers.Add(buffer);
+        }
+        for(var i=0;i<changes.Count;i++){
+            if(Contents(buffers[i])!=changes[i].Before){throw new InvalidOperationException(changes[i].Path+" が変更されました。読み直してください。");}
+        }
+        var undo=(IVsLinkedUndoTransactionManager)ServiceProvider.GlobalProvider.GetService(typeof(SVsLinkedUndoTransactionManager));
+        ErrorHandler.ThrowOnFailure(undo.OpenLinkedUndo((uint)LinkedTransactionFlags2.mdtGlobal,"スキーマの変更"));
+        try{
+            for(var i=0;i<changes.Count;i++){
+                var (path,before,after)=changes[i];
+                var lines=buffers[i];
+                if(Contents(lines)!=before){throw new InvalidOperationException(path+" が変更されました。");}
+                var (start,end,replacement)=SeamlessDbAppBridge.Difference(before,after);
+                ErrorHandler.ThrowOnFailure(lines.GetLineIndexOfPosition(start,out var firstLine,out var firstColumn));
+                ErrorHandler.ThrowOnFailure(lines.GetLineIndexOfPosition(end,out var lastLine,out var lastColumn));
+                var memory=Marshal.StringToCoTaskMemUni(replacement);
+                try{
+                    ErrorHandler.ThrowOnFailure(lines.ReplaceLines(firstLine,firstColumn,lastLine,lastColumn,memory,replacement.Length,new TextSpan[1]));
+                }finally{Marshal.FreeCoTaskMem(memory);}
+                if(Contents(lines)!=after){throw new InvalidOperationException(path+" を指定どおりに変更できません。");}
+            }
+            ErrorHandler.ThrowOnFailure(undo.CloseLinkedUndo());
+        }catch{
+            ErrorHandler.ThrowOnFailure(undo.AbortLinkedUndo());
+            throw;
+        }
+    }
     void ISeamlessDbHost.OpenDocument(string path,int start,int length,string find,int line,int column){
         ThreadHelper.ThrowIfNotOnUIThread();
         VsShellUtilities.OpenDocument(ServiceProvider.GlobalProvider,path,VSConstants.LOGVIEWID_Code,out _,out _,out IVsWindowFrame frame);

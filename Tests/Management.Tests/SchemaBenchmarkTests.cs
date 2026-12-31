@@ -159,17 +159,24 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             var checks=assembly.GetType("Actions.Checks")!;
             var remove=CompiledFixtureCall.Bind(checks.GetMethod("Remove")!);
             using(var db=Open()){
+                // 終了時の保存を省き、次のオープンではチェックポイント以降の WAL を再生させる。
+                db.DiscardOnDispose=true;
                 Assert.Equal(0,CompiledFixtureCall.Invoke(checks.GetMethod("Exercise")!,null,[db]));
                 using(var transaction=db.BeginTransaction()){
                     Assert.Equal(0,remove.Invoke(null,[db]));
                 }
             }
             using(var reopened=Open()){
+                reopened.DiscardOnDispose=true;
+                reopened.ValidateRelations();
                 Assert.Equal(0,remove.Invoke(null,[reopened]));
             }
             using(var restored=Open()){
                 Assert.True(Assert.IsType<bool>(CompiledFixtureCall.Invoke(checks.GetMethod("Removed")!,null,[restored])));
                 restored.ValidateRelations();
+            }
+            using(var saved=Open()){
+                Assert.True(Assert.IsType<bool>(CompiledFixtureCall.Invoke(checks.GetMethod("Removed")!,null,[saved])));
             }
         }finally{context.Unload();}
         var declarations=source[..source.IndexOf("public static class Checks",StringComparison.Ordinal)]+"}"+source[source.IndexOf("namespace Actions.Tables",StringComparison.Ordinal)..];
@@ -268,6 +275,65 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
                     }
                     if(round!=0){output.WriteLine($"{name} {size} round {round} {query.Name} {rows.Length} rows {time.TotalMilliseconds:F3} ms {bytes} bytes");}
                 }
+            }
+        }finally{context.Unload();}
+    }
+    [Theory]
+    [InlineData("EdgeCase","Id0,Id1,Id2,Value","Value")]
+    [InlineData("Enterprise","受注番号,行番号,商品番号,数量,売価,取引先番号,拠点番号,受注日","数量")]
+    public void WriteCostsPreserveAllRows(string name,string fields,string increment){
+        var (size,count)=Scale();
+        var columns=fields.Split(',');
+        var index=Array.IndexOf(columns,increment);
+        var files=new[]{"",".Seed",".Compare"}.Select(suffix=>new SourceFile(name+suffix+".cs",File.ReadAllText(PathOf(name+suffix)))).ToList();
+        files.Add(new(name+".rel",File.ReadAllText(Path.ChangeExtension(PathOf(name),".rel"))));
+        using var compiled=new RuntimeCompiler().Compile(new SourceSnapshot("1",[..files],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
+        var context=new AssemblyLoadContext("Write_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            var compare=assembly.GetType(name+".Comparison")!;
+            var prepare=CompiledFixtureCall.Bind(assembly.GetType(name+".SampleData")!.GetMethod("Prepare")!);
+            var materialize=CompiledFixtureCall.Bind(compare.GetMethod("Materialize")!);
+            var changes=CompiledFixtureCall.Bind(compare.GetMethod("Changes",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Static)!);
+            string[] operations=["FlatUpdate","JoinedUpdate","RelationUpdate"];
+            for(var round=0;round<=3;round++){
+                var options=DatabaseContainerOptions.InMemory with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,
+                    ManagedMemoryLimitBytes=1L<<30,RecordSerialization=DatabaseRecordSerialization.CanonicalV1,
+                    TemporaryDirectory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"))};
+                using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType(name+".ApplicationDatabase")!,options)!;
+                foreach(var relational in new[]{false,true}){((Func<int>)prepare.Invoke(null,[db,relational,count,42])!)();}
+                var actions=(Action[])changes.Invoke(null,[db])!;
+                void Measure(string operation,Action work){
+                    var start=System.Diagnostics.Stopwatch.GetTimestamp();
+                    var allocated=GC.GetAllocatedBytesForCurrentThread();
+                    work();
+                    var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
+                    var time=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                    if(round!=0){output.WriteLine($"{name} {size} round {round} {operation} {count} rows {time.TotalMilliseconds:F3} ms {bytes} bytes");}
+                }
+                string[] Read(string query,bool add=false){
+                    using var result=Assert.Single(db.Queries,q=>q.Name==query).Execute(db);
+                    CompiledFixtureCall.BoundCall[]? getters=null;
+                    var values=((System.Collections.IEnumerable)result.Value!).Cast<object>().Select(row=>{
+                        getters??=columns.Select(field=>CompiledFixtureCall.Bind(row.GetType().GetProperty(field)!.GetMethod!)).ToArray();
+                        var rowValues=getters.Select(get=>get.Invoke(row,[])).ToArray();
+                        if(add){rowValues[index]=(int)rowValues[index]!+1;}
+                        return System.Text.Json.JsonSerializer.Serialize(rowValues);
+                    }).Order(StringComparer.Ordinal).ToArray();
+                    Assert.Equal(count,values.Length);
+                    return values;
+                }
+                object?[] input=[db];
+                Measure("Materialize",()=>materialize.Invoke(null,input));
+                Assert.Equal(Read("JoinedRows"),Read("FlatRows"));
+                var expected=Read("JoinedRows",true);
+                for(var step=0;step<actions.Length;step++){
+                    var slot=(step+round)%actions.Length;
+                    Measure(operations[slot],actions[slot]);
+                }
+                db.ValidateRelations();
+                foreach(var query in new[]{"FlatRows","JoinedRows","RelationRows"}){Assert.Equal(expected,Read(query));}
             }
         }finally{context.Unload();}
     }
