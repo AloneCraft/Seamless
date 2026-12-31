@@ -1,6 +1,6 @@
 using ProductTransactions;
 using Seamless.FLinq;
-using NativeRows=Seamless.Collections.Tsavorite.Set<int,ProductTransactions.Row>;
+using NativeRows=Seamless.Collections.Partitioned.Set<int,ProductTransactions.Row>;
 // staticクラスは現行生成器の対象外なので、既存Queriesと同じsealed型にする。
 internal sealed class ComparisonQueries{
     [LinqIntercept(true)]

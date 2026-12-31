@@ -1,6 +1,5 @@
 using Benchmark.Infrastructure;
 using Benchmark.Scalable.Core;
-using Benchmark.Tsavorite.ParameterSweep;
 using Seamless.Execution;
 using Shared.Benchmark.History;
 using Shared.UI.Core;
@@ -13,7 +12,7 @@ public sealed class MainPage:TabbedPage{
     private readonly 測定設定画面 設定=new(false);
     private readonly Entry 件数=new(){Text="4096",Keyboard=Keyboard.Numeric,AutomationId="大規模.件数"};
     private readonly Entry シード=new(){Text="42",Keyboard=Keyboard.Numeric};
-    private readonly Picker バックエンド=new(){ItemsSource=new[]{"Tsavorite","Persisted"},SelectedIndex=0};
+    private readonly Picker バックエンド=new(){ItemsSource=new[]{"Partitioned","Persisted"},SelectedIndex=0};
     private readonly Picker 処理=new(){ItemsSource=Enum.GetNames<Workload>(),SelectedIndex=0};
     private readonly Picker 実装=new(){ItemsSource=Enum.GetNames<ScalableImplementation>(),SelectedIndex=1};
     private readonly CheckBox 自動調整=new();
@@ -21,15 +20,6 @@ public sealed class MainPage:TabbedPage{
     private readonly ProgressTimelineView 測定タイムライン=new(){AutomationId="大規模.タイムライン"};
     private readonly Editor 結果=new(){IsReadOnly=true,AutoSize=EditorAutoSizeOption.TextChanges,HeightRequest=360,AutomationId="大規模.結果"};
     private readonly Button 開始=new(){Text="測定開始",AutomationId="大規模.開始"};
-    private readonly Button 探索=new(){Text="容量・設定の探索",AutomationId="大規模.探索"};
-    private readonly CheckBox スモーク探索か=new(){IsChecked=true};
-    private readonly Entry 探索最大件数=new(){Text="128",AutomationId="容量探索.最大件数"};
-    private readonly Entry 探索手順数=new(){Text="2",AutomationId="容量探索.手順数"};
-    private readonly Entry 探索制限秒=new(){Text="2"};
-    private readonly Entry 探索デバイス容量=new(){Text="16777216"};
-    private readonly Label 探索進捗=new(){Text="待機中"};
-    private readonly ProgressTimelineView 探索タイムライン=new(){AutomationId="容量探索.タイムライン"};
-    private readonly Editor 探索結果=new(){IsReadOnly=true,HeightRequest=360};
     private CancellationTokenSource? 取消;
     private readonly BenchmarkRepository 記録;
     private readonly 大規模実行サービス 実行サービス;
@@ -53,22 +43,13 @@ public sealed class MainPage:TabbedPage{
             }catch(Exception 例外){this.結果.Text=例外.Message;}
         };
         var 中止=new Button{Text="中止",AutomationId="大規模.中止"};中止.Clicked+=(_,_)=>this.取消?.Cancel();
-        this.開始.Clicked+=async (_,_)=>await this.手動開始Async(false);
-        this.探索.Clicked+=async (_,_)=>await this.手動開始Async(true);
+        this.開始.Clicked+=async (_,_)=>await this.手動開始Async();
         this.Children.Add(new ContentPage{Title="測定",Content=new ScrollView{Content=new VerticalStackLayout{Padding=16,Spacing=8,Children={
             new Label{Text="大規模ストリーミング測定",FontSize=24},new Label{Text="件数"},this.件数,new Label{Text="入力シード"},this.シード,this.バックエンド,this.処理,this.実装,
             new Label{Text="ScopedはSeamlessの予算付きLINQです。並べ替えと結合は必要に応じてディスクを使います。CollectionsはNativeのコレクションAPIで実行します。"},
             new HorizontalStackLayout{Children={this.自動調整,new Label{Text="中間区間で再構成し、内容を検証して切り替える"}}},
-            new Label{Text="Persistedの辞書は追記・上書き型です。削除を含むCollections測定はTsavoriteで行います。比較時は処理の違いを確認してください。"},
+            new Label{Text="Persistedの辞書は追記・上書き型です。削除を含むCollections測定はPartitionedで行います。比較時は処理の違いを確認してください。"},
             new HorizontalStackLayout{Children={this.開始,中止,説明}},this.進捗,this.測定タイムライン,this.結果
-        }}}});
-        var 探索中止=new Button{Text="中止"};探索中止.Clicked+=(_,_)=>this.取消?.Cancel();
-        this.Children.Add(new ContentPage{Title="容量探索",Content=new ScrollView{Content=new VerticalStackLayout{Padding=16,Spacing=8,Children={
-            new Label{Text="索引・ページ・セグメント・メモリの容量探索",FontSize=22},
-            new HorizontalStackLayout{Children={this.スモーク探索か,new Label{Text="スモーク（外すと全コレクション・型の探索）"}}},
-            new Label{Text="最大Count"},this.探索最大件数,new Label{Text="軸ごとの手順数"},this.探索手順数,
-            new Label{Text="ケースごとの制限秒数"},this.探索制限秒,new Label{Text="ストレージデバイス容量（バイト）"},this.探索デバイス容量,
-            new HorizontalStackLayout{Children={this.探索,探索中止}},this.探索進捗,this.探索タイムライン,this.探索結果
         }}}});
         this.Children.Add(new ContentPage{Title="設定",Content=this.設定});
         this.Children.Add(new ContentPage{Title="履歴・比較",Content=new 履歴比較画面(DBパス)});
@@ -76,44 +57,34 @@ public sealed class MainPage:TabbedPage{
     private ScalableRequest 要求作成(){
         return new ScalableRequest(Count:long.Parse(this.件数.Text),Seed:int.Parse(this.シード.Text),Backend:this.バックエンド.SelectedItem.ToString()!,
                     Kind:Enum.Parse<StoreKind>(this.設定.保存),Workload:Enum.Parse<Workload>(this.処理.SelectedItem.ToString()!),Profile:Enum.Parse<Profile>(this.設定.プロファイル),Growth:this.設定.拡張,
-                    ExplicitSettings:this.設定.明示設定,ProfileCatalogJSON:this.設定.プロファイルJSON,MemoryLimitBytes:this.設定.メモリ予算,DiskLimitBytes:this.設定.ディスク予算,Adaptive:this.自動調整.IsChecked,Implementation:Enum.Parse<ScalableImplementation>(this.実装.SelectedItem.ToString()!),IOMode:this.設定.入出力,AccessPattern:this.設定.アクセス);
+                    ProfileCatalogJSON:this.設定.プロファイルJSON,MemoryLimitBytes:this.設定.メモリ予算,DiskLimitBytes:this.設定.ディスク予算,Adaptive:this.自動調整.IsChecked,Implementation:Enum.Parse<ScalableImplementation>(this.実装.SelectedItem.ToString()!),IOMode:this.設定.入出力,AccessPattern:this.設定.アクセス);
     }
-    private async Task 手動開始Async(bool 探索か){
+    private async Task 手動開始Async(){
         if(this.実行サービス.実行排他.実行中か){return;}
-        var 実行=this.実行Async(探索か);
+        var 実行=this.実行Async();
         this.手動実行タスク=実行;
         await 実行;
     }
 
-    private async Task 実行Async(bool 探索か){
+    private async Task 実行Async(){
         if(this.取消 is not null){return;}
         using var 予約=this.実行サービス.実行排他.予約する();
         if(予約 is null){return;}
-        using var 取消=new CancellationTokenSource();this.取消=取消;this.開始.IsEnabled=false;this.探索.IsEnabled=false;
-        var 表示=探索か?this.探索タイムライン:this.測定タイムライン;
-        (探索か?this.探索進捗:this.進捗).IsVisible=false;
-        var 番号=表示.Start(探索か?"容量探索を準備中":"測定を準備中");
+        using var 取消=new CancellationTokenSource();this.取消=取消;this.開始.IsEnabled=false;
+        var 表示=this.測定タイムライン;
+        this.進捗.IsVisible=false;
+        var 番号=表示.Start("測定を準備中");
         try{
-            if(探索か){
-                SystemResources.Check(true);
-                var オプション=new パラメータスイープ実行オプション{最大スイープ手順数=int.Parse(this.探索手順数.Text),最大成功Count=int.Parse(this.探索最大件数.Text),検索試行Count=32,ケース別タイムアウト=TimeSpan.FromSeconds(double.Parse(this.探索制限秒.Text)),ストレージデバイス容量=long.Parse(this.探索デバイス容量.Text)};
-                var 進捗=new Progress<ScalableProgress>(項目=>表示.Report(番号,"容量探索",項目.Completed,項目.Count,"ケース",
-                    $"{項目.Phase} · {項目.Completed:N0}/{項目.Count:N0} ケース",planKnown:true));
-                var 結果=await new CapacitySweepRunner(this.記録).RunAsync(オプション,smoke:this.スモーク探索か.IsChecked,cancellationToken:取消.Token,timeline:進捗);
-                this.探索結果.Text=JsonSerializer.Serialize(結果,new JsonSerializerOptions{WriteIndented=true});
-                表示.Finish(番号,ProgressOutcome.Succeeded,$"完了 · {結果.Count:N0} ケース");
-            }else{
-                var 要求=this.要求作成();
-                var 結果=await this.実行サービス.実行Async(要求,進捗=>this.測定進捗を適用(番号,進捗),取消.Token);
-                this.結果.Text=JsonSerializer.Serialize(結果,new JsonSerializerOptions(BenchmarkRepository.JSON){WriteIndented=true});
-                表示.Finish(番号,結果.Status=="Passed"?ProgressOutcome.Succeeded:ProgressOutcome.Failed,結果.Status);
-            }
+            var 要求=this.要求作成();
+            var 結果=await this.実行サービス.実行Async(要求,進捗=>this.測定進捗を適用(番号,進捗),取消.Token);
+            this.結果.Text=JsonSerializer.Serialize(結果,new JsonSerializerOptions(BenchmarkRepository.JSON){WriteIndented=true});
+            表示.Finish(番号,結果.Status=="Passed"?ProgressOutcome.Succeeded:ProgressOutcome.Failed,結果.Status);
         }catch(OperationCanceledException)when(取消.IsCancellationRequested){表示.Finish(番号,ProgressOutcome.Cancelled,"キャンセル済み");}
         catch(Exception 例外){
             表示.Finish(番号,ProgressOutcome.Failed,例外.Message);
-            if(探索か){this.探索結果.Text=例外.ToString();}else{this.結果.Text=例外.ToString();}
+            this.結果.Text=例外.ToString();
         }
-        finally{this.取消=null;this.開始.IsEnabled=true;this.探索.IsEnabled=true;}
+        finally{this.取消=null;this.開始.IsEnabled=true;}
     }
 
     private void 測定進捗を適用(int 番号,ScalableProgress 進捗)=>MainThread.BeginInvokeOnMainThread(()=>
@@ -122,7 +93,7 @@ public sealed class MainPage:TabbedPage{
 
     public async Task<アプリ操作結果> 外部実行Async(ScalableRequest 要求,CancellationToken 取消){
         using var 実行取消=CancellationTokenSource.CreateLinkedTokenSource(取消);
-        this.取消=実行取消;this.開始.IsEnabled=false;this.探索.IsEnabled=false;
+        this.取消=実行取消;this.開始.IsEnabled=false;
         var 番号=this.測定タイムライン.Start("測定を準備中");
         this.進捗.IsVisible=false;
         try{
@@ -142,7 +113,7 @@ public sealed class MainPage:TabbedPage{
             this.結果.Text=例外.ToString();
             throw;
         }finally{
-            this.取消=null;this.開始.IsEnabled=true;this.探索.IsEnabled=true;
+            this.取消=null;this.開始.IsEnabled=true;
         }
     }
 

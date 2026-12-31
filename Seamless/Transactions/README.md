@@ -67,7 +67,7 @@ transaction.Accounts[toId]=destination with{Balance=destination.Balance+amount};
 var result=await transaction.CommitAsync();
 ```
 
-`Accounts` は通常の `Table<TKey,TRecord>` 宣言から生成します。利用側で表名の文字列登録、Store の作成、Tsavorite のハンドル切替えを行う必要はありません。取引ビューは同じデータ本体を使用し、変更した行だけを staging します。実体化ビューには読取専用の取引ビューを生成します。
+`Accounts` は通常の `Table<TKey,TRecord>` 宣言から生成します。利用側で表名の文字列登録、Store の作成、操作用オブジェクトの切替えを行う必要はありません。取引ビューは同じデータ本体を使用し、変更した行だけを staging します。実体化ビューには読取専用の取引ビューを生成します。
 
 分離レベルはSerializableです。既定の現在値profileは、読み取りセッション・保存と共通のDB全体排他を取得します。取引ビューへの公開操作は一つずつ実行してください。同時操作、未終了の子を残した親の確定、新旧スコープの混在、同じ取引からの `database.Accounts` による迂回を拒否します。Exclusiveの独立取引は開始時に排他を待ち、明示Optimisticでは依存を検証して並行実行します。同期インデクサーは保存先I/Oで呼出しスレッドを待たせる場合があります。
 

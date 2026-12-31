@@ -125,15 +125,6 @@
     ]
   },
   {
-    "Name": "▶ Benchmark.TpcC.Spike",
-    "Projects": [
-      {
-        "Path": "Benchmark\\Benchmark.TpcC.Spike\\Benchmark.TpcC.Spike.csproj",
-        "Action": "Start"
-      }
-    ]
-  },
-  {
     "Name": "▶ Benchmark.TpcE",
     "Projects": [
       {

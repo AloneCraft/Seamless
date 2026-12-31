@@ -62,14 +62,17 @@ public sealed class QueryTraceRecorderTests{
         Assert.Equal(2,page.Frames.Length);Assert.Equal(0,page.InvalidFiles);Assert.Equal(2,page.Status.Saved);Assert.Equal(0,page.Status.Dropped);
         Assert.Equal(executions.Order(),page.Frames.Select(frame=>frame.ExecutionId).Order());Assert.All(page.Frames,frame=>Assert.Equal(1,frame.Sequence));Assert.Equal(0,budget.MemoryBytes);
     }
-    [Fact]public void LegacyHistorySealRemainsReadableAndTracePayloadKindIsRejectedByHistoryReader(){
+    [Fact]public void PeriodsOfAnotherSealFormatOrPayloadKindAreRejected(){
         var root=Root();var budget=new ResourceBudget(64L<<20,128L<<20);var periods=new ExecutionHistoryPeriods(root,budget);
         var observation=new QueryExecutionObservation(Guid.NewGuid(),"definition","Value",1,new('A',64),true,DateTimeOffset.UnixEpoch,DateTimeOffset.UnixEpoch,TimeSpan.Zero,TimeSpan.Zero,null,0,0,false,"Succeeded","Execution",null);
         var entry=new QueryExecutionHistoryEntry(Guid.NewGuid(),1,observation);var period=periods.Write([entry]);var sealPath=Path.Combine(period,"period.seal");
-        var current=MemoryPackSerializer.Deserialize<ExecutionPeriodSeal>(File.ReadAllBytes(sealPath).AsSpan(44))!;
-        var legacy=MemoryPackSerializer.Serialize(new ExecutionHistoryPeriodSeal(1,current.SessionId,current.First,current.Last,current.Count,current.Checkpoint,current.Files));
-        var bytes=new byte[44+legacy.Length];"SEHIST01"u8.CopyTo(bytes);BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8),legacy.Length);SHA256.HashData(legacy).CopyTo(bytes,12);legacy.CopyTo(bytes,44);File.WriteAllBytes(sealPath,bytes);
         Assert.Equal(entry,Assert.Single(periods.Read(period,CancellationToken.None)));
+        // 前の形式の番号を書いた封は、中身が正しくても開かない
+        var saved=File.ReadAllBytes(sealPath);
+        var current=MemoryPackSerializer.Deserialize<ExecutionPeriodSeal>(saved.AsSpan(44))!;
+        var former=MemoryPackSerializer.Serialize(current with{Format=2});
+        var bytes=new byte[44+former.Length];saved.AsSpan(0,8).CopyTo(bytes);BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(8),former.Length);SHA256.HashData(former).CopyTo(bytes,12);former.CopyTo(bytes,44);File.WriteAllBytes(sealPath,bytes);
+        Assert.Throws<InvalidDataException>(()=>periods.Read(period,CancellationToken.None));
         var trace=new ExecutionHistoryPeriods(root,budget,"Trace");var tracePeriod=trace.WriteRows([ExecutionHistoryPeriods.EncodePayload(2,Guid.NewGuid(),MemoryPackSerializer.Serialize(Frame(Guid.NewGuid(),1,QueryTraceReliability.BestEffort)))]);
         Assert.Throws<InvalidDataException>(()=>periods.Read(tracePeriod,CancellationToken.None));Assert.Single(trace.ReadRows(tracePeriod,CancellationToken.None));Assert.Equal(0,budget.MemoryBytes);
     }

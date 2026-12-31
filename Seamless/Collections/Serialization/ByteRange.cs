@@ -12,7 +12,7 @@ namespace Seamless.Collections;
 /// <summary>
 /// シリアライズ済みバイト範囲に対する共通のハッシュ/完全一致比較。
 /// 技法(c)ビットバイナリ範囲ハッシュ・(d)完全一致透過の単一実装で、
-/// Persisted のハッシュ索引・Tsavorite の値比較・ランタイムの unmanaged 経路が共有する。
+/// Persisted のハッシュ索引・ランタイムの unmanaged 経路が共有する。
 /// 型別 GetHashCode/IEqualityComparer を介さず、生バイトだけで完結する(deserialize 不要)。
 /// </summary>
 public static class ByteRange {

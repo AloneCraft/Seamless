@@ -68,14 +68,6 @@
     <EmbeddedResource Include="../../../Samples/RelationalAlgebra/RELサンプル.cs" LogicalName="Seamless.Management.RelationalSample.RELサンプル.cs" />
     <EmbeddedResource Include="../../../Samples/RelationalAlgebra/見本.rel" LogicalName="Seamless.Management.RelationalSample.見本.rel" />
   </ItemGroup>
-  <!-- 発行ファイルの収集時だけ、推移参照を含む全経路で Garnet DLL の供給元を Runtime にそろえる。 -->
-  <Target Name="SelectServerGarnetPublishSource" BeforeTargets="GetCopyToPublishDirectoryItems">
-    <ItemGroup>
-      <_MSBuildProjectReferenceExistent Update="@(_MSBuildProjectReferenceExistent)">
-        <AdditionalProperties>%(_MSBuildProjectReferenceExistent.AdditionalProperties);SeamlessPublishGarnetFromRuntime=true</AdditionalProperties>
-      </_MSBuildProjectReferenceExistent>
-    </ItemGroup>
-  </Target>
   <Target Name="SetSeamlessSdkPackageInputs" BeforeTargets="GenerateNuspec" DependsOnTargets="GetTargetPath">
     <PropertyGroup>
       <_SeamlessSdkOutput>$([System.IO.Path]::GetDirectoryName('$(TargetPath)'))</_SeamlessSdkOutput>

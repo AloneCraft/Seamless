@@ -1,6 +1,6 @@
 using Seamless.Execution;
 using Seamless.Execution.Codecs;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using System.Reflection;
@@ -248,9 +248,16 @@ public sealed class RecordGraphSerializerTests{
         Assert.Equal(value!.GetType(),result!.GetType());
         Assert.True(RecordValueStrategy<T>.Equals(value,result));
         using var store=global::Seamless.Execution.Store.CreateMemory(new(){MemoryBytes=32<<20,DiskBytes=0});
-        var data=store.CreateTsavorite<int,T>("collectible",new TsavoriteTuning{IndexSize=1024,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16});
-        using var rows=data.Create<global::Seamless.Collections.Serializers.Blittable<int>,RecordGraphSerializer<T>>();
-        rows[1]=value;Assert.True(RecordValueStrategy<T>.Equals(value,rows[1]));
+        using var table=global::Seamless.Collections.Partitioned.StoreExtensions.CreateTable<int,T,KeyValuePair<int,T>,global::Seamless.Collections.Partitioned.CodecRow<int,T,global::Seamless.Collections.Serializers.Blittable<int>,RecordGraphSerializer<T>>,global::Seamless.Collections.Partitioned.SingleUser>(
+            store,"collectible",0,global::Seamless.Collections.Partitioned.PrefetchMode.Auto,usesCodecs:true);
+        var use=table.Begin(true);
+        try{
+            table.Put(use,1,value);
+            Assert.True(table.TryGet(use,1,out var stored));
+            Assert.True(RecordValueStrategy<T>.Equals(value,stored));
+        }finally{
+            table.End(use);
+        }
     }
 
     private sealed class Node{

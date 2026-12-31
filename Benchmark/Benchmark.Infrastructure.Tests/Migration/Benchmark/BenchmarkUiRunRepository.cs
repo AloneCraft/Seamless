@@ -81,7 +81,7 @@ public sealed class ベンチマークUI実行リポジトリ {
     public async Task 結果項目一覧読込は実行型識別情報を保持する() {
         var ストア = new global::UI.Storage.UI実行ストア(DBパスを作成(),UI実行アプリ種別.スケーラブルベンチマーク);
         var リポジトリ = new global::UI.ベンチマークUI実行リポジトリ(ストア);
-        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルTsavoriteセット);
+        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルPartitionedセット);
         var 実行ID = await リポジトリ.実行を作成Async(UI実行アプリ種別.スケーラブルベンチマーク,"Scalable","Fast",ソースタブ.タブ);
         var 結果 = 結果を作成(ソースタブ.左プロジェクト,ソースタブ.タブ,"Add",262144,500,"SetInt32",string.Empty,[]);
         リポジトリ.実行設定保存を予約(実行ID,string.Empty,[262144],TimeSpan.Zero,[]);
@@ -129,8 +129,8 @@ public sealed class ベンチマークUI実行リポジトリ {
     public async Task 仕様確認05() {
         var ストア = new global::UI.Storage.UI実行ストア(DBパスを作成(),UI実行アプリ種別.スケーラブルベンチマーク);
         var リポジトリ = new global::UI.ベンチマークUI実行リポジトリ(ストア);
-        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルTsavoriteセット);
-        const string 型完全名 = "Shared.Scalable.Tsavorite.Collections.Set.SetInt32";
+        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルPartitionedセット);
+        const string 型完全名 = "Shared.Scalable.Partitioned.Collections.Set.SetInt32";
         var 引数一覧 = new[]{
             new global::UI.ベンチマーク引数("Count","262144"),
             new global::UI.ベンチマーク引数("Index","64"),

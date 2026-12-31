@@ -127,7 +127,7 @@ internal static class SharedWhereProjection{
         var sourceType=model.GetTypeInfo(input).Type;
         var element=sourceType switch{
             IArrayTypeSymbol {Rank:1} array when !set=>array.ElementType,
-            INamedTypeSymbol named when set&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Tsavorite"
+            INamedTypeSymbol named when set&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Partitioned"
                 &&named.MetadataName is "HashSet`1" or "Set`1" or "Set`2"=>named.TypeArguments[named.TypeArguments.Length-1],
             _=>null,
         };

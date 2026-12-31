@@ -41,12 +41,12 @@ public sealed partial class KeyNormalization{
         private static Order[] Orders()=>[Make(1,1.5m,1.5m,0.0,DateTimeKind.Unspecified,0,null),Make(2,3m,0.00m,-0.0,DateTimeKind.Utc,9,1.0m),Make(3,1.00m,2.0m,double.NaN,DateTimeKind.Local,-5,1.00m),Make(4,3.00m,0m,-double.NaN,DateTimeKind.Utc,9,0m),Make(5,-0.0m,0.00m,1.5,DateTimeKind.Utc,0,-0.0m)];
         private static IEnumerable<Order> Rows(){foreach(var order in Orders()){yield return order;}}
         """;
-    private const string Stored="global::Seamless.Collections.Tsavorite.HashSet<Order>";
+    private const string Stored="global::Seamless.Collections.Partitioned.HashSet<Order>";
     [GeneratedRegex(@"[@\w.]+\.(Net|Tax|Id|Rate|Ratio|At|Stamp|Discount|Paid|Place|Exact|Total|Amount|Lat|Zone)\b")]private static partial Regex ColumnOf();
     /// <summary>元の行を <paramref name="type"/> で受け取る問い合わせを展開し、付いたそろえる呼び出しを、重複を除いて返す。</summary>
     private static string Calls(string type,string query,string members=""){
         var create=type==Stored
-            ?"using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<Order>(store);using var rows=data.Create();foreach(var order in Orders()){rows.Add(order);}"
+            ?"using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHashSet<Order>(store);using var rows=data.Create();foreach(var order in Orders()){rows.Add(order);}"
             :type=="Order[]"?"var rows=Orders();":type=="List<Order>"?"var rows=OrderList();":"var rows=Rows();";
         var generated=LinqExpansionResultTests.AssertSameResult("F()",Members+members+$$"""
             static string F(){{{create}}return Q(rows);}
@@ -326,8 +326,8 @@ public sealed partial class KeyNormalization{
     public void RandomKeysKeepTheirResult(int seed){
         var random=new Random(seed);
         var queries=Enumerable.Range(0,12).Select(_=>RandomQuery(random)).ToArray();
-        const string stored="global::Seamless.Collections.Tsavorite.HashSet<Item>";
-        const string create="using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<Item>(store);using var stored=data.Create();foreach(var item in Items()){stored.Add(item);}";
+        const string stored="global::Seamless.Collections.Partitioned.HashSet<Item>";
+        const string create="using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHashSet<Item>(store);using var stored=data.Create();foreach(var item in Items()){stored.Add(item);}";
         var generated=LinqExpansionResultTests.AssertSameResult("F()",RandomMembers
             +$"static string F(){{{create}return string.Join(\"/\",new string[]{{{string.Join(",",queries.Select(static (_,index)=>$"Q{index}(stored,Items(),Rows())"))}}});}}"
             +string.Concat(queries.Select((query,index)=>$"\nstatic string Q{index}({stored} stored,Item[] array,IEnumerable<Item> rows)=>string.Join(\"|\",{query});")));

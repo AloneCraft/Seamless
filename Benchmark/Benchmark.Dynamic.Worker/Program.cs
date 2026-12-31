@@ -10,10 +10,7 @@ public static class Program{
         }
         if(args.Length>0&&args[0]=="--db-optimization"){
             if(args is ["--db-optimization","--measure-storage",var directory]){
-                return Task.FromResult(MeasureStorage(directory,tsavorite:false));
-            }
-            if(args is ["--db-optimization","--measure-storage",var tsavoriteDirectory,"--tsavorite"]){
-                return Task.FromResult(MeasureStorage(tsavoriteDirectory,tsavorite:true));
+                return Task.FromResult(MeasureStorage(directory));
             }
             if(args is ["--db-optimization","--estimate-storage",var profile,var observation]){
                 return Task.FromResult(EstimateStorage(profile,observation));
@@ -29,7 +26,7 @@ public static class Program{
                 return Task.FromResult(0);
             }
             if(args.Length!=2||args[1] is not ("--list" or "--terms")){
-                Console.Error.WriteLine("使い方  --db-optimization --list、--terms、--calibrations、--calibrate-membership、--measure-storage <作業用ディレクトリ> [--tsavorite]、--estimate-storage <基礎計測JSON> <読取診断JSON>、--results <計測結果JSON>");
+                Console.Error.WriteLine("使い方  --db-optimization --list、--terms、--calibrations、--calibrate-membership、--measure-storage <作業用ディレクトリ>、--estimate-storage <基礎計測JSON> <読取診断JSON>、--results <計測結果JSON>");
                 return Task.FromResult(2);
             }
             if(args[1]=="--list"){
@@ -43,9 +40,6 @@ public static class Program{
         }
         if(args.Length>0&&args[0]=="scalable"){
             return ScalableCommand.RunAsync(args[1..]);
-        }
-        if(args.Length>0&&args[0]=="parameter-sweep"){
-            return ParameterSweepCommand.RunAsync(args[1..]);
         }
         if(args.Length>0&&args[0]=="--regressions"){
             return Task.FromResult(Regressions(args));
@@ -82,14 +76,13 @@ public static class Program{
         var Host=new WorkerHost(Console.In,Console.Out,Console.Error);
         return Host.RunAsync();
     }
-    private static int MeasureStorage(string directory,bool tsavorite){
+    private static int MeasureStorage(string directory){
         using var stop=new CancellationTokenSource();
         Console.CancelKeyPress+=Cancel;
         try{
             var options=new System.Text.Json.JsonSerializerOptions();
             options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
-            var result=tsavorite?Seamless.Database.StorageReadCalibrationBenchmark.MeasureTsavorite(directory,stop.Token)
-                :Seamless.Database.StorageReadCalibrationBenchmark.Measure(directory,stop.Token);
+            var result=Seamless.Database.StorageReadCalibrationBenchmark.Measure(directory,stop.Token);
             Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(result,options));
             return 0;
         }catch(OperationCanceledException)when(stop.IsCancellationRequested){

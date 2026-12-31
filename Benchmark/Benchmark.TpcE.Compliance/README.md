@@ -1,6 +1,6 @@
 ﻿# Benchmark.TpcE.Compliance
 
-TPC-E(仕様 1.14.0)の**準拠リハーサル**。TPC が配る EGen(データ生成と運転側)を無改変で使い、Tsavorite+FLinq の SUT に仕様どおりの手順で負荷をかけ、仕様の規則に照らして点検する。
+TPC-E(仕様 1.14.0)の**準拠リハーサル**。TPC が配る EGen(データ生成と運転側)を無改変で使い、Partitioned+FLinq の SUT に仕様どおりの手順で負荷をかけ、仕様の規則に照らして点検する。
 
 > **TPC-E 由来・非監査・公式結果と比較不可(tpsE 相当)**
 > TPC 認定の監査人の審査を受けていない自己計測です。ここで出る数字に「TPC-E」「tpsE」を付けて公開してはいけません(TPC の公正使用の規則)。
@@ -50,7 +50,7 @@ dotnet run -c Release --project Benchmark/Benchmark.TpcE.Compliance -- measure -
 ## 構成
 
 ```text
-EGenLoader.exe ──flat files──▶ SUT(C#, Tsavorite+FLinq)
+EGenLoader.exe ──flat files──▶ SUT(C#, Partitioned+FLinq)
 EGenDriver.exe(CE×N, MEE, DM)──TxnInput の構造体/TCP──▶ SUT ──EGenTxnHarness(EGenHarness.dll)──▶ 12 取引のフレーム(C#)
                                                         └──redo log(fsync)──▶ 応答
 ```

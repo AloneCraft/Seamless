@@ -407,31 +407,31 @@ public sealed class LinqExpansionResultTests{
     public void ReturnedConstantsKeepTheirForm(string query)=>AssertSameResult(query,"private const decimal Price=2.50m;");
 
     private const string PersistedSet="global::Seamless.Collections.Persisted.Set";
-    private const string TsavoriteSet="global::Seamless.Collections.Tsavorite.HashSet";
+    private const string PartitionedSet="global::Seamless.Collections.Partitioned.HashSet";
     // 保存先の集合を引く定数は、保存した値と同じ形で書く。もうそろっている定数、定数でない値、利用者の変換を通る値は変えない。
     [Theory]
     [InlineData(PersistedSet,"decimal","1.00m","1m")]
-    [InlineData(TsavoriteSet,"decimal","1.00m","1m")]
-    [InlineData(TsavoriteSet,"decimal","-1.50m","-1.5m")]
-    [InlineData(TsavoriteSet,"decimal","0.00m","0m")]
-    [InlineData(TsavoriteSet,"decimal","-0.0m","0m")]
-    [InlineData(TsavoriteSet,"decimal","100m","100m")]
-    [InlineData(TsavoriteSet,"decimal","1.5m","1.5m")]
-    [InlineData(TsavoriteSet,"decimal","79228162514264337593543950335m","79228162514264337593543950335m")]
-    [InlineData(TsavoriteSet,"decimal","0.0000000000000000000000000010m","0.000000000000000000000000001m")]
-    [InlineData(TsavoriteSet,"decimal","1","1")]
-    [InlineData(TsavoriteSet,"decimal","Price","2.5m")]
-    [InlineData(TsavoriteSet,"decimal?","1.00m","1m")]
-    [InlineData(TsavoriteSet,"double","-0.0","0d")]
-    [InlineData(TsavoriteSet,"double","-0f","0f")]
-    [InlineData(TsavoriteSet,"double","1.50","1.50")]
-    [InlineData(TsavoriteSet,"double","double.PositiveInfinity","double.PositiveInfinity")]
+    [InlineData(PartitionedSet,"decimal","1.00m","1m")]
+    [InlineData(PartitionedSet,"decimal","-1.50m","-1.5m")]
+    [InlineData(PartitionedSet,"decimal","0.00m","0m")]
+    [InlineData(PartitionedSet,"decimal","-0.0m","0m")]
+    [InlineData(PartitionedSet,"decimal","100m","100m")]
+    [InlineData(PartitionedSet,"decimal","1.5m","1.5m")]
+    [InlineData(PartitionedSet,"decimal","79228162514264337593543950335m","79228162514264337593543950335m")]
+    [InlineData(PartitionedSet,"decimal","0.0000000000000000000000000010m","0.000000000000000000000000001m")]
+    [InlineData(PartitionedSet,"decimal","1","1")]
+    [InlineData(PartitionedSet,"decimal","Price","2.5m")]
+    [InlineData(PartitionedSet,"decimal?","1.00m","1m")]
+    [InlineData(PartitionedSet,"double","-0.0","0d")]
+    [InlineData(PartitionedSet,"double","-0f","0f")]
+    [InlineData(PartitionedSet,"double","1.50","1.50")]
+    [InlineData(PartitionedSet,"double","double.PositiveInfinity","double.PositiveInfinity")]
     [InlineData(PersistedSet,"double","double.NaN","global::System.BitConverter.Int64BitsToDouble(0x7ff8000000000000L)")]
-    [InlineData(TsavoriteSet,"double","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
-    [InlineData(TsavoriteSet,"float","-0f","0f")]
-    [InlineData(TsavoriteSet,"float","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
-    [InlineData(TsavoriteSet,"int","5","5")]
-    [InlineData(TsavoriteSet,"Money","1.00m","1.00m")]
+    [InlineData(PartitionedSet,"double","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
+    [InlineData(PartitionedSet,"float","-0f","0f")]
+    [InlineData(PartitionedSet,"float","float.NaN","global::System.BitConverter.Int32BitsToSingle(0x7fc00000)")]
+    [InlineData(PartitionedSet,"int","5","5")]
+    [InlineData(PartitionedSet,"Money","1.00m","1.00m")]
     public void ConstantKeysOfStoredSetsAreNormalized(string set,string type,string key,string written){
         const string members="""
             private const decimal Price=2.50m;
@@ -441,7 +441,7 @@ public sealed class LinqExpansionResultTests{
             foreach(var call in new[]{$"set.AsEnumerable().Contains({key})",$"Enumerable.Contains(set,{key})"}){
                 var create=set==PersistedSet
                     ?$"using var set=global::Seamless.Collections.Persisted.Store.CreateTempSet<{type}>();set.Append({added});"
-                    :$"using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<{type}>(store);using var set=data.Create();set.Add({added});";
+                    :$"using var store=global::Seamless.Execution.Store.CreateTemporary();using var data=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHashSet<{type}>(store);using var set=data.Create();set.Add({added});";
                 var generated=AssertSameResult("F()",members+$$"""
                     static bool F(){{{create}}return Has(set);}
                     static bool Has({{set}}<{{type}}> set)=>{{call}};

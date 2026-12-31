@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 using Seamless.Execution;
 
 namespace Seamless.Database;

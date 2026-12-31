@@ -23,13 +23,12 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
     [Theory,Trait("Category","ChainCorpus")]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TsavoriteFixedSeedMethodChainsMatchAcrossLogResidency(bool evict){
+    public async Task PartitionedFixedSeedMethodChainsMatchWhetherRowsAreInMemoryOrFiles(bool saved){
         var seed=Seed256.Parse("0x51E7");
-        const SourceTarget target=SourceTarget.SystemTsavorite;
+        const SourceTarget target=SourceTarget.SystemPartitioned;
         var runner=new DynamicWorkerExecutionRunner();
         var generator=new RandomQueryGenerator();
-        var settings=new WorkerStorageSettings(Kind:"Temporary",IndexBytes:4096,PageBytes:4096,SegmentBytes:65536,MemoryBytes:65536,
-            EvictTsavoriteLog:evict);
+        var settings=new WorkerStorageSettings(Kind:"Temporary",SavePartitionedRows:saved);
         var failures=new List<string>();
         for(var index=0;index<6;index++){
             var query=generator.Generate(new RandomQueryGenerationOptions{
@@ -102,7 +101,7 @@ public sealed class DynamicQuerySyntaxRandomTests(ITestOutputHelper output){
             Directory.CreateDirectory(root);
             var evidence=System.Text.Json.JsonSerializer.Serialize(new{Seed=seed.ToString(),Index=index,Target=target.ToString(),
                 Storage=storage,InputElementCount,Query=query,Expression=global::Benchmark.Dynamic.Core.QueryExpressionFormatter.Format(query),Result=result});
-            File.WriteAllText(Path.Combine(root,$"tsavorite-random-{storage.EvictTsavoriteLog}-{index}.json"),evidence);
+            File.WriteAllText(Path.Combine(root,$"partitioned-random-{storage.SavePartitionedRows}-{index}.json"),evidence);
         }
         return result.Status==WorkerExecutionStatus.Succeeded&&result.AssemblyUnloaded
             ?null

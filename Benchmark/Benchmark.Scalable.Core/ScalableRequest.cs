@@ -7,7 +7,7 @@ namespace Benchmark.Scalable.Core;
 public enum Workload{Collections,FilterAggregate,Sort,Join}
 public enum ScalableImplementation{Native,Scoped,System}
 public sealed record ScalableRequest(
-    long Count=4096,int Seed=42,string Backend="Tsavorite",StoreKind Kind=StoreKind.Memory,
+    long Count=4096,int Seed=42,string Backend="Partitioned",StoreKind Kind=StoreKind.Memory,
     Workload Workload=Workload.Collections,Profile Profile=Profile.Minimum,string Growth="profile",
     ProfileSettings? ExplicitSettings=null,string? ProfileCatalogJSON=null,
     long MemoryLimitBytes=268435456,long DiskLimitBytes=17179869184,int Samples=7,
@@ -25,11 +25,16 @@ public sealed record ScalableRequest(
         if(this.Count>int.MaxValue){throw new ArgumentOutOfRangeException(nameof(this.Count));}
         if(this.Samples<7||this.Samples>100){throw new ArgumentOutOfRangeException(nameof(this.Samples));}
         if(this.ChunkSize<16||this.ChunkSize>65536){throw new ArgumentOutOfRangeException(nameof(this.ChunkSize));}
-        if(this.Backend is not ("Persisted" or "Tsavorite")){throw new ArgumentException("Unknown backend.");}
+        if(this.Backend is not ("Persisted" or "Partitioned")){throw new ArgumentException("Unknown backend.");}
         if(this.Kind is not (StoreKind.Memory or StoreKind.Temporary)){throw new ArgumentException("Choose Memory or Temporary.");}
         this.ExplicitSettings?.Validate();
         _=IOConfiguration.Parse(this.IOMode,this.AccessPattern);
         if(this.Kind==StoreKind.Memory&&this.IOMode!="BackendDefault"){throw new ArgumentException("入出力方式の比較はTemporaryで実行してください。");}
+        if(this.Backend=="Partitioned"){
+            if(this.Adaptive){throw new ArgumentException("Partitionedには途中で変える設定がありません。中間区間の再構成はPersistedで実行してください。");}
+            if(this.IOMode!="BackendDefault"){throw new ArgumentException("Partitionedの入出力方式は選べません。入出力方式の比較はPersistedで実行してください。");}
+            if(this.ExplicitSettings is not null&&this.ExplicitSettings!=new ProfileSettings()){throw new ArgumentException("Partitionedには明示する設定がありません。");}
+        }
     }
     internal StoreLimits CreateLimits(){
         var divisor=1L;if(this.Adaptive){divisor=2;}
@@ -52,14 +57,20 @@ public sealed record ScalableRequest(
     /// <summary>ストア・入力列挙・測定DBを使わず実行前の設定と未確定条件を返す。</summary>
     public ScalableExplanation Explain(string? environment=null){
         this.Validate();
+        const string decisions="実装の選択は確定。拡張・結合・外部ソートの詳細経路と資源量は実行時に判断します。";
+        if(this.Backend=="Partitioned"){
+            return new(ProfileExplanation.Create(WithoutSettings(this.Profile)),this.ActualImplementation.ToString(),decisions);
+        }
         var options=this.CreateOptions(environment??ProfileEnvironment.Current);
         Seamless.Execution.Growth.Policy? growth=null;
         if(this.Growth!="profile"){growth=options.Growth;}
         var request=new ProfileRequest(this.Backend,this.Kind,"System.Int32|System.Int32",this.Count,this.ProfileWorkloadID,options.Environment,
             ProfileIO.Describe(IOConfiguration.Parse(this.IOMode,this.AccessPattern)),StorageKey:this.StorageKey);
         return new(ProfileResolver.Explain(this.Profile,request,this.CreateLimits(),this.ExplicitSettings,options.Profiles,growth),
-            this.ActualImplementation.ToString(),"実装の選択は確定。拡張・結合・外部ソートの詳細経路と資源量は実行時に判断します。");
+            this.ActualImplementation.ToString(),decisions);
     }
+    /// <summary>調整する設定のない保存先の、設定の決まり方。</summary>
+    internal static ProfileResolution WithoutSettings(Profile requested)=>new(requested,Profile.Minimum,"Partitioned",null,new(),"This store has no settings to tune.",[]);
     [System.Text.Json.Serialization.JsonIgnore]public string StorageKey{
         get{
             if(this.Kind==StoreKind.Memory){return "Memory";}

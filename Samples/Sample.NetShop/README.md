@@ -22,8 +22,8 @@ Seamless のライブラリを利用者の立場で1から使うサンプルア�
 
 | 章 | 内容 | 使う機能 |
 |---|---|---|
-| 1. 開店準備 | 商品名の辞書・来店客の名簿(重複なし)・入荷の記録を作る。名簿はメモリ上限を超えた分がディスクへ退避する | `Store.CreateTemporary`、`CreateTsavorite`、`CreateTsavoriteHashSet`、`GetStatistics`、`CreatePersistedRandomAccessList` |
-| 2. 棚卸しと巻き戻し | 在庫表を保存し、うっかり消した後に保存時点へ戻す | `Store.Open`、`Save`、`Load()`、`Load(保存番号)` |
+| 1. 開店準備 | 商品名の辞書・来店客の名簿(重複なし)・入荷の記録を作る。メモリ上限を超えた分はディスクへ退避する | `Store.CreateTemporary`、`CreatePartitioned`、`CreatePartitionedHashSet`、`Budget`、`CreatePersistedRandomAccessList` |
+| 2. 棚卸しと巻き戻し | 在庫表を保存し、うっかり消した後に保存時点へ戻す | `Store.Open`、`Save`、`Load()` |
 | 3. 商店DBを開く | 表・表どうしの関係(外部キー)・ビュー・関数を C# で宣言した DB を開き、生成された目録を見る | `DatabaseContainer`、`Table`、`[ForeignKey<親の行型>]`、`IReader` への拡張メンバー(ビュー・関数)、`BeginRead`、`DatabaseObjects` |
 | 4. 注文を受ける | 注文を取引の中で確定する。在庫が足りなければ途中まで減らした在庫ごと取り消す | `StoredProcedure`、`BeginTransaction`、`Commit` |
 | 5. 繁忙期の大量注文 | メモリ上限つきで並べ替え・GroupBy・Join。全件 `ToList` は上限で止まり、`ToStorage` はディスクへ逐次保存できる | `ExecutionScope`、`Query`、`ToStorage` |
@@ -57,7 +57,7 @@ Seamless のライブラリを利用者の立場で1から使うサンプルア�
 - 既知の不具合の回避:
   - LINQ と非公開フィールドの読み書きを同じメソッドに書くと、展開後のコードがコンパイルエラーになる。LINQ はフィールドに触れない別メソッドへ分ける(`商店DB.保存済みの最大注文ID`)
   - 展開されるメソッドの中で自分の型の定数を型名なしで書くと、展開先で見つからずコンパイルエラーになる。`決算の集計.上位件数` のように型名つきで書く
-- `using Seamless.Execution;` と `Seamless.Collections.Tsavorite` / `Persisted` を同時に使うと `Store` があいまいになる(旧 API にも同名の型がある)。`using Store=Seamless.Execution.Store;` で明示する
+- `using Seamless.Execution;` と `Seamless.Collections.Partitioned` / `Persisted` を同時に使うと `Store` があいまいになる(旧 API にも同名の型がある)。`using Store=Seamless.Execution.Store;` で明示する
 
 ## テスト
 

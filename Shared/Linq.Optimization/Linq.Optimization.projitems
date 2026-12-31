@@ -6,8 +6,8 @@
   </PropertyGroup>
   <PropertyGroup>
     <Persisted>true</Persisted>
-    <Tsavorite>true</Tsavorite>
-    <DefineConstants>$(DefineConstants);PERSISTED;TSAVORITE</DefineConstants>
+    <Partitioned>true</Partitioned>
+    <DefineConstants>$(DefineConstants);PERSISTED;PARTITIONED</DefineConstants>
   </PropertyGroup>
   <Import Project="$(MSBuildThisFileDirectory)..\Common\Common.projitems" />
   <ItemGroup>
@@ -16,25 +16,25 @@
     <Compile Include="$(MSBuildThisFileDirectory)Rewrite\List.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Rewrite\Persisted.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Rewrite\Range.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)Rewrite\Tsavorite.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)Rewrite\Partitioned.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\Array.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\IEnumerable.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\List.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\Persisted.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\Range.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\Tsavorite.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)PipelineFusion\Partitioned.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\Array.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\IEnumerable.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\List.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\Persisted.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\Range.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\Tsavorite.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)PredicatePushdown\Partitioned.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\Array.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\IEnumerable.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\List.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\Persisted.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\Range.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\Tsavorite.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)ProjectionMerge\Partitioned.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)ListSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)EnumerableSource.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)OptimizationSettings.cs" />

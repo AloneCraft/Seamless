@@ -3,7 +3,7 @@ using Microsoft.Data.Sqlite;
 namespace UI.Storage;
 
 public sealed class UI実行ストア{
-    private const int ベンチマークスキーマ版=27;
+    private const int ベンチマークスキーマ版=28;
     private const int スケーラブルスキーマ版=20;
     private const int パラメータスイープスキーマ版=21;
     private int スキーマ版=>this.アプリ種別 switch{

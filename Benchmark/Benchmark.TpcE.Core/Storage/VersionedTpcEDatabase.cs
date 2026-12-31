@@ -1,17 +1,17 @@
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Core;
 // 既存の表・索引宣言を共通domainへ接続する明示adapter。
 /// <summary>明示した共通MVCC domainへTPC-E全主表と索引を登録する。RowsはFLinqのnative走査の起点。</summary>
 public sealed class VersionedTpcEDatabase:TpcEDatabaseBase{
-    private readonly TsavoriteTuning tuning;
+    private readonly int pageBytes;
     public VersionedTpcDomain Domain{get;}
     public override VersionedTpcDomain TransactionDomain=>this.Domain;
     public override void Checkpoint()=>this.Domain.CheckpointAsync().AsTask().GetAwaiter().GetResult();
     public override void EndBulkLoad(ReadOnlyMemory<byte> metadata)=>this.Log.Commit(metadata);
-    public VersionedTpcEDatabase(Store store,TpcEScale scale,global::Seamless.Transactions.TransactionCoordinatorOptions transactions,global::Seamless.Execution.ExecutionOptions execution,TsavoriteTuning tuning):base(store,scale){
-        this.tuning=tuning;this.Domain=this.Own(new VersionedTpcDomain(store,this.Log,transactions,execution));
+    public VersionedTpcEDatabase(Store store,TpcEScale scale,global::Seamless.Transactions.TransactionCoordinatorOptions transactions,global::Seamless.Execution.ExecutionOptions execution,int pageBytes):base(store,scale){
+        this.pageBytes=pageBytes;this.Domain=this.Own(new VersionedTpcDomain(store,this.Log,transactions,execution));
         try{
         var s=scale;
         this.AccountPermission=this.Table<AccountPermissionKey,AccountPermissionRow>("account_permission",s.Accounts*142/100);
@@ -125,17 +125,17 @@ public sealed class VersionedTpcEDatabase:TpcEDatabaseBase{
         where TKey:unmanaged
         where TRow:struct,IRecord<TKey>{
         try{
-            var data=this.Domain.CreateTable<TKey,TRow>(name,static row=>row.Key,this.tuning);
+            var data=this.Domain.CreateTable<TKey,TRow>(name,static row=>row.Key,this.pageBytes);
             return this.AddTable(new VersionedTpcTable<TKey,TRow>(this.Domain,data,this.Log,this.NextTableId,name));
         }catch(Exception error){
-            throw new InvalidOperationException("Tsavorite table "+name+" could not be opened: "+error.Message,error);
+            throw new InvalidOperationException("Partitioned table "+name+" could not be opened: "+error.Message,error);
         }
     }
     protected override IKeyValueStore<TKey,TValue> CreateKeyValueStore<TKey,TValue>(string name){
         try{
-            return new VersionedKeyValueStore<TKey,TValue>(this.Domain,name,this.tuning);
+            return new VersionedKeyValueStore<TKey,TValue>(this.Domain,name,this.pageBytes);
         }catch(Exception error){
-            throw new InvalidOperationException("Tsavorite store "+name+" could not be opened: "+error.Message,error);
+            throw new InvalidOperationException("Partitioned store "+name+" could not be opened: "+error.Message,error);
         }
     }
 }

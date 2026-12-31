@@ -5,7 +5,7 @@ using System.Text.Json;
 using MemoryPack;
 using ProductTransactions;
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Database.Client;
 using Seamless.Execution;
 using ExecutionStore=Seamless.Execution.Store;
@@ -14,7 +14,7 @@ internal sealed partial class Program{
     private static async Task CompareClientResults(string root,string report,string sourceHash,int count,string mode){
         root=Path.GetFullPath(root);report=Path.GetFullPath(report);
         if(Path.GetPathRoot(root)!="F:\\"||Path.GetPathRoot(report)!="F:\\"||count is not(4096 or 16384)
-            ||mode is not("Stream" or "Memory" or "Persisted" or "Raw" or "RawBuffered" or "RawValidated" or "Adaptive" or "TsavoriteMemory" or "TsavoriteTemporary")){
+            ||mode is not("Stream" or "Memory" or "Persisted" or "Raw" or "RawBuffered" or "RawValidated" or "Adaptive" or "PartitionedMemory" or "PartitionedTemporary")){
             throw new ArgumentException("Invalid client result comparison profile.");
         }
         if(Directory.Exists(root)&&Directory.EnumerateFileSystemEntries(root).Any()){throw new InvalidOperationException("Use a fresh private data root.");}
@@ -40,16 +40,14 @@ internal sealed partial class Program{
                 using var persisted=mode=="Persisted"?new ScopedStoredSequence<ClientResultRow>(scope):null;
                 using var spool=mode=="Adaptive"?new ClientResultSpool<ClientResultRow>(scope,128<<10):null;
                 var limits=new StoreLimits{MemoryBytes=budget.MemoryLimitBytes,DiskBytes=budget.TemporaryStorageLimitBytes};
-                using var tsavoriteOwner=mode switch{
-                    "TsavoriteMemory"=>ExecutionStore.CreateMemory(limits,parentBudget:budget),
-                    "TsavoriteTemporary"=>ExecutionStore.CreateTemporary(limits,root,parentBudget:budget),
+                using var partitionedOwner=mode switch{
+                    "PartitionedMemory"=>ExecutionStore.CreateMemory(limits,parentBudget:budget),
+                    "PartitionedTemporary"=>ExecutionStore.CreateTemporary(limits,root,parentBudget:budget),
                     _=>null
                 };
-                var tsavoriteStore=tsavoriteOwner?.CreateTsavorite<int,ClientResultRow>("ordinal",new TsavoriteTuning{
-                    IndexSize=count*32L,PageSize=16<<10,SegmentSize=256<<10,LogMemorySize=mode=="TsavoriteMemory"?4L<<20:256L<<10
-                });
+                var partitionedStore=partitionedOwner?.CreatePartitioned<int,ClientResultRow>("ordinal",count);
                 // MemoryStream の受信は同期完了するため、辞書アクセサのスレッド所有権を維持できる。
-                using var tsavorite=tsavoriteStore?.Create();
+                using var partitioned=partitionedStore?.Create();
                 using var rawMemory=mode is "RawBuffered" or "RawValidated"?scope.Budget.ReserveMemory(64<<10):null;
                 using Stream? raw=mode switch{
                     "Raw"=>scope.CreateTemporaryFile(),
@@ -71,7 +69,7 @@ internal sealed partial class Program{
                         var row=MemoryPackSerializer.Deserialize<ClientResultRow>(frame.Payload);
                         if(memory is not null){memory.Add(row);}
                         else if(persisted is not null){persisted.Append(row);}
-                        else if(tsavorite is not null){tsavorite.Add(index,row);}
+                        else if(partitioned is not null){partitioned.Add(index,row);}
                         else{ValidateClientRow(expected,index,row);}
                     }
                     index++;
@@ -88,7 +86,7 @@ internal sealed partial class Program{
                 var replay=default(ClientResultReplay?);
                 if(mode!="Stream"){
                     IEnumerable<ClientResultRow> rows=memoryRows??(IEnumerable<ClientResultRow>?)persisted
-                        ??spool?.ReadRows()??(tsavorite is not null?ReadClientTsavorite(tsavorite,index):ReadClientPayloads(scope,raw!));
+                        ??spool?.ReadRows()??(partitioned is not null?ReadClientPartitioned(partitioned,index):ReadClientPayloads(scope,raw!));
                     replay=MeasureClientReplay(rows,expected);
                     // 接続から受け取った行順のまま、結果をもう一度最初から読めることを確認する。
                     _=MeasureClientReplay(rows,expected);
@@ -109,7 +107,7 @@ internal sealed partial class Program{
         },new JsonSerializerOptions{WriteIndented=true}));
     }
 
-    private static IEnumerable<ClientResultRow> ReadClientTsavorite(Seamless.Collections.Tsavorite.IDictionary<int,ClientResultRow> rows,int count){
+    private static IEnumerable<ClientResultRow> ReadClientPartitioned(Seamless.Collections.Partitioned.Dictionary<int,ClientResultRow> rows,int count){
         // 行の業務キーやハッシュ表の列挙順に依存せず、受信時の序数を引く。
         for(var ordinal=0;ordinal<count;ordinal++){
             if(!rows.TryGetValue(ordinal,out var row)){throw new InvalidDataException("Missing result ordinal.");}

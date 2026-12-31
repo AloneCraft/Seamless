@@ -1,8 +1,6 @@
 using Microsoft.Data.SqlClient;
-using Seamless.Collections.Tsavorite;
 using Seamless.Database.Rdbms;
 using System.Text;
-using Tsavorite.core;
 
 namespace Seamless.Database.SqlServer;
 
@@ -71,11 +69,11 @@ public static class SqlServerImportSizer {
         }
         if(maximumRowBytes>MaximumPageSize-RowOverheadReserve) {
             throw new NotSupportedException(
-                $"A source row requires {maximumRowBytes} bytes, exceeding the 1 GiB Tsavorite page limit.");
+                $"A source row requires {maximumRowBytes} bytes, exceeding the 1 GiB row limit.");
         }
         var pageSize=RoundUpPowerOfTwo(Math.Max(MinimumPageSize,maximumRowBytes+RowOverheadReserve));
         // 取り込み前にも通常の索引と同じ密度で確保する。設定値の単位はバケット数。
-        var indexSize=Math.Max(64,TsavoriteLayout.GetIndexSize(maximumTableRows)/KVSettings.HashBucketSizeBytes);
+        var indexSize=Math.Max(64,RoundUpPowerOfTwo(checked(maximumTableRows+DatabaseTableStorageOptions.RowsPerBucket-1)/DatabaseTableStorageOptions.RowsPerBucket));
         var memorySize=Math.Max(MinimumMemorySize,pageSize*2);
         // 小さいページごとにログファイルを作ると、大きな表の順次読み出しでもファイルの開閉が増える。
         var segmentSize=Math.Max(MinimumSegmentSize,pageSize);

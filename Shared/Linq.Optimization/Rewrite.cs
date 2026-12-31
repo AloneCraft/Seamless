@@ -10,6 +10,6 @@ namespace Benchmark.Optimization.Rewrite {
     public class Range_start_count:global::Shared.Linq.Optimization.Rewrite.Range;
     public class PersistedInt32:global::Shared.Linq.Optimization.Rewrite.Persisted<int>;
     public class PersistedClassInt32:global::Shared.Linq.Optimization.Rewrite.Persisted<ClassInt32>;
-    public class TsavoriteInt32:global::Shared.Linq.Optimization.Rewrite.Tsavorite<int>;
-    public class TsavoriteClassInt32:global::Shared.Linq.Optimization.Rewrite.Tsavorite<ClassInt32>;
+    public class PartitionedInt32:global::Shared.Linq.Optimization.Rewrite.Partitioned<int>;
+    public class PartitionedClassInt32:global::Shared.Linq.Optimization.Rewrite.Partitioned<ClassInt32>;
 }

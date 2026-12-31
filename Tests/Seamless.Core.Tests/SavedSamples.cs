@@ -45,26 +45,6 @@ public sealed partial class SavedSamples{
     /// <summary>名前は、見本の中の子資源の名前。どれも行の並びを返す。まとめて作り、まとめて読む。</summary>
     private static void Visit(StoreType store,IVisitor visitor){
         {
-            using var data=store.CreateTsavorite<int,Plain>("tsavorite-plain");
-            using var rows=data.Create();
-            visitor.Rows("tsavorite-plain",Plains.Select(static row=>new KeyValuePair<int,Plain>(row.Key,row)),row=>rows.Add(row.Key,row.Value),rows,static row=>row.Key,row=>rows.TryGetValue(row.Key,out var value)&&Equals(row.Value,value));
-        }
-        {
-            using var data=store.CreateTsavoriteSet<int,Exact>("tsavorite-exact");
-            using var rows=data.Create();
-            visitor.Rows("tsavorite-exact",Exacts,row=>rows.Add(row),rows,static row=>row.Key,row=>rows.TryGetValue(row.Key,out var value)&&Equals(row,value));
-        }
-        {
-            using var data=store.CreateTsavoriteSet<string,Rich>("tsavorite-rich");
-            using var rows=data.Create();
-            visitor.Rows("tsavorite-rich",Riches,row=>rows.Add(row),rows,static row=>row.Key,row=>rows.TryGetValue(row.Key,out var value)&&row.Note==value.Note);
-        }
-        {
-            using var data=store.CreateTsavoriteHashSet<FieldSet<int,Line>>("tsavorite-field-set");
-            using var rows=data.Create();
-            visitor.Rows("tsavorite-field-set",Riches.Select(static row=>row.Lines).Distinct(),row=>rows.Add(row),rows,static row=>row.Count,row=>rows.Contains(row));
-        }
-        {
             using var data=store.CreatePartitioned<int,Plain>("partitioned-plain");
             using var rows=data.Create();
             visitor.Rows("partitioned-plain",Plains.Select(static row=>new KeyValuePair<int,Plain>(row.Key,row)),row=>rows.Add(row.Key,row.Value),rows,static row=>row.Key,row=>rows.TryGetValue(row.Key,out var value)&&Equals(row.Value,value));
@@ -105,7 +85,7 @@ public sealed partial class SavedSamples{
             visitor.Rows("persisted-sorted",Exacts.Select(static row=>new KeyValuePair<string,Exact>("鍵"+row.Key,row)),row=>rows.Set(row.Key,row.Value),rows,static row=>row.Key,row=>rows.TryGetValue(row.Key,out var value)&&Equals(row.Value,value),rows.CompleteAdding);
         }
     }
-    private const int CollectionCount=13;
+    private const int CollectionCount=9;
     private interface IVisitor{
         void Rows<T,TKey>(string name,IEnumerable<T> expected,Action<T> add,IEnumerable<T> found,Func<T,TKey> order,Predicate<T>? contains=null,Action? complete=null);
     }

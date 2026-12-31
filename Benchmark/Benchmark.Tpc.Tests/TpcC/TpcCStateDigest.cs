@@ -28,10 +28,10 @@ public sealed class TpcCStateDigest{
             var scale=TestDatabases.Mini(4,2);
             var (storeShared,shared)=TestDatabases.Load(scale);
             var stores=new List<Seamless.Execution.Store>{TpcCTestStores.Temporary(),TpcCTestStores.Temporary()};
-            var separate=new Core.TsavoriteTpcCDatabase(stores,scale);
+            var separate=new Core.PartitionedTpcCDatabase(stores,scale);
             try{
                 separate.BeginBulkLoad();
-                new Core.TpcCDataGenerator(scale,Core.TpcCLoadRules.For(Core.TpcCMode.Spec),1).Generate(new Core.TpcCDatabaseLoadSink<Core.TsavoriteTpcCPartition>(separate));
+                new Core.TpcCDataGenerator(scale,Core.TpcCLoadRules.For(Core.TpcCMode.Spec),1).Generate(new Core.TpcCDatabaseLoadSink<Core.PartitionedTpcCPartition>(separate));
                 separate.EndBulkLoad();
                 Assert.Empty(Core.TpcCStateDigest.Of(shared).Differences(Core.TpcCStateDigest.Of(separate)));
             }finally{

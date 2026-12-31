@@ -81,7 +81,7 @@ internal static class SutHost{
         using var store=Store.Open(arguments.StoreDirectory,limits);
         var checkpoint=new RedoCheckpoint();
         store.Register(checkpoint);
-        var variant=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant();
+        var variant=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant();
         using var engine=variant.Open(store,arguments.Scale);
         var database=engine.Database;
         void Save(long sequence){

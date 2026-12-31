@@ -1880,7 +1880,7 @@ public sealed class ベンチマーク表行:ObservableObject {
             .FirstOrDefault(static パス => !string.IsNullOrWhiteSpace(パス))??string.Empty;
 
     // ライブカタログに紐づく行(計測直後・新規グリッド)でのみ非空になる完全なベンチマークパス
-    // (例: "Tsavorite<ClassInt32>")。保存時にこの値を型名として永続化することで、
+    // (例: "Partitioned<ClassInt32>")。保存時にこの値を型名として永続化することで、
     // ロード後の表示もライブ計測時と同じ形式にできる(保存済みDBには一切紐づかない)。
     internal string 表示用ベンチマークパス => this.先頭ベンチマークパスを取得();
 

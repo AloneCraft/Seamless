@@ -14,12 +14,12 @@ FLinqの振る舞い検証は `Benchmark.Dynamic.Tests` とWorkerの `--regressi
 | DB問い合わせ、ビュー、TPC-Hの問い合わせ | `Tests/Database.Query.Tests` |
 | トランザクション、読み取り解放、永続化と復旧 | `Tests/Database.Query.Tests/Transactions` |
 | SQL Server変換と実接続、DBツール連携 | `Tests/Database.Query.Tests/Verification` |
-| Tsavorite固有の容量、件数、保存と並列区間 | `Tests/Seamless.Core.Tests/Tsavorite` |
+| Partitioned固有の件数、溢れ、保存、錠と履歴 | `Tests/Seamless.Core.Tests/Partitioned` |
 | Persisted固有のコレクション | `Tests/Seamless.Core.Tests/Persisted` |
 | 共通ストア・実行制御 | `Tests/Seamless.Core.Tests` |
 | Headlessの理想型解決 | `Benchmark/Benchmark.Infrastructure.Tests` のWindows target |
-| ベンチマークIL監査・理想版比較・ParameterSweep | `Benchmark/Benchmark.Infrastructure.Tests` のnet10.0 target |
-| Scalableの計画・実行・Persisted／Tsavoriteコレクションと所有権 | `Benchmark/Benchmark.Scalable.Tests`。共有ソースをBENCH_AS_TESTで含める |
+| ベンチマークIL監査・理想版比較 | `Benchmark/Benchmark.Infrastructure.Tests` のnet10.0 target |
+| Scalableの計画・実行・Persisted／Partitionedコレクションと所有権 | `Benchmark/Benchmark.Scalable.Tests`。共有ソースをBENCH_AS_TESTで含める |
 | ベンチマーク共通ロジックと旧画面の契約 | `Benchmark/Benchmark.Infrastructure.Tests`。純粋ロジックはnet10.0、Windows画面の契約はnet10.0-windows |
 | 共通fixture、AdventureWorks生成モデル、Roslyn試験ヘルパー | `Tests/Seamless.TestKit` |
 
@@ -110,7 +110,7 @@ GUIの実画面試験は、`BENCHMARK_DYNAMIC_APP_PATH` に実行するアプリ
 
 ローカルの比較検証は子プロセスを含む共通の最大8論理 CPU を守り、[実行規約](../AGENTS.md)に従う。隔離する成果物・検証 DB・ログは `F:/Seamless/` 以下で実行ごとに分ける。
 
-監査対象のベンチマークDLLはInfrastructure.Testsのビルドが出力する `AuditedBenchmarkPaths.txt` から解決する。ScalableのTsavorite試験はログ容量の設定を維持し、実ストアと同じ予約会計でoverflow pool・管理配列・alignmentを含む有限予算を確保する。
+監査対象のベンチマークDLLはInfrastructure.Testsのビルドが出力する `AuditedBenchmarkPaths.txt` から解決する。ScalableのPartitioned試験は、実ストアと同じ予約の計算で有限の予算を確保する。
 
 ## 旧テストの移行記録と再照合
 

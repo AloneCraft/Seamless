@@ -46,18 +46,18 @@ public sealed class SharedWhereProjectionTests{
     [Theory]
     [InlineData("HashSet","Create")]
     [InlineData("Set","CreateSet")]
-    public void TsavoriteSetKeepsDistinctProjectionResultsWhenTheSecondBranchReadsTemporaryStorage(string typeName,string createMethod){
+    public void PartitionedSetKeepsDistinctProjectionResultsWhenTheSecondBranchReadsTemporaryStorage(string typeName,string createMethod){
         var source=$$"""
             using System;
             using System.Linq;
             using Seamless.FLinq;
             using Seamless.Linq;
-            using Seamless.Collections.Tsavorite;
+            using Seamless.Collections.Partitioned;
             namespace Sample;
             public sealed class Container{
                 public static int[][] Run(){
                     using var owner=global::Seamless.Execution.Store.CreateMemory();
-                    using var values=owner.CreateTsavoriteHashSet<int>("data").{{createMethod}}();
+                    using var values=owner.CreatePartitionedHashSet<int>("data").{{createMethod}}();
                     foreach(var item in new[]{1,2,3,4}){values.Add(item);}
                     return Project(values);
                 }
@@ -69,7 +69,7 @@ public sealed class SharedWhereProjectionTests{
                 }
             }
             """;
-        var (compilation,generated)=ExecutableGeneration.Generate(source,"SharedWhereOnTsavorite"+typeName,1);
+        var (compilation,generated)=ExecutableGeneration.Generate(source,"SharedWhereOnPartitioned"+typeName,1);
         Assert.Contains("CreatePersistedSet<int>",generated);
         Assert.DoesNotContain("CompactSave",generated);
         ExecutableGeneration.Run(compilation,"Sample.Container",type=>{

@@ -7,13 +7,6 @@ internal sealed class NativeTestProgress:IDisposable{
     private readonly string phase;
     private readonly Stopwatch timer=Stopwatch.StartNew();
     private NativeTestProgress(string phase){this.phase=phase;this.Record("begin");}
-    internal static long SegmentBytes{
-        get{
-            var setting=Environment.GetEnvironmentVariable("TPCE_TEST_SEGMENT_BYTES");
-            if(setting is null){return 16L*1024*1024;}
-            return long.Parse(setting,System.Globalization.CultureInfo.InvariantCulture);
-        }
-    }
     internal static NativeTestProgress Measure(string phase)=>new(phase);
     internal static void StoreFiles(string backend,int attempt,Seamless.Execution.Store store){
         var count=Directory.EnumerateFiles(store.DirectoryPath!,"*",SearchOption.AllDirectories).LongCount();
@@ -21,7 +14,7 @@ internal sealed class NativeTestProgress:IDisposable{
     }
     private void Record(string state){
         using var process=Process.GetCurrentProcess();
-        Write(new{time=DateTimeOffset.UtcNow,this.phase,state,seconds=this.timer.Elapsed.TotalSeconds,cpuSeconds=process.TotalProcessorTime.TotalSeconds,handles=process.HandleCount,workingSet=process.WorkingSet64,segmentBytes=SegmentBytes});
+        Write(new{time=DateTimeOffset.UtcNow,this.phase,state,seconds=this.timer.Elapsed.TotalSeconds,cpuSeconds=process.TotalProcessorTime.TotalSeconds,handles=process.HandleCount,workingSet=process.WorkingSet64});
     }
     private static void Write(object value){
         var root=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT");

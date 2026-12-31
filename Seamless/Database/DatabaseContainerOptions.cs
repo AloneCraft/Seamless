@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>Table 実体の運用形態。</summary>
@@ -39,20 +37,20 @@ public sealed record DatabaseContainerOptions {
     public DatabaseStorageMode StorageMode { get; init; } = DatabaseStorageMode.Memory;
     /// <summary><see cref="DatabaseStorageMode.Storage"/> でテーブルログを配置するルートディレクトリ。未指定ならカレントディレクトリ配下のデータベース名。</summary>
     public string? StorageDirectory { get; init; }
-    public long IndexSize { get; init; } = Const.IndexSize;
-    public long PageSize { get; init; } = Const.PageSize;
-    public long SegmentSize { get; init; } = Const.SegmentSize;
-    public long MemorySize { get; init; } = Const.LogMemorySize;
-    /// <summary>Optional per-relation Tsavorite sizes keyed by the full database object name.</summary>
+    public long IndexSize { get; init; } = 64;
+    public long PageSize { get; init; } = 4096;
+    public long SegmentSize { get; init; } = 4096;
+    public long MemorySize { get; init; } = 8192;
+    /// <summary>Optional per-relation storage sizes keyed by the full database object name.</summary>
     public IReadOnlyDictionary<string,DatabaseTableStorageOptions> TableStorage { get; init; }=
         new Dictionary<string,DatabaseTableStorageOptions>(StringComparer.Ordinal);
-    /// <summary>DBが管理するTsavoriteの常駐配列、変更集合、シリアライズ、一時索引の共有メモリ上限。</summary>
+    /// <summary>DBが管理する表の常駐領域、変更集合、シリアライズ、一時索引の共有メモリ上限。</summary>
     public long ManagedMemoryLimitBytes { get; init; } = 256L<<20;
     /// <summary>DBが管理する変更集合と一時索引の共有一時ストレージ上限。</summary>
     public long TemporaryStorageLimitBytes { get; init; } = 16L<<30;
     /// <summary>一時資源の配置先。未指定ならDBの保存先またはOS一時領域を使う。</summary>
     public string? TemporaryDirectory { get; init; }
-    /// <summary>トランザクションのインメモリ変更量の上限。超過時はTsavorite一時ストアへ退避する。</summary>
+    /// <summary>トランザクションのインメモリ変更量の上限。超過時は一時ファイルへ退避する。</summary>
     public long TransactionMemoryLimit { get; init; } = 64L<<20;
     /// <summary>一つのqueryが使うworker数の上限。取引同士の並行方式とは独立し、host共通CPU枠にも従う。</summary>
     public int MaximumQueryWorkers{get;init;}=Math.Max(1,Environment.ProcessorCount);
@@ -79,6 +77,9 @@ public sealed record DatabaseContainerOptions {
 
 /// <summary>Storage sizing for one table.</summary>
 public sealed record DatabaseTableStorageOptions {
+    /// <summary>索引の1つの組に入れる見込みの行数と、組の大きさ。<see cref="IndexSize"/> は組の数。</summary>
+    internal const int RowsPerBucket=4;
+    internal const int BucketBytes=64;
     public long IndexSize { get; init; }
     public long PageSize { get; init; }
     public long SegmentSize { get; init; }

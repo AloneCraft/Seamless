@@ -3,7 +3,6 @@
     <Project Path="Seamless/Runtime.csproj" />
     <Project Path="Seamless/Database/Database.csproj" />
     <Project Path="Seamless/Database/OracleSyntax/OracleSyntax.csproj" />
-    <Project Path="Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
   </Folder>
   <Folder Name="/Main/SourceGenerator/">
     <Project Path="Seamless/Database/Generator/Generator.csproj" />
@@ -29,7 +28,7 @@
     <Project Path="Shared/Common/Common.shproj" />
     <Project Path="Shared/Scalable.Collections/Scalable.Collections.shproj" />
     <Project Path="Shared/Scalable.Persisted.Collections/Scalable.Persisted.Collections.shproj" />
-    <Project Path="Shared/Scalable.Tsavorite.Collections/Scalable.Tsavorite.Collections.shproj" />
+    <Project Path="Shared/Scalable.Partitioned.Collections/Scalable.Partitioned.Collections.shproj" />
     <Project Path="Shared/Benchmark.History/Benchmark.History.shproj" />
     <Project Path="Shared/UI.Core/UI.Core.shproj" />
     <Project Path="Shared/UI.Widgets/UI.Widgets.shproj" />
@@ -38,7 +37,7 @@
     <File Path="Shared/Common/Common.projitems" />
     <File Path="Shared/Scalable.Collections/Scalable.Collections.projitems" />
     <File Path="Shared/Scalable.Persisted.Collections/Scalable.Persisted.Collections.projitems" />
-    <File Path="Shared/Scalable.Tsavorite.Collections/Scalable.Tsavorite.Collections.projitems" />
+    <File Path="Shared/Scalable.Partitioned.Collections/Scalable.Partitioned.Collections.projitems" />
     <File Path="Shared/UI.Core/UI.Core.projitems" />
     <File Path="Shared/UI.Widgets/UI.Widgets.projitems" />
   </Folder>

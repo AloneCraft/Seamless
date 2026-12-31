@@ -590,7 +590,7 @@ public sealed partial class 実行ビューモデル:ObservableObject {
 
     /// <summary>
     /// 条件に一致する行が複数存在する場合は曖昧として null を返す(誤って別の行へ結果を紐付けないため)。
-    /// ジェネリック型違い(例: Tsavorite&lt;int&gt; / Tsavorite&lt;ClassInt32&gt;)で同名メソッドを持つ行が
+    /// ジェネリック型違い(例: Partitioned&lt;int&gt; / Partitioned&lt;ClassInt32&gt;)で同名メソッドを持つ行が
     /// 複数存在するケースで、型情報が欠落した結果/ジョブがどちらか一方へ誤配線されるのを防ぐ。
     /// </summary>
     private static ベンチマーク表行? 一意な候補行(IEnumerable<ベンチマーク表行> 候補一覧,Func<ベンチマーク表行,bool> 条件) {

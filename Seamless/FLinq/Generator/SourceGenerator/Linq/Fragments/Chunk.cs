@@ -22,7 +22,7 @@ internal class Chunk(int 番号,Enumerable source,string size):Enumerable(番号
     public override string GetEnumeratorExpression => RenderEnumeratorExpression(this.EnumeratorTypeName,source.GetEnumeratorExpression,size);
     public override string GetEnumeratorPrimaryConstructorParameters => $"TEnum {this.e}, int size";
     // yielded は「source を使い切った」旗。端数の最後のチャンクを返したあとの呼び出しで source をもう一度読まないために使う
-    // (Tsavorite の列挙子のように、使い切ったあとの MoveNext で最初から読み直すものがあり、チャンクが無限に出続ける)。
+    // (使い切ったあとの MoveNext で最初から読み直すものがあり、チャンクが無限に出続ける)。
     public override string GetEnumeratorFields => source.CanTryProvideSpan
         ? $$"""
             private int {{this.a}};

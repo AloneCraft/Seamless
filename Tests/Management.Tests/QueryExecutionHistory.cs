@@ -86,7 +86,7 @@ public sealed partial class QueryExecutionHistory{
         definition=Designer.ApplyQuery(definition,new("Fail","",DatabaseQueryKind.ScalarFunction,[],[],"int","throw new System.InvalidOperationException(\"do not persist this secret\");"));
         definition=Designer.ApplyQuery(definition,new("WithArgument","",DatabaseQueryKind.ScalarFunction,[],[new("id","int?")],"int","return id ?? -1;"));
         NativeWorkflow.Publish(service,owner,definition);
-        await service.ExecuteObjectAsync(owner,new("History","Value",[]));Assert.False(Directory.Exists(Path.Combine(root,"execution-history-tsavorite-v1")));
+        await service.ExecuteObjectAsync(owner,new("History","Value",[]));Assert.False(Directory.Exists(Path.Combine(root,"execution-history-v3")));
         var success=await service.ExecuteObjectAsync(owner,new("History","Value",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary});
         var argumentRun=await service.ExecuteObjectAsync(owner,new("History","WithArgument",[System.Text.Json.JsonSerializer.SerializeToElement<int?>(null)]){MeasurementMode=ObjectExecutionMeasurementMode.Profiled});
         Assert.Equal("do not persist this secret",(await Assert.ThrowsAsync<InvalidOperationException>(()=>service.ExecuteObjectAsync(owner,new("History","Fail",[]){MeasurementMode=ObjectExecutionMeasurementMode.Summary}))).Message);
@@ -105,7 +105,7 @@ public sealed partial class QueryExecutionHistory{
         var cancelled=Assert.Single(records.Items,entry=>entry.Observation.Outcome=="Cancelled").Observation;Assert.False(cancelled.IdentityResolved);Assert.Null(cancelled.Version);Assert.Null(cancelled.ArtifactHash);Assert.Equal("DatabaseGate",cancelled.Phase);
         var failed=Assert.Single((await service.QueryExecutionHistoryAsync(owner,new("definition","Fail"))).Items).Observation;
         Assert.Equal("Failed",failed.Outcome);Assert.Equal("InvalidOperationException",failed.ErrorCode);Assert.True(failed.IdentityResolved);
-        Assert.DoesNotContain("do not persist this secret",string.Join("",Directory.GetFiles(Path.Combine(root,"execution-history-tsavorite-v1"),"*",SearchOption.AllDirectories).Select(File.ReadAllText)));
+        Assert.DoesNotContain("do not persist this secret",string.Join("",Directory.GetFiles(Path.Combine(root,"execution-history-v3"),"*",SearchOption.AllDirectories).Select(File.ReadAllText)));
         Assert.Equal(7,(await service.ExecuteObjectAsync(owner,new("History","Value",[]))).Value!.Value.GetInt32());
         var viewer=new UserAccount("viewer","",[new("*",ManagementPermission.View)]);
         var argumentQuery=new QueryExecutionHistoryQuery("definition","WithArgument"){ExecutionId=argumentRun.Statistics!.ExecutionId};

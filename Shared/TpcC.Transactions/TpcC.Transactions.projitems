@@ -5,7 +5,7 @@
     <HasSharedItems>true</HasSharedItems>
     <SharedGUID>{15FE0C8C-EEC3-4841-A139-3E2A3083C7A3}</SharedGUID>
   </PropertyGroup>
-  <!-- 取引の処理。4 つの組み合わせ(Tsavorite/Persisted × 標準LINQ/FLinq)に取り込まれ、別名 TpcCDatabase・TpcCPartition・LinqInterceptAttribute だけが違う。 -->
+  <!-- 取引の処理。4 つの組み合わせ(Partitioned/Persisted × 標準LINQ/FLinq)に取り込まれ、別名 TpcCDatabase・TpcCPartition・LinqInterceptAttribute だけが違う。 -->
   <ItemGroup>
     <Compile Include="$(MSBuildThisFileDirectory)**\*.cs" />
   </ItemGroup>

@@ -26,7 +26,7 @@ $matrix=@(Get-Content -LiteralPath $MatrixFile -Raw|ConvertFrom-Json)
 Require ($matrix.Count -eq 4) 'Expected the four 10000/100000 x Memory/Storage cells'
 $keys=[Collections.Generic.HashSet[string]]::new()
 $allQueries=[Collections.Generic.List[object]]::new();$allMixed=[Collections.Generic.List[object]]::new();$resources=[Collections.Generic.List[object]]::new()
-$sourceHash=$null;$assemblyHash=$null;$tsavoriteHash=$null;$runnerHash=$null;$checkedInputs=0
+$sourceHash=$null;$assemblyHash=$null;$runtimeHash=$null;$runnerHash=$null;$checkedInputs=0
 $documentationChanges=[Collections.Generic.HashSet[string]]::new();$evidence=[Collections.Generic.List[object]]::new()
 $executableChanges=[Collections.Generic.List[object]]::new()
 $cache=Get-Content -LiteralPath (Join-Path (Split-Path $MatrixFile) 'comparison-build.json') -Raw|ConvertFrom-Json
@@ -46,11 +46,11 @@ foreach($cell in $matrix){
     Require ($spec.Rows -eq $report.Rows -and $spec.StorageMode -eq $report.StorageMode -and $spec.Stage -eq $report.Stage -and $spec.OperationsPerWorker -eq $report.OperationsPerWorker -and $spec.Repeats -eq 5) 'Specification differs'
     Require ($report.Repeats -eq 5 -and $report.OperationsPerWorker -eq 64 -and $report.Affinity -eq 255 -and $report.ProcessorCount -eq 8 -and $report.CpuCapacity -eq 8) 'Unexpected repetition, operations or CPU profile'
     Require ($report.IndexBytes -eq 2MB -and $report.LogLimitBytes -eq 32MB -and $report.HistoryLimitBytes -eq 24MB -and $report.OwnerBudgetBytes -eq 128MB) 'Resource profile differs'
-    Require ($report.QueryWorkerLimitIsCap -and $report.TsavoriteVersion -eq '2.2.5.0') 'Unexpected worker scope or package'
+    Require ($report.QueryWorkerLimitIsCap) 'Unexpected worker scope'
     $manifestFile=Join-Path $directory 'source-manifest.json'
     $manifestHash=(Get-FileHash -LiteralPath $manifestFile).Hash
     Require ($manifestHash -eq $report.SourceManifestSha256 -and $manifestHash -eq $spec.SourceManifestSha256) 'Source manifest hash differs'
-    if($null -eq $sourceHash){$sourceHash=$manifestHash;$assemblyHash=$report.AssemblySha256;$tsavoriteHash=$report.TsavoriteSha256;$runnerHash=$spec.RunnerSha256
+    if($null -eq $sourceHash){$sourceHash=$manifestHash;$assemblyHash=$report.AssemblySha256;$runtimeHash=$report.RuntimeSha256;$runnerHash=$spec.RunnerSha256
         $manifest=Get-Content -LiteralPath $manifestFile -Raw|ConvertFrom-Json -AsHashtable
         foreach($relative in $manifest.Keys){
             $frozen=Join-Path (Join-Path $cache.TaskRoot 'source') $relative
@@ -68,7 +68,7 @@ foreach($cell in $matrix){
             $checkedInputs++
         }
     }
-    Require ($sourceHash -eq $manifestHash -and $assemblyHash -eq $report.AssemblySha256 -and $tsavoriteHash -eq $report.TsavoriteSha256 -and $runnerHash -eq $spec.RunnerSha256) 'Matrix was not measured with one frozen build'
+    Require ($sourceHash -eq $manifestHash -and $assemblyHash -eq $report.AssemblySha256 -and $runtimeHash -eq $report.RuntimeSha256 -and $runnerHash -eq $spec.RunnerSha256) 'Matrix was not measured with one frozen build'
     Require ($cache.AssemblySha256 -eq $assemblyHash -and $cache.RunnerSha256 -eq $runnerHash -and $spec.BuildArtifact -eq $cache.Build.Task.artifactDirectory) 'Build identity differs'
     Require ((Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'Invoke-MvccComparison.ps1')).Hash -eq $runnerHash) 'Runner changed'
     foreach($generated in @(Get-Content -LiteralPath (Join-Path $directory 'generated-manifest.json') -Raw|ConvertFrom-Json)){
@@ -131,7 +131,7 @@ foreach($cell in $matrix){
     $evidence.Add([pscustomobject]@{Rows=$report.Rows;Storage=$report.StorageMode;Directory=$directory;Queries=$queryKeys.Count;Mixed=$mixedKeys.Count;Resources=$resourceKeys.Count})
 }
 Require ((Get-FileHash -LiteralPath (Join-Path $binaryDirectory 'ProductTransactions.dll')).Hash -eq $assemblyHash) 'Actual comparison assembly differs'
-Require ((Get-FileHash -LiteralPath (Join-Path $binaryDirectory 'Tsavorite.core.dll')).Hash -eq $tsavoriteHash) 'Actual Tsavorite assembly differs'
+Require ((Get-FileHash -LiteralPath (Join-Path $binaryDirectory 'Runtime.dll')).Hash -eq $runtimeHash) 'Actual runtime assembly differs'
 $querySummary=@($allQueries|Group-Object {$_.Rows,$_.Storage,$_.Sample.TransactionVersionDepth,$_.Sample.QueryWorkerLimit,$_.Sample.Query,$_.Sample.Flavor -join '/'}|ForEach-Object{
     $first=$_.Group[0];$sample=$first.Sample
     [pscustomobject]@{Rows=$first.Rows;Storage=$first.Storage;VersionDepth=$sample.TransactionVersionDepth;TransactionQueryWorkerLimit=$sample.QueryWorkerLimit;Query=$sample.Query;Flavor=$sample.Flavor;MedianMilliseconds=Median $_.Group.Sample.Milliseconds;MedianManagedAllocatedBytes=Median $_.Group.Sample.AllocatedBytes;Samples=$_.Count}
@@ -140,6 +140,6 @@ $mixedSummary=@($allMixed|Group-Object {$_.Rows,$_.Storage,$_.Sample.Mode,$_.Sam
     $first=$_.Group[0];$sample=$first.Sample;$attempts=($_.Group.Sample.Attempts|Measure-Object -Sum).Sum;$conflicts=($_.Group.Sample.Conflicts|Measure-Object -Sum).Sum
     [pscustomobject]@{Rows=$first.Rows;Storage=$first.Storage;Mode=$sample.Mode;ConcurrentTransactions=$sample.Concurrency;ReadPercent=$sample.ReadPercent;Hot=$sample.Hot;MedianSuccessfulTransactionsPerSecond=Median $_.Group.Sample.Throughput;MedianP95Milliseconds=Median $_.Group.Sample.P95;MedianP99Milliseconds=Median $_.Group.Sample.P99;ConflictRate=$conflicts/$attempts;PeakConcurrentBodies=($_.Group.Sample.PeakConcurrentBodies|Measure-Object -Maximum).Maximum;MedianManagedAllocatedBytes=Median $_.Group.Sample.AllocatedBytes;Samples=$_.Count}
 })
-$summary=[pscustomobject]@{Outcome='Passed';Format='product-mvcc-comparison-audit-v1';Utc=[DateTime]::UtcNow.ToString('O');SourceManifestSha256=$sourceHash;AssemblySha256=$assemblyHash;TsavoriteSha256=$tsavoriteHash;RunnerSha256=$runnerHash;CheckedFrozenInputs=$checkedInputs;CurrentExecutableInputsMatch=($executableChanges.Count -eq 0);ExecutableInputChanges=$executableChanges;DocumentationChanges=@($documentationChanges);Evidence=$evidence;Queries=$querySummary;Mixed=$mixedSummary;Resources=$resources;Limitations=@('Warm resident data; no cold-disk comparison','Worker setting is a cap for transaction queries; native uses its existing execution policy','Five query repetitions describe these samples, not a stable tail distribution','Managed allocation, owner reservations and cumulative process peak RSS are separate metrics','FilesAfterRun is post-disposal logical file length, not timed peak or physical disk allocation','Mixed throughput includes harness costs and has no automatic business retries')}
+$summary=[pscustomobject]@{Outcome='Passed';Format='product-mvcc-comparison-audit-v1';Utc=[DateTime]::UtcNow.ToString('O');SourceManifestSha256=$sourceHash;AssemblySha256=$assemblyHash;RuntimeSha256=$runtimeHash;RunnerSha256=$runnerHash;CheckedFrozenInputs=$checkedInputs;CurrentExecutableInputsMatch=($executableChanges.Count -eq 0);ExecutableInputChanges=$executableChanges;DocumentationChanges=@($documentationChanges);Evidence=$evidence;Queries=$querySummary;Mixed=$mixedSummary;Resources=$resources;Limitations=@('Warm resident data; no cold-disk comparison','Worker setting is a cap for transaction queries; native uses its existing execution policy','Five query repetitions describe these samples, not a stable tail distribution','Managed allocation, owner reservations and cumulative process peak RSS are separate metrics','FilesAfterRun is post-disposal logical file length, not timed peak or physical disk allocation','Mixed throughput includes harness costs and has no automatic business retries')}
 $summary|ConvertTo-Json -Depth 12|Set-Content -LiteralPath $OutputFile -Encoding utf8
 [pscustomobject]@{Outcome=$summary.Outcome;MatrixCells=$evidence.Count;QuerySamples=$allQueries.Count;MixedSamples=$allMixed.Count;ResourceSamples=$resources.Count;CheckedFrozenInputs=$checkedInputs;CurrentExecutableInputsMatch=$summary.CurrentExecutableInputsMatch;OutputFile=$OutputFile}

@@ -1,7 +1,5 @@
-using Seamless.Collections.Tsavorite;
 using Seamless.Database.Query;
 using Seamless.Execution;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>呼び出し時に実行済みとなるストアドプロシージャの結果。</summary>

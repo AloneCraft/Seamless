@@ -1,6 +1,6 @@
 using InlineDataAttribute=Benchmark.Dynamic.Worker.RegressionDataAttribute;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using Microsoft.CodeAnalysis;
@@ -228,7 +228,7 @@ public class InterceptorLanguageShapeTests(ITestOutputHelper output) {
         this.AssertIntercepted(result.GeneratedSource,nameof(QueryGroupByConsume));
         GeneratedSourceAssert.True(
             !result.GeneratedSource.Contains("LinqInterceptorFailure",StringComparison.Ordinal)
-            &&result.GeneratedSource.Contains("Tsavorite query lowered",StringComparison.Ordinal)
+            &&result.GeneratedSource.Contains("FLinq query lowered",StringComparison.Ordinal)
             // 列挙子のループで流す形(cv)か、根を直接回してグループを流す形(groupBuilder)。
             &&(result.GeneratedSource.Contains(".Consume(cv",StringComparison.Ordinal)
                 ||result.GeneratedSource.Contains("groupBuilder",StringComparison.Ordinal)),

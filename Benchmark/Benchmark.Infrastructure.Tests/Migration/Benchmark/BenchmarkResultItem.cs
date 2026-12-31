@@ -5,34 +5,34 @@ public sealed class ベンチマーク結果項目テスト {
     [Fact]
     public void 仕様確認01() {
         var 永続化 = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.Seamless永続化);
-        var Tsavorite = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitioned = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
 
         var 永続化結果 = new global::UI.ベンチマーク結果項目(保存結果を作成(
             永続化.右プロジェクト,
             "Benchmark.Persisted.Linq.Enumerable.LinqInt32",
             永続化.ID));
-        var Tsavorite結果 = new global::UI.ベンチマーク結果項目(保存結果を作成(
-            Tsavorite.右プロジェクト,
-            "Benchmark.Tsavorite.Linq.Enumerable.LinqInt32",
-            Tsavorite.ID));
+        var Partitioned結果 = new global::UI.ベンチマーク結果項目(保存結果を作成(
+            Partitioned.右プロジェクト,
+            "Benchmark.Partitioned.Linq.Enumerable.LinqInt32",
+            Partitioned.ID));
 
         Assert.Equal(global::UI.ベンチマークソースタブ.Seamless永続化,永続化結果.ソースタブ);
-        Assert.Equal(global::UI.ベンチマークソースタブ.SeamlessTsavorite,Tsavorite結果.ソースタブ);
+        Assert.Equal(global::UI.ベンチマークソースタブ.SeamlessPartitioned,Partitioned結果.ソースタブ);
     }
 
     [Fact]
     public void 仕様確認02() {
-        var Tsavorite = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitioned = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
 
         var 結果 = global::UI.ベンチマーク結果項目.失敗を作成(
             new global::UI.ベンチマークケース(
-                Tsavorite.右プロジェクト,
-                Tsavorite.右アセンブリ名,
-                "Benchmark.Tsavorite.Linq.Enumerable.LinqInt32",
+                Partitioned.右プロジェクト,
+                Partitioned.右アセンブリ名,
+                "Benchmark.Partitioned.Linq.Enumerable.LinqInt32",
                 "Aggregate_func"),
             new InvalidOperationException("boom"));
 
-        Assert.Equal(global::UI.ベンチマークソースタブ.SeamlessTsavorite,結果.ソースタブ);
+        Assert.Equal(global::UI.ベンチマークソースタブ.SeamlessPartitioned,結果.ソースタブ);
     }
 
     [Fact]

@@ -86,12 +86,8 @@ elif mode == 'native':
             shutil.copy2(flat, destination)
         elif flat.is_file() and digest(destination) != digest(flat):
             raise SystemExit('Conflicting tests native asset: ' + asset)
-    names = ('libnative_device.so', 'libnative_device_libaio.so', 'libbftree_garnet.so', 'libdiskann_garnet.so', 'liblua54.so')
-    for name in names:
-        if not (output / 'runtimes/linux-x64/native' / name).is_file():
-            raise SystemExit('Required tests native asset missing: ' + name)
     write(work / 'test-output.json', {'directory': str(output), 'dllSha256': digest(output / 'Management.Tests.dll'),
-          'depsSha256': digest(outputs[0]), 'native': [{'name': name, 'sha256': digest(output / 'runtimes/linux-x64/native' / name)} for name in names]})
+          'depsSha256': digest(outputs[0]), 'native': [{'name': name, 'sha256': digest(output / name)} for name in sorted(assets)]})
 elif mode == 'result':
     status, source_status, main_status = map(int, sys.argv[4:7])
     result = {'phase': phase, 'commandExitCode': status, 'sourceVerificationExitCode': source_status,

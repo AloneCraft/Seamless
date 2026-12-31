@@ -3295,7 +3295,7 @@ if({{arrayExprFod}}.Length==0) {
         // Direct span pipeline copy avoids runtime TryCopyTo for count-preserving chains.
         // Example: `int[] src; src.Select(static x=>x+1).ToArray()` emits
         // `var __pipelineSpan=__pipelineSrc.GetSpan();` and fills the destination by index.
-        // IEnumerable<T>, Tsavorite, and Persisted roots have no direct span expression, so
+        // IEnumerable<T>, Partitioned, and Persisted roots have no direct span expression, so
         // they keep the runtime fallback or backend-native scan path.
         builder.AppendLine($"{actualTypeName} {actualVariableName};");
         builder.AppendLine($"using(var {sourceName}={sourceExpression}) {{");

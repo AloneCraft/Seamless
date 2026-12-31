@@ -16,8 +16,8 @@
     <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\ConsumerExtensions.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\OptimizationSupport.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\PersistedConsumerExtensions.cs" Condition="'$(Persisted)'=='true'" />
-    <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\TsavoriteConsumerExtensions.cs" Condition="'$(Tsavorite)'=='true'" />
+    <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\PartitionedConsumerExtensions.cs" Condition="'$(Partitioned)'=='true'" />
     <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\PersistedBase.cs" Condition="'$(Persisted)'=='true'" />
-    <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\TsavoriteBase.cs" Condition="'$(Tsavorite)'=='true'" />
+    <Compile Include="$(MSBuildThisFileDirectory)TestInfrastructure\PartitionedBase.cs" Condition="'$(Partitioned)'=='true'" />
   </ItemGroup>
 </Project>

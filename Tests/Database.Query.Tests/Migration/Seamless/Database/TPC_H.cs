@@ -16,7 +16,7 @@ namespace Test.Seamless.Database.TPC_H {
         public readonly record struct NationNames(string Name);
     }
 
-    // 宣言的データベースコンテナ。Table 実体は DatabaseContainer 基底が Tsavorite ストアとして生成し、
+    // 宣言的データベースコンテナ。Table 実体は DatabaseContainer 基底が Partitioned の保存先として生成し、
     // 表はC#の戻り値型とメンバー名から推論する。ビュー・関数は TpchQueries に書く。
     // クエリ本体(Q01..Q22 と *Query メソッド)は通常の C# メソッドとして書き、呼び出し箇所で FLinq が展開する。
     [global::Seamless.FLinq.LinqIntercept(false)]

@@ -1,6 +1,6 @@
 namespace Benchmark.TpcC.Tests;
 public sealed class TpcCConsistency{
-    private static void WithDatabase(Core.TpcCScale scale,Action<Core.TsavoriteTpcCDatabase> action,Core.TpcCMode mode=Core.TpcCMode.Spec){
+    private static void WithDatabase(Core.TpcCScale scale,Action<Core.PartitionedTpcCDatabase> action,Core.TpcCMode mode=Core.TpcCMode.Spec){
         var (store,db)=TestDatabases.Load(scale,mode);
         try{
             action(db);

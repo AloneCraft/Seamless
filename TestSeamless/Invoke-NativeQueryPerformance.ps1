@@ -72,7 +72,7 @@ $storeRoot = Join-Path (Split-Path -Parent $PSScriptRoot) 'bin/nps'
 [IO.Directory]::CreateDirectory($storeRoot) | Out-Null
 $binaryDirectory = Split-Path -Parent $assemblyPath
 $binaries = @(
-    foreach ($name in @((Split-Path -Leaf $assemblyPath),'Database.dll','Runtime.dll','Tsavorite.core.dll')) {
+    foreach ($name in @((Split-Path -Leaf $assemblyPath),'Database.dll','Runtime.dll')) {
         $binary = Join-Path $binaryDirectory $name
         if (Test-Path -LiteralPath $binary -PathType Leaf) {
             @{Name=$name;Sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $binary).Hash}

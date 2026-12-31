@@ -64,7 +64,7 @@ function Add-StackWeight($stack,[double]$weight){
         if($frame -match 'ResourceBudget|ResourceReservation|CpuScheduler|Channel|Monitor.Wait|WaitHandle'){
             $phase='予約・同期・待機';break
         }
-        if($frame -match 'Tsavorite\.core|VersionedStore|ReadVisible|EnumerateVisible|NativeRecord'){
+        if($frame -match 'Collections\.Partitioned|VersionedStore|ReadVisible|EnumerateVisible|NativeRecord'){
             $phase='行読取り';break
         }
         if($frame -match 'QueryOrdering|EnumerableSorter|ArraySortHelper'){

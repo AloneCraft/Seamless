@@ -1,8 +1,6 @@
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 using Seamless.Database;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;

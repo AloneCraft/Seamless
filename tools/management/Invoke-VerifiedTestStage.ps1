@@ -189,7 +189,7 @@ try{
     $originalData=@{}
     try{
         if($IsolatedTestData){
-            # Tsavoriteのチェックポイントは深い階層を作るため、証跡先の長さから分離する。
+            # 保存先は深い階層を作るため、証跡先の長さから分離する。
             $dataRoot=Join-Path 'F:\Seamless' ('r'+[guid]::NewGuid().ToString('N').Substring(0,12))
             if(Test-Path -LiteralPath $dataRoot){throw 'The isolated test data directory already exists.'}
             $dataPaths=[ordered]@{}

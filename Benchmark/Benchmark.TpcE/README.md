@@ -1,14 +1,14 @@
 # Benchmark.TpcE
 
 TPC-E(証券取引の業務ベンチ、仕様 1.14.0)を模擬する、負荷試験と不具合探しのコンソールプログラム。
-Tsavorite上の標準 LINQ と FLinq へ同じデータと取引を流し、出力・書き込み・復旧後の状態を比較する。
+Partitioned上の標準 LINQ と FLinq へ同じデータと取引を流し、出力・書き込み・復旧後の状態を比較する。
 
 | 略称 | 保存先 | LINQ |
 |---|---|---|
-| TL | Tsavorite | 標準 LINQ |
-| TF | Tsavorite | FLinq |
-| VL | 版付きTsavorite(共通MVCC) | 標準 LINQ |
-| VF | 版付きTsavorite(共通MVCC) | FLinq |
+| TL | Partitioned | 標準 LINQ |
+| TF | Partitioned | FLinq |
+| VL | 版付きPartitioned(共通MVCC) | 標準 LINQ |
+| VF | 版付きPartitioned(共通MVCC) | FLinq |
 
 既定と`--variants all`はTL/TFを選ぶ。VL/VFは明示選択する。
 例えば`--variants TL,VL,VF --customers 12 --transactions 32 --warmup 0 --save-every 16 --reopen-every 1 --memory-mb 128`で、小さいデータを使って従来方式と共通MVCCを比較できる。
@@ -97,7 +97,7 @@ JIT の最適化が落ち着くまでの最初の `--warmup` 件は集計から�
 
 - `Benchmark.TpcE.Core`: 行型・キー型、33 表と 18 本の副索引、合成データ生成、運転側(CE・MEE・DM)、2 通りを交互に流す実行器、強制終了の検査、計測。
 - `Shared/TpcE.Transactions`(共有プロジェクト): 12 取引の処理。LINQ は `*Queries` にだけ書き、`*Frames` から呼ぶ。
-- `Benchmark.TpcE.{Tsavorite,Persisted}.{Linq,FLinq}`: 共有の取引コードを別名 2 つ(`TpcEDatabase` と `LinqInterceptAttribute`)だけ変えて 4 回コンパイルする。
+- `Benchmark.TpcE.{Partitioned,Persisted}.{Linq,FLinq}`: 共有の取引コードを別名 2 つ(`TpcEDatabase` と `LinqInterceptAttribute`)だけ変えて 4 回コンパイルする。
 - `Benchmark.TpcE.Tests`: ベンチ自体のテスト(CI には入れていない)。
 
 ```bash
@@ -117,7 +117,7 @@ dotnet test Benchmark/Benchmark.TpcE.Tests -c Release -m:1
 `Work/TpcE/found-bugs.md` に再現手順つきで記録している(Work/qa への登録前のメモ)。
 
 - FLinq: ラムダの中の入れ子の LINQ が外側のメソッド引数を使うと、生成コードが CS0103 になる。ベンチ側は外側をループにして回避している。
-- Tsavorite: セクター境界がログのレコードを分割すると、次の復元で NullReferenceException になる(`CollectionStore.FlushLogToSectorBoundary`)。修正済みで、再発を強制終了の検査が見張る。
+- Partitioned: セクター境界がログのレコードを分割すると、次の復元で NullReferenceException になる(`CollectionStore.FlushLogToSectorBoundary`)。修正済みで、再発を強制終了の検査が見張る。
 
 ## 既知の回避
 

@@ -1,8 +1,6 @@
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using Seamless.Collections.Tsavorite;
 using Seamless.Database.Rdbms;
-using Tsavorite.core;
 
 namespace Seamless.Database.Transfer;
 
@@ -30,11 +28,7 @@ public static class GeneratedDatabaseLoader{
 
     internal static long MemoryLimit(int tableCount,IEnumerable<DatabaseTableStorageOptions> tableStorage){
         const long perTableAllowance=16L<<20;
-        const long sectorBytes=4096;
-        var measured=tableStorage.Sum(static storage=>{
-            var indexBytes=checked(storage.IndexSize*KVSettings.HashBucketSizeBytes);
-            return TsavoriteMemoryAccounting.Required(indexBytes,TsavoriteMemoryAccounting.OverflowBytes(0,indexBytes),storage.MemorySize,storage.PageSize,sectorBytes,2);
-        });
+        var measured=tableStorage.Sum(static storage=>checked(storage.IndexSize*DatabaseTableStorageOptions.BucketBytes+storage.MemorySize));
         return Math.Max(256L<<20,checked((64L<<20)+tableCount*perTableAllowance+measured));
     }
 

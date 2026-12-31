@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>生成レコードの SQL 計算列を識別する。永続値は通常のフィールド codec で保存する。</summary>

@@ -34,7 +34,7 @@ public sealed class CommonFunctions{
             do{
                 trace=await service.QueryTraceAsync(owner,new("numbers","numbers",stream.TraceExecutionId),deadline.Token);
                 if(trace.InvalidFiles>0){
-                    var directory=Path.Combine(store.Root,"query-trace-tsavorite-v1");var periods=new ExecutionHistoryPeriods(directory,store.ResourceBudget,"Trace");
+                    var directory=Path.Combine(store.Root,"query-trace-v3");var periods=new ExecutionHistoryPeriods(directory,store.ResourceBudget,"Trace");
                     foreach(var period in Directory.EnumerateDirectories(directory,"period-*")){_=periods.ReadRows(period,deadline.Token);}
                 }
                 if(!trace.Frames.Any(frame=>frame.Kind=="Completed")){await Task.Delay(25,deadline.Token);}

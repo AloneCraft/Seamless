@@ -1,6 +1,7 @@
 using Seamless.Execution;
+using Seamless.Collections.Partitioned;
 using ExecutionStore=Seamless.Execution.Store;
-using IntSet=Seamless.Collections.Tsavorite.HashSet<int>;
+using IntSet=Seamless.Collections.Partitioned.HashSet<int>;
 using Seamless.Linq;
 using Seamless.TestKit;
 using Enumerable=System.Linq.Enumerable;
@@ -79,10 +80,9 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
         using var profiler=QueryProfiler.Begin();
         try{
             using var input=ExecutionStore.CreateTemporary(temporaryDirectory:Path.Combine(root,"input"),parentBudget:host);
-            using var source=input.CreateTsavoriteHashSet<int>("items",new(){IndexSize=8192,PageSize=4096,SegmentSize=1048576,LogMemorySize=1048576},count);
+            using var source=input.CreatePartitionedHashSet<int>("items",count);
             using var rows=source.Create();
             for(var i=0;i<count;i++){rows.Add(i);}
-            source.Store.Log.FlushAndEvict(true);
             var limits=new StoreLimits();
             placement.Publish(new([
                 new(input.DirectoryPath!,"local",["disk-a"],null,0),
@@ -90,9 +90,9 @@ public sealed class ScopedQuery(Xunit.Abstractions.ITestOutputHelper output){
                 new(whereDefault,"local",["disk-a"],null,0),
                 new(alternate,"remote",["disk-b"],alternate,long.MaxValue)
             ],[
-                new("GroupBy","distinct-prefix","local","remote",count,true,memory){Calibration=calibration},
-                new("SharedWhere","probe","local","remote",count,true,limits.MemoryBytes),
-                new("SharedWhere","x > 512|checked(x + 1)|x * 2","local","remote",count,true,limits.MemoryBytes){Calibration=calibration}
+                new("GroupBy","distinct-prefix","local","remote",count,false,memory){Calibration=calibration},
+                new("SharedWhere","probe","local","remote",count,false,limits.MemoryBytes),
+                new("SharedWhere","x > 512|checked(x + 1)|x * 2","local","remote",count,false,limits.MemoryBytes){Calibration=calibration}
             ]));
             using(var scope=new Scope(new(){TemporaryDirectory=normal,MemoryLimitBytes=memory,TemporaryStorageLimitBytes=disk,ParentBudget=host})){
                 var selected=0;

@@ -18,7 +18,6 @@
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="MemoryPack" />
-    <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" />
     <PackageReference Include="xunit.assert" />
   </ItemGroup>
@@ -27,16 +26,4 @@
     <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
     <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" />
   </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="../../Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
-    <Reference Include="Garnet.common">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-    <Reference Include="Tsavorite.devices.AzureStorageDevice">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-  </ItemGroup>
-  <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" />
 </Project>

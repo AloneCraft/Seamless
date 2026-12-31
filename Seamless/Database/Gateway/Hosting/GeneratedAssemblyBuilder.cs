@@ -20,7 +20,7 @@ public sealed record GeneratedAssemblyBuildOptions(string WorkingDirectory,strin
 public sealed partial class GeneratedAssemblyBuilder{
     internal static string[] RuntimeReferences()=>Directory.EnumerateFiles(AppContext.BaseDirectory,"*.dll").Where(static path=>{
         var name=Path.GetFileName(path);
-        return name.StartsWith("MemoryPack",StringComparison.Ordinal)||name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll" or "Tsavorite.core.dll" or "Garnet.common.dll" or "Tsavorite.devices.AzureStorageDevice.dll";
+        return name.StartsWith("MemoryPack",StringComparison.Ordinal)||name is "Runtime.dll" or "Database.dll" or "Client.dll" or "Server.dll";
     }).ToArray();
 
     private readonly GeneratedAssemblyBuildOptions options;

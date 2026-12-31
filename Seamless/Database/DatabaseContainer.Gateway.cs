@@ -1,17 +1,17 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 using Seamless.Transactions;
 using global::System.Linq;
 
 namespace Seamless.Database;
 
 public abstract partial class DatabaseContainer{
+    /// <summary>主キーを保存の形にしたときの、受け付ける長さの上限(バイト)。</summary>
+    internal const int MaximumKeyBytes=1022;
     internal void CheckGatewayInlineKey<TKey>(string table,TKey key){
         if(this.Options.GatewayProfile is null){return;}
         var length=this.executionResources.Codecs.Get<TKey>().GetEncodedLength(key);
-        if(length>RecordDataHeader.MaximumInlineKeySize){
+        if(length>MaximumKeyBytes){
             throw new global::Seamless.Database.Query.SqlQueryException(
-                $"The encoded key for '{table}' requires {length} bytes. The storage format can hold up to {RecordDataHeader.MaximumInlineKeySize} bytes.",40515);
+                $"The encoded key for '{table}' requires {length} bytes. The storage format can hold up to {MaximumKeyBytes} bytes.",40515);
         }
     }
 

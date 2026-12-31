@@ -156,7 +156,6 @@ public static class ProfileResolver{
         return new(requested,Profile.Minimum,"Minimum",MinimumVersion,selected,reason,[]);
     }
     public static ProfileSettings Minimum(string backend)=>backend switch{
-        "Tsavorite"=>new(){IndexBytes=64,PageBytes=4096,SegmentBytes=4096,LogMemoryBytes=8192,MutableFraction=1},
         "Persisted"=>new(){InitialCapacity=16,InitialDataBytes=4096},
         _=>throw new ArgumentException("Unknown storage backend.",nameof(backend)),
     };

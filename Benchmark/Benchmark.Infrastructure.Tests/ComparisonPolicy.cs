@@ -2,7 +2,7 @@ namespace Benchmark.Infrastructure.Tests;
 
 public sealed class ComparisonPolicy{
     [Fact]public void Compare(){
-        var conditions=new Conditions("sum","input",100,"Int32","Tsavorite","Memory","FLinq","All","{}","{}","environment");
+        var conditions=new Conditions("sum","input",100,"Int32","Partitioned","Memory","FLinq","All","{}","{}","environment");
         Measurement Make(params double[] times)=>Measurement.Create("a","run",conditions,"digest",times.Select(time=>new Sample(time,1,0)).ToArray());
         var stable=Make(100,100,100,100,100,100,100);
         var noisy=Make(1,10,50,100,200,1000,10000);

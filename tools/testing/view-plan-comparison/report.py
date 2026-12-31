@@ -136,9 +136,9 @@ def report(ref, sql, native, dest, paired=None, costed=None, evidence=None, grap
         for path in io.glob("*/native-query-performance-*/measurements.txt"):
             view_io={}
             for line in path.read_text(encoding="utf-8-sig").splitlines():
-                m=re.match(r"^\S+ (.+?) native-scan-io iterators=(\d+) device-page-reads=(\d+) device-page-read-bytes=(\d+) frame-wait-ms=([.\d]+) sequential-iterators=(\d+)",line)
+                m=re.match(r"^\S+ (.+?) native-scan-io iterators=(\d+) device-page-reads=(\d+) device-page-read-bytes=(\d+) frame-wait-ms=([.\d]+)(?: sequential-iterators=(\d+))?",line)
                 if m:
-                    view_io[m[1]]=dict(iterators=int(m[2]),pageReads=int(m[3]),bytes=int(m[4]),frameWaitMs=float(m[5]),sequential=int(m[6]),source=str(path))
+                    view_io[m[1]]=dict(iterators=int(m[2]),pageReads=int(m[3]),bytes=int(m[4]),frameWaitMs=float(m[5]),sequential=int(m[6] or 0),source=str(path))
                 m=re.match(r"^\S+ (.+?) native-scan-cost .* completed=(True|False)",line)
                 if m and m[1] in view_io:
                     view_io[m[1]]["completed"]=m[2]=="True"

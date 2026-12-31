@@ -271,10 +271,10 @@ static class 複数実装計測 {
 
     /// <summary>
     /// 理想版の具象型名。単一演算子は FLinq の型名の FLinq を Ideal に置き換える(例 ….List.FLinq.FLinqInt32 → ….List.Ideal.IdealInt32)。
-    /// 複合連鎖は型名が同じ(アセンブリだけ違う)。保存層(Persisted/Tsavorite)には理想版が無いので null。
+    /// 複合連鎖は型名が同じ(アセンブリだけ違う)。保存層(Persisted/Partitioned)には理想版が無いので null。
     /// </summary>
     public static string? 理想型名(ベンチマークソースタブ定義 タブ,string FLinq型名) {
-        if(FLinq型名.Contains("Persisted",StringComparison.Ordinal)||FLinq型名.Contains("Tsavorite",StringComparison.Ordinal)) {
+        if(FLinq型名.Contains("Persisted",StringComparison.Ordinal)||FLinq型名.Contains("Partitioned",StringComparison.Ordinal)) {
             return null;
         }
         if(タブ.ID.StartsWith("Optimization.",StringComparison.Ordinal)) {

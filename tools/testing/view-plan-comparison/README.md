@@ -6,7 +6,7 @@
 
 入力定義は `calibration-database.sql`、候補IDと照合条件は `calibration-cases.json`。試行0を除いた8回を集計するには、終了記録に対応した `measurements.txt` を `calibration_fixture_report.py <measurements.txt> <summary.json>` に渡す。未実行、計時の欠落、全行不一致は集計に表示される。
 
-整数の内結合条件を右表の入力へ移す対照は `calibration-product` で生成する。現在のReleaseから Database.dll、Runtime.dll、Seamless.FLinq.Generator.dll、Garnet.common.dll、Tsavorite.core.dll、Tsavorite.devices.AzureStorageDevice.dll を生成先の `product` に固定し、SHA-256を `product.sha256` に記録する。専用枠で無効・有効・有効再試行・無効再試行の順に、選択率を変えた3ビューの全結果を照合する。出力された生成式の条件位置と、同じビルドの無効時の経過時間を採否に使う。
+整数の内結合条件を右表の入力へ移す対照は `calibration-product` で生成する。現在のReleaseから Database.dll、Runtime.dll、Seamless.FLinq.Generator.dll を生成先の `product` に固定し、SHA-256を `product.sha256` に記録する。専用枠で無効・有効・有効再試行・無効再試行の順に、選択率を変えた3ビューの全結果を照合する。出力された生成式の条件位置と、同じビルドの無効時の経過時間を採否に使う。
 
 主キー探索は同じ固定方法で `calibration-lookup`（左外部結合）、`calibration-inner-lookup`（内結合と出力条件）、`calibration-physical-lookup`（外側基表そのものが64・8,192・32,768行）を選べる。定常試行後に別実行で採る `*.lookup-routes.json` と走査計器を確認し、スイッチが入っていても実経路が得られなかった試行を探索ありとして集計しない。テスト用ランチャーが生成時にコピーした `calibration-database.sql` を試験入力の正本とする。
 

@@ -3,7 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ProductTransactions;
-using Seamless.Collections.Tsavorite;
+using static Seamless.Collections.Partitioned.StoreExtensions;
 using Seamless.Database;
 using Seamless.Execution;
 using Seamless.Transactions;
@@ -138,7 +138,7 @@ internal sealed partial class Program{
         root=Path.GetFullPath(root);
         report=Path.GetFullPath(report);
         if(Path.GetPathRoot(root)!="F:\\"||Path.GetPathRoot(report)!="F:\\"||rows is not (4096 or 16384)
-            ||provider is not ("Array" or "List" or "Tsavorite" or "Persisted")||flavor is not ("FLinq" or "Linq")){
+            ||provider is not ("Array" or "List" or "Partitioned" or "Persisted")||flavor is not ("FLinq" or "Linq")){
             throw new ArgumentException("Invalid carrier comparison profile.");
         }
         if(Directory.Exists(root)&&Directory.EnumerateFileSystemEntries(root).Any()){
@@ -160,9 +160,10 @@ internal sealed partial class Program{
         }else{
             var storeOptions=new StoreOptions{Growth=new global::Seamless.Execution.Growth.Policy<global::Seamless.Execution.Growth.Fixed>()};
             using var owner=Store.CreateMemory(new StoreLimits{MemoryBytes=64L<<20,DiskBytes=64L<<20},options:storeOptions);
-            using var set=owner.CreateTsavoriteSet<int,Row>("rows",new(){IndexSize=2L<<20,PageSize=65536,SegmentSize=4L<<20,LogMemorySize=4L<<20},rows).Create();
+            using var data=owner.CreatePartitionedSet<int,Row>("rows",rows);
+            using var set=data.Create();
             foreach(var id in input){set.Add(new(id,InitialBalance(id)));}
-            await Measure(()=>OrderedComparisonQueries.TsavoriteCarrier(set),
+            await Measure(()=>OrderedComparisonQueries.PartitionedCarrier(set),
                 ()=>set.Select(static row=>new{row.Id,Value=row.Id*257L}).OrderBy(static item=>item.Id).Select(static item=>item.Value).ToArray());
         }
 

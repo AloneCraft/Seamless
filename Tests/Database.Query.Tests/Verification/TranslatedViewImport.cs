@@ -428,22 +428,16 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                 }
 
                 async Task ProfileNative(long expectedRows){
-                    long pageReads=0,pageReadBytes=0,frameWaitTicks=0,scanIterators=0,sequentialIterators=0;
+                    long scans=0;
                     using var ioListener=new ActivityListener{
-                        ShouldListenTo=static source=>source.Name is "Tsavorite.ScanPageIo" or "Tsavorite.SequentialLogScan",
+                        ShouldListenTo=static source=>source.Name=="Seamless.ScanTimeline",
                         Sample=static (ref ActivityCreationOptions<ActivityContext> _)=>ActivitySamplingResult.AllData,
                         ActivityStopped=activity=>{
-                            if(activity.Source.Name=="Tsavorite.SequentialLogScan"){
-                                Interlocked.Increment(ref sequentialIterators);
-                                return;
-                            }
-                            Interlocked.Increment(ref scanIterators);
-                            Interlocked.Add(ref pageReads,(long)activity.GetTagItem("page.reads")!);
-                            Interlocked.Add(ref pageReadBytes,(long)activity.GetTagItem("page.read.bytes")!);
-                            Interlocked.Add(ref frameWaitTicks,(long)activity.GetTagItem("frame.wait.ticks")!);
+                            Interlocked.Increment(ref scans);
                         },
                     };
                     ActivitySource.AddActivityListener(ioListener);
+                    using var reads=global::Seamless.Execution.QueryStorageReadProbe.Begin();
                     long enumerationTicks=0,valueReadTicks=0,diagnosticRows=0,enumerationAllocatedBytes=0;
                     using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(120));
                     var completed=true;
@@ -452,7 +446,9 @@ public sealed class TranslatedViewImport(ITestOutputHelper output){
                     }catch(OperationCanceledException) when(timeout.IsCancellationRequested){
                         completed=false;
                     }
-                    Record($"{workload} native-scan-io iterators={scanIterators} device-page-reads={pageReads} device-page-read-bytes={pageReadBytes} frame-wait-ms={Stopwatch.GetElapsedTime(0,frameWaitTicks).TotalMilliseconds:F3} sequential-iterators={sequentialIterators}");
+                    var read=reads.Snapshot().Groups;
+                    reads.Dispose();
+                    Record($"{workload} native-scan-io iterators={scans} device-page-reads={read.Sum(static group=>group.Requests)} device-page-read-bytes={read.Sum(static group=>group.CompletedBytes)} frame-wait-ms={read.Sum(static group=>group.CompletionMilliseconds):F3}");
                     Record($"{workload} native-scan-cost rows={diagnosticRows} enumeration-ms={Stopwatch.GetElapsedTime(0,enumerationTicks).TotalMilliseconds:F3} value-read-ms={Stopwatch.GetElapsedTime(0,valueReadTicks).TotalMilliseconds:F3} allocated-bytes={enumerationAllocatedBytes} completed={completed}");
                     if(completed){Assert.Equal(expectedRows,diagnosticRows);}
                     ioListener.Dispose();

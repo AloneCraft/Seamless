@@ -111,7 +111,7 @@ internal sealed class OrderedComparisonQueries{
     internal static long[] ListCarrier(List<int> rows)=>rows.Select(static id=>new{Id=id,Value=id*257L})
         .OrderBy(static item=>item.Id).Select(static item=>item.Value).ToArray();
     [LinqIntercept(true)]
-    internal static long[] TsavoriteCarrier(global::Seamless.Collections.Tsavorite.Set<int,Row> rows)=>rows
+    internal static long[] PartitionedCarrier(global::Seamless.Collections.Partitioned.Set<int,Row> rows)=>rows
         .Select(static row=>new{row.Id,Value=row.Id*257L}).OrderBy(static item=>item.Id).Select(static item=>item.Value).ToArray();
     [LinqIntercept(true)]
     internal static long[] PersistedCarrier(global::Seamless.Collections.Persisted.Set<int> rows)=>rows

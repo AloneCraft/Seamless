@@ -5,8 +5,8 @@ public sealed class ベンチマークプロバイダー2系列表示 {
     [Theory,Trait("Category","BenchmarkUI")]
     [InlineData(global::UI.ベンチマークソースタブ.Seamless永続化,"Persisted(Seamless)","Seamless.Persisted.FLinq","Seamless.Persisted.ValueLinq","Persisted(Seamless)")]
     [InlineData(global::UI.ベンチマークソースタブ.System永続化,"Persisted(System)","Seamless.Persisted.IEnumerable.FLinq","Seamless.Persisted.Linq","Persisted(System)")]
-    [InlineData(global::UI.ベンチマークソースタブ.SeamlessTsavorite,"Tsavorite(Seamless)","Seamless.Tsavorite.FLinq","Seamless.Tsavorite.ValueLinq","Tsavorite(Seamless)")]
-    [InlineData(global::UI.ベンチマークソースタブ.SystemTsavorite,"Tsavorite(System)","Seamless.Tsavorite.IEnumerable.FLinq","Seamless.Tsavorite.Linq","Tsavorite(System)")]
+    [InlineData(global::UI.ベンチマークソースタブ.SeamlessPartitioned,"Partitioned(Seamless)","Seamless.Partitioned.FLinq","Seamless.Partitioned.ValueLinq","Partitioned(Seamless)")]
+    [InlineData(global::UI.ベンチマークソースタブ.SystemPartitioned,"Partitioned(System)","Seamless.Partitioned.IEnumerable.FLinq","Seamless.Partitioned.Linq","Partitioned(System)")]
     public void プロバイダータブはFLinqと対象Enumerableの二列比較に分割される(global::UI.ベンチマークソースタブ タブ,string タブ名,string 左プロジェクト,string 右プロジェクト,string 右見出し) {
         var 定義=global::UI.ベンチマークソースタブ一覧.取得(タブ);
 
@@ -23,8 +23,8 @@ public sealed class ベンチマークプロバイダー2系列表示 {
     [Theory,Trait("Category","BenchmarkUI")]
     [InlineData(global::UI.ベンチマークソースタブ.Seamless永続化)]
     [InlineData(global::UI.ベンチマークソースタブ.System永続化)]
-    [InlineData(global::UI.ベンチマークソースタブ.SeamlessTsavorite)]
-    [InlineData(global::UI.ベンチマークソースタブ.SystemTsavorite)]
+    [InlineData(global::UI.ベンチマークソースタブ.SeamlessPartitioned)]
+    [InlineData(global::UI.ベンチマークソースタブ.SystemPartitioned)]
     public void プロバイダータブはFLinq列にだけシェアを表示する(global::UI.ベンチマークソースタブ タブ) {
         var 定義=global::UI.ベンチマークソースタブ一覧.取得(タブ);
         var ケース一覧=定義.プロジェクト順.ToDictionary(

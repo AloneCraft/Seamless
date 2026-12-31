@@ -5,7 +5,6 @@
     <Project Path="Seamless/Database/Server/Server.csproj" />
     <Project Path="Seamless/Database/Client/Client.csproj" />
     <Project Path="Seamless/Database/OracleSyntax/OracleSyntax.csproj" />
-    <Project Path="Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
   </Folder>
   <Folder Name="/Main/SourceGenerator/">
     <Project Path="Seamless/Database/Generator/Generator.csproj" />

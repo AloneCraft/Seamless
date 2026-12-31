@@ -20,8 +20,8 @@ internal static class BenchmarkTabStorage {
         new("System.List","List",["FLinq","ZLinq",理想見出し]),
         new("Seamless.Persisted.Seamless","Persisted(Seamless)",["FLinq","Persisted(Seamless)"]),
         new("Seamless.Persisted.System","Persisted(System)",["FLinq","Persisted(System)"]),
-        new("Seamless.Tsavorite.Seamless","Tsavorite(Seamless)",["FLinq","Tsavorite(Seamless)"]),
-        new("Seamless.Tsavorite.System","Tsavorite(System)",["FLinq","Tsavorite(System)"]),    ];
+        new("Seamless.Partitioned.Seamless","Partitioned(Seamless)",["FLinq","Partitioned(Seamless)"]),
+        new("Seamless.Partitioned.System","Partitioned(System)",["FLinq","Partitioned(System)"]),    ];
 
     internal static IReadOnlyList<string> 表名一覧 => 定義一覧.Select(static 定義 => 定義.表名).ToArray();
     internal static IReadOnlyList<string> ビュー名一覧 => 定義一覧.Select(static 定義 => 定義.表名+"View").ToArray();

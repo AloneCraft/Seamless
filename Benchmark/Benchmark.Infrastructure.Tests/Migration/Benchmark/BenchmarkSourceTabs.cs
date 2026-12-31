@@ -4,20 +4,20 @@ public sealed class ベンチマークソースタブテスト {
     [Fact]
     public void 仕様確認01() {
         Assert.Equal(
-            ["書き換え","パイプライン融合","述語プッシュダウン","射影融合","Array","IEnumerable","Range","List","Persisted(Seamless)","Persisted(System)","Tsavorite(Seamless)","Tsavorite(System)"],
+            ["書き換え","パイプライン融合","述語プッシュダウン","射影融合","Array","IEnumerable","Range","List","Persisted(Seamless)","Persisted(System)","Partitioned(Seamless)","Partitioned(System)"],
             global::UI.ベンチマークソースタブ一覧.標準全て.Select(static タブ => タブ.表示名));
         Assert.Equal(
-            ["Optimization.Rewrite","Optimization.PipelineFusion","Optimization.PredicatePushdown","Optimization.ProjectionMerge","System.Array","System.Collections.Generic.IEnumerable<>","System.Range","System.List","Seamless.Persisted.Seamless","Seamless.Persisted.System","Seamless.Tsavorite.Seamless","Seamless.Tsavorite.System"],
+            ["Optimization.Rewrite","Optimization.PipelineFusion","Optimization.PredicatePushdown","Optimization.ProjectionMerge","System.Array","System.Collections.Generic.IEnumerable<>","System.Range","System.List","Seamless.Persisted.Seamless","Seamless.Persisted.System","Seamless.Partitioned.Seamless","Seamless.Partitioned.System"],
             global::UI.ベンチマークソースタブ一覧.標準全て.Select(static タブ => タブ.ID));
     }
 
     [Fact]
     public void 仕様確認02() {
         Assert.Equal(
-            ["Persisted.Set","Tsavorite.Set","Persisted.Dictionary","Tsavorite.Dictionary","Persisted.List"],
+            ["Persisted.Set","Partitioned.Set","Persisted.Dictionary","Partitioned.Dictionary","Persisted.List"],
             global::UI.ベンチマークソースタブ一覧.スケーラブル全て.Select(static タブ => タブ.表示名));
         Assert.Equal(
-            ["Scalable.Persisted.Set","Scalable.Tsavorite.Set","Scalable.Persisted.Dictionary","Scalable.Tsavorite.Dictionary","Scalable.Persisted.List"],
+            ["Scalable.Persisted.Set","Scalable.Partitioned.Set","Scalable.Persisted.Dictionary","Scalable.Partitioned.Dictionary","Scalable.Persisted.List"],
             global::UI.ベンチマークソースタブ一覧.スケーラブル全て.Select(static タブ => タブ.ID));
     }
 
@@ -39,11 +39,11 @@ public sealed class ベンチマークソースタブテスト {
     [Fact]
     public void 仕様確認05() {
         var 永続化 = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.Seamless永続化);
-        var Tsavorite = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitioned = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
 
         Assert.Equal(永続化,global::UI.ベンチマークソースタブ一覧.プロジェクトから取得を試みる(永続化.右プロジェクト));
         Assert.Equal(永続化,global::UI.ベンチマークソースタブ一覧.プロジェクトとアセンブリから取得を試みる(永続化.右プロジェクト,永続化.右アセンブリ名));
-        Assert.Equal(Tsavorite,global::UI.ベンチマークソースタブ一覧.プロジェクトとアセンブリから取得を試みる(Tsavorite.右プロジェクト,Tsavorite.右アセンブリ名));
+        Assert.Equal(Partitioned,global::UI.ベンチマークソースタブ一覧.プロジェクトとアセンブリから取得を試みる(Partitioned.右プロジェクト,Partitioned.右アセンブリ名));
         Assert.Null(global::UI.ベンチマークソースタブ一覧.プロジェクトとアセンブリから取得を試みる(永続化.右プロジェクト,"Wrong.Assembly"));
         Assert.Throws<InvalidDataException>(() => global::UI.ベンチマークソースタブ一覧.プロジェクトとアセンブリから取得(永続化.右プロジェクト,"Wrong.Assembly"));
     }

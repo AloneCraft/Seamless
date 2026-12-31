@@ -223,7 +223,6 @@ public abstract class RandomAccessList<T>:IReadOnlyList<T>, IDisposable, IPersis
 
     //public abstract void Add(scoped ReadOnlySpan<byte> item);
 
-    //public abstract void Add(global::Tsavorite.core.SpanByte item);
 
     public bool Remove() {
         this.ThrowIfDisposed();

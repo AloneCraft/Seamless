@@ -2,7 +2,7 @@
 
 実行プロジェクトは `Benchmark/Experiments/Experiments.csproj`。`-p:ExperimentMode=ProductTransactions` でこの用途を選び、従来の引数を `--` の後へ渡す。データと報告書はFへ配置する。
 
-中間ValueTupleとGroupJoinの比較は`TestSeamless/Invoke-FlinqCarrierComparison.ps1`を使う。旧版と改善版のF上の保存ソースを、同じ`Program.cs`、`Program.OrderedComparison.cs`、`OrderedComparisonQueries.cs`でReleaseビルドし、両方のmanifestを渡す。DBのMemory／Storageとworker上限1／4、配列・List・Tsavorite・Persistedを4,096／16,384行で比較する。Spill用のセルは16,384行で親予算を18MiBにする。
+中間ValueTupleとGroupJoinの比較は`TestSeamless/Invoke-FlinqCarrierComparison.ps1`を使う。旧版と改善版のF上の保存ソースを、同じ`Program.cs`、`Program.OrderedComparison.cs`、`OrderedComparisonQueries.cs`でReleaseビルドし、両方のmanifestを渡す。DBのMemory／Storageとworker上限1／4、配列・List・Partitioned・Persistedを4,096／16,384行で比較する。Spill用のセルは16,384行で親予算を18MiBにする。
 
 ```powershell
 & .\TestSeamless\Invoke-FlinqCarrierComparison.ps1 -BeforeSource $before -BeforeManifest $beforeManifest -AfterSource $after -AfterManifest $afterManifest -LogRoot $logRoot
@@ -36,7 +36,7 @@ Join・整列の追加経路の比較は`TestSeamless/Invoke-MvccOrderedComparis
 
 同条件の製品比較には`Invoke-MvccComparison.ps1`を使う。通常nativeは`Set<int,Row>`、取引側は同じint/Rowを持つ`TransactionRows`とし、Auto符号化、主索引2MiB、ページ64KiB、ログ上限32MiBを揃える。DB側の`IndexSize`はbucket数なので32,768を渡す。`SharedStoreOptions`で既存StoreのFixed growthを指定し、ログ上限の自動拡大を止める。既定のDB設定は変更しない。保持履歴24MiB、metadata等も含む親予算128MiBで、行データを128MiB確保する指定ではない。
 
-runnerはオフラインの復元を使う。Garnet 2.2.5と推移依存を含むパッケージは`LogRoot/packages`の隔離キャッシュへ事前に用意する。新しいTaskRootで既存の自分のLogRootを再利用すれば、揃っているキャッシュを利用できる。ビルド結果や各実行のmanifestは固有のartifactディレクトリに保存し、比較用の固定ビルドは`comparison-build.json`で照合する。
+runnerはオフラインの復元を使う。使うパッケージは`LogRoot/packages`の隔離キャッシュへ事前に用意する。新しいTaskRootで既存の自分のLogRootを再利用すれば、揃っているキャッシュを利用できる。ビルド結果や各実行のmanifestは固有のartifactディレクトリに保存し、比較用の固定ビルドは`comparison-build.json`で照合する。
 
 ```powershell
 & .\TestSeamless\Invoke-MvccComparison.ps1 `
@@ -66,7 +66,7 @@ runnerはオフラインの復元を使う。Garnet 2.2.5と推移依存を含�
 
 `TestSeamless/Invoke-MvccCrash.ps1 -TaskRoot ... -LogRoot ...`は別の64行試験で、commitが返った直後に`Environment.Exit(73)`でfinally/Dispose/checkpointを通さず終了する。次の独立プロセスがWALから全キー・値を復元することを照合する。writerの73は期待した終了コードとして記録し、readerの正常終了と値の照合を全体成功の条件にする。確定途中の各障害点、電源断、Gatewayを網羅した試験ではない。
 
-製品の生成DB、共通TransactionCoordinator、版付きTsavorite、FLinqをそのまま使う測定入口。採用試験用の`TransactionModes`とは別の結果形式を使う。Memory、Exclusive/Optimistic、query worker上限1/4、100%の全走査、点操作の同時取引1/4、読取95%/50%、一様/1%集中を扱う。各点操作セルはworker当たり128取引、3反復で、競合の業務再試行を行わない。既定1万行、代表条件10万行までに制限する。
+製品の生成DB、共通TransactionCoordinator、版を残す表、FLinqをそのまま使う測定入口。採用試験用の`TransactionModes`とは別の結果形式を使う。Memory、Exclusive/Optimistic、query worker上限1/4、100%の全走査、点操作の同時取引1/4、読取95%/50%、一様/1%集中を扱う。各点操作セルはworker当たり128取引、3反復で、競合の業務再試行を行わない。既定1万行、代表条件10万行までに制限する。
 
 通常LINQ/native FLinqの全走査、並列Count、分割GroupBy/Joinの値を照合する。初期データは4,096行ずつ投入し、投入後の共通checkpointから測定する。10万行分の依存を一つの取引に抱えるためにmetadata予算を増やさない。成功処理量、成功時p50/p95/p99、競合、割当、共通資源ピークとCPU利用数をJSONへ残す。成功した更新総数と保存値の総和も各セルで照合し、照合の時間・割当は点操作の測定から除く。各点操作セル後の共通checkpointで回収し、短いセルの結果を長期保持時の成績とは呼ばない。JIT・ページキャッシュ・同居処理の影響を含む測定であり、Gateway、Persistent、障害復旧、長期運転の全体受入を代替しない。
 
@@ -83,7 +83,7 @@ runnerはFの隔離snapshotをReleaseビルドし、生成コードのnative走�
 
 周期数は1～512、既定32。`-Configuration Debug`も指定できる。Dに専用データ、Fにソース/生成コードhash・実行receipt・各周期の資源/CPU・成功更新数・所要時間を記録する。現在値と旧値、反復回収、再オープンの整合性を確認する有限回の試験であり、無期限の連続運転やGatewayの長期運転、性能受入の完了とは扱わない。
 
-行数は256のまま、共有メモリ予算は32MiBとする。Tsavoriteの既存の固定配列と、再オープン時に新旧allocatorが重なる費用を計上するためであり、32MiBの行データを確保する指定ではない。履歴保持とmetadataの個別上限は維持する。予約量と実メモリの違い、nativeの固定費は実装設計書の資源会計を参照する。
+行数は256のまま、共有メモリ予算は32MiBとする。表と作業領域の費用を計上するためであり、32MiBの行データを確保する指定ではない。履歴保持とmetadataの個別上限は維持する。予約量と実メモリの違い、nativeの固定費は実装設計書の資源会計を参照する。
 
 `-Workload Churn`を指定すると、同じキーについて更新・削除・再挿入を3周期で繰り返す。削除状態も独立して確定・回収・保存する。存在フラグを持つ256要素の独立モデルと、全行・点検索・Count/Sum・各group・欠けた外側キーを持つJoinを比較し、更新中の古い読取りも変更前の結果を保持することを確認する。
 
@@ -98,7 +98,7 @@ ChurnのStorageは8周期ごとの共通checkpoint後と最後に、その時点
 
 ## クライアントの結果保持
 
-`--client-results <data-root> <report.json> <source-sha256> <4096|16384> <mode>` は、同じNative行フレームを逐次消費、型付きメモリ、Persisted、フレーム直接保存、Tsavoriteで比較する。modeは `Stream`、`Memory`、`Persisted`、`Raw`、`RawBuffered`、`RawValidated`、`Adaptive`、`TsavoriteMemory`、`TsavoriteTemporary`。Adaptiveは検査済みのフレームを128 KiBでファイルへ移す。Tsavoriteは受信序数をキーとする辞書に保存し、再生時は序数順に点取得する。この比較は事前生成したMemoryStream上で実行する。
+`--client-results <data-root> <report.json> <source-sha256> <4096|16384> <mode>` は、同じNative行フレームを逐次消費、型付きメモリ、Persisted、フレーム直接保存、Partitionedで比較する。modeは `Stream`、`Memory`、`Persisted`、`Raw`、`RawBuffered`、`RawValidated`、`Adaptive`、`PartitionedMemory`、`PartitionedTemporary`。Adaptiveは検査済みのフレームを128 KiBでファイルへ移す。Tsavoriteは受信序数をキーとする辞書に保存し、再生時は序数順に点取得する。この比較は事前生成したMemoryStream上で実行する。
 
 `--client-result-socket <data-root> <report.json> <source-sha256>` は、ループバックの実ソケットで、メモリ保持と途中の一時ファイル移行を確認する。正常時は接続終了後に2回読み直し、途中で列挙を終えてからの再読込、重複した列挙の拒否、結果破棄時の予約返却を照合する。切断・取消・不正な行・予算不足では、完了を返さず予約とファイルを解放する。
 
@@ -107,7 +107,7 @@ ChurnのStorageは8周期ごとの共通checkpoint後と最後に、その時点
 クライアント結果保持の各コマンドのデータとレポートは F 上の絶対パスを指定する。`Invoke-MvccValidation.ps1` の `-TaskRoot` と `-LogRoot` も F を指定し、ビルド後のDLLを `Invoke-LocalProcess.ps1` で実行する。
 ## 製品取引の一時変更集合を2ファイルにする試験
 
-`Benchmark/Experiments/Experiments.csproj` を Release の `-p:ExperimentMode=ProductSpill` でビルドする。試験用の `ProductSpill.dll --product-spill <data-root> <report.json>` を `TestSeamless/Invoke-LocalProcess.ps1` から実行する。ストレージ付きSharedV2、Optimistic、CanonicalV1、Tsavoriteの製品コンテナを使う。現在の計測コマンドは製品の2ファイル方式を使用する。以下の4ファイル方式の測定値は一本化前の比較記録。メモリ内の変更集合、製品での保存点のスナップショット、WAL、Tsavoriteの反映・復旧は共通経路を使う。
+`Benchmark/Experiments/Experiments.csproj` を Release の `-p:ExperimentMode=ProductSpill` でビルドする。試験用の `ProductSpill.dll --product-spill <data-root> <report.json>` を `TestSeamless/Invoke-LocalProcess.ps1` から実行する。ストレージ付きSharedV2、Optimistic、CanonicalV1の製品コンテナを使う。現在の計測コマンドは製品の2ファイル方式を使用する。以下の4ファイル方式の測定値は一本化前の比較記録。メモリ内の変更集合、製品での保存点のスナップショット、WAL、Tsavoriteの反映・復旧は共通経路を使う。
 
 1,024キーの確定、全体取消、後半を保存点まで戻して確定、同じ32キーを繰り返し更新して後半を戻して確定を測る。削除と更新は範囲操作でまとめる。比較用の取引メモリ上限は4 KiBとして、32キーの負荷を含めてディスク退避を通るようにする。準備・保存点復元・確定または取消・全体の時間を記録する。各負荷で2取引をウォームアップし、6取引ずつ4反復する。消したキーの補充、確定後の全行・全キー照合は計測外。
 

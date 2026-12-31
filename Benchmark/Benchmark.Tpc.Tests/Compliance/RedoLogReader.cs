@@ -4,7 +4,7 @@ namespace Benchmark.TpcE.Compliance.Tests;
 public sealed class RedoLogReader{
     private static readonly TpcEScale Small=new(){Customers=100,InitialTradeDays=1,MarketDays=20,NewsItemBytes=64};
     private static ITpcEEngine OpenLoaded(Store store){
-        var engine=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant().Open(store,Small);
+        var engine=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant().Open(store,Small);
         engine.Database.BeginBulkLoad();
         new TpcEDataGenerator(new TpcEModel(1,Small)).Generate(engine.Loader);
         engine.Database.EndBulkLoad();

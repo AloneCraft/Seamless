@@ -321,7 +321,7 @@ internal static class Program {
 internal static class BenchmarkOutputLayout {
     public const string AllCategory = "All";
 
-    private static readonly string[] categories = ["LINQ","FLinq","ZLinq","Tsavorite","Array"];
+    private static readonly string[] categories = ["LINQ","FLinq","ZLinq","Partitioned","Array"];
     private static readonly Lazy<BenchmarkMetadata> metadata = new(LoadMetadata);
 
     public static IReadOnlyList<string> KnownCategories => categories;

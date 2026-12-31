@@ -179,7 +179,7 @@ internal abstract class ProviderNativeExecutionBase(
                 builder.AppendLine($"{stateName}.Dictionary=new({sourceName}.Count,(global::System.Collections.Generic.IEqualityComparer<{this.DictionaryKeyType}>?){terminalComparer??"null"});");
             }
         } else {
-            // 件数を持たない根(Tsavorite のマルチ用など)は先取りせず、集めながら伸ばす。
+            // 件数を持たない根は先取りせず、集めながら伸ばす。
             if(terminalKind==ProviderIterateTerminalKind.ToList) {
                 builder.AppendLine($"{stateName}.List=new global::System.Collections.Generic.List<{pipeline.ElementType}>();");
             } else if(terminalKind==ProviderIterateTerminalKind.ToArray) {

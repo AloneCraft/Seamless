@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Seamless.Collections.Tsavorite;
 using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions;
@@ -42,13 +41,13 @@ public sealed class VersionedTpcDomain:IDisposable{
     /// <summary>復旧した最後の外部所有metadata。比較driverはこの値から継続位置を復元する。</summary>
     public ReadOnlyMemory<byte> RecoveredMetadata=>this.checkpoint.Metadata??ReadOnlyMemory<byte>.Empty;
     public bool RecoveredMetadataCoversRows=>this.checkpoint.MetadataCoversRows;
-    public VersionedTransactionalTable<TKey,TRow> CreateTable<TKey,TRow>(string name,Func<TRow,TKey> keyOf,TsavoriteTuning tuning,long changeMemoryLimit=1<<20,Action<CodecRegistry>? configure=null) where TKey:notnull{
+    public VersionedTransactionalTable<TKey,TRow> CreateTable<TKey,TRow>(string name,Func<TRow,TKey> keyOf,int pageBytes,long changeMemoryLimit=1<<20,Action<CodecRegistry>? configure=null) where TKey:notnull{
         ObjectDisposedException.ThrowIf(this.disposed,this);if(this.started){throw new InvalidOperationException("Declare all TPC rows and indexes before recovery.");}
         var child=this.resources.CreateChild();VersionedTransactionalTable<TKey,TRow>? participant=null;
         try{
             configure?.Invoke(child.Codecs);
             var identity=name+"|"+child.Codecs.Get<TKey>().FormatId+"|"+child.Codecs.Get<TRow>().FormatId;
-            var data=this.store.CreatePartitionedHistory(name,VersionedTransactionalTable<TKey,TRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical),checked((int)tuning.PageSize));
+            var data=this.store.CreatePartitionedHistory(name,VersionedTransactionalTable<TKey,TRow>.StorageIdentity(identity,VersionedRecordEncoding.Canonical),pageBytes);
             participant=new(0,checked(++this.nextId),identity,data,child,changeMemoryLimit,keyOf);
             this.Coordinator.Register(participant);this.handles.Add((participant.CloseForMaintenance,participant.ReopenAfterMaintenance));this.participantResources.Add(child);return participant;
         }catch{participant?.Dispose();child.Dispose();throw;}

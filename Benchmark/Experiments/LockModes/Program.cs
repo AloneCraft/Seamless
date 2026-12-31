@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using Seamless.Collections.Partitioned;
 using Seamless.Execution;
-using ParallelTable=Seamless.Collections.Tsavorite.IParallelDictionary<long,Row>;
 using Store=Seamless.Execution.Store;
 // 同じ行、同じ保存先のまま、錠だけを替えて測る。方法の順番は毎回混ぜる。
 // 引数: 人数(例 1,2,4,8) 読む使用区間の割合% 偏り(uniform|skewed) 1つの使用区間の行数 上限のメモリMB(0なら溢れない) 方法(カンマ区切り。省略すると全部) 件数 1回のミリ秒 回数
@@ -15,7 +14,7 @@ var readPercent=int.Parse(args[1]);
 var skewed=args[2]=="skewed";
 var batch=int.Parse(args[3]);
 var memory=long.Parse(args[4])<<20;
-string[] methods=["single","table","range","database","tsavorite"];
+string[] methods=["single","table","range","database"];
 if(args.Length>5&&args[5]!=""){
     methods=args[5].Split(',');
 }
@@ -95,7 +94,6 @@ Target Create(string method,Store store)=>method switch{
     "database"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,1),
     "table4"=>new Many<SeparateLocks,TableLock>(store,rows,4),
     "database4"=>new Many<DatabaseLock,GuardedByDatabase>(store,rows,4),
-    "tsavorite"=>new TsavoriteTarget(store,rows,memory),
     _=>throw new ArgumentException("Unknown method: "+method),
 };
 // 錠の型がまだない版の Runtime とも比べられるように、呼ぶまで型を読み込まない
@@ -327,51 +325,6 @@ sealed class Many<TContainer,TLock>:Target where TContainer:struct,IContainerLoc
         }
         public override void Dispose(){
         }
-    }
-}
-/// <summary>Tsavorite 版は1行ごとに守る。使用区間をまとめて守ることはないので、同じ内容が見え続ける保証はない。</summary>
-sealed class TsavoriteTarget(Store store,int rows,long memory):Target{
-    private readonly Seamless.Collections.Tsavorite.DictionaryStore<long,Row> data=Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavorite<long,Row>(store,"table",Tuning(rows,memory),rows);
-    private Seamless.Collections.Tsavorite.ParallelRegion<ParallelTable>? region;
-    /// <summary>
-    /// 標準の設定では索引が小さくて全件が入らないので、キー1つに32バイトの索引を渡す。溢れさせるときは、上限の4分の1を索引、半分を行に使う。
-    /// 大きさは2のべき乗に限られるので、上限も2のべき乗で測ると公平になる。
-    /// </summary>
-    private static Seamless.Collections.Tsavorite.TsavoriteTuning Tuning(int rows,long memory){
-        var index=(long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)rows*32);
-        var log=1L<<30;
-        if(memory!=0){
-            index=(long)System.Numerics.BitOperations.RoundUpToPowerOf2((ulong)memory/4);
-            log=index*2;
-        }
-        return new(){IndexSize=index,PageSize=1L<<16,SegmentSize=1L<<26,LogMemorySize=log};
-    }
-    public override void Load(){
-        using(var table=this.data.Create()){
-            for(var i=0L;i<rows;i++){
-                table[i]=Row.Of(i,0);
-            }
-        }
-        this.region=this.data.BeginParallel();
-    }
-    public override Worker Open()=>new User(this.region!.Create());
-    public override void Dispose(){
-        this.region!.Dispose();
-        this.data.Dispose();
-    }
-    private sealed class User(ParallelTable table):Worker{
-        public override void Read(ReadOnlySpan<long> keys){
-            foreach(var key in keys){
-                table.TryGetValue(key,out var row);
-                this.sum+=row.A;
-            }
-        }
-        public override void Write(ReadOnlySpan<long> keys,int turn){
-            foreach(var key in keys){
-                table[key]=Row.Of(key,turn);
-            }
-        }
-        public override void Dispose()=>table.Dispose();
     }
 }
 /// <summary>キーと合わせて64バイトの行。</summary>

@@ -10,7 +10,7 @@ public enum LinqOptimizations {
     All = Rewrite|PipelineFusion|PredicatePushdown|ProjectionMerge,
 }
 
-#if PERSISTED || TSAVORITE
+#if PERSISTED || PARTITIONED
 [MemoryPack.MemoryPackable]
 #endif
 public sealed partial class ClassInt32:IEquatable<ClassInt32>, IComparable<ClassInt32>, System.Numerics.IEqualityOperators<ClassInt32,ClassInt32,bool> {
@@ -324,7 +324,7 @@ public class Base<T> where T : notnull {
     // 同じ Shared ソースを使うので測定精度に等しく効く。生成元(factory)は副作用なしなので
     // GetOrAdd が稀に複数回走っても安全)。
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<SourceCacheKey,T[]> SourceCache = new();
-    private static readonly Dictionary<SourceCacheKey,List<T>> ListSourceCache = [];
+    private static readonly System.Collections.Generic.Dictionary<SourceCacheKey,List<T>> ListSourceCache = [];
 
     protected internal readonly Consumer consumer = new();
     internal object? Result;
@@ -399,11 +399,11 @@ public class Base<T> where T : notnull {
 
     protected void AssertResults(Action linq,Action FLinq,Action noOptimized,Action zlinq) {
         var expected = this.CaptureResult(linq);
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         using var optimizedScope = global::Seamless.Linq.LinqCounterScope.Start();
 #endif
         var flinqResult = this.CaptureResult(FLinq);
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         using var noOptimizedScope = global::Seamless.Linq.LinqCounterScope.Start();
 #endif
         var noOptimizedResult = this.CaptureResult(noOptimized);
@@ -412,7 +412,7 @@ public class Base<T> where T : notnull {
         AssertEqual(expected,flinqResult,"FLinq result differs from LINQ.");
         AssertEqual(expected,noOptimizedResult,"Non-optimized FLinq result differs from LINQ.");
         AssertEqual(expected,zlinqResult,"ZLinq result differs from LINQ.");
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         AssertTrue(optimizedScope.Counter.PhysicalDelegate<=noOptimizedScope.Counter.PhysicalDelegate,
             "Optimized FLinq should not use more physical delegates than the non-optimized path.");
         AssertEqual(noOptimizedScope.Counter.LogicalDelegate,noOptimizedScope.Counter.PhysicalDelegate,
@@ -422,18 +422,18 @@ public class Base<T> where T : notnull {
 
     protected void AssertResults(Action linq,Action FLinq,Action noOptimized) {
         var expected = this.CaptureResult(linq);
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         using var optimizedScope = global::Seamless.Linq.LinqCounterScope.Start();
 #endif
         var flinqResult = this.CaptureResult(FLinq);
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         using var noOptimizedScope = global::Seamless.Linq.LinqCounterScope.Start();
 #endif
         var noOptimizedResult = this.CaptureResult(noOptimized);
 
         AssertEqual(expected,flinqResult,"FLinq result differs from LINQ.");
         AssertEqual(expected,noOptimizedResult,"Non-optimized FLinq result differs from LINQ.");
-#if TSAVORITE_LINQ_COUNTER
+#if PARTITIONED_LINQ_COUNTER
         AssertTrue(optimizedScope.Counter.PhysicalDelegate<=noOptimizedScope.Counter.PhysicalDelegate,
             "Optimized FLinq should not use more physical delegates than the non-optimized path.");
         AssertEqual(noOptimizedScope.Counter.LogicalDelegate,noOptimizedScope.Counter.PhysicalDelegate,

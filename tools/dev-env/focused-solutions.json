@@ -30,9 +30,6 @@
       "Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj",
       "Benchmark/Benchmark.Scalable.Tests/Benchmark.Scalable.Tests.csproj"
     ],
-    "Benchmark.Tsavorite.ParameterSweep.slnx": [
-      "Benchmark/Benchmark.Dynamic.Worker/Benchmark.Dynamic.Worker.csproj"
-    ],
     "Benchmark.Dynamic.slnx": [
       "Benchmark/Benchmark.Dynamic.UI/Benchmark.Dynamic.UI.csproj",
       "Benchmark.Dynamic.Tests/Benchmark.Dynamic.Tests.csproj",

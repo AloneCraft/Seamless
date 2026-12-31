@@ -383,23 +383,23 @@ public sealed class 実行ビューモデル {
             Assert.Equal("Persisted<int>.Aggregate_func",行.ベンチマークメソッド文字列);
         }
         {
-            var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+            var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
             var ケース一覧 = new Dictionary<string,global::UI.ベンチマークケース>(StringComparer.OrdinalIgnoreCase) {
-                [ソースタブ.左プロジェクト]=new(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqClassInt32","Aggregate_func"),
-                [ソースタブ.右プロジェクト]=new(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqClassInt32","Aggregate_func"),
+                [ソースタブ.左プロジェクト]=new(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqClassInt32","Aggregate_func"),
+                [ソースタブ.右プロジェクト]=new(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqClassInt32","Aggregate_func"),
             };
             var 行 = new global::UI.ベンチマーク表行(
-                "Tsavorite<ClassInt32>|Aggregate_func",
+                "Partitioned<ClassInt32>|Aggregate_func",
                 "Aggregate_func",
                 "Aggregate_func",
                 ソースタブ,
                 ケース一覧,
-                "Tsavorite<ClassInt32>");
+                "Partitioned<ClassInt32>");
 
-            Assert.Equal("Tsavorite<ClassInt32>",行.ベンチマーク型文字列);
-            Assert.Equal("Tsavorite<ClassInt32>.Aggregate_func",行.ベンチマークメソッド文字列);
+            Assert.Equal("Partitioned<ClassInt32>",行.ベンチマーク型文字列);
+            Assert.Equal("Partitioned<ClassInt32>.Aggregate_func",行.ベンチマークメソッド文字列);
             行.ベンチマーク名を更新(4096);
-            Assert.Equal("Tsavorite<ClassInt32>.Aggregate_func",行.ベンチマークメソッド文字列);
+            Assert.Equal("Partitioned<ClassInt32>.Aggregate_func",行.ベンチマークメソッド文字列);
         }
     }
 

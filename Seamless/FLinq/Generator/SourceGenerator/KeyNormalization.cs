@@ -602,8 +602,7 @@ internal sealed class KeyNormalization{
         for(var type=this.model.GetTypeInfo(sequence).Type as INamedTypeSymbol;type is not null;type=type.BaseType){
             var definition=type.OriginalDefinition;
             if((definition.ContainingNamespace?.ToDisplayString(),definition.MetadataName) is
-                ("Seamless.Collections.Tsavorite","HashSet`1" or "Set`1" or "Set`2" or "Dictionary`4" or "ParallelHashSet`1" or "ParallelSet`2" or "ParallelDictionary`4")
-                or ("Seamless.Collections.Partitioned","HashSet`1" or "HashSet`2" or "Set`1" or "Set`2" or "Set`3" or "Dictionary`2" or "Dictionary`3")
+                ("Seamless.Collections.Partitioned","HashSet`1" or "HashSet`2" or "Set`1" or "Set`2" or "Set`3" or "Dictionary`2" or "Dictionary`3")
                 or ("Seamless.Collections.Persisted","SerializedList`1" or "SerializedList`2" or "BlittableList`1" or "SequentialList`1" or "SequentialList`2" or "HashDictionary`2" or "Set`1" or "HashSet`1" or "HashSet`2" or "SortedDictionary`2" or "SortedSet`1" or "SortedList`1")
                 or ("Seamless.Transactions.Collections","TransactionRows`2" or "TransactionCollection`2" or "ReadOnlyTransactionCollection`2")
                 or ("Seamless.Database","StoredTable`2" or "StoredTable`1" or "DatabaseRows`2" or "Set`2" or "Set`1")){

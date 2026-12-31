@@ -29,16 +29,6 @@ foreach($deps in Get-ChildItem -LiteralPath $destination -Filter '*.deps.json' -
         if($metadata.license.type -eq 'file'){$licenseFile=[IO.Path]::GetFullPath((Join-Path $package $license));if(!$licenseFile.StartsWith($package.TrimEnd($separator)+$separator,[StringComparison]::OrdinalIgnoreCase)){throw 'License path escapes the package.'};$files+=Get-Item -LiteralPath $licenseFile}
         $copied=@();foreach($file in $files | Sort-Object FullName -Unique){$folder=Join-Path $notices ($entry.Name.Replace('/','.'));New-Item -ItemType Directory -Path $folder -Force | Out-Null;Copy-Item -LiteralPath $file.FullName -Destination $folder;$copied+=[IO.Path]::GetRelativePath($destination,(Join-Path $folder $file.Name))}
         if($license -eq 'Apache-2.0'){$folder=Join-Path $notices ($entry.Name.Replace('/','.'));New-Item -ItemType Directory -Path $folder -Force | Out-Null;Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Licenses\Apache-2.0.txt') -Destination $folder;$copied+=[IO.Path]::GetRelativePath($destination,(Join-Path $folder 'Apache-2.0.txt'))}
-        if($entry.Name.StartsWith('diskann-garnet/',[StringComparison]::OrdinalIgnoreCase)){
-            if($entry.Name -notin 'diskann-garnet/8.0.0','diskann-garnet/9.0.0'){throw ('DiskANNのライセンスと通知の照合が必要です: '+$entry.Name)}
-            $license='MIT'
-            $folder=Join-Path $notices ($entry.Name.Replace('/','.'))
-            New-Item -ItemType Directory -Path $folder -Force|Out-Null
-            foreach($name in @('DiskANN-LICENSE.txt','DiskANN-NOTICE.txt')){
-                Copy-Item -LiteralPath (Join-Path $PSScriptRoot ('Licenses\'+$name)) -Destination $folder
-                $copied+=[IO.Path]::GetRelativePath($destination,(Join-Path $folder $name))
-            }
-        }
         $inventory+=[ordered]@{Package=$entry.Name;License=$license;LicenseUrl=[string]$metadata.licenseUrl;Copyright=[string]$metadata.copyright;Authors=[string]$metadata.authors;Project=[string]$metadata.projectUrl;Notices=$copied}
     }}
 }

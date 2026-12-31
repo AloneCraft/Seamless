@@ -100,7 +100,7 @@ internal abstract class Scalar(int 番号):Fragment(番号) {
         // Direct span roots materialize and scalar terminals without runtime probes.
         // Example: `int[] src; src.ToArray()` can emit `var __span=__src.GetSpan();`
         // and skip TryGetNonEnumeratedCount/TryCopyTo/TryGetSpan. IEnumerable<T>,
-        // Tsavorite, and Persisted roots return null here and keep their existing
+        // Partitioned, and Persisted roots return null here and keep their existing
         // runtime or native-scan path.
         if(directSpanExpression is not null) {
             return $$"""

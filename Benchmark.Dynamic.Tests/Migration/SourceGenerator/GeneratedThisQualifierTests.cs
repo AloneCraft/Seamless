@@ -1,6 +1,6 @@
 using InlineDataAttribute=Benchmark.Dynamic.Worker.RegressionDataAttribute;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using Seamless.FLinq.Generator;

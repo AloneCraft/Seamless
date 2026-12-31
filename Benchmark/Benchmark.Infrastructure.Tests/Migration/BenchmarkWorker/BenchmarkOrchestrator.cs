@@ -183,14 +183,14 @@ public sealed class ベンチマークオーケストレーター {
     [Fact]
     public async Task 仕様確認05() {
         var ルート = 一時ルートを作成();
-        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
         var 実行器 = new 偽実行器((ジョブ,_) => 完了結果を作成(ジョブ));
         var オーケストレーター = new global::UI.ベンチマークオーケストレーター(new ベンチマーク状態マネージャー(ルート),実行器);
 
         await オーケストレーター.実行Async(
             new ベンチマーク実行要求(
                 [
-                    new ベンチマークケース(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqInt32","Aggregate_func"),
+                    new ベンチマークケース(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqInt32","Aggregate_func"),
                 ],
                 [0],
                 [1],

@@ -2,7 +2,7 @@ using InlineDataAttribute=Benchmark.Dynamic.Worker.RegressionDataAttribute;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 namespace Test.Seamless.Linq;
 
 public sealed class HashSetSlimTests {

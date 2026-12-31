@@ -18,10 +18,10 @@ ToLookupBase は ToLookup overload 群の Lookup/Grouping 実装と Compute 生�
       if(!map has key) { map[key] = new List<TElement>(); order.Add(key); }
       map[key].Add(element);
   }
-  return new TsavoriteLookup(map, order);
+  return new GeneratedLookup(map, order);
 
 設計意図:
-  System.Linq.ILookup<TKey,TElement> を返すため、生成コード内に軽量な TsavoriteLookup/TsavoriteGrouping を同時に出す。
+  System.Linq.ILookup<TKey,TElement> を返すため、生成コード内に軽量な GeneratedLookup/GeneratedGrouping を同時に出す。
   order list を持ち、初出 key の順序で grouping を列挙する。
 */
 internal abstract class ToLookupBase(int 番号,Enumerable source,string resultType):BufferedScalar(番号,resultType) {

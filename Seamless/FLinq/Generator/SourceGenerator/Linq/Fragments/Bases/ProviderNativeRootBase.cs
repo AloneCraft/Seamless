@@ -2,8 +2,8 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.FLinq.Generator;
 
-// Persisted / Tsavorite の provider を根にする Root の共通基底。
-// PersistedSetRoot / TsavoriteHashSetRoot / TsavoriteSetRoot / ProviderIterateTerminal の
+// Persisted / Partitioned の provider を根にする Root の共通基底。
+// PersistedSetRoot / PartitionedSetRoot / ProviderIterateTerminal の
 // 4 ファイルから使われる、実際に共有された基底なので Bases に置く。
 // Root 系のうちここ以外の基底（SourceRootBase / EnumeratorRootBase / DirectSpanRootBase）は
 // 派生が Root.cs 内だけなので Root.cs へ集約してある。
@@ -22,7 +22,7 @@ internal abstract class ProviderNativeRootBase(
             return capabilities;
         }
     }
-    // O(1) で件数を返す式。null は「件数を持たない」(Tsavorite のマルチ用など)で、件数を前提にした
+    // O(1) で件数を返す式。null は「件数を持たない」で、件数を前提にした
     // 先取り・TryGetNonEnumeratedCount の即答をせず、走査しながら集める経路へ落ちる。
     public virtual string? NativeCountExpression => $"{this.SourceExpression}.Count";
     // 要素を取り出さずに全件を数えるメソッドの名前(引数なし・long を返す)。件数を持たない根だけが持つ。

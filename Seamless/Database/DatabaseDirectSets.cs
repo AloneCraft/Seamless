@@ -10,7 +10,7 @@ using ExecutionStore=global::Seamless.Execution.Store;
 // 宣言はトランザクションで使う表（Table<T>）と分け、同じ表を両方の書き方で使えないようにする（生成器が入口を分ける）。
 // 設計：Document/refactoring-designs/20261112-DBアクセスモデル.md の I1・I6、Document/refactoring-designs/20261115-取引を通さない表の作り直し.md
 public abstract partial class DatabaseContainer {
-    // 前の保存の形(11/15 まではフォルダ direct、その後は Tsavorite の direct-v2)。読み替えはしない。
+    // 前の保存の形(11/15 まではフォルダ direct、その後は direct-v2)。読み替えはしない。
     private static readonly string[] LegacyDirectSetDirectoryNames=["direct","direct-v2"];
     private const string DirectSetDirectoryName="direct-v3";
     private readonly global::System.Collections.Generic.Dictionary<string,IDisposable> directSets=new(StringComparer.Ordinal);

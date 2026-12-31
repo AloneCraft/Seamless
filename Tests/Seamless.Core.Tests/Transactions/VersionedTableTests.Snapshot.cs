@@ -1,4 +1,3 @@
-using Seamless.Collections.Tsavorite;
 using Seamless.Collections.Partitioned;
 using Seamless.Collections.Iteration;
 using Seamless.Execution;

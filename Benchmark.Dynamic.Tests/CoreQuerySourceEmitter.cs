@@ -48,8 +48,8 @@ public sealed class QuerySourceEmitterTests{
                 if(target==SourceTarget.SeamlessPersisted){
                     Assert.Contains("global::Seamless.Collections.Persisted.Set",result.SourceText,StringComparison.Ordinal);
                 }
-                if(target==SourceTarget.SeamlessTsavorite){
-                    Assert.Contains("global::Seamless.Collections.Tsavorite.HashSet",result.SourceText,StringComparison.Ordinal);
+                if(target==SourceTarget.SeamlessPartitioned){
+                    Assert.Contains("global::Seamless.Collections.Partitioned.HashSet",result.SourceText,StringComparison.Ordinal);
                 }
                 if(target==SourceTarget.SystemRange){
                     Assert.Contains("global::Benchmark.Dynamic.Core.RangeSourceFixture",result.SourceText,StringComparison.Ordinal);

@@ -45,7 +45,7 @@ public sealed class SourceFixture:IDisposable{
         }
         if(this.RequiresSameThread&&Environment.CurrentManagedThreadId!=this.CreationThreadId){
             throw new InvalidOperationException(
-                $"Tsavorite fixture must be disposed on thread {this.CreationThreadId}, actual {Environment.CurrentManagedThreadId}.");
+                $"Partitioned fixture must be disposed on thread {this.CreationThreadId}, actual {Environment.CurrentManagedThreadId}.");
         }
         if(Interlocked.Exchange(ref this.破棄済み,1)!=0){
             return;
@@ -73,7 +73,7 @@ public sealed class SourceFixtureFactory{
             throw new ArgumentOutOfRangeException(nameof(要素数));
         }
         StorageSettings=(StorageSettings??new()) with{Workload=Workload};
-        if(対象.GetSourceKind() is SourceKind.Persisted or SourceKind.Tsavorite){Benchmark.Infrastructure.SystemResources.CheckBudget(checked(StorageSettings.MemoryLimitBytes*2));}
+        if(対象.GetSourceKind() is SourceKind.Persisted or SourceKind.Partitioned){Benchmark.Infrastructure.SystemResources.CheckBudget(checked(StorageSettings.MemoryLimitBytes*2));}
         var PrimaryStart=開始値を作成(Seed,"primary",要素数);
         var SecondaryStart=開始値を作成(Seed,"secondary",要素数);
         var PrimaryValues=Enumerable.Range(PrimaryStart,要素数).ToArray();
@@ -120,7 +120,7 @@ public sealed class SourceFixtureFactory{
                 SecondaryValues,
                 PrimaryStart,
                 SecondaryStart,StorageSettings??new()),
-            SourceKind.Tsavorite=>Tsavoriteを作成(
+            SourceKind.Partitioned=>Partitionedを作成(
                 対象,
                 PrimaryValues,
                 SecondaryValues,
@@ -218,42 +218,22 @@ public sealed class SourceFixtureFactory{
         }
     }
 
-    private static SourceFixture Tsavoriteを作成(
+    private static SourceFixture Partitionedを作成(
         SourceTarget 対象,
         int[] PrimaryValues,
         int[] SecondaryValues,
         int PrimaryStart,
         int SecondaryStart,WorkerStorageSettings settings){
-        var primaryOwner=WorkerStorage.Create(settings,settings.Workload);
-        global::Seamless.Execution.Store? secondaryOwner=null;
-        global::Seamless.Collections.Tsavorite.HashSetStore<int>? PrimaryStore=null;
-        global::Seamless.Collections.Tsavorite.HashSetStore<int>? SecondaryStore=null;
-        global::Seamless.Collections.Tsavorite.HashSet<int>? Primary=null;
-        global::Seamless.Collections.Tsavorite.HashSet<int>? Secondary=null;
+        if(settings.SavePartitionedRows&&settings.Kind!="Temporary"){
+            throw new ArgumentException("Partitioned の行をファイルから読む比較では Temporary ストアを使用してください。",nameof(settings));
+        }
+        if(settings.IOMode!="BackendDefault"){
+            throw new ArgumentException("Partitioned の入出力方式は選べません。",nameof(settings));
+        }
+        var 破棄対象=new List<IDisposable>();
         try{
-            if(settings.EvictTsavoriteLog&&settings.Kind!="Temporary"){
-                throw new ArgumentException("Tsavorite のログを退避する比較では Temporary ストアを使用してください。",nameof(settings));
-            }
-            secondaryOwner=WorkerStorage.Create(settings,settings.Workload);
-            PrimaryStore=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<int>(primaryOwner,"primary",WorkerStorage.Tuning(settings),PrimaryValues.Length);
-            SecondaryStore=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<int>(secondaryOwner,"secondary",WorkerStorage.Tuning(settings),SecondaryValues.Length);
-            Primary=PrimaryStore.Create();
-            Secondary=SecondaryStore.Create();
-            foreach(var 値 in PrimaryValues){
-                Primary.Add(値);
-            }
-            foreach(var 値 in SecondaryValues){
-                Secondary.Add(値);
-            }
-            if(settings.EvictTsavoriteLog){
-                foreach(var store in new[]{PrimaryStore,SecondaryStore}){
-                    var log=store.Store.Log;
-                    log.FlushAndEvict(true);
-                    if(log.HeadAddress!=log.TailAddress){
-                        throw new InvalidOperationException("Tsavorite の入力ログを全件退避できませんでした。");
-                    }
-                }
-            }
+            var Primary=入力を作成("primary",PrimaryValues);
+            var Secondary=入力を作成("secondary",SecondaryValues);
             return 作成(
                 対象,
                 Primary,
@@ -262,15 +242,49 @@ public sealed class SourceFixtureFactory{
                 SecondaryValues,
                 PrimaryStart,
                 SecondaryStart,
-                [primaryOwner,secondaryOwner,PrimaryStore,SecondaryStore,Primary,Secondary]);
+                破棄対象);
         }catch{
-            Secondary?.Dispose();
-            Primary?.Dispose();
-            SecondaryStore?.Dispose();
-            PrimaryStore?.Dispose();
-            secondaryOwner?.Dispose();primaryOwner.Dispose();
+            for(var 番号=破棄対象.Count-1;番号>=0;番号--){
+                破棄対象[番号].Dispose();
+            }
             throw;
         }
+
+        global::Seamless.Collections.Partitioned.HashSet<int> 入力を作成(string 名前,int[] 値一覧){
+            global::Seamless.Execution.Store ストア;
+            if(settings.SavePartitionedRows){
+                var フォルダー=new 一時フォルダー();
+                破棄対象.Add(フォルダー);
+                using(var 書く側=WorkerStorage.Open(フォルダー.Path,settings,settings.Workload)){
+                    using var 表=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHashSet<int>(書く側,名前,値一覧.Length);
+                    using(var 集合=表.Create()){
+                        foreach(var 値 in 値一覧){
+                            集合.Add(値);
+                        }
+                    }
+                    書く側.Save();
+                }
+                ストア=WorkerStorage.Open(フォルダー.Path,settings,settings.Workload);
+            }else{
+                ストア=WorkerStorage.Create(settings,settings.Workload);
+            }
+            破棄対象.Add(ストア);
+            var 入力=global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitionedHashSet<int>(ストア,名前,値一覧.Length);
+            破棄対象.Add(入力);
+            var 結果=入力.Create();
+            破棄対象.Add(結果);
+            if(!settings.SavePartitionedRows){
+                foreach(var 値 in 値一覧){
+                    結果.Add(値);
+                }
+            }
+            return 結果;
+        }
+    }
+
+    private sealed class 一時フォルダー:IDisposable{
+        public string Path{get;}=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"Seamless","saved-"+Guid.NewGuid().ToString("N"));
+        public void Dispose()=>Directory.Delete(this.Path,true);
     }
 
     private static SourceFixture 作成(

@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>DBが共有管理するメモリとディスクの計測値。TemporaryStorageBytes は永続ストアの課金も含む。</summary>

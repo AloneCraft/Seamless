@@ -163,21 +163,12 @@
       }
     },
     {
-      "name": "▶ Benchmark.TpcC.Spike",
-      "type": "dotnet",
-      "request": "launch",
-      "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcC.Spike/Benchmark.TpcC.Spike.csproj",
-      "presentation": {
-        "order": 14
-      }
-    },
-    {
       "name": "▶ Benchmark.TpcE",
       "type": "dotnet",
       "request": "launch",
       "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE/Benchmark.TpcE.csproj",
       "presentation": {
-        "order": 15
+        "order": 14
       }
     },
     {
@@ -186,7 +177,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Benchmark/Benchmark.TpcE.Compliance/Benchmark.TpcE.Compliance.csproj",
       "presentation": {
-        "order": 16
+        "order": 15
       }
     },
     {
@@ -195,7 +186,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/tools/Seamless.DataGrip/Server/DataGrip.Stage1.Server.csproj",
       "presentation": {
-        "order": 17
+        "order": 16
       }
     },
     {
@@ -204,7 +195,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Benchmark/Experiments/Experiments.csproj",
       "presentation": {
-        "order": 18
+        "order": 17
       }
     },
     {
@@ -213,7 +204,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Document/benchmarks/linq/LinqComparison.csproj",
       "presentation": {
-        "order": 19
+        "order": 18
       }
     },
     {
@@ -222,7 +213,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Samples/Sample.NetShop/Sample.NetShop.csproj",
       "presentation": {
-        "order": 20
+        "order": 19
       }
     },
     {
@@ -231,7 +222,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Samples/Sample.VirtualDb/Sample.VirtualDb.csproj",
       "presentation": {
-        "order": 21
+        "order": 20
       }
     },
     {
@@ -240,7 +231,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/TestSeamless/TestSeamless.csproj",
       "presentation": {
-        "order": 22
+        "order": 21
       }
     },
     {
@@ -249,7 +240,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Document/benchmarks/adventureworks/ViewComparison.csproj",
       "presentation": {
-        "order": 23
+        "order": 22
       }
     },
     {
@@ -258,7 +249,7 @@
       "request": "launch",
       "projectPath": "${workspaceFolder}/Benchmark/Worker/Worker.csproj",
       "presentation": {
-        "order": 24
+        "order": 23
       }
     }
   ],
@@ -269,7 +260,7 @@
       "preLaunchTask": "build-seamless-test-client",
       "stopAll": true,
       "presentation": {
-        "order": 25
+        "order": 24
       }
     }
   ]

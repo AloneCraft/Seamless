@@ -476,7 +476,7 @@ def main(stage, run):
     elif stage == "calibration-dw-predicate":
         databases = sorted({db for db,_,_ in views if db.startswith("AdventureWorksDW")})
         run_body = f'''
-for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll Garnet.common.dll Tsavorite.core.dll Tsavorite.devices.AzureStorageDevice.dll; do
+for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll; do
   install -m 644 "{wsl}/product/$file" "$target/app/$file"
 done
 (cd "$target/app" && sha256sum -c <(sed 's/\\r$//' "{wsl}/product.sha256"))
@@ -500,7 +500,7 @@ exit "$failures"
             databases = sorted({v[0] for v in views})
             option = "SEAMLESS_NATIVE_PERFORMANCE_VERIFY_ONLY=1"
         run_body = f"""
-for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll Garnet.common.dll Tsavorite.core.dll Tsavorite.devices.AzureStorageDevice.dll; do
+for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll; do
   install -m 644 "{wsl}/product/$file" "$target/app/$file"
 done
 (cd "$target/app" && sha256sum -c <(sed 's/\\r$//' "{wsl}/product.sha256"))
@@ -563,7 +563,7 @@ exit "$failures"
         if stage == "calibration-binary-placement":
             arms = "baseline"
         run_body = '''
-for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll Garnet.common.dll Tsavorite.core.dll Tsavorite.devices.AzureStorageDevice.dll; do
+for file in Database.dll Runtime.dll Seamless.FLinq.Generator.dll; do
   install -m 644 "''' + wsl + '''/product/$file" "$target/app/$file"
 done
 (

@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 using Seamless.Collections.Iteration;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;

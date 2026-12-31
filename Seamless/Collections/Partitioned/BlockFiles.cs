@@ -25,10 +25,28 @@ internal sealed class BlockFiles(string directory,ResourceBudget budget):IDispos
     internal static long PositionOf(long at)=>at&PositionMask;
     internal RowsFile FileOf(long at)=>Volatile.Read(ref this.saved)[(int)(at>>PositionBits)-1]!;
     internal void Read(Span<byte> to,long at){
+        if(QueryStorageReadProbe.Current is {} probe){
+            this.ReadObserved(probe,to,at);
+        }else{
+            this.ReadBytes(to,at);
+        }
+    }
+    private void ReadBytes(Span<byte> to,long at){
         if(IsSaved(at)){
             this.FileOf(at).Read(to,PositionOf(at));
         }else{
             this.spill.Read(to,at);
+        }
+    }
+    /// <summary>診断のために、読んだ量と時間を記録しながら読む。</summary>
+    private void ReadObserved(QueryStorageReadProbe probe,Span<byte> to,long at){
+        var read=probe.Issue(IsSaved(at)?this.FileOf(at).Path:this.spill.Path,PositionOf(at),to.Length);
+        var succeeded=false;
+        try{
+            this.ReadBytes(to,at);
+            succeeded=true;
+        }finally{
+            read.Complete(succeeded);
         }
     }
     /// <summary>表の錠を離した後も塊を読めるように、<see cref="Release"/> を呼ぶまで場所を手放さない。</summary>

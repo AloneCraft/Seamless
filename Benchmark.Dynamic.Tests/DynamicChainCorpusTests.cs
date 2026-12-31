@@ -124,15 +124,14 @@ public sealed class DynamicChainCorpusTests{
     [Theory,Trait("Category","ChainCorpus")]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task TsavoriteSingleAndDoubleChainsMatchAcrossLogResidency(bool evict){
+    public async Task PartitionedSingleAndDoubleChainsMatchWhetherRowsAreInMemoryOrFiles(bool saved){
         ExhaustiveQuerySpec[] cases=[
             new(900_120,[],QueryOperatorIds.Count),
             new(900_121,[QueryOperatorIds.Where],QueryOperatorIds.Count),
             new(900_122,[QueryOperatorIds.Where,QueryOperatorIds.Select],QueryOperatorIds.ToArray),
         ];
-        var executed=await RunAsync(SourceTarget.SystemTsavorite,2,stride:1,requireKnownDefectsToFail:false,
-            specs:cases,storage:new(Kind:"Temporary",IndexBytes:4096,PageBytes:4096,SegmentBytes:65536,MemoryBytes:65536,
-                EvictTsavoriteLog:evict));
+        var executed=await RunAsync(SourceTarget.SystemPartitioned,2,stride:1,requireKnownDefectsToFail:false,
+            specs:cases,storage:new(Kind:"Temporary",SavePartitionedRows:saved));
         Assert.Equal(cases.Length,executed);
     }
 

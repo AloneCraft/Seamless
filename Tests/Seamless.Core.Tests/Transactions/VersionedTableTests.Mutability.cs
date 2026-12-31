@@ -1,5 +1,4 @@
 using Seamless.Collections.Iteration;
-using Seamless.Collections.Tsavorite;
 using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
@@ -40,7 +39,6 @@ public sealed partial class VersionedTableTests{
         }
         Assert.Equal(0,resources.Budget.MemoryBytes);Assert.Equal(0,resources.Budget.TemporaryStorageBytes);
     }
-    private static TsavoriteTuning TuningForMutableRows()=>new(){IndexSize=64,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
     private readonly record struct MutableRow(int Id,byte[] Payload);
     private struct MutatePayload:IStrategy<MutatePayload,MutableRow>{
         internal int Count;

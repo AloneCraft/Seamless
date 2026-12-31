@@ -32,8 +32,14 @@ public sealed class PartitionedContainerAttribute(ContainerLockKind @lock=Contai
 public sealed class TableLockAttribute(TableLockKind kind):Attribute{
     public TableLockKind Kind{get;}=kind;
 }
-/// <summary>1つの表の、使用区間の中での入口。</summary>
-internal interface ITableHandle{
+/// <summary>1つの表の、使用区間の中での入口。クエリーの作業用ファイルの置き場所を選べるように、元の表の置き場所と量も伝える。</summary>
+internal interface ITableHandle:global::Seamless.Execution.IQueryStorageSource{
+    global::Seamless.Execution.IQueryStorageSource Storage{get;}
+    string? global::Seamless.Execution.IQueryStorageSource.StorageDirectory=>this.Storage.StorageDirectory;
+    global::Seamless.Execution.ResourceBudget? global::Seamless.Execution.IQueryStorageSource.StorageBudget=>this.Storage.StorageBudget;
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetKnownRowCount(out long rows)=>this.Storage.TryGetKnownRowCount(out rows);
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetStorageWorkload(out long rows,out bool evicted)=>this.Storage.TryGetStorageWorkload(out rows,out evicted);
+    bool global::Seamless.Execution.IQueryStorageSource.TryGetJoinStorageWorkload(out long rows,out global::Seamless.Execution.QueryStorageResidency residency)=>this.Storage.TryGetJoinStorageWorkload(out rows,out residency);
     /// <summary>使い終わったので、これより後の操作を例外にする。</summary>
     void End();
 }

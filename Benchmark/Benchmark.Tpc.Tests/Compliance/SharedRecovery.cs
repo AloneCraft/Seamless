@@ -4,12 +4,12 @@ using Seamless.Transactions;
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Compliance.Tests;
 public sealed class SharedRecovery{
-    [EGenTheory,InlineData("Tsavorite"),Trait("Category","Integration")]public async Task NativeCommitReplaysFromCheckpointAfterRepeatedInterruptedRecovery(string backend){
+    [EGenTheory,InlineData("Partitioned"),Trait("Category","Integration")]public async Task NativeCommitReplaysFromCheckpointAfterRepeatedInterruptedRecovery(string backend){
         using var lifetime=NativeTestProgress.Measure("recovery-"+backend);
         var flat=EGenFixture.Generate(1000,1);Assert.NotNull(flat);
         var root=Path.Combine(Path.GetTempPath(),"Seamless.C12.NativeRecovery",Guid.NewGuid().ToString("N"));
-        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
-        ITpcEVariant variant=new global::Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant();
+        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100000};
+        ITpcEVariant variant=new global::Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant();
         var dll=Path.Combine(Environment.GetEnvironmentVariable("TPCE_EGEN_BUILD")??@"G:\GitHub\Seamless\Work\TpcE\egen-build","EGenHarness.dll");
         DatabaseDigest? expected=null;Guid id;
         try{

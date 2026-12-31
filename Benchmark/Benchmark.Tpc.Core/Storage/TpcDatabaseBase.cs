@@ -63,7 +63,7 @@ public abstract class TpcDatabaseBase:IDisposable{
             item.EndBulk();
         }
     }
-    /// <summary>Tsavorite の操作用オブジェクトを全部閉じる(保存で件数を記録させる経路を通すため)。Persisted では何もしない。</summary>
+    /// <summary>Partitioned の操作用オブジェクトを全部閉じる(保存で件数を記録させる経路を通すため)。Persisted では何もしない。</summary>
     public void ReleaseHandles(){
         foreach(var handle in this.handles){
             handle.ReleaseHandle();

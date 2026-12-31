@@ -41,8 +41,8 @@ internal abstract class ToHashSetBase(int 番号,Enumerable source,string result
     // 無く、生成 struct の TryGetNonEnumeratedCount(どのソースでも安全な汎用実装なので常に false)へ
     // 頼っていたため HashSet<T> が空から成長し、再ハッシュ分だけ余分に確保していた
     // (実測: Persisted<int> 4096要素で 1.86x、Persisted<ClassInt32> で 1.69x 多い)。
-    // Persisted/Tsavorite の根(件数を持つもの)は Count プロパティで O(1) の件数を持つので、それを
-    // コンストラクタ引数として struct へ渡して両経路を揃える。件数を持たない根(Tsavorite のマルチ用)は先取りしない。
+    // Persisted/Partitioned の根(件数を持つもの)は Count プロパティで O(1) の件数を持つので、それを
+    // コンストラクタ引数として struct へ渡して両経路を揃える。件数を持たない根は先取りしない。
     // 対象を ProviderNativeRootBase に限るのは、根の式を2回評価する形が既に inline 経路で
     // 許容されている範囲に留め、他の根種へ新たな二重評価を持ち込まないため。
     protected string? ProviderNativeCountExpression {
@@ -182,7 +182,7 @@ internal class ToHashSet(int 番号,Enumerable source,string resultType):ToHashS
             }
             """;
     }
-    // Persisted/Tsavorite の根(ProviderNativeRootBase)は Count プロパティで O(1) の件数を持つが、
+    // Persisted/Partitioned の根(ProviderNativeRootBase)は Count プロパティで O(1) の件数を持つが、
     // 生成 struct の TryGetNonEnumeratedCount はどのルートでも使える汎用実装のため、この能力を知らない。
     // ComputeMembers の TryGetNonEnumeratedCount 経由に任せると事前サイズ決定に失敗し、HashSet<T> が
     // 空から成長する分だけ余分に確保する(実測: Persisted<int> 2000要素で 1.85x 多く割り当てていた)。

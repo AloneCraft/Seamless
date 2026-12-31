@@ -12,12 +12,12 @@
 |---|---|---|
 | `Seamless.Collections` | MemoryPack | コレクション契約 (`ISet` / `IRecord`)、シリアライザ、Persisted リストのファイル入出力基盤 |
 | `Seamless.Collections.Persisted` | ↑ + Seamless.Execution | ファイルに保存する `Set` / `HashDictionary` / `SequentialList` と `Seamless.Collections.RandomAccessList` の生成 |
-| `Seamless.Collections.Tsavorite` | ↑基盤 + Seamless.Execution + Microsoft.Garnet | Tsavorite backed の `HashSet` / `Dictionary` / `Set` |
-| `Seamless.Linq` | Collections.Persisted / .Tsavorite | value-enumerable な LINQ ランタイム |
-| `Seamless.Database` | Collections.Tsavorite | 宣言的データベースコンテナ (`Table` / `View` / `TableFunction`) |
+| `Seamless.Collections.Partitioned` | ↑基盤 + Seamless.Execution | メモリの上限を超えた行をファイルへ移す `HashSet` / `Dictionary` / `Set` |
+| `Seamless.Linq` | Collections.Persisted / .Partitioned | value-enumerable な LINQ ランタイム |
+| `Seamless.Database` | Collections.Partitioned | 宣言的データベースコンテナ (`Table` / `View` / `TableFunction`) |
 | `Seamless` | 上記すべて | まとめて入れるファサード |
 
-`Seamless.Collections.Persisted` と `Seamless.Collections.Tsavorite` は互いに依存しません。ファイル backed のコレクションだけが必要なら前者を入れれば足り、Tsavorite/Garnet は付いてきません。
+`Seamless.Collections.Persisted` と `Seamless.Collections.Partitioned` は互いに依存しません。
 
 ### ソースジェネレータ
 
@@ -53,10 +53,10 @@ git push origin vX.Y.Z
 
 ### 共通ストアから作る（推奨）
 
-保存場所・寿命・メモリとディスクの上限は `Seamless.Execution.Store` が持ち、コレクションは各ライブラリの拡張メソッドでストアから作ります。デバイスと保存フォルダはストアが管理します。索引などの大きさは既定でストアの種類と上限から自動で決まり、必要な場合は `TsavoriteTuning` で指定できます。
+保存場所・寿命・メモリとディスクの上限は `Seamless.Execution.Store` が持ち、コレクションは各ライブラリの拡張メソッドでストアから作ります。保存フォルダはストアが管理します。索引の大きさと、メモリに置く行の量は、件数とストアの上限から自動で決まります。
 
 ```csharp
-using Seamless.Collections.Tsavorite;   // CreateTsavorite / CreateTsavoriteHashSet
+using Seamless.Collections.Partitioned;   // CreatePartitioned / CreatePartitionedHashSet
 using Seamless.Collections.Persisted;   // CreatePersistedSet / CreatePersistedRandomAccessList / CreatePersistedDictionary
 
 // 一時: Store.CreateTemporary()   破棄でフォルダごと削除。メモリ上限を超えた分はディスクへ退避
@@ -64,66 +64,45 @@ using Seamless.Collections.Persisted;   // CreatePersistedSet / CreatePersistedR
 // メモリ: Store.CreateMemory()     ディスクを使わない。上限を超えると ResourceLimitException
 using var store = Seamless.Execution.Store.Open(@"C:\data\app", new() { MemoryBytes = 1L << 30, DiskBytes = 64L << 30 });
 
-using var orders = store.CreateTsavoriteHashSet<long>("orders", expectedCount: 10_000_000); // データ本体
-using (var set = orders.Create()) {        // 操作用オブジェクト（スレッドごとに作る）
+using var orders = store.CreatePartitionedHashSet<long>("orders", expectedCount: 10_000_000); // データ本体
+using (var set = orders.Create()) {        // 操作用オブジェクト（同時に1つ）
     set.Add(1);
 }
 var ids = store.CreatePersistedSet<long>("ids");   // Persisted は内部の作業用。件数は呼び出し側が管理する
 ids.Add(2);
 
-store.Save();                               // Tsavorite と Persisted をまとめて確定
+store.Save();                               // Partitioned と Persisted をまとめて確定
 ```
 
-- Tsavorite の件数はデータ本体が管理します。`Create()` で作るシングル用の操作用オブジェクトは、データ本体に同時に1つだけ作れます(2つ目は `InvalidOperationException`)。追加・削除・集合演算の 1 件ごとに件数を増減するので `Count` は O(1) です。
-- 複数のスレッドから書くときは、`using var region = data.BeginParallel(見込み件数);` で並列区間を開き、スレッドごとに `region.Create()` でマルチ用(`ParallelHashSet`・`ParallelSet`・`IParallelDictionary`)を作ります。マルチ用は件数を出さず、`ScanCount()` が毎回全件を数えます。各マルチ用は新しく足した・消した数を自分で数えておき、区間を閉じると、区間を開いたときの件数にその合計を足したものが件数になります(全件を数え直しません)。FLinq もマルチ用では件数を読まずに集めます。
-- 索引は混んだら自動で拡張します。並列区間の中では拡張しないので、`BeginParallel` に見込み件数(全体の件数)を渡してください。区間を開くときに、その件数に合う大きさまで先に広げます。
-- `Create()` で作るシングル用は、1つのスレッドが順に使う前提です。複数のスレッドが同時に走査(列挙・`Iterate`)すると結果が誤るので、Debug ビルドでは `InvalidOperationException` で検出し、`Task.Run`・`Parallel.For`・`new Thread` に渡したラムダが捕捉している形はコンパイル時に警告(`SEAMTHREAD001`)します。スレッドごとに `BeginParallel().Create()` で作ってください。検出できない形(インターフェイス型の変数、メソッド呼び出しをまたぐ共有など)もあります。Database の `Table` も、同じテーブルを複数のスレッドで同時に読まない前提です。
-- 削除や上書きでログに無駄がたまったら、`MeasureLogUsage()` で無駄の割合を測り、`Compact()` で詰め直せます。生きているレコードをログの末尾へ少しずつ移し、先頭を進めて空きを返します(中身と件数は変わりません)。操作用オブジェクトも並列区間も無いときだけ呼べます。
-  - 永続・一時ストアでは、ディスクのファイルは次の `store.Save()` が確定するまで消えません。詰め直したあとに保存せず終了しても、前の保存へ戻れます。保存すると、前の保存は記録から外れて戻れなくなります(全削除 `Clear()` のあとの保存も同じです)。
-  - メモリストアは、写しを書くページの空き(ログの大きさの数ページ分)が必要です。足りなければ何も移さずに `ResourceLimitException` になるので、満杯になる前に詰めてください。
+- `Create()` で作る操作用オブジェクトは、データ本体に同時に1つだけ作れます（2つ目は `InvalidOperationException`）。`Count` は O(1) です。
+- 複数のスレッドから使うときは、型引数に錠の種類を渡します。`TableLock` は表に1つの錠、`RangeLock` はキーの範囲ごとの錠です。例: `store.CreatePartitionedHashSet<long, TableLock>("shared")`。
+- 行はメモリに置き、ストアのメモリの上限に達したら、使っていない行から一時ファイルへ移します。メモリストアでは、上限で `ResourceLimitException` になります。
+- 索引は件数に合わせて自動で広がります。1人で使う表は、`index` 引数で索引をメモリマップした一時ファイルに置けます。
+- 永続ストアの表には名前が要ります。`store.Save()` で保存し、同じ名前と型で作り直すと、最後に保存した内容から始まります。残る保存は最新の1つです。
 - 等価判定はシリアライズ後のバイト列の一致です。書く値と探す値は、シリアライズの前に1つの形にそろえます（[値をそろえて保存する](Document/guides/永続化ストレージの選び方.md#値をそろえて保存する)）。
 - Persisted はメモリストアでも作れます。既定(`PersistedMemoryBacking.InMemory`)はメモリ上の仮想ファイルで、ストアのメモリ予算で確認します。`memoryBacking: PersistedMemoryBacking.TemporaryFolder` を指定すると一時フォルダのファイルに置き、ディスク予算で確認します(メモリに載らない大きさ向け)。どちらもメモリストアは保存できません。
-- Tsavorite のデータ本体を置くフォルダは、完全パスを約 250 文字以内にしてください。Garnet の制限で、超えると `TsavoriteException`("Path ... is too long")になります(一時ストアも同じ)。Persisted は影響を受けません。空白・日本語・絵文字を含むフォルダは使えます。
 
 ### 詳細設定と観測
 
-`CreateTsavorite`・`CreateTsavoriteHashSet`・`CreateTsavoriteSet` は `(name, TsavoriteTuning tuning, long expectedCount = 0)` を受け取ります。大きさはバイト単位の正の2の累乗です。`IndexSize` は64バイト以上、`PageSize` は4096バイト〜1 GiB、`SegmentSize` はページ以上、`LogMemorySize` はページ2つ分以上、`MutableFraction` は0より大きく1以下にします。
+`CreatePartitioned`・`CreatePartitionedHashSet`・`CreatePartitionedSet` は、見込み件数 `expectedCount`、まとめて引くときの先読み `prefetch`、索引の置き場所 `index` を受け取ります。メモリとファイルの使用量は、ストアの `Budget` で確かめます。
 
 ```csharp
-using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Collections.Persisted;
 
-using var store = Seamless.Execution.Store.CreateTemporary();
-using var data = store.CreateTsavoriteHashSet<long>("measured", new TsavoriteTuning {
-    IndexSize = 4096,
-    PageSize = 4096,
-    SegmentSize = 1L << 20,
-    LogMemorySize = 65536,
-    AutoGrowIndex = false,
-    Storage = new(FileAccess.ReadWrite, StorageAccessPattern.Random, StorageBufferingMode.Buffered)
-});
+using var store = Seamless.Execution.Store.CreateTemporary(new() { MemoryBytes = 64L << 20, DiskBytes = 1L << 30 });
+using var data = store.CreatePartitionedHashSet<long>("measured", expectedCount: 1000);
 using (var set = data.Create()) {
     for (long i = 0; i < 1000; i++) { set.Add(i); }
 }
-var statistics = data.GetStatistics();
-Console.WriteLine($"buckets={statistics.IndexSize}, overflow={statistics.OverflowBucketCount}");
-Console.WriteLine($"memory log={statistics.MemoryLogBytes}, disk log={statistics.DiskLogBytes}");
-// 必要な場合だけ呼ぶ。索引全体の分布を文字列にする。
-Console.WriteLine(data.DumpIndexDistribution());
+Console.WriteLine($"memory={store.Budget.MemoryBytes}, files={store.Budget.TemporaryStorageBytes}");
 
 // Persisted の Unbuffered は Windows の直接 I/O。Buffered / Unbuffered 間で Save/Load の契約と保存形式は同じ。
 var list = store.CreatePersistedRandomAccessList<long>("cold", tuning: new StorageTuning(
     FileAccess.ReadWrite, StorageAccessPattern.Sequential, StorageBufferingMode.Unbuffered));
 list.Add(42);
-store.Save();
 ```
 
-- `AutoGrowIndex` の既定値は `true`。`false` では索引を固定し、保存済み索引と明示指定の大きさが違う場合は `InvalidOperationException` で拒否します。省略時の自動決定と、複数アクセサ時の拡張禁止は維持します。
-- `Storage` の既定値は `null` で、従来のデバイスを使います。Tsavorite が反映する項目は `AccessPattern` と `BufferingMode` です。メモリストアへ `Storage` は指定できません。
-- 統計の `IndexSize` は64バイトのバケット数、`IndexBytes` はそのバイト数です。`EntryCount` は索引の使用枠数で、コレクション件数ではありません。`OverflowBucketCount` は初期予約を含み、`OverflowBucketAllocations` は初期予約を除く割当数です。
-- `MemoryLogBytes = TailAddress - HeadAddress`、`DiskLogBytes = HeadAddress - BeginAddress` は論理ログの範囲を表します。ファイルの確保容量やオブジェクトログを含む物理ディスク使用量ではありません。並行書込み中の統計項目間の整合性は保証しません。
-- `GetStatistics()` の `EntryCount` と `DumpIndexDistribution()` は索引全体と溢れバケットを走査するため、高頻度の監視には向きません。
 - Persisted の `Set`・`List`・`Dictionary` は末尾の `tuning` 引数で設定できます。Buffered はメモリマップ、Unbuffered は Windows の `FILE_FLAG_NO_BUFFERING` と整列バッファによる直接 I/O を使います。データ・位置索引・ハッシュ索引・AppendOnly は両 I/O 方式で同じ保存形式を使い、方式を変えて開き直せます。非WindowsのPersisted Unbufferedは `PlatformNotSupportedException` で拒否します。
 
 ### クエリ内部の作業コレクション
@@ -152,23 +131,6 @@ dict.Add(7, "seven");
 ```xml
 <PackageReference Include="MemoryPack" Version="1.22.0" />
 ```
-
-### Tsavorite backed のコレクション（旧 API）
-
-```csharp
-using Seamless.Collections.Tsavorite;
-
-var factory = Store.Create(IndexSize: 131072, MemorySize: 64L * 1024 * 1024);
-
-using var store = factory.Create<int>();
-using var set = store.Create();
-set.Add(1);
-Console.WriteLine(set.Contains(1));         // True
-```
-
-`HashSet<T>` は `ICollection<T>`、`Dictionary<K,V>` は `System.Collections.Generic.IDictionary<K,V>` と `IReadOnlyDictionary<K,V>` を実装しています。要素数が `int` を超えうるので `GetLongCount()` を用意しています。
-
-`IndexSize` / `PageSize` / `SegmentSize` / `MemorySize` はいずれも 2 の累乗である必要があり、小さすぎるとログ満杯や OOM になります。
 
 ## 対象フレームワーク
 

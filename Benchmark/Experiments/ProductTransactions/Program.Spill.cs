@@ -74,7 +74,7 @@ internal sealed partial class Program{
         for(var key=0;key<SpillKeys;key++){
             var absent=committed&&key<changed&&key%8==0;
             if(rows.TryGetValue(key,out var row)==absent||(!absent&&row!=expected[key])){
-                throw new InvalidDataException($"Incorrect Tsavorite lookup at {key}.");
+                throw new InvalidDataException($"Incorrect table lookup at {key}.");
             }
         }
     }
@@ -89,7 +89,7 @@ internal sealed partial class Program{
             for(var round=0;round<=4;round++){
                 samples.Add(await MeasureSpillFixture(db,path,load,round,round==0?2:6));
             }
-            Console.WriteLine($"Product Tsavorite path verified: {load}");
+            Console.WriteLine($"Product table path verified: {load}");
         }
         await File.WriteAllTextAsync(report,JsonSerializer.Serialize(samples,new JsonSerializerOptions{WriteIndented=true}));
     }

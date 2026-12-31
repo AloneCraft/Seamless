@@ -51,6 +51,7 @@ public class Dictionary<TKey,TValue,TLock>:global::System.Collections.Generic.ID
     }
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
+    global::Seamless.Execution.IQueryStorageSource ITableHandle.Storage=>this.table;
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.GetCount(this.usage));
     public long EntryCount=>this.Table.GetCount(this.usage);

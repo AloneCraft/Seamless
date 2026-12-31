@@ -12,6 +12,7 @@ internal sealed class RowsFile:IDisposable{
     internal const int HeaderBytes=48;
     private static ReadOnlySpan<byte> Mark=>"SeamRows"u8;
     private readonly string path;
+    internal string Path=>this.path;
     private readonly ResourceReservation disk;
     private SafeFileHandle? handle;
     private bool writable;

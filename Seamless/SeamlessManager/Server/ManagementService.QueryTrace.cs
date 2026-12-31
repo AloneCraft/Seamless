@@ -10,7 +10,7 @@ public sealed partial class ManagementService{
     private Task? traceDisposal;
     private void InitializeQueryTrace(){
         this.traceNotifications=new(this.store.ResourceBudget);
-        this.traceRecorder=new(Path.Combine(this.store.Root,"query-trace-tsavorite-v1"),this.store.ResourceBudget,this.traceNotifications);
+        this.traceRecorder=new(Path.Combine(this.store.Root,"query-trace-v3"),this.store.ResourceBudget,this.traceNotifications);
         this.traceSampler=new(this.store.ResourceBudget,this.traceRecorder.RecordObservationFailure);
         this.runtime.TraceRecorder=this.traceRecorder;this.runtime.TraceSampler=this.traceSampler;
     }

@@ -3,7 +3,6 @@
     <Project Path="Seamless/Runtime.csproj" />
     <Project Path="Seamless/Database/Database.csproj" />
     <Project Path="Seamless/Database/OracleSyntax/OracleSyntax.csproj" />
-    <Project Path="Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
   </Folder>
   <Folder Name="/Main/SourceGenerator/">
     <Project Path="Seamless/Database/Generator/Generator.csproj" />
@@ -30,12 +29,12 @@
     <Project Path="Benchmark/Benchmark.Persisted.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Persisted.Linq.Enumerable.IEnumerable.FLinq.csproj" />
     <Project Path="Benchmark/Benchmark.Persisted.Linq.Enumerable.Linq/Benchmark.Persisted.Linq.Enumerable.Linq.csproj" />
     <Project Path="Benchmark/Benchmark.Persisted.Linq.Enumerable.ValueLinq/Benchmark.Persisted.Linq.Enumerable.ValueLinq.csproj" />
-    <Project Path="Benchmark/Benchmark.Tsavorite.Linq.Enumerable.FLinq/Benchmark.Tsavorite.Linq.Enumerable.FLinq.csproj" />
-    <Project Path="Benchmark/Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq.csproj" />
-    <Project Path="Benchmark/Benchmark.Tsavorite.Linq.Enumerable.Linq/Benchmark.Tsavorite.Linq.Enumerable.Linq.csproj" />
-    <Project Path="Benchmark/Benchmark.Tsavorite.Linq.Enumerable.ValueLinq/Benchmark.Tsavorite.Linq.Enumerable.ValueLinq.csproj" />
+    <Project Path="Benchmark/Benchmark.Partitioned.Linq.Enumerable.FLinq/Benchmark.Partitioned.Linq.Enumerable.FLinq.csproj" />
+    <Project Path="Benchmark/Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq.csproj" />
+    <Project Path="Benchmark/Benchmark.Partitioned.Linq.Enumerable.Linq/Benchmark.Partitioned.Linq.Enumerable.Linq.csproj" />
+    <Project Path="Benchmark/Benchmark.Partitioned.Linq.Enumerable.ValueLinq/Benchmark.Partitioned.Linq.Enumerable.ValueLinq.csproj" />
     <Project Path="Benchmark/Benchmark.Scalable.Persisted.Collections/Benchmark.Scalable.Persisted.Collections.csproj" />
-    <Project Path="Benchmark/Benchmark.Scalable.Tsavorite.Collections/Benchmark.Scalable.Tsavorite.Collections.csproj" />
+    <Project Path="Benchmark/Benchmark.Scalable.Partitioned.Collections/Benchmark.Scalable.Partitioned.Collections.csproj" />
     <Project Path="Benchmark/Benchmark.Headless/Benchmark.Headless.csproj" />
     <Project Path="Benchmark/Benchmark.System.Linq.Enumerable.Ideal/Benchmark.System.Linq.Enumerable.Ideal.csproj" />
     <Project Path="Benchmark/Benchmark.System.Linq.Enumerable.List.Ideal/Benchmark.System.Linq.Enumerable.List.Ideal.csproj" />
@@ -55,7 +54,7 @@
     <Project Path="Shared/Common/Common.shproj" />
     <Project Path="Shared/Scalable.Collections/Scalable.Collections.shproj" />
     <Project Path="Shared/Scalable.Persisted.Collections/Scalable.Persisted.Collections.shproj" />
-    <Project Path="Shared/Scalable.Tsavorite.Collections/Scalable.Tsavorite.Collections.shproj" />
+    <Project Path="Shared/Scalable.Partitioned.Collections/Scalable.Partitioned.Collections.shproj" />
     <Project Path="Shared/Linq.Enumerable/Linq.Enumerable.shproj" />
     <Project Path="Shared/Linq.Ideal/Linq.Ideal.shproj" />
     <Project Path="Shared/Linq.Optimization/Linq.Optimization.shproj" />
@@ -67,7 +66,7 @@
     <File Path="Shared/Common/Common.projitems" />
     <File Path="Shared/Scalable.Collections/Scalable.Collections.projitems" />
     <File Path="Shared/Scalable.Persisted.Collections/Scalable.Persisted.Collections.projitems" />
-    <File Path="Shared/Scalable.Tsavorite.Collections/Scalable.Tsavorite.Collections.projitems" />
+    <File Path="Shared/Scalable.Partitioned.Collections/Scalable.Partitioned.Collections.projitems" />
     <File Path="Shared/Linq.Enumerable/Linq.Enumerable.projitems" />
     <File Path="Shared/Linq.Ideal/Linq.Ideal.projitems" />
     <File Path="Shared/Linq.Optimization/Linq.Optimization.projitems" />

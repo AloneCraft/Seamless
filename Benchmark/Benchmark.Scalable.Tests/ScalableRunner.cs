@@ -31,54 +31,44 @@ public sealed class ScalableRunner{
         var path=Path.Combine(Path.GetTempPath(),"scalable-settings-"+Guid.NewGuid().ToString("N")+".db");
         try{
             var repository=new BenchmarkRepository(new(path));
-            var measurement=new Core.ScalableRunner(repository).Run(new(Count:1024,Kind:StoreKind.Temporary,Workload:Workload.FilterAggregate,ExplicitSettings:new(){IndexBytes=4096}));
+            var measurement=new Core.ScalableRunner(repository).Run(new(Count:1024,Backend:"Persisted",Kind:StoreKind.Temporary,Workload:Workload.FilterAggregate,Adaptive:true,ExplicitSettings:new(){InitialCapacity=32}));
             var parameters=System.Text.Json.JsonSerializer.Deserialize<ProfileParameters>(measurement.Conditions.ParametersJSON)!;
-            Assert.Equal(4096,parameters.Initial!.IndexBytes);
-            Assert.True(parameters.Effective.IndexBytes>parameters.Initial.IndexBytes);
+            Assert.Equal(32,parameters.Initial!.InitialCapacity);
+            Assert.True(parameters.Effective.InitialCapacity>parameters.Initial.InitialCapacity);
             Assert.Equal("Passed",measurement.Status);
             Assert.Equal(ProfileEnvironment.Storage(Path.GetTempPath()),measurement.Conditions.StorageKey);
         }finally{File.Delete(path);}
     }
     [Theory]
-    [InlineData("Tsavorite","Buffered","Sequential")]
-    [InlineData("Tsavorite","Unbuffered","Random")]
-    [InlineData("Persisted","Buffered","Random")]
-    [InlineData("Persisted","Unbuffered","Sequential")]
-    public void ExplicitIOIsAppliedAndRecorded(string backend,string mode,string pattern){
+    [InlineData("Buffered","Sequential")]
+    [InlineData("Buffered","Random")]
+    [InlineData("Unbuffered","Sequential")]
+    [InlineData("Unbuffered","Random")]
+    public void ExplicitIOIsAppliedAndRecorded(string mode,string pattern){
         var path=Path.Combine(Path.GetTempPath(),"scalable-io-"+Guid.NewGuid().ToString("N")+".db");
         try{
             var repository=new BenchmarkRepository(new(path));
-            var result=new Core.ScalableRunner(repository).Run(new(Count:65,Backend:backend,Kind:StoreKind.Temporary,Workload:Workload.FilterAggregate,IOMode:mode,AccessPattern:pattern));
+            var result=new Core.ScalableRunner(repository).Run(new(Count:65,Backend:"Persisted",Kind:StoreKind.Temporary,Workload:Workload.FilterAggregate,IOMode:mode,AccessPattern:pattern));
             Assert.Equal("Passed",result.Status);Assert.Contains(mode,result.Conditions.IO);Assert.Contains(pattern,result.Conditions.IO);
-            Assert.Throws<ArgumentException>(()=>new ScalableRequest(Kind:StoreKind.Memory,IOMode:mode).Validate());
+            Assert.Throws<ArgumentException>(()=>new ScalableRequest(Backend:"Persisted",Kind:StoreKind.Memory,IOMode:mode).Validate());
         }finally{File.Delete(path);}
     }
+    /// <summary>Partitioned には選ぶ設定がない。黙って無視せず、断る。</summary>
     [Fact]
-    public async Task CapacityExplorationUsesSharedHistory(){
-        var directory=Path.Combine(Path.GetTempPath(),"scalable-capacity-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(directory);
-        try{
-            var repository=new BenchmarkRepository(new(Path.Combine(directory,"history.db")));
-            var progress=new List<ScalableProgress>();
-            var results=await new CapacitySweepRunner(repository).RunAsync(new(){最大スイープ手順数=1,最大成功Count=8,検索試行Count=8,ケース別タイムアウト=TimeSpan.FromSeconds(5),作業ディレクトリ=directory},
-                timeline:new SweepProgress(progress));
-            var run=Assert.Single(repository.GetRuns());Assert.Equal("Passed",run.Status);
-            var measurements=repository.GetMeasurements(run.ID);Assert.Equal(results.Count,measurements.Count);
-            Assert.All(measurements,measurement=>Assert.NotNull(measurement.Capacity));
-            Assert.Equal(Enumerable.Range(0,results.Count+1).Select(index=>(long)index),progress.Select(item=>item.Completed));
-            Assert.All(progress,item=>Assert.Equal(results.Count,item.Count));
-        }finally{Directory.Delete(directory,true);}
-    }
-    private sealed class SweepProgress(List<ScalableProgress> values):IProgress<ScalableProgress>{
-        public void Report(ScalableProgress value)=>values.Add(value);
+    public void PartitionedRefusesSettingsItCannotApply(){
+        Assert.Throws<ArgumentException>(()=>new ScalableRequest(Kind:StoreKind.Temporary,IOMode:"Buffered").Validate());
+        Assert.Throws<ArgumentException>(()=>new ScalableRequest(Adaptive:true).Validate());
+        Assert.Throws<ArgumentException>(()=>new ScalableRequest(ExplicitSettings:new(){InitialCapacity=32}).Validate());
+        new ScalableRequest(ExplicitSettings:new()).Validate();
     }
     [Fact]
     public void FailedReconfigurationRetainsOriginalData(){
         var path=Path.Combine(Path.GetTempPath(),"scalable-rebuild-failure-"+Guid.NewGuid().ToString("N")+".db");
         try{
             var repository=new BenchmarkRepository(new(path));
-            var memory=checked(2*Seamless.TestKit.TsavoriteBenchmarkBudget.MemoryBytes(32,64,4096,8192));
-            var settings=new ProfileSettings{IndexBytes=64,PageBytes=4096,LogMemoryBytes=8192};
-            var measurement=new Core.ScalableRunner(repository).Run(new(Count:32,Adaptive:true,MemoryLimitBytes:memory,ExplicitSettings:settings,ChunkSize:16));
+            // 適応のときは上限を半分ずつ使う。初期容量4096の辞書は約37,000バイト、2倍の容量への作り直しは約70,000バイト要る。
+            const long memory=100_000;
+            var measurement=new Core.ScalableRunner(repository).Run(new(Count:32,Backend:"Persisted",Adaptive:true,MemoryLimitBytes:memory,ExplicitSettings:new(){InitialCapacity=4096},ChunkSize:16));
             Assert.Equal("Passed",measurement.Status);
             var failed=repository.GetChanges(measurement.RunID).Where(change=>!change.Applied).ToArray();
             Assert.Equal(7,failed.Length);
@@ -100,9 +90,9 @@ public sealed class ScalableRunner{
         }finally{File.Delete(path);}
     }
     [Theory]
-    [InlineData("Tsavorite",StoreKind.Memory,Workload.Collections)]
+    [InlineData("Partitioned",StoreKind.Memory,Workload.Collections)]
     [InlineData("Persisted",StoreKind.Memory,Workload.Collections)]
-    [InlineData("Tsavorite",StoreKind.Temporary,Workload.FilterAggregate)]
+    [InlineData("Partitioned",StoreKind.Temporary,Workload.FilterAggregate)]
     [InlineData("Persisted",StoreKind.Temporary,Workload.Join)]
     [InlineData("Persisted",StoreKind.Temporary,Workload.Sort)]
     public void Run(string backend,StoreKind kind,Workload workload){
@@ -120,7 +110,7 @@ public sealed class ScalableRunner{
         var path=Path.Combine(Path.GetTempPath(),"scalable-adaptive-"+Guid.NewGuid().ToString("N")+".db");
         try{
             var repository=new BenchmarkRepository(new(path));
-            var measurement=new Core.ScalableRunner(repository).Run(new(Count:32,Adaptive:true,ChunkSize:16));
+            var measurement=new Core.ScalableRunner(repository).Run(new(Count:32,Backend:"Persisted",Adaptive:true,ChunkSize:16));
             var changes=repository.GetChanges(measurement.RunID).Where(change=>change.Reason=="Measured boundary rebuild").ToArray();
             Assert.Equal(7,changes.Length);
             Assert.All(changes,change=>{Assert.True(change.Applied,change.Reason);Assert.Equal(change.DigestBefore,change.DigestAfter);});

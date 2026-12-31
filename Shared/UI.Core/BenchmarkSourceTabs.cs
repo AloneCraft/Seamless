@@ -11,15 +11,15 @@ public enum ベンチマークソースタブ{
     Systemリスト,
     Seamless永続化,
     System永続化,
-    SeamlessTsavorite,
-    SystemTsavorite,
+    SeamlessPartitioned,
+    SystemPartitioned,
     スケーラブルセット,
     スケーラブル辞書,
     スケーラブル永続化リスト,
     スケーラブル永続化セット,
-    スケーラブルTsavoriteセット,
+    スケーラブルPartitionedセット,
     スケーラブル永続化辞書,
-    スケーラブルTsavorite辞書,
+    スケーラブルPartitioned辞書,
 }
 
 public sealed record 比較ペア選択肢(string キー,string 表示名,string 左プロジェクト,string 右プロジェクト);
@@ -105,12 +105,12 @@ public static class ベンチマークソースタブ一覧{
     public const string SystemリストID="System.List";
     public const string Seamless永続化ID="Seamless.Persisted.Seamless";
     public const string System永続化ID="Seamless.Persisted.System";
-    public const string SeamlessTsavoriteID="Seamless.Tsavorite.Seamless";
-    public const string SystemTsavoriteID="Seamless.Tsavorite.System";
+    public const string SeamlessPartitionedID="Seamless.Partitioned.Seamless";
+    public const string SystemPartitionedID="Seamless.Partitioned.System";
     public const string スケーラブル永続化セットID="Scalable.Persisted.Set";
-    public const string スケーラブルTsavoriteセットID="Scalable.Tsavorite.Set";
+    public const string スケーラブルPartitionedセットID="Scalable.Partitioned.Set";
     public const string スケーラブル永続化辞書ID="Scalable.Persisted.Dictionary";
-    public const string スケーラブルTsavorite辞書ID="Scalable.Tsavorite.Dictionary";
+    public const string スケーラブルPartitioned辞書ID="Scalable.Partitioned.Dictionary";
     public const string スケーラブル永続化リストID="Scalable.Persisted.List";
     private const string 理想見出し="理想";
     private const string 最適化理想アセンブリ名="Benchmark.Optimization.Ideal";
@@ -127,13 +127,13 @@ public static class ベンチマークソースタブ一覧{
             "前回",
             string.Empty),
         new(
-            ベンチマークソースタブ.スケーラブルTsavoriteセット,
-            スケーラブルTsavoriteセットID,
-            "Tsavorite.Set",
-            "Scalable.Tsavorite.Set",
+            ベンチマークソースタブ.スケーラブルPartitionedセット,
+            スケーラブルPartitionedセットID,
+            "Partitioned.Set",
+            "Scalable.Partitioned.Set",
             "今回",
-            "Benchmark.Scalable.Tsavorite.Collections",
-            "Scalable.Tsavorite.Set.Previous",
+            "Benchmark.Scalable.Partitioned.Collections",
+            "Scalable.Partitioned.Set.Previous",
             "前回",
             string.Empty),
         new(
@@ -147,13 +147,13 @@ public static class ベンチマークソースタブ一覧{
             "前回",
             string.Empty),
         new(
-            ベンチマークソースタブ.スケーラブルTsavorite辞書,
-            スケーラブルTsavorite辞書ID,
-            "Tsavorite.Dictionary",
-            "Scalable.Tsavorite.Dictionary",
+            ベンチマークソースタブ.スケーラブルPartitioned辞書,
+            スケーラブルPartitioned辞書ID,
+            "Partitioned.Dictionary",
+            "Scalable.Partitioned.Dictionary",
             "今回",
-            "Benchmark.Scalable.Tsavorite.Collections",
-            "Scalable.Tsavorite.Dictionary.Previous",
+            "Benchmark.Scalable.Partitioned.Collections",
+            "Scalable.Partitioned.Dictionary.Previous",
             "前回",
             string.Empty),
         new(
@@ -246,25 +246,25 @@ public static class ベンチマークソースタブ一覧{
             "Persisted(System)",
             "Benchmark.Persisted.Linq.Enumerable.Linq"),
         new(
-            ベンチマークソースタブ.SeamlessTsavorite,
-            SeamlessTsavoriteID,
-            "Tsavorite(Seamless)",
-            "Seamless.Tsavorite.FLinq",
+            ベンチマークソースタブ.SeamlessPartitioned,
+            SeamlessPartitionedID,
+            "Partitioned(Seamless)",
+            "Seamless.Partitioned.FLinq",
             "FLinq",
-            "Benchmark.Tsavorite.Linq.Enumerable.FLinq",
-            "Seamless.Tsavorite.ValueLinq",
-            "Tsavorite(Seamless)",
-            "Benchmark.Tsavorite.Linq.Enumerable.ValueLinq"),
+            "Benchmark.Partitioned.Linq.Enumerable.FLinq",
+            "Seamless.Partitioned.ValueLinq",
+            "Partitioned(Seamless)",
+            "Benchmark.Partitioned.Linq.Enumerable.ValueLinq"),
         new(
-            ベンチマークソースタブ.SystemTsavorite,
-            SystemTsavoriteID,
-            "Tsavorite(System)",
-            "Seamless.Tsavorite.IEnumerable.FLinq",
+            ベンチマークソースタブ.SystemPartitioned,
+            SystemPartitionedID,
+            "Partitioned(System)",
+            "Seamless.Partitioned.IEnumerable.FLinq",
             "FLinq",
-            "Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq",
-            "Seamless.Tsavorite.Linq",
-            "Tsavorite(System)",
-            "Benchmark.Tsavorite.Linq.Enumerable.Linq"),
+            "Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq",
+            "Seamless.Partitioned.Linq",
+            "Partitioned(System)",
+            "Benchmark.Partitioned.Linq.Enumerable.Linq"),
     ];
 
 #if SCALABLE_BENCHMARK

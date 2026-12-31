@@ -1,15 +1,11 @@
 using System;
-using Garnet.common;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Seamless.Collections;
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
-using Tsavorite.core;
 using AutoInt=Seamless.Collections.Serializers.Auto<int>;
-using EqualityEmpty=Seamless.Collections.Tsavorite.EqualityEmpty;
 using WorkStore=Seamless.Execution.Store;
 
 namespace Test.Persisted.Collections.Work;
@@ -115,44 +111,6 @@ public class SerializedKeyComparison{
                 Assert.True(counters.Direct>0);
             });
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
-    }
-
-    [Fact]
-    public void TsavoriteSessionsUseSharedComparer(){
-        ExerciseTsavorite("😀","\ue000");
-        ExerciseTsavorite(int.MinValue,256);
-    }
-
-    private static void ExerciseTsavorite<TKey>(TKey first,TKey second){
-        var root=Path.Combine(Path.GetTempPath(),"tsavorite-work-keys-"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
-        try{
-            using var log=Devices.CreateLogDevice(Path.Combine(root,"log"));
-            using var settings=new KVSettings{IndexSize=1L<<12,LogMemorySize=1L<<20,PageSize=1L<<12,SegmentSize=1L<<20,LogDevice=log};
-            using var store=new TsavoriteKV<StoreFunctions<CanonicalWorkKeyComparer<TKey>,DefaultRecordTriggers>,
-                SpanByteAllocator<StoreFunctions<CanonicalWorkKeyComparer<TKey>,DefaultRecordTriggers>>>(
-                settings,new(new(),static()=>null!,DefaultRecordTriggers.Instance),static (options,functions)=>new(options,functions));
-            using var writer=store.NewSession<FixedSpanByteKey,int,bool,EqualityEmpty,Upsert<int,AutoInt>>(new());
-            using var reader=store.NewSession<FixedSpanByteKey,EqualityEmpty,int,EqualityEmpty,Read<int,AutoInt>>(new());
-            var codec=new CodecRegistry().Get<TKey>();
-            byte[] Make(TKey key){
-                var bytes=new byte[codec.GetEncodedLength(key)];
-                codec.Encode(key,bytes);
-                return bytes;
-            }
-            var firstBytes=Make(first);
-            var lookupBytes=Make(first);
-            var secondBytes=Make(second);
-            var one=1;var two=2;var three=3;
-            writer.BasicContext.Upsert((FixedSpanByteKey)(ReadOnlySpan<byte>)firstBytes,AutoInt.Serialize(ref one));
-            writer.BasicContext.Upsert((FixedSpanByteKey)(ReadOnlySpan<byte>)secondBytes,AutoInt.Serialize(ref two));
-            writer.BasicContext.Upsert((FixedSpanByteKey)(ReadOnlySpan<byte>)lookupBytes,AutoInt.Serialize(ref three));
-            var result=0;
-            Assert.True(reader.BasicContext.Read((FixedSpanByteKey)(ReadOnlySpan<byte>)firstBytes,ref result).Found);
-            Assert.Equal(3,result);
-            Assert.True(reader.BasicContext.Read((FixedSpanByteKey)(ReadOnlySpan<byte>)secondBytes,ref result).Found);
-            Assert.Equal(2,result);
-        }finally{Directory.Delete(root,true);}
     }
 
     private static void WithCounters(bool legacy,Action<WorkKeyComparisonCounters> action){

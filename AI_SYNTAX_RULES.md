@@ -93,7 +93,7 @@ class A:IDisposable{
 ## Collection And LINQ Constraints
 
 - 大量データを扱う箇所では、全件を `List<T>` などのメモリ上コレクションへ蓄積しないでください。
-- `Tsavorite` を使う理由は、メモリに収まらないサイズのコレクションを扱うためです。
+- `Partitioned` を使う理由は、メモリに収まらないサイズのコレクションを扱うためです。
 - `Iterator`/`Enumerator` では、必要に応じて固定長配列などのチャンク単位でバッファリングし、少しずつ返してください。
 
 ## Namespace And File Layout
@@ -106,7 +106,7 @@ class A:IDisposable{
 - 分類専用のサブフォルダーは名前空間セグメントを増やす必要はありません(`.editorconfig` で `IDE0130` を無効化しています)。
 - この規約変更だけを理由に既存コードを一括移行しないでください。
 - プロジェクト名の末尾セグメントを第一階層フォルダーとして繰り返さないでください。
-  `Seamless/Collections/Tsavorite/Tsavorite/Stores/` ではなく `Seamless/Collections/Tsavorite/Stores/` です。
+  `Seamless/Collections/Partitioned/Partitioned/Stores/` ではなく `Seamless/Collections/Partitioned/Stores/` です。
 - 出荷パッケージの `Seamless.` 接頭辞は、非出荷アセンブリ (テスト・ベンチマーク・共有) では使わないでください。
 
 例外は次だけです。

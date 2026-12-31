@@ -5,7 +5,6 @@ using System.Text.Json;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer;
 using Seamless.Database.SqlServer.Functions;
-using Tsavorite.core;
 
 namespace Seamless.Database.MySql;
 
@@ -18,9 +17,9 @@ namespace Seamless.Database.MySql;
 /// MySQL の INSERT … SELECT は、取引を始めた時点ではなく今の行を読み、ほかの人の書き込みも待たせるため。
 /// </remarks>
 internal sealed class MySqlImportSource:Transfer.FileStagedImportSource{
-    // 行を保存する部品は、1行の長さを24ビットで持つ。超えると、長さがあふれて読めなくなる。
-    private const int MaximumRow=RecordDataHeader.MaximumInlineValueSize;
-    private const int MaximumKey=RecordDataHeader.MaximumInlineKeySize;
+    // 取り込んで確かめてある大きさ。独自の保存先では、これより大きい行とキーをまだ確かめていない。
+    private const int MaximumRow=(1<<24)-2;
+    private const int MaximumKey=DatabaseContainer.MaximumKeyBytes;
     private const string longKey="主キーに使える長さは、列を合わせて約490文字までです。Seamless は、行を探すためのキーを1022バイトまでで持ちます。バイト列は1バイトを1文字と数えます。元の DB で、短い番号の列を足して主キーにし、今の主キーの列には一意のキーを付けてください。";
     private const string tooLarge="1行の値は、合わせて約16MBまでです。文字は1文字、バイト列は1バイトを、どちらも2バイトと数えます。たとえば、8MBを超える画像のある行は取り込めません。元の DB で、大きな値を何行かに分けるか、DB の外のファイルへ移してください。";
     private readonly DbConnection connection;

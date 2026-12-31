@@ -1,6 +1,6 @@
 using System.Reflection;
 using Seamless.Execution;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using StoreType=Seamless.Execution.Store;
 using ScopeType=Seamless.Execution.ExecutionScope;
 
@@ -22,13 +22,13 @@ public sealed class WorkStoreOperations{
             Assert.Same(scope.Budget,work.Budget.Parent);
             Assert.Equal(scope.Budget.MemoryLimitBytes,work.Limits.MemoryBytes);
             Assert.Equal(scope.Budget.TemporaryStorageLimitBytes,work.Limits.DiskBytes);
-            var first=work.CreateTsavorite<int,long>();var second=work.CreateTsavorite<int,long>();
+            var first=work.CreatePartitioned<int,long>();var second=work.CreatePartitioned<int,long>();
             using(var left=first.Create()){using var right=second.Create();left[1]=100;right[1]=200;Assert.Equal(100,left[1]);Assert.Equal(200,right[1]);}
-            var set=work.CreateTsavoriteHashSet<int>();
+            var set=work.CreatePartitionedHashSet<int>();
             using(var values=set.Create()){
                 Assert.True(values.Add(7));var found=values.Contains(7);Assert.True(found);
             }
-            var keyed=work.CreateTsavoriteSet<long,Entry>();
+            var keyed=work.CreatePartitionedSet<long,Entry>();
             using(var values=keyed.Create()){
                 Assert.True(values.Add(new(7,70)));
                 // 列挙によるAssert.Containsではなく、公開Containsのレコード全体比較を検査する。
@@ -54,7 +54,7 @@ public sealed class WorkStoreOperations{
     }
     [Fact]public void ParentDisposalClosesAnUndisposedWorkStore(){
         var scope=Scope(Root());var work=scope.CreateWorkStore();var directory=work.DirectoryPath!;
-        var data=work.CreateTsavorite<int,long>();using(var rows=data.Create()){rows[1]=42;}
+        var data=work.CreatePartitioned<int,long>();using(var rows=data.Create()){rows[1]=42;}
         scope.Dispose();scope.Dispose();work.Dispose();
         Assert.False(Directory.Exists(directory));Assert.Equal(0,scope.Budget.MemoryBytes);Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
         Assert.Throws<ObjectDisposedException>(()=>work.GetComponentDirectory("after-dispose"));
@@ -70,10 +70,10 @@ public sealed class WorkStoreOperations{
     }
     [Fact]public void PersistentStoresKeepTheirNamedEntry(){
         using var store=StoreType.Open(Root());
-        Assert.Throws<InvalidOperationException>(()=>store.CreateTsavorite<int,long>());
-        Assert.Throws<InvalidOperationException>(()=>store.CreateTsavoriteHashSet<int>());
-        Assert.Throws<InvalidOperationException>(()=>store.CreateTsavoriteSet<long,Entry>());
-        var data=store.CreateTsavorite<int,long>("named");using var rows=data.Create();rows[1]=42;Assert.Equal(42,rows[1]);
+        Assert.Throws<InvalidOperationException>(()=>store.CreatePartitioned<int,long>());
+        Assert.Throws<InvalidOperationException>(()=>store.CreatePartitionedHashSet<int>());
+        Assert.Throws<InvalidOperationException>(()=>store.CreatePartitionedSet<long,Entry>());
+        var data=store.CreatePartitioned<int,long>("named");using var rows=data.Create();rows[1]=42;Assert.Equal(42,rows[1]);
     }
     [Fact]public async Task ExplicitAndParentDisposalCanFinishTogether(){
         for(var iteration=0;iteration<20;iteration++){

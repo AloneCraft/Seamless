@@ -18,7 +18,7 @@ public sealed class QueryTraceIntegration{
         NativeWorkflow.Publish(service,owner,definition);
         var plain=await service.ExecuteObjectAsync(owner,new("TraceDb","Value",[]));
         Assert.Null(plain.TraceExecutionId);Assert.Null(plain.Statistics);
-        Assert.False(Directory.Exists(Path.Combine(root,"query-trace-tsavorite-v1")));
+        Assert.False(Directory.Exists(Path.Combine(root,"query-trace-v3")));
         var ids=new List<Guid>();
         foreach(var options in new[]{new QueryTraceOptions(),new(QueryTraceRecordMode.BoundaryEvents),new(QueryTraceRecordMode.BoundaryEvents,QueryTraceReliability.Complete)}){
             var result=await service.ExecuteObjectAsync(owner,new("TraceDb","Value",[]){TraceOptions=options});

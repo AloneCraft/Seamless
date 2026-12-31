@@ -93,7 +93,7 @@ internal static partial class PipelineBuilder {
     private static bool IsKnownJoinInputType(ITypeSymbol? type)=>
         type is IArrayTypeSymbol {Rank:1}
         ||type is INamedTypeSymbol named&&named.OriginalDefinition.ToDisplayString() is
-            "Seamless.Collections.Tsavorite.HashSet<TKey>" or "Seamless.Collections.Persisted.Set<T>";
+            "Seamless.Collections.Partitioned.HashSet<T>" or "Seamless.Collections.Persisted.Set<T>";
 
     private sealed class SmallSideJoinArray(int number,string type,string resultType,string left,string right,string selector)
         :Scalar(number),DirectExecutionFragment{

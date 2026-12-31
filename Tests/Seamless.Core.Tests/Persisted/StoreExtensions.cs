@@ -160,7 +160,6 @@ public sealed partial class StoreExtensions{
         Assert.True(keys.AddAsIs(1.00m));
         Assert.False(keys.AddAsIs(1m));
         Assert.Equal(2,Assert.Single(keys).Scale);
-        Assert.Throws<NotSupportedException>(()=>new InMemoryList<decimal>().AddAsIs(1m));
     }
     [Fact,Trait("Category","Unit")]public void OverlappingColumnsAreRefused(){
         var root=TestPath.Directory(typeof(StoreExtensions),Guid.NewGuid().ToString("N"));

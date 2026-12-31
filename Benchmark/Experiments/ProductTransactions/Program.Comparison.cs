@@ -2,11 +2,11 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using ProductTransactions;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Database;
 using Seamless.Execution;
 using Seamless.Transactions;
-using NativeRows=Seamless.Collections.Tsavorite.Set<int,ProductTransactions.Row>;
+using NativeRows=Seamless.Collections.Partitioned.Set<int,ProductTransactions.Row>;
 using Store=Seamless.Execution.Store;
 
 internal sealed partial class Program{
@@ -15,7 +15,6 @@ internal sealed partial class Program{
     private static DatabaseContainerOptions ComparisonOptions(string root,DatabaseStorageMode storage,TransactionConcurrencyMode mode,int workers)=>new(){
         TransactionConcurrency=mode,StorageMode=storage,MaximumQueryWorkers=workers,
         SharedStoreOptions=new(){Growth=new global::Seamless.Execution.Growth.Policy<global::Seamless.Execution.Growth.Fixed>()},
-        // DatabaseのIndexSizeはbucket数、TsavoriteTuningはbyte数。同じ2MiBに揃える。
         StorageDirectory=Path.Combine(root,"database"),TemporaryDirectory=Path.Combine(root,"temporary"),IndexSize=(2L<<20)/64,PageSize=65536,SegmentSize=16L<<20,MemorySize=32L<<20,
         ManagedMemoryLimitBytes=128L<<20,TemporaryStorageLimitBytes=256L<<20,TransactionMemoryLimit=1L<<20,
         TransactionHistory=new(){MaxRetainedMemoryBytes=24L<<20,MaxRetainedStorageBytes=24L<<20,MaxMetadataBytes=48L<<20,MaintenanceReserveMemoryBytes=1L<<20,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(15)}
@@ -41,7 +40,7 @@ internal sealed partial class Program{
         async Task Save(){
             var result=new{Format="product-mvcc-comparison-v1",Utc=DateTimeOffset.UtcNow,Rows=rows,StorageMode=storage.ToString(),Stage=stage,Repeats=ComparisonRepeats,OperationsPerWorker=operations,SourceManifestSha256=sourceHash,
                 Runtime=System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription,ProcessorCount=Environment.ProcessorCount,Affinity=ComparisonAffinity(),CpuCapacity=CpuScheduler.Shared.Usage.Capacity,IndexBytes=2L<<20,LogLimitBytes=32L<<20,HistoryLimitBytes=24L<<20,OwnerBudgetBytes=128L<<20,
-                AssemblySha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location))),TsavoriteVersion=typeof(global::Tsavorite.core.KVSettings).Assembly.GetName().Version!.ToString(),TsavoriteSha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(global::Tsavorite.core.KVSettings).Assembly.Location))),
+                AssemblySha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(Program).Assembly.Location))),RuntimeSha256=Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(typeof(Store).Assembly.Location))),
                 ResidentState="warm; corpus fits the configured log",NativeEncoding="Auto<int>/Auto<Row>",TransactionEncoding="Auto<int>/Auto<Row>; version header is additional",AllocationScope="process managed allocations; not native/RSS",QueryWorkerLimitIsCap=true,MixedPeakInterval="read/stage body after Begin and before Commit",HarnessCosts="RNG, latency samples, commit/model counters and body-overlap tracking are included in mixed timings",Records=records};
             await File.WriteAllTextAsync(report,JsonSerializer.Serialize(result,new JsonSerializerOptions{WriteIndented=true}));
         }
@@ -53,7 +52,7 @@ internal sealed partial class Program{
         var limits=new StoreLimits{MemoryBytes=128L<<20,DiskBytes=256L<<20};
         var storeOptions=new StoreOptions{Growth=new global::Seamless.Execution.Growth.Policy<global::Seamless.Execution.Growth.Fixed>()};
         using var nativeOwner=storage==DatabaseStorageMode.Memory?Store.CreateMemory(limits,options:storeOptions):Store.Open(Path.Combine(root,"native"),limits,options:storeOptions);
-        var data=nativeOwner.CreateTsavoriteSet<int,Row>("rows",new(){IndexSize=2L<<20,PageSize=65536,SegmentSize=16L<<20,LogMemorySize=32L<<20},rows);
+        var data=nativeOwner.CreatePartitionedSet<int,Row>("rows",rows);
         using var native=data.Create();
         for(var id=0;id<rows;id++){native.Add(new(id,InitialBalance(id)));}
         if(storage==DatabaseStorageMode.Storage){nativeOwner.Save();}
@@ -113,7 +112,7 @@ internal sealed partial class Program{
                 }
             }
             if(CpuScheduler.Shared.Usage.Active!=0||CpuScheduler.Shared.Usage.Outstanding!=0){throw new InvalidDataException("Query leaked a CPU lease.");}
-            records.Add(new{Kind="query-resources",TransactionVersionDepth=depth,QueryWorkerLimit=workers,Usage=db.ResourceUsage,Domain=db.GetTransactionDomainDiagnostics(),NativeUsage=new{nativeOwner.Budget.MemoryBytes,nativeOwner.Budget.PeakMemoryBytes,nativeOwner.Budget.TemporaryStorageBytes,nativeOwner.Budget.PeakTemporaryStorageBytes},Native=data.GetStatistics(),Cpu=CpuScheduler.Shared.Usage,ProcessPeakWorkingSetBytes=Process.GetCurrentProcess().PeakWorkingSet64});
+            records.Add(new{Kind="query-resources",TransactionVersionDepth=depth,QueryWorkerLimit=workers,Usage=db.ResourceUsage,Domain=db.GetTransactionDomainDiagnostics(),NativeUsage=new{nativeOwner.Budget.MemoryBytes,nativeOwner.Budget.PeakMemoryBytes,nativeOwner.Budget.TemporaryStorageBytes,nativeOwner.Budget.PeakTemporaryStorageBytes},Cpu=CpuScheduler.Shared.Usage,ProcessPeakWorkingSetBytes=Process.GetCurrentProcess().PeakWorkingSet64});
             await save();Console.WriteLine($"Queries: {storage}, rows={rows}, versions={depth}, query workers={workers} complete");
             }finally{if(retained is not null){await retained.DisposeAsync();}}
             if(depth>1){await using var latest=await db.BeginReadOnlyTransactionAsync();if(latest.Accounts[0].Balance!=InitialBalance(0)+depth-1){throw new InvalidDataException("The retained snapshot profile did not actually install the newer versions.");}await latest.CommitAsync();}

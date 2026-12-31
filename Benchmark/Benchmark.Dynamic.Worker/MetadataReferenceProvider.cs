@@ -34,7 +34,7 @@ public sealed class MetadataReferenceProvider {
             typeof(DynamicQueryValue).Assembly,
             typeof(global::Seamless.Linq.GeneratedCodeHelpers).Assembly,
             typeof(global::Seamless.Collections.Persisted.Store).Assembly,
-            typeof(global::Seamless.Collections.Tsavorite.Store).Assembly,
+            typeof(global::Seamless.Collections.Partitioned.StoreExtensions).Assembly,
             typeof(global::Seamless.FLinq.Generator.FLinqIncrementalGenerator).Assembly,
         };
         try {
