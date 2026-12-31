@@ -2,7 +2,7 @@ using Benchmark.TpcE.Core;
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Compliance.Tests;
 /// <summary>
-/// EGen の実データ(1,000 顧客・初期取引 1 日)を取り込んだ Tsavorite+FLinq のエンジンを 2 つ(同じ初期状態の双子)と、EGenHarness.dll を一度だけ用意する。
+/// EGen の実データ(1,000 顧客・初期取引 1 日)を取り込んだ Partitioned+FLinq のエンジンを 2 つ(同じ初期状態の双子)と、EGenHarness.dll を一度だけ用意する。
 /// 状態を書き換える取引は、一方を既存の実装で、もう一方をハーネス経由で流して、全表のダイジェストを比べる。
 /// EGenFact が依存環境の欠如を明示Skipにする。必須レーンは TPCE_REQUIRE_EGEN=1 で環境欠如を失敗にする。
 /// </summary>
@@ -19,7 +19,7 @@ public sealed class EGenEngineFixture:IDisposable{
         if(this.flat is null||!File.Exists(dll)){
             return;
         }
-        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
+        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000};
         this.store=ComplianceTestStores.Temporary();
         using(NativeTestProgress.Measure("fixture-load-engine")){this.Engine=Load(this.store,scale,this.flat);}
         this.twinStore=ComplianceTestStores.Temporary();
@@ -27,7 +27,7 @@ public sealed class EGenEngineFixture:IDisposable{
         this.Host=new Compliance.HarnessHost(dll);
     }
     private static ITpcEEngine Load(Store store,TpcEScale scale,string flat){
-        var engine=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant().Open(store,scale);
+        var engine=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant().Open(store,scale);
         engine.Database.BeginBulkLoad();
         new Compliance.EGenFlatFileImporter(flat).Import(engine.Loader);
         engine.Database.EndBulkLoad();

@@ -5,11 +5,10 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
-using Tsavorite.core;
 
 namespace Seamless.Execution;
 
-/// <summary>診断試行で発行したTsavoriteログのデバイス読取。</summary>
+/// <summary>診断試行で発行した、表のファイルの読み取り。</summary>
 public sealed record QueryStorageReadSummary(int PeakInFlight,int Pending,QueryStorageReadSummary.ReadGroup[] Groups){
     public string? RuntimeIdentity{get;init;}
     public string? OperatingSystem{get;init;}
@@ -28,7 +27,7 @@ internal sealed class QueryStorageReadProbe:IDisposable{
     private static readonly AsyncLocal<QueryStorageReadProbe?> ambient=new();
     private readonly object gate=new();
     private readonly Dictionary<(string File,string Device,uint Bytes),Group> groups=[];
-    private readonly Dictionary<string,(int? Segment,ulong Next)> lastByLog=new(StringComparer.Ordinal);
+    private readonly Dictionary<string,long> lastByFile=new(StringComparer.Ordinal);
     private readonly HashSet<Group> active=[];
     private int inFlight;
     private int peakInFlight;
@@ -42,8 +41,10 @@ internal sealed class QueryStorageReadProbe:IDisposable{
         return probe;
     }
 
-    internal object Issue(IDevice device,int? segment,ulong offset,uint bytes,DeviceIOCompletionCallback callback,object context){
-        var key=(device.FileName,device.GetType().Name,bytes);
+    internal const string DeviceType="File";
+    /// <summary>ファイルの読み取りを始める。戻り値の <see cref="Completion.Complete"/> を、読み終えたか失敗したときに1回だけ呼ぶ。</summary>
+    internal Completion Issue(string file,long offset,int bytes){
+        var key=(file,DeviceType,(uint)bytes);
         Group group;
         lock(this.gate){
             if(!this.groups.TryGetValue(key,out group!)){group=new();this.groups.Add(key,group);}
@@ -56,29 +57,14 @@ internal sealed class QueryStorageReadProbe:IDisposable{
             this.active.Add(group);
             group.InFlight++;
             group.PeakInFlight=Math.Max(group.PeakInFlight,group.InFlight);
-            if(this.lastByLog.TryGetValue(key.FileName,out var prior)&&prior.Segment==segment&&prior.Next==offset){
+            if(this.lastByFile.TryGetValue(file,out var next)&&next==offset){
                 group.AdjacentRequests++;
             }
-            this.lastByLog[key.FileName]=(segment,offset+bytes);
+            this.lastByFile[file]=offset+bytes;
             this.inFlight++;
             this.peakInFlight=Math.Max(this.peakInFlight,this.inFlight);
         }
-        return new Completion(this,group,callback,context,Stopwatch.GetTimestamp());
-    }
-
-    internal static void Complete(uint error,uint bytes,object context,Exception exception){
-        var completion=(Completion)context;
-        var elapsed=Stopwatch.GetTimestamp()-completion.Started;
-        lock(completion.Probe.gate){
-            completion.Group.Completed++;
-            if(error!=0||exception is not null){completion.Group.Failed++;}
-            else{completion.Group.CompletedBytes+=bytes;}
-            completion.Group.CompletionTicks+=elapsed;
-            completion.Group.InFlight--;
-            if(completion.Group.InFlight==0){completion.Probe.active.Remove(completion.Group);}
-            completion.Probe.inFlight--;
-        }
-        completion.Callback(error,bytes,completion.Context,exception);
+        return new(this,group,bytes,Stopwatch.GetTimestamp());
     }
 
     internal QueryStorageReadSummary Snapshot(){
@@ -118,5 +104,20 @@ internal sealed class QueryStorageReadProbe:IDisposable{
         internal bool OtherGroupsOverlapped;
     }
 
-    private sealed record Completion(QueryStorageReadProbe Probe,Group Group,DeviceIOCompletionCallback Callback,object Context,long Started);
+    /// <summary>発行した1回の読み取り。</summary>
+    internal readonly struct Completion(QueryStorageReadProbe probe,object group,int bytes,long started){
+        internal void Complete(bool succeeded){
+            var elapsed=Stopwatch.GetTimestamp()-started;
+            var target=(Group)group;
+            lock(probe.gate){
+                target.Completed++;
+                if(succeeded){target.CompletedBytes+=bytes;}
+                else{target.Failed++;}
+                target.CompletionTicks+=elapsed;
+                target.InFlight--;
+                if(target.InFlight==0){probe.active.Remove(target);}
+                probe.inFlight--;
+            }
+        }
+    }
 }

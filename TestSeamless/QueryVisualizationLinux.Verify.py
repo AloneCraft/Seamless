@@ -130,11 +130,6 @@ elif mode == 'runtime':
                 raise SystemExit('Missing native asset: ' + asset)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(flat, destination)
-    native = runtime / 'runtimes/linux-x64/native'
-    names = ('libnative_device.so', 'libnative_device_libaio.so', 'libbftree_garnet.so', 'libdiskann_garnet.so', 'liblua54.so')
-    for name in names:
-        if not (native / name).is_file():
-            raise SystemExit('Required native asset missing: ' + name)
     roots = []
     endpoint_manifest = runtime / 'QueryVisualizationAcceptance.staticwebassets.endpoints.json'
     if not endpoint_manifest.is_file():
@@ -159,7 +154,7 @@ elif mode == 'runtime':
     files = [{'path': str(path.relative_to(runtime)), 'sha256': digest(path), 'bytes': path.stat().st_size}
              for path in sorted(runtime.rglob('*')) if path.is_file()]
     write(run / 'linux-runtime-proof.json', {'sourceSha256': digest(run / 'probe/Program.cs'),
-          'native': [{'name': name, 'sha256': digest(native / name)} for name in names], 'staticAssets': roots, 'files': files})
+          'native': [{'name': name, 'sha256': digest(runtime / name)} for name in sorted(assets)], 'staticAssets': roots, 'files': files})
 elif mode == 'host':
     ready = json.loads(Path(sys.argv[3]).read_text())
     pid = int(ready['pid'])

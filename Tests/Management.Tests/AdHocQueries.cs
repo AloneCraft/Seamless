@@ -1,5 +1,4 @@
 using Seamless.Management;
-using TsavoriteStores=Seamless.Collections.Tsavorite.StoreExtensions;
 using Seamless.Management.Server;
 using Service=Seamless.Management.Server.ManagementService;
 using Designer=Seamless.Management.DatabaseDesigner;
@@ -167,36 +166,29 @@ public sealed class AdHocQueries{
     }
 
     [Fact]
-    public void StageReplayArchiveKeepsRealReadEventsAndExecutionIdentity(){
+    public void StageReplayArchiveKeepsScanTimesAndExecutionIdentity(){
         var directory=Root();
         Directory.CreateDirectory(directory);
-        using var logDevice=global::Tsavorite.core.Devices.CreateLogDevice(Path.Combine(directory,"scan"));
-        using var objectDevice=global::Tsavorite.core.Devices.CreateLogDevice(Path.Combine(directory,"objects"));
-        using var store=global::Seamless.Collections.Tsavorite.Store.Create().Create<int>(logDevice,objectDevice);
-        using var set=store.Create();
-        for(var index=0;index<200;index++){Assert.True(set.Add(index));}
-        var log=store.Store.Log;
-        log.FlushAndEvict(wait:true);
-        Assert.True(log.HeadAddress>log.BeginAddress);
-
         using var capture=new StageReplayCapture();
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
-        var rows=0;
-        using(var iterator=log.Scan(log.BeginAddress,log.TailAddress,global::Tsavorite.core.DiskScanBufferingMode.DoublePageBuffering)){
-            while(iterator.GetNext()){rows++;capture.Output(started);}
+        const int rows=100;
+        using(var source=new System.Diagnostics.ActivitySource("Seamless.ScanTimeline"))
+        using(var activity=Assert.IsType<System.Diagnostics.Activity>(source.StartActivity("Scan"))){
+            var ticks=new long[rows];
+            for(var row=0;row<rows;row++){
+                ticks[row]=System.Diagnostics.Stopwatch.GetTimestamp();
+                capture.Output(started);
+            }
+            activity.SetTag("records.emitted",(long)rows);
+            activity.SetTag("records.emission.timestamps",ticks);
         }
         var elapsed=System.Diagnostics.Stopwatch.GetElapsedTime(started);
-        Assert.Equal(200,rows);
         var replay=capture.Complete(started,elapsed,rows,true);
         var scan=Assert.Single(replay.Scans);
-        Assert.Contains(scan.Events,entry=>entry.Kind=="ReadRequested");
-        Assert.Contains(scan.Events,entry=>entry.Kind=="ReadCompleted");
         Assert.Equal(0,replay.DroppedScanEvents);
         Assert.Equal(rows,scan.RecordsEmitted);
         var emitted=Assert.IsType<long[]>(scan.EmissionTicks);
         Assert.Equal(rows,emitted.Length);
-        Assert.All(scan.Events.Where(entry=>entry.EndTicks.HasValue),wait=>
-            Assert.DoesNotContain(emitted,tick=>wait.Ticks<tick&&tick<wait.EndTicks));
 
         var archive=new StageReplayArchive(1,QueryOptimizationStage.AfterPipelineOptimization,Guid.NewGuid(),rows,rows,replay);
         var bytes=System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(archive,ManagementJson.Options);
@@ -216,7 +208,7 @@ public sealed class AdHocQueries{
     [Fact]
     public void StageReplayReservesEventAndEmissionSlotsForEveryWorker(){
         using var capture=new StageReplayCapture();
-        using var source=new System.Diagnostics.ActivitySource("Tsavorite.ScanPageTimeline");
+        using var source=new System.Diagnostics.ActivitySource("Seamless.ScanTimeline");
         var started=System.Diagnostics.Stopwatch.GetTimestamp();
         for(var worker=1;worker<=2;worker++){
             using var scan=Assert.IsType<System.Diagnostics.Activity>(source.StartActivity("IndexedScan"));

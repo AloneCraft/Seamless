@@ -27,8 +27,8 @@ public sealed class SourceFixtureFactoryTests{
         foreach(var target in new[]{
             SourceTarget.SystemPersisted,
             SourceTarget.SeamlessPersisted,
-            SourceTarget.SystemTsavorite,
-            SourceTarget.SeamlessTsavorite,
+            SourceTarget.SystemPartitioned,
+            SourceTarget.SeamlessPartitioned,
         }){
             var fixture=factory.Create(target,8,seed);
             Assert.False(fixture.IsDisposed);

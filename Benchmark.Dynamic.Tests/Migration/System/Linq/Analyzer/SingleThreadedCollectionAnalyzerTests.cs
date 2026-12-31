@@ -1,6 +1,6 @@
 using InlineDataAttribute=Benchmark.Dynamic.Worker.RegressionDataAttribute;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using FactAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using TheoryAttribute=Benchmark.Dynamic.Worker.RegressionContractAttribute;
 using System.Collections.Immutable;
@@ -21,7 +21,7 @@ public sealed class SingleThreadedCollectionAnalyzerTests {
         const string body="""
             class C {
                 void M(){
-                    var set=new Seamless.Collections.Tsavorite.HashSet<int>();
+                    var set=new Seamless.Collections.Partitioned.HashSet<int>();
                     System.Threading.Tasks.Task.Run(()=>{foreach(var item in set){}});
                 }
             }
@@ -38,7 +38,7 @@ public sealed class SingleThreadedCollectionAnalyzerTests {
     public async Task ParallelForCapturingParameterIsReported(){
         var diagnostics=await Analyze("""
             class C {
-                void M(Seamless.Collections.Tsavorite.HashSet<int> set){
+                void M(Seamless.Collections.Partitioned.HashSet<int> set){
                     System.Threading.Tasks.Parallel.For(0,4,i=>{foreach(var item in set){}});
                 }
             }
@@ -50,7 +50,7 @@ public sealed class SingleThreadedCollectionAnalyzerTests {
     public async Task ThreadCapturingFieldAndTableAreReported(){
         var diagnostics=await Analyze("""
             class C {
-                Seamless.Collections.Tsavorite.HashSet<int> set=new();
+                Seamless.Collections.Partitioned.HashSet<int> set=new();
                 Seamless.Database.Table<int> table=new();
                 void M(){
                     new System.Threading.Thread(()=>{foreach(var item in set){}}).Start();
@@ -65,16 +65,16 @@ public sealed class SingleThreadedCollectionAnalyzerTests {
     public async Task CreatedInsideLambdaParallelTypeAndSameThreadAreNotReported(){
         var diagnostics=await Analyze("""
             class C {
-                void M(Seamless.Collections.Tsavorite.ParallelHashSet<int> parallel,Seamless.Collections.Tsavorite.HashSet<int> single,Other other){
+                void M(Seamless.Collections.Partitioned.HashSet<int,Seamless.Collections.Partitioned.TableLock> parallel,Seamless.Collections.Partitioned.HashSet<int> single,Other other){
                     //ラムダの中で作る・並列用の型・別のオブジェクトのメンバー・別のスレッドで動かさない呼び出し
-                    System.Threading.Tasks.Task.Run(()=>{var own=new Seamless.Collections.Tsavorite.HashSet<int>();foreach(var item in own){}});
+                    System.Threading.Tasks.Task.Run(()=>{var own=new Seamless.Collections.Partitioned.HashSet<int>();foreach(var item in own){}});
                     System.Threading.Tasks.Task.Run(()=>{foreach(var item in parallel){}});
                     System.Threading.Tasks.Task.Run(()=>{foreach(var item in other.Items){}});
                     new List<int>().ForEach(x=>{foreach(var item in single){}});
                     foreach(var item in single){}
                 }
             }
-            class Other { public Seamless.Collections.Tsavorite.HashSet<int> Items=new(); }
+            class Other { public Seamless.Collections.Partitioned.HashSet<int> Items=new(); }
             """);
         Assert.DoesNotContain(diagnostics,diagnostic=>diagnostic.Id=="SEAMTHREAD001");
     }
@@ -83,15 +83,14 @@ public sealed class SingleThreadedCollectionAnalyzerTests {
         var source="""
             global using System.Linq;
             global using System.Collections.Generic;
-            namespace Seamless.Collections.Tsavorite {
-                public struct ExclusiveAccess {}
-                public struct ParallelAccess {}
-                public abstract class Collection<TKey,TMode>:global::System.Collections.Generic.IEnumerable<TKey> {
-                    public global::System.Collections.Generic.IEnumerator<TKey> GetEnumerator()=>throw null!;
+            namespace Seamless.Collections.Partitioned {
+                public struct SingleUser {}
+                public struct TableLock {}
+                public class HashSet<T,TLock>:global::System.Collections.Generic.IEnumerable<T> {
+                    public global::System.Collections.Generic.IEnumerator<T> GetEnumerator()=>throw null!;
                     global::System.Collections.IEnumerator global::System.Collections.IEnumerable.GetEnumerator()=>GetEnumerator();
                 }
-                public sealed class HashSet<T>:Collection<T,ExclusiveAccess> {}
-                public sealed class ParallelHashSet<T>:Collection<T,ParallelAccess> {}
+                public sealed class HashSet<T>:HashSet<T,SingleUser> {}
             }
             namespace Seamless.Database {
                 public sealed class Table<T>:global::System.Collections.Generic.IEnumerable<T> {

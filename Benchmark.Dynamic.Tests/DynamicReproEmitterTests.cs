@@ -230,7 +230,7 @@ public sealed class DynamicReproEmitterTests{
         var testTargets=new[]{
             SourceTarget.SystemList,
             SourceTarget.SystemRange,
-            SourceTarget.SeamlessTsavorite,
+            SourceTarget.SeamlessPartitioned,
         };
         var failures=new List<string>();
 
@@ -310,7 +310,7 @@ public sealed class DynamicReproEmitterTests{
         var testTargets=new[]{
             SourceTarget.SystemList,
             SourceTarget.SystemRange,
-            SourceTarget.SeamlessTsavorite,
+            SourceTarget.SeamlessPartitioned,
         };
         var failures=new List<string>();
 

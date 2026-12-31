@@ -894,7 +894,7 @@ public sealed class CoreCarrierOptimizationTests{
             }
             """;
         var (compilation,generated)=ExecutableGeneration.Generate(source,"TupleCarrierMembers",2);
-        Assert.DoesNotContain("__TsavoriteAnonRecords_",generated);
+        Assert.DoesNotContain("__PartitionedAnonRecords_",generated);
         Assert.Contains("global::System.ValueTuple",generated);
         ExecutableGeneration.Run(compilation,"Sample.Container",container=>{
             var actual=(int[])container.GetMethod("Run")!.Invoke(null,[new[]{3,1,2}])!;
@@ -921,7 +921,7 @@ public sealed class CoreCarrierOptimizationTests{
             }
             """;
         var (compilation,generated)=ExecutableGeneration.Generate(source,"WideTupleJoinKey",1);
-        Assert.DoesNotContain("__TsavoriteAnonRecords_",generated);
+        Assert.DoesNotContain("__PartitionedAnonRecords_",generated);
         Assert.Contains("hash.Add(value.Id)",generated);
         ExecutableGeneration.Run(compilation,"Sample.Container",container=>{
             var actual=(int[])container.GetMethod("Run")!.Invoke(null,[new[]{3,1,2},new[]{1,3,3}])!;

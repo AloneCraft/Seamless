@@ -15,7 +15,7 @@ public sealed class HarnessHost{
         return null;
     }
     private static ITpcEEngine OpenLoaded(Store store){
-        var engine=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant().Open(store,Small);
+        var engine=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant().Open(store,Small);
         engine.Database.BeginBulkLoad();
         new TpcEDataGenerator(new TpcEModel(1,Small)).Generate(engine.Loader);
         engine.Database.EndBulkLoad();

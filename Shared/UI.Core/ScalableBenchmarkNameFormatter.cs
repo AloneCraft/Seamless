@@ -24,7 +24,7 @@ internal static class ベンチマーク引数列一覧 {
         スケーラブルベンチマーク引数列.Initial,
         スケーラブルベンチマーク引数列.Data,
     ];
-    private static readonly スケーラブルベンチマーク引数列[] Tsavorite列一覧 = [
+    private static readonly スケーラブルベンチマーク引数列[] Partitioned列一覧 = [
         スケーラブルベンチマーク引数列.Count,
         スケーラブルベンチマーク引数列.Index,
         スケーラブルベンチマーク引数列.Page,
@@ -42,10 +42,10 @@ internal static class ベンチマーク引数列一覧 {
             ベンチマークソースタブ.スケーラブル永続化リスト
                 or ベンチマークソースタブ.スケーラブル永続化セット
                 or ベンチマークソースタブ.スケーラブル永続化辞書=>永続化列一覧,
-            ベンチマークソースタブ.スケーラブルTsavoriteセット
-                or ベンチマークソースタブ.スケーラブルTsavorite辞書
+            ベンチマークソースタブ.スケーラブルPartitionedセット
+                or ベンチマークソースタブ.スケーラブルPartitioned辞書
                 or ベンチマークソースタブ.スケーラブルセット
-                or ベンチマークソースタブ.スケーラブル辞書=>Tsavorite列一覧,
+                or ベンチマークソースタブ.スケーラブル辞書=>Partitioned列一覧,
             _ => 空列一覧,
         };
 }
@@ -82,14 +82,14 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
             or ベンチマークソースタブ.スケーラブル辞書
             or ベンチマークソースタブ.スケーラブル永続化リスト
             or ベンチマークソースタブ.スケーラブル永続化セット
-            or ベンチマークソースタブ.スケーラブルTsavoriteセット
+            or ベンチマークソースタブ.スケーラブルPartitionedセット
             or ベンチマークソースタブ.スケーラブル永続化辞書
-            or ベンチマークソースタブ.スケーラブルTsavorite辞書;
+            or ベンチマークソースタブ.スケーラブルPartitioned辞書;
 
     public static bool 型付きベンチマーク名を使うか(ベンチマークソースタブ ソースタブ) =>
         スケーラブルソースタブか(ソースタブ)
             ||ソースタブ is ベンチマークソースタブ.Seamless永続化
-                or ベンチマークソースタブ.SeamlessTsavorite
+                or ベンチマークソースタブ.SeamlessPartitioned
                 or ベンチマークソースタブ.System配列
                 or ベンチマークソースタブ.SystemIEnumerable
                 or ベンチマークソースタブ.System範囲
@@ -97,9 +97,9 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
 
     public static bool 前回右列を使うか(ベンチマークソースタブ ソースタブ) =>
         ソースタブ is ベンチマークソースタブ.スケーラブル永続化セット
-            or ベンチマークソースタブ.スケーラブルTsavoriteセット
+            or ベンチマークソースタブ.スケーラブルPartitionedセット
             or ベンチマークソースタブ.スケーラブル永続化辞書
-            or ベンチマークソースタブ.スケーラブルTsavorite辞書
+            or ベンチマークソースタブ.スケーラブルPartitioned辞書
             or ベンチマークソースタブ.スケーラブル永続化リスト;
 
     public static string ベンチマーク名を作成(
@@ -160,7 +160,7 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
             return 値;
         }
 
-        if(!Tsavoriteストレージ引数を使うか(ソースタブ.タブ)) {
+        if(!Partitionedストレージ引数を使うか(ソースタブ.タブ)) {
             return 値;
         }
 
@@ -176,9 +176,9 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
         };
     }
 
-    private static bool Tsavoriteストレージ引数を使うか(ベンチマークソースタブ ソースタブ) =>
-        ソースタブ is ベンチマークソースタブ.スケーラブルTsavoriteセット
-            or ベンチマークソースタブ.スケーラブルTsavorite辞書
+    private static bool Partitionedストレージ引数を使うか(ベンチマークソースタブ ソースタブ) =>
+        ソースタブ is ベンチマークソースタブ.スケーラブルPartitionedセット
+            or ベンチマークソースタブ.スケーラブルPartitioned辞書
             or ベンチマークソースタブ.スケーラブルセット
             or ベンチマークソースタブ.スケーラブル辞書;
 
@@ -207,8 +207,8 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
         if(型名.StartsWith("Persisted",StringComparison.Ordinal)) {
             return 型トークンを整形(型接尾辞を正規化(型名["Persisted".Length..]));
         }
-        if(型名.StartsWith("Tsavorite",StringComparison.Ordinal)) {
-            return 型トークンを整形(型接尾辞を正規化(型名["Tsavorite".Length..]));
+        if(型名.StartsWith("Partitioned",StringComparison.Ordinal)) {
+            return 型トークンを整形(型接尾辞を正規化(型名["Partitioned".Length..]));
         }
         if(型名.StartsWith("Dictionary",StringComparison.Ordinal)) {
             return string.Join(",",型トークンを分割(型接尾辞を正規化(型名["Dictionary".Length..])).Select(型トークンを整形));
@@ -254,8 +254,8 @@ internal static class スケーラブルベンチマーク名フォーマッタ�
             ? スケーラブルMemoryサイズを取得(要素数)
             : 既定Memoryサイズ;
         return ソースタブ.タブ switch {
-            ベンチマークソースタブ.スケーラブルTsavoriteセット
-                or ベンチマークソースタブ.スケーラブルTsavorite辞書
+            ベンチマークソースタブ.スケーラブルPartitionedセット
+                or ベンチマークソースタブ.スケーラブルPartitioned辞書
                 or ベンチマークソースタブ.スケーラブルセット
                 or ベンチマークソースタブ.スケーラブル辞書=>new(
                     64,

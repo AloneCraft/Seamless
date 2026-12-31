@@ -68,7 +68,7 @@ internal static class CarrierAnalysis {
         if(!TryCreateShape(producerBody,model,policy,out var shape)) {
             return false;
         }
-        const string sentinel = "__Tsavorite_carrier_root";
+        const string sentinel = "__FLinq_carrier_root";
         if(new ParameterRenameRewriter(consumerParameters[0],sentinel).Visit(consumerBody) is not ExpressionSyntax renamed) {
             return false;
         }

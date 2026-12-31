@@ -4,7 +4,7 @@ public sealed class Comparison{
     [Fact]
     public void DifferentStorageIsNotAPerformanceComparison(){
         Conditions Read(string storage){
-            var original=new Conditions("sum","input",100,"Int32","Tsavorite","Temporary","Native","Native","{}","{}","host");
+            var original=new Conditions("sum","input",100,"Int32","Partitioned","Temporary","Native","Native","{}","{}","host");
             var json=global::System.Text.Json.JsonSerializer.SerializeToNode(original)!;
             json["StorageKey"]=storage;
             return global::System.Text.Json.JsonSerializer.Deserialize<Conditions>(json.ToJsonString())!;
@@ -17,8 +17,8 @@ public sealed class Comparison{
     }
     [Fact]
     public void Compare(){
-        var conditions=new Conditions("sum","input",100,"Int32","Tsavorite","Memory","FLinq","All","{}","{}","environment");
-        Assert.Equal("9920D3FA72013C2393FA67D929CB95273F576F9D34D6D62591207B1F42FE9E2C",conditions.ScopeKey);
+        var conditions=new Conditions("sum","input",100,"Int32","Partitioned","Memory","FLinq","All","{}","{}","environment");
+        Assert.Equal("DB067255080FE03EC4302166CCB4C484CA8A9DA84DAB81D7D2BCDE0AFC6F979C",conditions.ScopeKey);
         var baseline=Measurement.Create("a","run",conditions,"digest",Enumerable.Repeat(new Sample(100,1,0),7).ToArray());
         var candidate=baseline with{ID="b",Samples=Enumerable.Repeat(new Sample(110,1,0),7).ToArray()};
         Assert.Equal(ComparisonStatus.Regressed,Infrastructure.Comparison.Compare(baseline,candidate).Status);
@@ -32,7 +32,7 @@ public sealed class Comparison{
     }
     [Fact]
     public void CapacityAndFunctionalOutcomes(){
-        var conditions=new Conditions("capacity","input",128,"Int32","Tsavorite","Memory","Capacity","Native","{}","{}","environment","capacity-sweep-v1");
+        var conditions=new Conditions("capacity","input",128,"Int32","Partitioned","Memory","Capacity","Native","{}","{}","environment","capacity-sweep-v1");
         var baseline=Measurement.Create("a","run",conditions,"same",[]) with{Capacity=new(100,"MemoryFull")};
         Assert.Equal(ComparisonStatus.Passed,Infrastructure.Comparison.Compare(baseline,baseline with{Capacity=new(110,"MemoryFull")}).Status);
         Assert.Equal(ComparisonStatus.Regressed,Infrastructure.Comparison.Compare(baseline,baseline with{Capacity=new(90,"MemoryFull")}).Status);

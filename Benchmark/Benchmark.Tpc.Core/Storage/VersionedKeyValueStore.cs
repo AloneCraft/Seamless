@@ -3,7 +3,6 @@ using System.Runtime.CompilerServices;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
-using Seamless.Collections.Tsavorite;
 using Seamless.Transactions.Collections;
 namespace Benchmark.Tpc.Core;
 
@@ -11,9 +10,9 @@ namespace Benchmark.Tpc.Core;
 public sealed class VersionedKeyValueStore<TKey,TValue>:IKeyValueStore<TKey,TValue> where TKey:unmanaged where TValue:unmanaged{
     private readonly VersionedTpcDomain domain;
     private readonly VersionedTransactionalTable<TKey,(TKey Key,TValue Value)> participant;
-    public VersionedKeyValueStore(VersionedTpcDomain domain,string name,TsavoriteTuning tuning){
+    public VersionedKeyValueStore(VersionedTpcDomain domain,string name,int pageBytes){
         this.domain=domain;this.Name=name;
-        this.participant=domain.CreateTable<TKey,(TKey Key,TValue Value)>(name,static row=>row.Key,tuning,configure:static codecs=>codecs.Register<TValue>(new UnmanagedCodec()));
+        this.participant=domain.CreateTable<TKey,(TKey Key,TValue Value)>(name,static row=>row.Key,pageBytes,configure:static codecs=>codecs.Register<TValue>(new UnmanagedCodec()));
     }
     public string Name{get;}
     private TransactionCollection<TKey,(TKey Key,TValue Value)> Rows=>this.participant.For(this.domain.Current);

@@ -45,7 +45,7 @@ public sealed class DatabaseTransactionTests {
     }
 
     [Fact,Trait("Category","Unit")]
-    public void MemoryLimit_SpillsChangesToTsavoriteAndCommits() {
+    public void MemoryLimit_SpillsChangesAndCommits() {
         var options=global::Seamless.Database.DatabaseContainerOptions.InMemory with {
             TransactionMemoryLimit=1,
         };

@@ -108,9 +108,7 @@ public sealed class GeneratedAssemblyBuilderTests{
                 engine.Execute("INSERT dbo.Customer(Id,Name,Removed) VALUES(1,N'original',5)",session);engine.Execute("BEGIN TRANSACTION",session);engine.Execute("UPDATE dbo.Customer SET Name=N'pending' WHERE Id=1",session);
                 var plan=new MigrationPlan(1,[new(1,"Id",SqlType.Int,false),new(2,"Name",new("nvarchar",typeof(string),40),false),new(3,"Removed",SqlType.Int,false)],[new(1,"Id",SqlType.BigInt,false),new(2,"Name",new("nvarchar",typeof(string),40),false),new(4,"Extra",SqlType.Int,true)]);
                 var tablePath=Assert.Single(source.Generated.Tables).ObjectName;
-                using(var guard=RejectSequentialLogReadsDuringCopy()){
-                    Assert.Equal(1,session.Run(()=>TypedGenerationMigrator.Prepare(source,target,[new(tablePath,tablePath,plan)],new MigrationContext(_=>99))));
-                }
+                Assert.Equal(1,session.Run(()=>TypedGenerationMigrator.Prepare(source,target,[new(tablePath,tablePath,plan)],new MigrationContext(_=>99))));
                 engine.Execute("ROLLBACK TRANSACTION",session);Assert.Equal("original",Assert.Single(engine.Execute("SELECT Name FROM dbo.Customer",session).Rows)[0]);
                 var targetEngine=new SqlExecutionEngine(target.Adapter);using var targetSession=new SessionContext(11,target.Adapter.DatabaseName);Assert.Equal(new object?[]{1L,"pending",99},Assert.Single(targetEngine.Execute("SELECT Id,Name,Extra FROM dbo.Customer",targetSession).Rows));
                 DatabaseAssertions.Throws<InvalidOperationException>(()=>target.Database.BeginUnpublishedSnapshot());
@@ -121,20 +119,6 @@ public sealed class GeneratedAssemblyBuilderTests{
     }
 
     private static DatabaseContainerOptions Options(string path)=>DatabaseContainerOptions.OnStorage(path) with{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20,TemporaryDirectory=Path.Combine(path,"tmp")};
-
-    private static ActivityListener RejectSequentialLogReadsDuringCopy(){
-        var tracking=new AsyncLocal<bool>{Value=true};
-        var listener=new ActivityListener{
-            ShouldListenTo=source=>source.Name is "Seamless.SchemaMigration" or "Tsavorite.SequentialLogScan",
-            Sample=(ref ActivityCreationOptions<ActivityContext> options)=>tracking.Value&&(options.Source.Name=="Seamless.SchemaMigration"||Activity.Current?.Source.Name=="Seamless.SchemaMigration")
-                ?ActivitySamplingResult.AllData:ActivitySamplingResult.None,
-            ActivityStarted=static activity=>{
-                if(activity.Source.Name=="Tsavorite.SequentialLogScan"){throw new InvalidOperationException("Schema migration attempted to scan the sequential log.");}
-            },
-        };
-        ActivitySource.AddActivityListener(listener);
-        return listener;
-    }
 
     [Fact,Trait("Category","Integration")]
     public async Task WholeDatabaseCopyPreservesKeylessDuplicatesAndInternalRowIds(){

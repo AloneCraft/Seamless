@@ -95,7 +95,7 @@ internal sealed class DatabaseInstance(Definition definition,string path,Compile
     // DB の上限は、表の数に合わせて広げる(表16個までは従来の 256MB)。共通ストアの上限が DB の上限にそろったので効く(2026-11-16)。
     // 使う表だけを開く形にするまでの間の対処。設計：Document/refactoring-designs/20261116-使う表だけを開く.md。
     internal static long MemoryLimit(Type database)=>Math.Max(256L<<20,checked((64L<<20)+StorageCount(database)*TableMemoryBytes));
-    // 自分の保存の仕組み(Tsavorite)を開く宣言の数：取引で書く表・集計の表・取引を通さない表。
+    // 自分の保存の仕組みを開く宣言の数：取引で書く表・集計の表・取引を通さない表。
     internal static int StorageCount(Type database)=>DatabaseTableDeclaration.ReadStoredCollections(database).Length;
     public void Dispose(){if(this.disposed){return;}this.disposed=true;try{this.Database?.Dispose();}finally{try{this.Context.Unload();}finally{this.Compiled.Dispose();}}}
 }
@@ -354,14 +354,10 @@ internal sealed partial class NativeRuntime:IDisposable{
         error.Artifact==version.ArtifactHash&&error.Path==version.StoragePath?error.Error:null;
     private void RecordDatabaseReadError(DefinitionVersion version,string target,Exception error,bool opening=false){
         while(error is TargetInvocationException{InnerException:{} inner}){error=inner;}
-        if(error is not (IOException or InvalidDataException or global::Tsavorite.core.TsavoriteException)&&
+        if(error is not (IOException or InvalidDataException)&&
             !(opening&&ManagementStore.IsPlacementFailure(error))){return;}
         var cause=error.GetBaseException();
         var category=cause switch{
-            global::Tsavorite.core.TsavoriteException{Message:"Serialized record is missing its fixed header"}=>"固定長ヘッダーの破損",
-            global::Tsavorite.core.TsavoriteException{Message:"Serialized record is missing an overflow length prefix" or
-                "Serialized record overflow length exceeds the available bytes"}=>"可変長領域の破損",
-            global::Tsavorite.core.TsavoriteException{Message:"No snapshot object-log data available while copying objects during recovery"}=>"復旧に必要なオブジェクトログの欠落",
             InvalidDataException{Message:"Invalid Boolean."}=>"固定長の真偽値データが不正",
             InvalidDataException{Message:"Invalid fixed text length."}=>"固定容量の文字列の長さが不正",
             InvalidDataException{Message:"Invalid string length." or "Invalid array length."}=>"可変長データの長さが不正",

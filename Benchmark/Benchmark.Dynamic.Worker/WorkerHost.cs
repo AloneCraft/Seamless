@@ -67,7 +67,7 @@ public sealed class DynamicWorkerExecutionRunner:IWorkerExecutionRunner{
         var 完了日時=DateTimeOffset.UtcNow;
         var Status=WorkerExecutionStatus.ExecutionFailed;
         var 保存方式=対象.GetSourceKind().ToString();
-        if(対象.GetSourceKind() is SourceKind.Persisted or SourceKind.Tsavorite){保存方式=(要求.StorageSettings??new()).Kind;}
+        if(対象.GetSourceKind() is SourceKind.Persisted or SourceKind.Partitioned){保存方式=(要求.StorageSettings??new()).Kind;}
         var SourceText=string.Empty;
         var SourceHash=string.Empty;
         string? ResultJSON=null;
@@ -128,11 +128,11 @@ public sealed class DynamicWorkerExecutionRunner:IWorkerExecutionRunner{
             環境JSON=JsonSerializer.Serialize(Benchmark.Infrastructure.EnvironmentSnapshot.Capture(要求.MeasurementProfile.ProfileId));
             var 所有者=Fixture.Stores.FirstOrDefault();
             保存先キー=global::Seamless.Execution.ProfileEnvironment.Storage(所有者?.DirectoryPath);
-            if(所有者 is not null){
-                var 採用設定=所有者.ResolvedProfiles.Values.First();
-                var 実設定=所有者.GetCurrentSettings(所有者.ResolvedProfiles.Keys.First());
+            // Partitioned には調整する設定がないので、記録しない。
+            if(所有者?.ResolvedProfiles.FirstOrDefault() is {Value:{} 採用設定,Key:var 部品}){
+                var 実設定=所有者.GetCurrentSettings(部品);
                 パラメーターJSON=JsonSerializer.Serialize(new Benchmark.Infrastructure.ProfileParameters(WorkerStorage.Requested(要求.StorageSettings??new()),実設定,採用設定.ProfileID??"Minimum",採用設定.Reason,採用設定.ProfileVersion,採用設定.EvidenceRunIDs,採用設定.Requested.ToString(),採用設定.Settings));
-                拡張JSON=JsonSerializer.Serialize(所有者.GetGrowth(所有者.ResolvedProfiles.Keys.First()).Descriptor);
+                拡張JSON=JsonSerializer.Serialize(所有者.GetGrowth(部品).Descriptor);
                 入出力方式=global::Seamless.Execution.ProfileIO.Describe(WorkerStorage.Storage(要求.StorageSettings??new()));
             }else{
                 パラメーターJSON="{}";拡張JSON="{}";

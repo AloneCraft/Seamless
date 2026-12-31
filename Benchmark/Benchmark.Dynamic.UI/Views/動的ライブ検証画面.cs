@@ -31,8 +31,8 @@ public sealed class 動的ライブ検証画面:ContentView{
         SourceTarget.SystemRange,
         SourceTarget.SystemPersisted,
         SourceTarget.SeamlessPersisted,
-        SourceTarget.SystemTsavorite,
-        SourceTarget.SeamlessTsavorite,
+        SourceTarget.SystemPartitioned,
+        SourceTarget.SeamlessPartitioned,
     ];
     private static readonly (動的ライブ段階 段階,string 題名,string 副題)[] 段階定義=[
         (動的ライブ段階.ペア全組み合わせ,"ペア全組み合わせ","中間演算子1つ+終端の全並び"),

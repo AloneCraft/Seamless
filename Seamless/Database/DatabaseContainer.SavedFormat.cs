@@ -148,7 +148,7 @@ public abstract partial class DatabaseContainer{
     private static RowShape TableShape<TKey,TRecord>(DatabaseRecordSerialization serialization,bool versioned)=>serialization switch{
         DatabaseRecordSerialization.CanonicalV1=>RowShape.With<TKey,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TKey>,TRecord,SqlServer.Functions.SqlServerUdtBinary.StoreSerializer<TRecord>>(),
         DatabaseRecordSerialization.RecordGraphV1=>RowShape.With<TKey,RecordGraphSerializer<TKey>,TRecord,RecordGraphSerializer<TRecord>>(),
-        // 版の履歴を持つ保存は Tsavorite のまま。排他方式の表は、独自の保存先の形
+        // 排他方式の表は、独自の保存先の形
         _=>versioned?RowShape.Of<TKey,TRecord>():global::Seamless.Collections.Partitioned.PairRow<TKey,TRecord>.Describe()
     };
     /// <summary>キーのない表。版の履歴を持つ保存では、行の全体をキーとしても書く。</summary>

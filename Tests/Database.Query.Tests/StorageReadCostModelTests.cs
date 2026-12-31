@@ -9,11 +9,11 @@ namespace Database.Verification.Tests.Calibration.校正試験;
 public sealed class StorageReadCostModel{
     [Fact]
     public void FixedCostsRequireMatchingObservationAndPreserveBothScenarios(){
-        var 校正値=new StorageReadCalibrationBenchmark.Result(1,Guid.NewGuid(),default,default,"TsavoriteDefaultNativeRead",
+        var 校正値=new StorageReadCalibrationBenchmark.Result(1,Guid.NewGuid(),default,default,"UnbufferedRead",
             "runtime",Guid.NewGuid(),"fixture",["disk-a"],"os","x64",4,65536,1,1,"Bypassed","Unknown",[],[
             new(StorageAccessPattern.Sequential,4096,6,0.25,0.25,0.25,0),
             new(StorageAccessPattern.Random,4096,6,0.5,0.5,0.5,0)
-        ]){DeviceType="SSD",IssueSchedule="WaitForBatch"};
+        ]){DeviceType="SSD",IssueSchedule="Blocking"};
         var グループ=new QueryStorageReadSummary.ReadGroup("log","SSD",4096,4,4,0,16384,0,3){
             PeakInFlight=1,OtherGroupsOverlapped=false,PhysicalDeviceIds=["disk-a"]
         };

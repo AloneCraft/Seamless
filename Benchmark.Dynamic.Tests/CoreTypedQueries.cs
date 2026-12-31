@@ -77,7 +77,7 @@ public sealed class TypedQueryTests{
 
     [Fact,Trait("Category","Unit")]
     public void int以外の要素型はRangeと永続系のSourceでは使えない(){
-        foreach(var target in new[]{SourceTarget.SystemRange,SourceTarget.SystemPersisted,SourceTarget.SeamlessTsavorite}){
+        foreach(var target in new[]{SourceTarget.SystemRange,SourceTarget.SystemPersisted,SourceTarget.SeamlessPartitioned}){
             Assert.False(QueryCapabilityProfiles.SupportsElementType(target,QueryElementType.Long));
             Assert.Throws<ArgumentException>(()=>Generate(QueryElementType.Long,0,target));
         }

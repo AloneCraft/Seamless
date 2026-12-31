@@ -4,9 +4,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using Seamless.Collections;
 using Seamless.Collections.Persisted;
-using Tsavorite.core;
 using PersistedWriter=Seamless.Collections.Persisted.VariableStringWriter;
-using TsavoriteWriter=Seamless.Collections.Tsavorite.VariableStringWriter;
 
 namespace Test.Persisted.Collections.Work;
 
@@ -36,44 +34,6 @@ public class VariableStringAddresses{
             Assert.True(records.Slice(4,8).SequenceEqual(MemoryMarshal.AsBytes("A\0😀".AsSpan())));
             Assert.Equal(1,BinaryPrimitives.ReadInt32LittleEndian(records[12..]));
             Assert.Equal((ushort)0xd800,BinaryPrimitives.ReadUInt16LittleEndian(records[16..]));
-        }finally{Directory.Delete(directory,true);}
-    }
-
-    [Fact]
-    public void TsavoriteWritesOnlyNonEmptyLogRecords(){
-        var directory=Path.Combine(Path.GetTempPath(),"tsavorite-variable-string-"+Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(directory);
-        try{
-            using var device=Devices.CreateLogDevice(Path.Combine(directory,"strings"));
-            using var settings=new TsavoriteLogSettings{LogDevice=device,LogCommitDir=directory,PageSize=4096,MemorySize=1<<20,SegmentSize=1<<20};
-            using var payload=new TsavoriteLog(settings);
-            var writer=new TsavoriteWriter(payload);
-            Span<byte> positions=stackalloc byte[24];
-            var before=payload.TailAddress;
-            writer.Write(positions,"");
-            writer.Write(positions[8..],null);
-            Assert.Equal(before,payload.TailAddress);
-            writer.Write(positions[16..],"A\0😀");
-            Assert.Equal(-1,BinaryPrimitives.ReadInt64LittleEndian(positions));
-            Assert.Equal(-2,BinaryPrimitives.ReadInt64LittleEndian(positions[8..]));
-            var address=BinaryPrimitives.ReadInt64LittleEndian(positions[16..]);
-            Assert.True(address>=0);
-            writer.Write(positions[16..],"\ud800");
-            var surrogateAddress=BinaryPrimitives.ReadInt64LittleEndian(positions[16..]);
-            Assert.True(surrogateAddress>address);
-            payload.Commit(spinWait:true);
-            using var scan=payload.Scan(payload.BeginAddress,payload.TailAddress);
-            Assert.True(scan.GetNext(out var data,out var length,out var actualAddress));
-            Assert.Equal(address,actualAddress);
-            Assert.Equal(12,length);
-            Assert.Equal(4,BinaryPrimitives.ReadInt32LittleEndian(data));
-            Assert.True(data.AsSpan(sizeof(int),length-sizeof(int)).SequenceEqual(MemoryMarshal.AsBytes("A\0😀".AsSpan())));
-            Assert.True(scan.GetNext(out data,out length,out actualAddress));
-            Assert.Equal(surrogateAddress,actualAddress);
-            Assert.Equal(6,length);
-            Assert.Equal(1,BinaryPrimitives.ReadInt32LittleEndian(data));
-            Assert.Equal((ushort)0xd800,BinaryPrimitives.ReadUInt16LittleEndian(data.AsSpan(sizeof(int))));
-            Assert.False(scan.GetNext(out _,out _,out _));
         }finally{Directory.Delete(directory,true);}
     }
 

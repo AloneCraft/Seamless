@@ -7,9 +7,9 @@ public sealed class ToHashSetPresizeTests {
     private static global::Seamless.Collections.Persisted.Set<int>? source;
     internal static readonly global::BenchmarkDotNet.Engines.Consumer sink = new();
 
-    // Benchmark.db の実測(実行ID=7)では Persisted<T>/Tsavorite<T> の ToHashSet が
+    // Benchmark.db の実測(実行ID=7)では Persisted<T>/Partitioned<T> の ToHashSet が
     // FLinq 対 ValueLinq で 1.7〜2.8x 多く割り当てていた。ToHashSet.cs の Compute は
-    // source.TryGetNonEnumeratedCount で事前サイズ決定を試みるが、Persisted/Tsavorite の
+    // source.TryGetNonEnumeratedCount で事前サイズ決定を試みるが、Persisted/Partitioned の
     // 直接型ルート(ProviderNativeRootBase)が生成する汎用 struct の TryGetNonEnumeratedCount は
     // どのソースでも安全に使える汎用実装のため、Set<T>.Count が O(1) であることを知らず常に false を返す。
     // このため HashSet<T> が空から成長し、その分だけ余分に確保していた(このテストで実測: 2000要素で 1.85x)。

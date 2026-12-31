@@ -3,7 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq.Expressions;
-using Operations=Seamless.Collections.Tsavorite.TsavoriteSetOperations;
+using Operations=Seamless.Collections.SetOperations;
 namespace Seamless.Collections.Partitioned;
 /// <summary>
 /// キーを含む行の集合。行はキーで見分け、キーは1行に1回だけ置く。
@@ -49,6 +49,7 @@ public class Set<TKey,TRecord,TLock>:Seamless.Collections.ISet<TKey,TRecord>,ICo
     }
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
+    global::Seamless.Execution.IQueryStorageSource ITableHandle.Storage=>this.table;
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.GetCount(this.usage));
     public long GetLongCount()=>this.Table.GetCount(this.usage);

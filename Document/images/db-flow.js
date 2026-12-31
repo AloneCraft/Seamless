@@ -2,7 +2,7 @@ import '../guide-kit.js';
 // 左右は同じ利用操作の比較。ファイル読み取りはキャッシュにない場合を示す。
 const nodes = {
   external: {app:'アプリ', driver:'DB ドライバー', sql:'SQL 解析・実行', store:'共有バッファ', wal:'WAL ファイル（pg_wal）', file:'データファイル（テーブル）'},
-  typed: {app:'アプリ', gap:'', api:'生成された型付き API', store:'Tsavorite ストア', wal:'WAL ファイル', file:'ストアファイル'}
+  typed: {app:'アプリ', gap:'', api:'生成された型付き API', store:'表のストア', wal:'WAL ファイル', file:'ストアファイル'}
 };
 const routes = {
   read: [
@@ -22,7 +22,7 @@ const routes = {
     ['確定を開始', ['sql','store','対象行を特定して更新'], ['api','api','CommitAsync で保留中の変更を確定へ進める']],
     ['ログを同期', ['store','wal','同期コミットの例。必要な WAL を pg_wal に書いて同期'], ['api','wal','取引フレームを書き込み、同期を待つ']],
     ['ストアの入口に渡す', ['wal','store','ログ同期の完了'], ['api','entry','符号化した行本体を ReadOnlySpan で渡す'], 'view'],
-    ['履歴レコードを設置', ['store','sql','更新の成否が決まる'], ['entry','record','CopyTo で行本体を別配列に複製し、Tsavorite に版2を設置。版1（在庫3）を保持'], 'copy'],
+    ['履歴レコードを設置', ['store','sql','更新の成否が決まる'], ['entry','record','CopyTo で行本体を別配列に複製し、履歴の保存先に版2を設置。版1（在庫3）を保持'], 'copy'],
     ['完了を返す', ['sql','driver','更新結果を返信'], ['store','api','新版を公開し、取引の完了を通知']],
     ['アプリに戻る', ['driver','app','更新結果（成功）'], ['api','app','CommitAsync が正常完了。別取引で読める在庫は 5']],
     ['応答後のファイルを比べる', ['store','file','変更済みバッファを書き出す一例。チェックポイントなどで実行'], ['record','file','チェックポイントに履歴版2（在庫5）を書き出す。ストアにも同じ版を保持']]
@@ -272,14 +272,14 @@ for (const figure of document.querySelectorAll('.db-flow[data-operation]')) {
       } else {
         settle();
       }
-      const endpoint = id => ({entry:'ストアの入口',record:'Tsavorite の履歴レコード'})[id] ?? labels[id];
+      const endpoint = id => ({entry:'ストアの入口',record:'履歴レコード'})[id] ?? labels[id];
       const destination = endpoint(to);
       const path = from===to ? destination+' 内' : endpoint(from)+' → '+destination;
       payload.replaceChildren(el('strong','',returningNotice ? '応答：'+path : path),el('span','',data));
       if (retained) {
         payload.append(el('span','retained-summary',to === 'file'
           ? 'データ：ストアに履歴版2を保持し、チェックポイントをファイルに書き出す'
-          : 'データ：履歴版2（在庫5）は Tsavorite ストアに残る'));
+          : 'データ：履歴版2（在庫5）は表のストアに残る'));
       }
       if (sent !== received) {
         payload.append(el('span','route-conversion',sent+' → '+received));

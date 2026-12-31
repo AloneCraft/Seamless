@@ -16,7 +16,7 @@ foreach($deps in Get-ChildItem -LiteralPath $directory -Filter '*.deps.json' -Fi
         }
     }
 }
-# TsavoriteはP/Invokeにruntimes配下の相対名を指定する。publishの平坦化後も同じ配置を提供する。
+# runtimes配下の相対名で読む部品のために、publishの平坦化後も同じ配置を提供する。
 foreach($asset in $paths){
     $source=Join-Path $directory ([IO.Path]::GetFileName($asset))
     $destination=Join-Path $directory $asset

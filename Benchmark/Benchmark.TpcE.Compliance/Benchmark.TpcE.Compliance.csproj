@@ -20,7 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="../Benchmark.TpcE.Core/Benchmark.TpcE.Core.csproj" />
     <ProjectReference Include="../Benchmark.Tpc.Server/Benchmark.Tpc.Server.csproj" />
-    <ProjectReference Include="../Benchmark.TpcE.Tsavorite.FLinq/Benchmark.TpcE.Tsavorite.FLinq.csproj" />
+    <ProjectReference Include="../Benchmark.TpcE.Partitioned.FLinq/Benchmark.TpcE.Partitioned.FLinq.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Benchmark.Tpc.Core" />

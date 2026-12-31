@@ -27,26 +27,26 @@ public sealed class ベンチマークタブ進行ロジック {
     [Fact]
     public void 仕様確認02() {
         var 永続化 = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.Seamless永続化);
-        var Tsavorite = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitioned = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
         var 永続化ケース = ケースを作成(
             永続化.右プロジェクト,
             永続化.右アセンブリ名,
             "Benchmark.Persisted.Linq.Enumerable.LinqInt32",
             "Aggregate_func",
             "");
-        var Tsavoriteケース = ケースを作成(
-            Tsavorite.右プロジェクト,
-            Tsavorite.右アセンブリ名,
-            "Benchmark.Tsavorite.Linq.Enumerable.LinqInt32",
+        var Partitionedケース = ケースを作成(
+            Partitioned.右プロジェクト,
+            Partitioned.右アセンブリ名,
+            "Benchmark.Partitioned.Linq.Enumerable.LinqInt32",
             "Aggregate_func",
             "");
 
         {
             var 永続化セル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース],永続化);
-            var Tsavoriteセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース],Tsavorite);
+            var Partitionedセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース],Partitioned);
 
             Assert.Single(永続化セル一覧);
-            Assert.Empty(Tsavoriteセル一覧);
+            Assert.Empty(Partitionedセル一覧);
             var 永続化進行 = global::UI.ベンチマークタブ進行ロジック.進行を計算(
                 永続化セル一覧,
                 [
@@ -64,8 +64,8 @@ public sealed class ベンチマークタブ進行ロジック {
                 永続化.右プロジェクト,
                 4096,
                 1_000_000);
-            var Tsavorite進行 = global::UI.ベンチマークタブ進行ロジック.進行を計算(
-                Tsavoriteセル一覧,
+            var Partitioned進行 = global::UI.ベンチマークタブ進行ロジック.進行を計算(
+                Partitionedセル一覧,
                 [
                     new ベンチマーク要素測定(
                         永続化.右プロジェクト,
@@ -76,31 +76,31 @@ public sealed class ベンチマークタブ進行ロジック {
                         "Completed",
                         2_000_000),
                 ],
-                Tsavorite.左プロジェクト,
-                Tsavorite.右プロジェクト,
+                Partitioned.左プロジェクト,
+                Partitioned.右プロジェクト,
                 4096,
                 1_000_000);
 
             Assert.Equal(1,永続化進行.完了数);
             Assert.Equal(1,永続化進行.合計数);
-            Assert.Equal(0,Tsavorite進行.完了数);
-            Assert.Equal(0,Tsavorite進行.合計数);
+            Assert.Equal(0,Partitioned進行.完了数);
+            Assert.Equal(0,Partitioned進行.合計数);
         }
         {
-            var 永続化セル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([Tsavoriteケース],永続化);
-            var Tsavoriteセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([Tsavoriteケース],Tsavorite);
+            var 永続化セル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([Partitionedケース],永続化);
+            var Partitionedセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([Partitionedケース],Partitioned);
 
             Assert.Empty(永続化セル一覧);
-            Assert.Single(Tsavoriteセル一覧);
+            Assert.Single(Partitionedセル一覧);
         }
         {
-            var 永続化セル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース,Tsavoriteケース],永続化);
-            var Tsavoriteセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース,Tsavoriteケース],Tsavorite);
+            var 永続化セル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース,Partitionedケース],永続化);
+            var Partitionedセル一覧 = global::UI.ベンチマークタブ進行元ロジック.選択ケースからセルを作成([永続化ケース,Partitionedケース],Partitioned);
 
             Assert.Single(永続化セル一覧);
-            Assert.Single(Tsavoriteセル一覧);
+            Assert.Single(Partitionedセル一覧);
             Assert.Contains(永続化セル一覧,セル => セル.型完全名=="Benchmark.Persisted.Linq.Enumerable.LinqInt32");
-            Assert.Contains(Tsavoriteセル一覧,セル => セル.型完全名=="Benchmark.Tsavorite.Linq.Enumerable.LinqInt32");
+            Assert.Contains(Partitionedセル一覧,セル => セル.型完全名=="Benchmark.Partitioned.Linq.Enumerable.LinqInt32");
         }
     }
 

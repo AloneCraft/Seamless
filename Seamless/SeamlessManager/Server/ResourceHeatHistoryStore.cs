@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using MemoryPack;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Seamless.Execution.Growth;
 
@@ -15,7 +14,6 @@ internal sealed record ResourceHeatHistoryOptions(int MaximumPending=4,long Maxi
 internal sealed class ResourceHeatHistoryStore:IAsyncDisposable{
     private const int ChunkBytes=2048,MaximumBytes=1<<20;
     private const string Codec="ResourceHeatV1Json1";
-    private static readonly TsavoriteTuning Tuning=new(){IndexSize=4096,PageSize=4096,SegmentSize=16384,LogMemorySize=8192,Growth=new Policy<Fixed>(),Storage=new(FileAccess.ReadWrite,StorageAccessPattern.Random,StorageBufferingMode.Buffered)};
     private sealed record Pending(byte[] Bytes,Guid ExecutionId,ResourceReservation Memory);
     private sealed class PayloadLimitException():IOException("資源記録の保存上限を超えています。");
     private sealed class PayloadStream:MemoryStream{
@@ -40,7 +38,7 @@ internal sealed class ResourceHeatHistoryStore:IAsyncDisposable{
     internal ResourceHeatHistoryStore(string directory,ResourceBudget budget,ResourceHeatHistoryOptions? options=null,Func<byte[],CancellationToken,Task>? writeOverride=null){
         this.directory=directory;this.budget=budget;this.options=options??new();this.writeOverride=writeOverride;
         if(this.options.MaximumPending<1||this.options.MaximumPendingBytes<MaximumBytes*2||this.options.MaximumPeriods is <1 or >4096||this.options.MaximumDiskBytes<MaximumBytes*2){throw new ArgumentException("資源履歴の保持上限が不正です。");}
-        this.periods=new(directory,budget,"ResourceHeat",1024,Tuning);this.worker=Task.Run(this.WorkAsync);
+        this.periods=new(directory,budget,"ResourceHeat",1024);this.worker=Task.Run(this.WorkAsync);
     }
     internal ResourceHeatPersistence TryRecord(ResourceHeatTrace trace){
         ResourceReservation? memory=null;

@@ -54,7 +54,7 @@ namespace Seamless.Database.Gateway.Tests {
                     }
                 }
 
-                // ディスク上に永続化データ（WAL/Tsavoriteファイル）が存在することを確認
+                // ディスク上に永続化データ（変更記録と表のファイル）が存在することを確認
                 var persistedFiles = Directory.GetFiles(persistDir, "*.*", SearchOption.AllDirectories);
                 Assert.True(persistedFiles.Length > 0, "No persisted files were found in data directory.");
 

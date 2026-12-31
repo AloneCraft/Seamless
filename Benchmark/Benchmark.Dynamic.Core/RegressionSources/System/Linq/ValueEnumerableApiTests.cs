@@ -31,8 +31,8 @@ public sealed class ValueEnumerableApiTests {
             .Select(static type => type.GetGenericTypeDefinition())
             .Where(static type =>
                 type==typeof(global::Seamless.Collections.Persisted.Set<>)
-                ||type==typeof(global::Seamless.Collections.Tsavorite.HashSet<>)
-                ||type==typeof(global::Seamless.Collections.Tsavorite.Set<,>))
+                ||type==typeof(global::Seamless.Collections.Partitioned.HashSet<,>)
+                ||type==typeof(global::Seamless.Collections.Partitioned.Set<,,>))
             .ToArray();
 
         Assert.Equal(3,providerSourceDefinitions.Length);
@@ -74,7 +74,8 @@ public sealed class ValueEnumerableApiTests {
                 Assert.True(persisted.AsValueEnumerable().Contains(3,EqualityComparer<int>.Default));
             }
 
-            using(var hashStore=Store.Create().CreateHashSet<int>())
+            using(var owner=global::Seamless.Execution.Store.CreateMemory())
+            using(var hashStore=owner.CreatePartitionedHashSet<int>())
             using(var hashSet=hashStore.Create()) {
                 foreach(var value in new[] { 1,2,3,4 })
                     hashSet.Add(value);
@@ -82,7 +83,8 @@ public sealed class ValueEnumerableApiTests {
                 Assert.True(hashSet.AsValueEnumerable().Contains(2));
             }
 
-            using(var setStore=Store.Create().CreateSet<int,Row>())
+            using(var owner=global::Seamless.Execution.Store.CreateMemory())
+            using(var setStore=owner.CreatePartitionedSet<int,Row>())
             using(var set=setStore.Create()) {
                 set.Add(new(1,10));
                 set.Add(new(2,20));

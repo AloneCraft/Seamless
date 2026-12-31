@@ -140,7 +140,7 @@ internal sealed partial class Program{
         for(var key=0;key<end;key++){
             var found=rows.TryGetValue(key,out var row);
             if(found==rejected||(!rejected&&row!=BudgetRow(key,key%rowsPerTransaction))){
-                throw new InvalidDataException($"Unexpected Tsavorite result for key {key}.");
+                throw new InvalidDataException($"Unexpected table result for key {key}.");
             }
         }
         if(rows.ContainsKey(end)){throw new InvalidDataException("The first unissued key was present.");}

@@ -222,7 +222,7 @@
       part(f, "result").replaceChildren(
         card("メモリだけ（InMemory）", fits && !wantKeep, !fits ? `${size(d)} のデータは、${size(r)} のメモリに入り切りません。` : wantKeep ? "プログラムを終えると消えます。" : "ディスクを使わないので、いちばん身軽です。"),
         card("ファイルへ順に書く（Persisted）", true, `ディスクに ${size(d)} ほど使います。末尾に書き足し、順に読む使い方に向きます。操作の記録などです。`),
-        card("メモリとディスクを行き来（Tsavorite）", true, fits ? "番号で 1 件ずつ探す使い方に向きます。いまの大きさなら、ほとんどがメモリに載ります。" : "古い分はディスクへ移ります。ディスクから読む分は、メモリより時間がかかります。"));
+        card("メモリとディスクを行き来（Partitioned）", true, fits ? "番号で 1 件ずつ探す使い方に向きます。いまの大きさなら、ほとんどがメモリに載ります。" : "古い分はディスクへ移ります。ディスクから読む分は、メモリより時間がかかります。"));
     }
     [data, ram, keep].forEach((x) => x.addEventListener("input", render));
     render();

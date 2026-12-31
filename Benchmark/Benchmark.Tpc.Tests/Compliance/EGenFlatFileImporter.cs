@@ -31,9 +31,9 @@ public sealed class EGenFlatFileImporter{
                     process.WaitForExit();
                     Assert.Equal(0,process.ExitCode);
                 }
-                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
+                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000};
                 using var store=ComplianceTestStores.Temporary();
-                using var engine=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant().Open(store,scale);
+                using var engine=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant().Open(store,scale);
                 engine.Database.BeginBulkLoad();
                 var counts=new Compliance.EGenFlatFileImporter(output).Import(engine.Loader);
                 engine.Database.EndBulkLoad();

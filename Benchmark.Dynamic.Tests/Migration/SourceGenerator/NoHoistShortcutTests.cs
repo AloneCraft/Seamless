@@ -1,5 +1,5 @@
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.FLinq;
 
 namespace Test.SourceGenerator;

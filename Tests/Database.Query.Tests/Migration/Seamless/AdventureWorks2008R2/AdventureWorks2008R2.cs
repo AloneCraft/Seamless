@@ -1,7 +1,7 @@
 // AdventureWorks2008R2 の宣言的データベース定義。
 // 本物のバックアップ取り込みは IDatabaseImportSource 経由で後日行うため、
 // 現時点ではリポジトリ内のサンプルデータだけで動作する実働サブセットを宣言する。
-// Table 実体は Tsavorite ストアで、DatabaseContainerOptions によりメモリ/ストレージを切り替える。
+// Table の実体は Partitioned の保存先で、DatabaseContainerOptions によりメモリ/ストレージを切り替える。
 namespace Test.Seamless.AdventureWorks2008R2 {
     // Keys/Records の partial struct を MemoryPack 対応スキーマレコードへ補完する generator のマーカー。
     internal static partial class DatabaseGenerator;

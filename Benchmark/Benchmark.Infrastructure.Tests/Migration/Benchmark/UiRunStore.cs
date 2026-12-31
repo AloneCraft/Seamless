@@ -4,16 +4,16 @@ namespace Test.Benchmark;
 
 public sealed class UI実行ストア{
     [Fact]
-    public void スキーマを確認_通常DBを日本語スキーマ版27で実行表とタブ別12表と12ビューを作成する(){
+    public void スキーマを確認_通常DBを日本語スキーマ版28で実行表とタブ別12表と12ビューを作成する(){
         var パス=DBパスを作成();
         new global::UI.Storage.UI実行ストア(パス).スキーマを確認();
         using var 接続=開く(パス);
-        Assert.Equal(27L,スカラー<long>(接続,"PRAGMA user_version;"));
+        Assert.Equal(28L,スカラー<long>(接続,"PRAGMA user_version;"));
         Assert.Equal(1L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='実行';"));
-        // 単一の「ベンチマーク」表は版24でタブ別表へ分割済み。Persisted/Tsavorite は Seamless版・System版の2タブに分かれる。
+        // 単一の「ベンチマーク」表は版24でタブ別表へ分割済み。Persisted/Partitioned は Seamless版・System版の2タブに分かれる。
         // 射影融合の表は版27で追加した。
-        Assert.Equal(12L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('書き換え','パイプライン融合','述語プッシュダウン','射影融合','Array','IEnumerable','Range','List','Persisted(Seamless)','Persisted(System)','Tsavorite(Seamless)','Tsavorite(System)');"));
-        Assert.Equal(0L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('Runs','Benchmark','Apps','診断カウンター','ベンチマーク','Persisted','Tsavorite');"));
+        Assert.Equal(12L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('書き換え','パイプライン融合','述語プッシュダウン','射影融合','Array','IEnumerable','Range','List','Persisted(Seamless)','Persisted(System)','Partitioned(Seamless)','Partitioned(System)');"));
+        Assert.Equal(0L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('Runs','Benchmark','Apps','診断カウンター','ベンチマーク','Persisted','Partitioned');"));
         // タブ別表それぞれに比率View({表名}View)がある。
         Assert.Equal(12L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='view';"));
         Assert.Equal(1L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='view' AND name='ArrayView';"));
@@ -44,8 +44,8 @@ public sealed class UI実行ストア{
         ストア.スキーマを確認();
 
         using(var 接続=開く(パス)){
-            Assert.Equal(27L,スカラー<long>(接続,"PRAGMA user_version;"));
-            Assert.Equal(11L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('実行','パイプライン融合','述語プッシュダウン','Array','IEnumerable','Range','List','Persisted(Seamless)','Persisted(System)','Tsavorite(Seamless)','Tsavorite(System)');"));
+            Assert.Equal(28L,スカラー<long>(接続,"PRAGMA user_version;"));
+            Assert.Equal(11L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN('実行','パイプライン融合','述語プッシュダウン','Array','IEnumerable','Range','List','Persisted(Seamless)','Persisted(System)','Partitioned(Seamless)','Partitioned(System)');"));
             Assert.Equal(0L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='Runs';"));
         }
 
@@ -68,14 +68,14 @@ public sealed class UI実行ストア{
         new global::UI.Storage.UI実行ストア(パス).スキーマを確認();
 
         using(var 接続=開く(パス)){
-            Assert.Equal(27L,スカラー<long>(接続,"PRAGMA user_version;"));
+            Assert.Equal(28L,スカラー<long>(接続,"PRAGMA user_version;"));
             Assert.Equal(0L,スカラー<long>(接続,"SELECT COUNT(*) FROM pragma_table_info('Array') WHERE name='Enumerable_アセンブリ名';"));
             Assert.Equal(16L,スカラー<long>(接続,"SELECT COUNT(*) FROM pragma_table_info('Array') WHERE name LIKE 'FLinq_%' OR name LIKE 'ZLinq_%';"));
         }
 
         var バックアップ=Assert.Single(Directory.GetFiles(Path.GetDirectoryName(パス)!,Path.GetFileName(パス)+".*.bak"));
         using var バックアップ接続=開く(バックアップ);
-        Assert.Equal(27L,スカラー<long>(バックアップ接続,"PRAGMA user_version;"));
+        Assert.Equal(28L,スカラー<long>(バックアップ接続,"PRAGMA user_version;"));
         Assert.Equal(1L,スカラー<long>(バックアップ接続,"SELECT COUNT(*) FROM pragma_table_info('Array') WHERE name='Enumerable_アセンブリ名';"));
     }
     [Fact]
@@ -146,7 +146,7 @@ public sealed class UI実行ストア{
     }
 
     [Fact]
-    public void 移行スクリプト_版26のDBを版27へ移しデータを残す(){
+    public void 移行スクリプト_版26のDBを版27と版28へ順に移しデータを残す(){
         var パス=DBパスを作成();
         var ストア=new global::UI.Storage.UI実行ストア(パス);
         var 実行=ストア.実行を作成(new(UI実行アプリ種別.ベンチマーク,"表示","Fast","System.Array",DateTimeOffset.UtcNow));
@@ -157,7 +157,9 @@ public sealed class UI実行ストア{
         版26の形状へ戻す(パス);
         Assert.False(new global::UI.Storage.UI実行ストア(パス).既存スキーマが一致するか());
 
-        var 出力=Pythonを実行(移行スクリプトのパス(),パス);
+        Pythonを実行(移行スクリプトのパス("20261002-benchmark-db-v27.py"),パス);
+        Assert.False(new global::UI.Storage.UI実行ストア(パス).既存スキーマが一致するか());
+        var 出力=Pythonを実行(移行スクリプトのパス("20261231-benchmark-db-v28.py"),パス);
 
         Assert.True(new global::UI.Storage.UI実行ストア(パス).既存スキーマが一致するか(),出力);
         var 項目=Assert.Single(new global::UI.Storage.UI実行ストア(パス).ベンチマークスナップショット項目一覧を取得(実行.実行ID));
@@ -165,12 +167,17 @@ public sealed class UI実行ストア{
         Assert.Equal(60,項目.右.平均ナノ秒);
         Assert.Equal(UI実行状態.待機中,項目.理想!.状態);
         Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(パス)!,"backup"),"Benchmark.v26.*.db"));
+        Assert.Single(Directory.GetFiles(Path.Combine(Path.GetDirectoryName(パス)!,"backup"),"Benchmark.v27.*.db"));
+        using(var 接続=開く(パス)){
+            // 消した保存先の計測結果は、そのまま残る。
+            Assert.Equal(2L,スカラー<long>(接続,"SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE 'Tsavorite(%';"));
+        }
         // 2回目は移行済みとして形状だけを確かめる。
-        Pythonを実行(移行スクリプトのパス(),パス);
+        Pythonを実行(移行スクリプトのパス("20261231-benchmark-db-v28.py"),パス);
         Assert.True(new global::UI.Storage.UI実行ストア(パス).既存スキーマが一致するか());
     }
 
-    // 版27の DB から、理想列・射影融合の表・理想比のビュー列を取り除いて版26の形状にする。
+    // 版28の DB から、理想列・射影融合の表・理想比のビュー列を取り除き、Partitioned の表を Tsavorite の表に替えて、版26の形状にする。
     private static void 版26の形状へ戻す(string パス){
         using var 接続=開く(パス);
         string[] 理想あり表=["書き換え","パイプライン融合","述語プッシュダウン","Array","IEnumerable","Range","List"];
@@ -190,19 +197,27 @@ public sealed class UI実行ストア{
         for(var i=0;i<理想あり表.Length;i++){
             SQL.Append($"CREATE VIEW [{理想あり表[i]}View] AS SELECT [型],[ベンチマーク],CAST([{左見出し[i]}_時間ns] AS REAL)/([{左見出し[i]}_時間ns]+[{右見出し[i]}_時間ns]) AS [比率] FROM [{理想あり表[i]}];");
         }
+        foreach(var 種類 in (string[])["Seamless","System"]){
+            string 新="Partitioned("+種類+")",旧="Tsavorite("+種類+")";
+            SQL.Append($"DROP VIEW [{新}View];DROP INDEX [索引_{新}_実行ID];DROP INDEX [一意索引_{新}_行];ALTER TABLE [{新}] RENAME TO [{旧}];");
+            foreach(var 接尾辞 in 列接尾辞){
+                SQL.Append($"ALTER TABLE [{旧}] RENAME COLUMN [{新}_{接尾辞}] TO [{旧}_{接尾辞}];");
+            }
+            SQL.Append($"CREATE VIEW [{旧}View] AS SELECT [型],[ベンチマーク] FROM [{旧}];");
+        }
         SQL.Append("PRAGMA user_version=26;");
         using var コマンド=接続.CreateCommand();
         コマンド.CommandText=SQL.ToString();
         コマンド.ExecuteNonQuery();
     }
 
-    private static string 移行スクリプトのパス(){
+    private static string 移行スクリプトのパス(string 名前){
         var ディレクトリ=new DirectoryInfo(Environment.GetEnvironmentVariable("SEAMLESS_TEST_REPOSITORY")??Environment.CurrentDirectory);
         while(ディレクトリ is not null&&!File.Exists(Path.Combine(ディレクトリ.FullName,"Seamless.slnx"))){
             ディレクトリ=ディレクトリ.Parent;
         }
         Assert.NotNull(ディレクトリ);
-        return Path.Combine(ディレクトリ.FullName,"Document","db-migrations","20261002-benchmark-db-v27.py");
+        return Path.Combine(ディレクトリ.FullName,"Document","db-migrations",名前);
     }
 
     private static string Pythonを実行(string スクリプト,string DBパス){
@@ -223,19 +238,19 @@ public sealed class UI実行ストア{
         var 実行=ストア.実行を作成(new(UI実行アプリ種別.ベンチマーク,"表示","Fast","System.Array",DateTimeOffset.UtcNow));
         var 日時=DateTimeOffset.Parse("2026-07-08T12:34:56+09:00",global::System.Globalization.CultureInfo.InvariantCulture);
         var 永続化識別=new UIベンチマークスナップショットケース書込("Benchmark.System.Linq.Enumerable.FLinq","Persisted<int>","Persisted<int>.Aggregate_func","","[]");
-        var Tsavorite識別=new UIベンチマークスナップショットケース書込("Benchmark.System.Linq.Enumerable.ZLinq","Tsavorite<ClassInt32>","Tsavorite<ClassInt32>.Aggregate_func","","[]");
+        var Partitioned識別=new UIベンチマークスナップショットケース書込("Benchmark.System.Linq.Enumerable.ZLinq","Partitioned<ClassInt32>","Partitioned<ClassInt32>.Aggregate_func","","[]");
         ストア.ベンチマークスナップショット項目を保存(実行.実行ID,[
             new("System.Array","Persisted<int>","Persisted<int>.Aggregate_func",7,true,new(UI実行状態.完了,string.Empty,日時,20,200,1),new(UI実行状態.完了,string.Empty,日時,10,50,1),永続化識別,永続化識別),
-            new("System.Array","Tsavorite<ClassInt32>","Tsavorite<ClassInt32>.Aggregate_func",7,true,new(UI実行状態.完了,string.Empty,日時,30,300,1),new(UI実行状態.完了,string.Empty,日時,15,75,1),Tsavorite識別,Tsavorite識別)]);
+            new("System.Array","Partitioned<ClassInt32>","Partitioned<ClassInt32>.Aggregate_func",7,true,new(UI実行状態.完了,string.Empty,日時,30,300,1),new(UI実行状態.完了,string.Empty,日時,15,75,1),Partitioned識別,Partitioned識別)]);
 
         var 項目一覧=ストア.ベンチマークスナップショット項目一覧を取得(実行.実行ID);
         Assert.Equal(2,項目一覧.Count);
         var 永続化=Assert.Single(項目一覧,項目=>項目.型名=="Persisted<int>");
-        var Tsavorite=Assert.Single(項目一覧,項目=>項目.型名=="Tsavorite<ClassInt32>");
+        var Partitioned=Assert.Single(項目一覧,項目=>項目.型名=="Partitioned<ClassInt32>");
         Assert.Equal("Persisted<int>.Aggregate_func",永続化.ベンチマーク名);
-        Assert.Equal("Tsavorite<ClassInt32>.Aggregate_func",Tsavorite.ベンチマーク名);
+        Assert.Equal("Partitioned<ClassInt32>.Aggregate_func",Partitioned.ベンチマーク名);
         Assert.Equal(永続化識別,永続化.左ケース);
-        Assert.Equal(Tsavorite識別,Tsavorite.左ケース);
+        Assert.Equal(Partitioned識別,Partitioned.左ケース);
     }
     [Fact]
     public void パラメータスイープ_日本語列と英語保存値を往復する(){

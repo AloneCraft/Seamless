@@ -21,7 +21,7 @@ public sealed record StoreLimits{
     public long DiskBytes{get;init;}=16L*1024*1024*1024;
 }
 /// <summary>
-/// ストアに登録するエンジン側の子資源(Tsavorite や Persisted のデータ本体)。
+/// ストアに登録するエンジン側の子資源(Partitioned や Persisted のデータ本体)。
 /// ストアは保存時に <see cref="Save"/> が返した状態文字列を保存番号ごとに記録し、復元時に <see cref="Load"/> へ渡す。
 /// 状態文字列の中身はエンジンが決める。
 /// </summary>

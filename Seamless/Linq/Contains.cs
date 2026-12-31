@@ -50,7 +50,7 @@ namespace Seamless.Linq {
         }
 #endif
 
-        // Persisted / Tsavorite の provider は O(1) の membership lookup を持つ。
+        // Persisted / Partitioned の集合 は O(1) の membership lookup を持つ。
         // これを IValueEnumerator の default interface method で表現すると、実装を持たない列挙子でも
         // where TEnumerator:struct 経由の呼び出しが constrained. callvirt になり値型が box される
         // （実測 24 バイト/呼び出し、RyuJIT は DIM を devirtualize しない）。上の FromHashSet /
@@ -62,24 +62,14 @@ namespace Seamless.Linq {
             return innerCollection.Contains(value);
         }
 
-        public static Boolean Contains<TSource>(this ValueEnumerable<TsavoriteHashSetEnumerator<TSource>,TSource> source,TSource value) {
+        public static Boolean Contains<T,TLock>(this ValueEnumerable<PartitionedHashSetEnumerator<T,TLock>,T> source,T value)
+            where TLock : struct, global::Seamless.Collections.Partitioned.ILockStrategy {
             var innerCollection = source.Enumerator.GetSource();
             return innerCollection.Contains(value);
         }
 
-        public static Boolean Contains<TKey, TRecord>(this ValueEnumerable<TsavoriteSetEnumerator<TKey,TRecord>,TRecord> source,TRecord value)
-            where TRecord : global::Seamless.Collections.IRecord<TKey> {
-            var innerCollection = source.Enumerator.GetSource();
-            return innerCollection.Contains(value);
-        }
-
-        public static Boolean Contains<TSource>(this ValueEnumerable<TsavoriteParallelHashSetEnumerator<TSource>,TSource> source,TSource value) {
-            var innerCollection = source.Enumerator.GetSource();
-            return innerCollection.Contains(value);
-        }
-
-        public static Boolean Contains<TKey, TRecord>(this ValueEnumerable<TsavoriteParallelSetEnumerator<TKey,TRecord>,TRecord> source,TRecord value)
-            where TRecord : global::Seamless.Collections.IRecord<TKey> {
+        public static Boolean Contains<TKey,TRecord,TLock>(this ValueEnumerable<PartitionedSetEnumerator<TKey,TRecord,TLock>,TRecord> source,TRecord value)
+            where TRecord : global::Seamless.Collections.IRecord<TKey> where TLock : struct, global::Seamless.Collections.Partitioned.ILockStrategy {
             var innerCollection = source.Enumerator.GetSource();
             return innerCollection.Contains(value);
         }

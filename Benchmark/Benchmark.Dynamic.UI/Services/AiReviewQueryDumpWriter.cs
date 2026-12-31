@@ -219,7 +219,7 @@ public sealed class AiReviewQueryDumpWriter : IDisposable {
    - `System.Linq` と「戻り値」「要素順序」「送出される例外の型」「短絡によるラムダ評価回数」が 100% 一致する必要があります。
    - **空要素例外（Average/Min/Max/First 等）**: ループ内では状態更新のみを行って1ループ融合し、ループ直後の確定フェーズで元の記述順に例外（InvalidOperationException）を投げるのは正当かつ理想的な動作です。
    - **ループ内例外（checked 加算の OverflowException / Single の2要素目例外等）や短絡演算子（&&, ||）の競合**: 例外順序や短絡未評価を守るために、意図的にループを複数グループへ分割し中間作業領域で繋いでいる場合があります。例外順序を破壊する無理な1ループ融合は提案しないでください。
-3. **永続セット（PersistedSet / Tsavorite）のトランザクション保護**:
+3. **永続セット（PersistedSet / Partitioned）のトランザクション保護**:
    - QueryGrouping.Materializer や QueryOrdering.InputBudget / KeyBudget、同一スレッド制約（SameThread）のチェックはストレージ安全性のために必須です。
 
 ## 2. 厳しくチェックしてほしい 8 つの観点（アンチパターン）

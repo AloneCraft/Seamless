@@ -5,7 +5,7 @@ namespace Benchmark.Tpc.Core;
 /// <summary>
 /// 文字の ID(ST_ID・TT_ID など 8 文字以下)を ulong に詰めた値。
 /// ASCII を上位バイトから順に詰めるので、数値の大小が文字列の Ordinal 比較と一致する。
-/// Tsavorite と Persisted はキーをバイト列で比べるので、文字列ではなくこの型をキーに使う(パディングも無い)。
+/// Partitioned と Persisted はキーをバイト列で比べるので、文字列ではなくこの型をキーに使う(パディングも無い)。
 /// </summary>
 [JsonConverter(typeof(CodeJsonConverter<Code8>))]
 public readonly record struct Code8(ulong Value):IComparable<Code8>,ICode<Code8>{

@@ -282,7 +282,7 @@ public sealed class UnorderedEnumerableAnalyzer:DiagnosticAnalyzer {
         if(type is INamedTypeSymbol {ContainingType:null} named){
             if(IsRelation(named)){return true;}
             if(named.MetadataName=="Set`1"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Persisted"){return true;}
-            if(named.MetadataName is "HashSet`1" or "Set`2"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Tsavorite"){return true;}
+            if(named.MetadataName is "HashSet`1" or "HashSet`2" or "Set`1" or "Set`2" or "Set`3"&&named.ContainingNamespace.ToDisplayString()=="Seamless.Collections.Partitioned"){return true;}
         }
         foreach(var interfaceType in type.AllInterfaces){
             if(IsRelation(interfaceType)){return true;}

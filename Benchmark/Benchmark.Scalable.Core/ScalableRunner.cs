@@ -25,9 +25,9 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
                 var parentBudget=new ResourceBudget(request.MemoryLimitBytes,request.DiskLimitBytes);
                 var store=new ScalableStore(request,environment.ProfileEnvironment,parentBudget:parentBudget);
                 try{
-                    effective=store.Effective;
-                    resolution=store.Owner.ResolvedProfiles["data"];
-                    growth=JsonSerializer.Serialize(store.Owner.GetGrowth("data").Descriptor);
+                    resolution=store.Resolution;
+                    effective=resolution.Settings;
+                    growth=store.Growth;
                     var allocated=GC.GetTotalAllocatedBytes(true);
                     var collections=new[]{GC.CollectionCount(0),GC.CollectionCount(1),GC.CollectionCount(2)};
                     using var content=new ContentDigest();
@@ -83,13 +83,7 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
     private double Reconfigure(ref ScalableStore current,ScalableRequest request,string environment,string run,int interval,CancellationToken cancellationToken,out long diskBytes){
         diskBytes=0;
         var before=current.Current;
-        var after=before;
-        if(request.Backend=="Tsavorite"){
-            var target=before.LogMemoryBytes!.Value*2;
-            after=before with{LogMemoryBytes=target};
-        }else{
-            after=before with{InitialCapacity=before.InitialCapacity!.Value*2};
-        }
+        var after=before with{InitialCapacity=before.InitialCapacity!.Value*2};
         var timer=Stopwatch.StartNew();var source=Digest(current.Data);var applied=false;var reason="Measured boundary rebuild";var targetDigest="";ScalableStore? replacement=null;double growthElapsed=0;
         try{
             SystemResources.Check(true);

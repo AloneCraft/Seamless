@@ -2,7 +2,7 @@ using Seamless.Execution;
 using CommonStore=global::Seamless.Execution.Store;
 namespace Test.Seamless.Partitioned;
 using global::Seamless.Collections.Partitioned;
-/// <summary>独自の保存先の、行の全体がキーの集合。Tsavorite 版と標準の集合を手本にする。</summary>
+/// <summary>独自の保存先の、行の全体がキーの集合。標準の集合を手本にする。</summary>
 public class HashSet{
     private static StoreLimits Limits(long memory)=>new(){MemoryBytes=memory,DiskBytes=1L<<30};
     private static void Follow<T>(long memory,int keys,Func<int,T> create,bool spills){
@@ -44,7 +44,7 @@ public class HashSet{
         Follow(64L<<20,20_000,static i=>"text"+i,false);
         Follow(2L<<20,60_000,static i=>"text"+i+new string('z',i%60),true);
     }
-    /// <summary>集合どうしの演算を、相手の種類ごとに、標準の集合と Tsavorite 版の両方と比べる。</summary>
+    /// <summary>集合どうしの演算を、相手の種類ごとに、標準の集合と比べる。</summary>
     [Fact,Trait("Category","Unit")]public void Operations(){
         int[][] sides=[[],[1,2,3],[2,3],[1,2,3,4,5],[7,8],[3,9,10]];
         foreach(var left in sides){
@@ -53,9 +53,6 @@ public class HashSet{
                 using var rightData=store.CreatePartitionedHashSet<int>();
                 using var rightSet=rightData.Create();
                 rightSet.UnionWith(right);
-                using var tsavoriteData=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteHashSet<int>(store);
-                using var tsavorite=tsavoriteData.Create();
-                tsavorite.UnionWith(right);
                 Compare(static (set,other)=>set.UnionWith(other),static (set,other)=>set.UnionWith(other),static (set,other)=>set.UnionWith(other));
                 Compare(static (set,other)=>set.ExceptWith(other),static (set,other)=>set.ExceptWith(other),static (set,other)=>set.ExceptWith(other));
                 Compare(static (set,other)=>set.IntersectWith(other),static (set,other)=>set.IntersectWith(other),static (set,other)=>set.IntersectWith(other));
@@ -70,7 +67,6 @@ public class HashSet{
                     var model=new global::System.Collections.Generic.HashSet<int>(left);
                     expected(model,right);
                     With(target=>set(target,rightSet));
-                    With(target=>set(target,tsavorite));
                     With(target=>sequence(target,right.Concat(right)));
                     void With(Action<HashSet<int>> action){
                         using var data=store.CreatePartitionedHashSet<int>();
@@ -86,7 +82,6 @@ public class HashSet{
                     using var target=data.Create();
                     target.UnionWith(left);
                     Assert.Equal(answer,set(target,rightSet));
-                    Assert.Equal(answer,set(target,tsavorite));
                     Assert.Equal(answer,sequence(target,right.Concat(right)));
                 }
             }

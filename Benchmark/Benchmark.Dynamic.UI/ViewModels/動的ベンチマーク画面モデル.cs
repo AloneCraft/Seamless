@@ -661,9 +661,9 @@ public sealed class 動的ベンチマーク画面モデル:ObservableObject {
             new(SourceTarget.SystemRange,有効な保存済み.Contains(SourceTarget.SystemRange)),
             new(SourceTarget.SystemList,有効な保存済み.Contains(SourceTarget.SystemList)),
             new(SourceTarget.SystemPersisted,有効な保存済み.Contains(SourceTarget.SystemPersisted)),
-            new(SourceTarget.SystemTsavorite,有効な保存済み.Contains(SourceTarget.SystemTsavorite)),
+            new(SourceTarget.SystemPartitioned,有効な保存済み.Contains(SourceTarget.SystemPartitioned)),
             new(SourceTarget.SeamlessPersisted,有効な保存済み.Contains(SourceTarget.SeamlessPersisted)),
-            new(SourceTarget.SeamlessTsavorite,有効な保存済み.Contains(SourceTarget.SeamlessTsavorite)),
+            new(SourceTarget.SeamlessPartitioned,有効な保存済み.Contains(SourceTarget.SeamlessPartitioned)),
         ];
     }
 }

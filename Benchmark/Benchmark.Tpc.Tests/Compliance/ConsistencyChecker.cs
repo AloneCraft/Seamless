@@ -3,7 +3,7 @@ using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Compliance.Tests;
 public sealed class ConsistencyChecker{
     private static ITpcEEngine OpenEGen(Store store,string flat,TpcEScale scale){
-        var engine=new Benchmark.TpcE.Tsavorite.FLinq.TsavoriteFLinqVariant().Open(store,scale);
+        var engine=new Benchmark.TpcE.Partitioned.FLinq.PartitionedFLinqVariant().Open(store,scale);
         engine.Database.BeginBulkLoad();
         new Compliance.EGenFlatFileImporter(flat).Import(engine.Loader);
         engine.Database.EndBulkLoad();
@@ -15,7 +15,7 @@ public sealed class ConsistencyChecker{
             var flat=EGenFixture.Generate(1000,1);
             Assert.NotNull(flat);
             try{
-                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
+                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000};
                 using var store=ComplianceTestStores.Temporary();
                 using var engine=OpenEGen(store,flat,scale);
                 var results=Compliance.ConsistencyChecker.Check(engine.Database);
@@ -35,7 +35,7 @@ public sealed class ConsistencyChecker{
             var flat=EGenFixture.Generate(1000,1);
             Assert.NotNull(flat);
             try{
-                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
+                var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000};
                 using var store=ComplianceTestStores.Temporary();
                 using var engine=OpenEGen(store,flat,scale);
                 var db=engine.Database;

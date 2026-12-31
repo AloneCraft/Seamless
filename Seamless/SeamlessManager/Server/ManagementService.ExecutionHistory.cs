@@ -6,7 +6,7 @@ public sealed partial class ManagementService{
     private void InitializeExecutionHistory(){
         this.InitializeQueryTrace();
         this.InitializeResourceHistory();
-        this.executionHistory=new(Path.Combine(this.store.Root,"execution-history-tsavorite-v1"),this.store.ResourceBudget);
+        this.executionHistory=new(Path.Combine(this.store.Root,"execution-history-v3"),this.store.ResourceBudget);
         this.runtime.ExecutionObserved=observation=>{_=this.executionHistory.TryRecord(observation);};
     }
     public async Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(UserAccount user,QueryExecutionHistoryQuery query,CancellationToken cancellation=default){

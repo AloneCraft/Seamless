@@ -1,3 +1,4 @@
+using Seamless.Collections.Partitioned;
 using CommonStore=global::Seamless.Execution.Store;
 using ResourceLimitException=global::Seamless.Execution.ResourceLimitException;
 using PersistedExtensions=global::Seamless.Collections.Persisted.StoreExtensions;
@@ -87,25 +88,25 @@ public class StoreExtensions{
                 Assert.True(set.Contains(added-1));
             }
             {
-                //同じストアに Tsavorite と Persisted のコレクションを作り、1 回の保存でまとめて確定できる
+                //同じストアに Partitioned と Persisted のコレクションを作り、1 回の保存でまとめて確定できる
                 var directory=Path.Combine(root,"both");
                 using(var store=CommonStore.Open(directory)){
-                    using var tsavorite=store.CreateTsavoriteHashSet<long>("hot");
+                    using var partitioned=store.CreatePartitionedHashSet<long>("hot");
                     var persisted=PersistedExtensions.CreatePersistedSet<long>(store,"cold");
-                    using(var set=tsavorite.Create()){
+                    using(var set=partitioned.Create()){
                         set.Add(1);
                     }
                     persisted.Append(2);
                     store.Save();
-                    using(var set=tsavorite.Create()){
+                    using(var set=partitioned.Create()){
                         set.Add(3);
                     }
                     persisted.Append(4);
                 }
                 using(var store=CommonStore.Open(directory)){
-                    using var tsavorite=store.CreateTsavoriteHashSet<long>("hot");
+                    using var partitioned=store.CreatePartitionedHashSet<long>("hot");
                     var persisted=PersistedExtensions.CreatePersistedSet<long>(store,"cold");
-                    using var set=tsavorite.Create();
+                    using var set=partitioned.Create();
                     Assert.True(set.Contains(1));
                     Assert.False(set.Contains(3));
                     Assert.True(persisted.Contains(2));

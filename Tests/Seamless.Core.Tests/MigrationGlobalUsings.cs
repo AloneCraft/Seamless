@@ -1,5 +1,4 @@
 global using Seamless.Collections;
-global using Seamless.Collections.Tsavorite;
 global using Seamless.TestKit;
 
 global using System;

@@ -144,7 +144,7 @@ public sealed partial class InProcessDatabaseAdapter{
 
     private StoredTable<EqualityKey,EqualityEntry> OpenEqualityIndexStore(){
         if(this.equalityIndexStore is{} existing){return existing;}
-        // Tsavorite の固定メモリと復旧時の追加メモリを、DB 世代内の全副索引で一度だけ確保する。
+        // 固定メモリと復旧時の追加メモリを、DB 世代内の全副索引で一度だけ確保する。
         var store=this.database.GetTable<EqualityKey,EqualityEntry>(static row=>row.Key,"$eq-v1");
         store.GatewayKeyComparer=new CanonicalKeyComparer<EqualityKey>(this.database.ExecutionResources);
         this.equalityIndexStore=store;

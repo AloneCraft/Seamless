@@ -6,7 +6,7 @@
 
 `Publish.ps1`の配布物は、専用DBプロジェクト用の`packages`を同梱する。同じビルドの単一Seamless SDKパッケージを内容識別付きの版へ固定し、サーバーDLLとの対応を`source-packages.json`で確認する。新規プロジェクトはこの版を選ぶ。既存のプロジェクト参照は明示した設定に従う。[パッケージ対応の契約と確認範囲](../../Document/20261114Argon.md)
 
-ネイティブ資産はpublishの直下出力に加え、deps.jsonの`runtimes/<RID>/native`階層を保持する。TsavoriteのP/Invokeがこの相対名を使うため、Linuxの通常起動にも必要である。
+ネイティブ資産はpublishの直下出力に加え、deps.jsonの`runtimes/<RID>/native`階層を保持する。この相対名で読む部品があっても、そのまま動くようにするため。
 
 | プロジェクト | 責務 |
 |---|---|

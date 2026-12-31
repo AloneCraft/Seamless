@@ -3,7 +3,7 @@ namespace Benchmark.TpcC.Tests;
 public sealed class TpcCTables{
     [Fact,Trait("Category","Unit")]public void KeysHaveNoPadding(){
         {
-            //Tsavorite と Persisted は鍵をバイト列で比べるので、鍵に詰め物が入ってはいけない
+            //Partitioned と Persisted は鍵をバイト列で比べるので、鍵に詰め物が入ってはいけない
             Assert.Equal(4,Unsafe.SizeOf<Core.WarehouseKey>());
             Assert.Equal(8,Unsafe.SizeOf<Core.DistrictKey>());
             Assert.Equal(12,Unsafe.SizeOf<Core.CustomerKey>());

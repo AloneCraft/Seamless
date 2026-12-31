@@ -31,15 +31,6 @@ public sealed partial class FLinqIncrementalGenerator {
             ||((definition.Name=="Contains"||definition.Name=="SequenceEqual")&&containingType==SystemMemoryExtensionsTypeName);
     }
 
-    private static bool IsTsavoriteConcreteHashSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
-        if(TryMatchGenericNamedType(type,"Seamless.Collections.Tsavorite","HashSet`1",out var named)) {
-            elementType=named.TypeArguments[0];
-            return true;
-        }
-
-        elementType=null!;
-        return false;
-    }
     private static bool IsTransactionRowsType(ITypeSymbol? type,out ITypeSymbol elementType){
         if(TryMatchGenericNamedType(type,"Seamless.Transactions.Collections","TransactionRows`2",2,out var named)){elementType=named.TypeArguments[1];return true;}
         elementType=null!;return false;
@@ -107,27 +98,6 @@ public sealed partial class FLinqIncrementalGenerator {
         return false;
     }
 
-    private static bool IsTsavoriteConcreteSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
-        if(TryMatchGenericNamedType(type,"Seamless.Collections.Tsavorite","Set`2",2,out var named)) {
-            elementType=named.TypeArguments[1];
-            return true;
-        }
-
-        elementType=null!;
-        return false;
-    }
-
-    // マルチ用(並列区間の操作用オブジェクト)。HashSet`1 / Set`2 を継承しない別系統なので、別に判定する。
-    private static bool IsTsavoriteParallelHashSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
-        if(TryMatchGenericNamedType(type,"Seamless.Collections.Tsavorite","ParallelHashSet`1",out var named)) {
-            elementType=named.TypeArguments[0];
-            return true;
-        }
-
-        elementType=null!;
-        return false;
-    }
-
     // 独自の保存先の集合。1人で使う HashSet<T>・Set<TKey,TRecord> は、錠の型引数を持つ型から派生している。
     private static bool IsPartitionedSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
         if(TryMatchGenericNamedType(type,"Seamless.Collections.Partitioned","HashSet`2",2,out var whole)) {
@@ -151,16 +121,6 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         if(TryMatchGenericNamedType(type,"Seamless.Database","Set`1",out var keyless)) {
             elementType=keyless.TypeArguments[0];
-            return true;
-        }
-
-        elementType=null!;
-        return false;
-    }
-
-    private static bool IsTsavoriteParallelSetType(ITypeSymbol? type,out ITypeSymbol elementType) {
-        if(TryMatchGenericNamedType(type,"Seamless.Collections.Tsavorite","ParallelSet`2",2,out var named)) {
-            elementType=named.TypeArguments[1];
             return true;
         }
 

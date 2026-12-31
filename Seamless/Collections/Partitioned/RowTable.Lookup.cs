@@ -43,6 +43,29 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
             }
         }
     }
+    string? IQueryStorageSource.StorageDirectory=>this.owner?.DirectoryPath;
+    ResourceBudget? IQueryStorageSource.StorageBudget=>this.budget;
+    bool IQueryStorageSource.TryGetKnownRowCount(out long rows){
+        rows=this.Count;
+        return true;
+    }
+    /// <summary>一部だけがファイルにあるときは、読み込みの量を言えないので false。</summary>
+    bool IQueryStorageSource.TryGetStorageWorkload(out long rows,out bool evicted){
+        var residency=this.Residency;
+        evicted=residency==QueryStorageResidency.Evicted;
+        if(residency==QueryStorageResidency.PartiallyResident){
+            rows=0;
+            return false;
+        }else{
+            rows=this.Count;
+            return true;
+        }
+    }
+    bool IQueryStorageSource.TryGetJoinStorageWorkload(out long rows,out QueryStorageResidency residency){
+        rows=this.Count;
+        residency=this.Residency;
+        return true;
+    }
     /// <summary>範囲の錠では、同じ場所を書き合わないように、区画ごとに数えて足す。</summary>
     private long LiveBytes{
         get{

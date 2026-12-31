@@ -20,7 +20,7 @@ namespace Seamless.Collections.Partitioned;
 /// メモリの上限に達したら、最近使っていない塊をファイルへ書いて手放す。溢れた塊の行は書き換えず、更新したり読んだりしたら、行をメモリへ置き直す。
 /// 保存した塊も書き換えない。更新した行は新しい塊へ置き、読んだ塊は丸ごとメモリへ写す。読むだけでは表が変わらないので、次の保存で書かずに済む。
 /// </remarks>
-internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer,ISteppedSave where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
+internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:IStoreComponent,IMemorySharer,ISteppedSave,IQueryStorageSource where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
     private const int PartitionCount=RowBlocks.PartitionCount;
     private const int BlockBytes=RowBlocks.BlockBytes;
     private const int FirstBlockBytes=1<<10;

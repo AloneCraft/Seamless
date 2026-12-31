@@ -1,6 +1,6 @@
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcC.Core;
-/// <summary>1 つの組み合わせ(Tsavorite/Persisted × 標準 LINQ/FLinq)の取引の実行器。</summary>
+/// <summary>1 つの組み合わせ(Partitioned/Persisted × 標準 LINQ/FLinq)の取引の実行器。</summary>
 public interface ITpcCEngine:IDisposable{
     TpcCMode Mode{get;}
     ITpcCDatabase Database{get;}

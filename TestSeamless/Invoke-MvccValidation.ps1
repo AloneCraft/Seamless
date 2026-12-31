@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)][string]$TaskRoot,
     [Parameter(Mandatory)][string]$LogRoot,
     [string]$Project='Tests/Database.Query.Tests/Database.Query.Tests.csproj',
-    [ValidateSet('TransactionModes','ProductTransactions','HistoryStoreModes','GroupByLazyBench')][string]$ExperimentMode,
+    [ValidateSet('ProductTransactions','GroupByLazyBench')][string]$ExperimentMode,
     [ValidateSet('Debug','Release')][string]$Configuration='Debug',
     [string]$Filter,
     [switch]$BuildOnly,

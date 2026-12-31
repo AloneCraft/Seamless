@@ -202,9 +202,9 @@ internal static class GeneratedNameRenamer {
         }
     }
 
-    // 名前そのものが、生成コードの種類を表す目印になっているもの(Tsavorite / Persisted のネイティブ走査の状態など)は変えない。
+    // 名前そのものが、生成コードの種類を表す目印になっているもの(Persisted のネイティブ走査の状態など)は変えない。
     private static bool IsContractName(string text) =>
-        text.StartsWith("__Tsavorite",StringComparison.Ordinal)||text.StartsWith("__Persisted",StringComparison.Ordinal);
+        text.StartsWith("__FLinq_",StringComparison.Ordinal)||text.StartsWith("__Persisted",StringComparison.Ordinal);
 
     // メソッド名・型名・プロパティ名などは、他の場所から参照されるので対象にしない。
     private static bool IsRenamableDeclaration(SyntaxToken token) =>

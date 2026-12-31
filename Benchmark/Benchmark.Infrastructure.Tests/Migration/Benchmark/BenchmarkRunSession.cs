@@ -92,14 +92,14 @@ public sealed class ベンチマーク実行セッション {
 
     [Fact]
     public void 仕様確認07() {
-        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
+        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
         var セッション = new global::UI.ベンチマーク実行セッション();
         セッション.結果を更新または追加(結果を作成(
             ソースタブ.右プロジェクト,
             "Aggregate_func",
             64,
             100,
-            "Benchmark.Tsavorite.Linq.Enumerable.LinqInt32",
+            "Benchmark.Partitioned.Linq.Enumerable.LinqInt32",
             ソースタブ: ソースタブ.タブ));
 
         var 状態 = セッション.進行状態に変換(

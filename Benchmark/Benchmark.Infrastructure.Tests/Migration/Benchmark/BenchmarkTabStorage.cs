@@ -18,11 +18,11 @@ public class BenchmarkTabStorage {
         var tables=new List<string>();
         while(reader.Read()) tables.Add(reader.GetString(0));
 
-        var expected=new[]{"書き換え","パイプライン融合","述語プッシュダウン","Array","IEnumerable","Range","List","Persisted(Seamless)","Persisted(System)","Tsavorite(Seamless)","Tsavorite(System)"};
+        var expected=new[]{"書き換え","パイプライン融合","述語プッシュダウン","Array","IEnumerable","Range","List","Persisted(Seamless)","Persisted(System)","Partitioned(Seamless)","Partitioned(System)"};
         Assert.All(expected,table=>Assert.Contains(table,tables));
         Assert.Contains("実行",tables);
         Assert.DoesNotContain("Persisted",tables);
-        Assert.DoesNotContain("Tsavorite",tables);
+        Assert.DoesNotContain("Partitioned",tables);
         foreach(var table in expected){
             using var foreignKeyCommand=connection.CreateCommand();
             foreignKeyCommand.CommandText=$"SELECT on_delete FROM pragma_foreign_key_list('{table}') WHERE \"table\"='実行';";
@@ -58,7 +58,7 @@ public class BenchmarkTabStorage {
 
         store.ベンチマークスナップショット項目を保存(run.実行ID,[
             new("Seamless.Persisted.System","Persisted<int>","Persisted<int>.Aggregate_func",0,true,completed,failed,leftIdentity,rightIdentity),
-            new("Seamless.Tsavorite.Seamless","Tsavorite<ClassInt32>","Tsavorite<ClassInt32>.Aggregate_func",0,true,completed,completed,leftIdentity,rightIdentity),
+            new("Seamless.Partitioned.Seamless","Partitioned<ClassInt32>","Partitioned<ClassInt32>.Aggregate_func",0,true,completed,completed,leftIdentity,rightIdentity),
             new("System.Array","Array<int>","Array<int>.Where",0,true,completed,completed,leftIdentity,rightIdentity),
         ]);
 
@@ -73,9 +73,9 @@ public class BenchmarkTabStorage {
         Assert.Equal(rightIdentity,persisted.右ケース);
         Assert.Equal(Storage.UI実行状態.失敗,persisted.右.状態);
         Assert.Equal("worker failure",persisted.右.失敗理由);
-        var tsavorite=Assert.Single(items,item=>item.タブ名=="Seamless.Tsavorite.Seamless");
-        Assert.Equal("Tsavorite<ClassInt32>",tsavorite.型名);
-        Assert.Equal("Tsavorite<ClassInt32>.Aggregate_func",tsavorite.ベンチマーク名);
+        var partitioned=Assert.Single(items,item=>item.タブ名=="Seamless.Partitioned.Seamless");
+        Assert.Equal("Partitioned<ClassInt32>",partitioned.型名);
+        Assert.Equal("Partitioned<ClassInt32>.Aggregate_func",partitioned.ベンチマーク名);
         var array=Assert.Single(items,item=>item.タブ名=="System.Array");
         Assert.Equal("Array<int>.Where",array.ベンチマーク名);
 

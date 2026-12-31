@@ -38,11 +38,11 @@ public sealed class ベンチマーク表示名テスト {
             ("Range_start_count","Range.Where_predicate","Select_selector"),
             ("PersistedInt32","Persisted<int>.Where_predicate","Select_selector"),
             ("PersistedClassInt32","Persisted<ClassInt32>.Where_predicate","Select_selector"),
-            ("TsavoriteInt32","Tsavorite<int>.Where_predicate","Select_selector"),
-            ("TsavoriteClassInt32","Tsavorite<ClassInt32>.Where_predicate","Select_selector"));
+            ("PartitionedInt32","Partitioned<int>.Where_predicate","Select_selector"),
+            ("PartitionedClassInt32","Partitioned<ClassInt32>.Where_predicate","Select_selector"));
 
         foreach(var 旧型名 in new[]{
-            "ArrayPipeline`1","EnumerablePipeline`1","ListPipeline`1","RangePipeline","PersistedPipeline`1","TsavoritePipeline`1",
+            "ArrayPipeline`1","EnumerablePipeline`1","ListPipeline`1","RangePipeline","PersistedPipeline`1","PartitionedPipeline`1",
         }){
             Assert.Null(アセンブリ.GetType("Shared.Linq.Optimization."+旧型名,throwOnError:false));
         }
@@ -53,7 +53,7 @@ public sealed class ベンチマーク表示名テスト {
         var アセンブリ=Assembly.Load(new AssemblyName("Benchmark.Optimization.All"));
 
         // Array<>.Select_selector.Where_predicate のようにネストされているのはArray/IEnumerableのみで、
-        // List/Range/Persisted/Tsavoriteは Select_selector_Where_predicate という単一メソッド名のフラット構造のまま。
+        // List/Range/Persisted/Partitionedは Select_selector_Where_predicate という単一メソッド名のフラット構造のまま。
         最適化型を検証(
             アセンブリ,
             "PredicatePushdown",
@@ -66,11 +66,11 @@ public sealed class ベンチマーク表示名テスト {
             ("Range_start_count","Range","Select_selector_Where_predicate"),
             ("PersistedInt32","Persisted<int>","Select_selector_Where_predicate"),
             ("PersistedClassInt32","Persisted<ClassInt32>","Select_selector_Where_predicate"),
-            ("TsavoriteInt32","Tsavorite<int>","Select_selector_Where_predicate"),
-            ("TsavoriteClassInt32","Tsavorite<ClassInt32>","Select_selector_Where_predicate"));
+            ("PartitionedInt32","Partitioned<int>","Select_selector_Where_predicate"),
+            ("PartitionedClassInt32","Partitioned<ClassInt32>","Select_selector_Where_predicate"));
 
         foreach(var 旧型名 in new[]{
-            "ArrayPushdown`1","EnumerablePushdown`1","ListPushdown`1","RangePushdown","PersistedPushdown`1","TsavoritePushdown`1",
+            "ArrayPushdown`1","EnumerablePushdown`1","ListPushdown`1","RangePushdown","PersistedPushdown`1","PartitionedPushdown`1",
         }){
             Assert.Null(アセンブリ.GetType("Shared.Linq.Optimization."+旧型名,throwOnError:false));
         }

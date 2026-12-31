@@ -3,7 +3,6 @@
   "Seamless.Authentication": "Client",
   "Seamless.Collections": "Runtime",
   "Seamless.Collections.Persisted": "Runtime",
-  "Seamless.Collections.Tsavorite": "Runtime",
   "Seamless.Database": "Database",
   "Seamless.Database.Client": "Client",
   "Seamless.Database.Client.Results": "Client",
@@ -28,6 +27,5 @@
   "Seamless.Security": "Client",
   "Seamless.Transactions": "Runtime",
   "Seamless.Transactions.Collections": "Runtime",
-  "Seamless.Transport.Kestrel": "Server",
-  "Tsavorite.core": "Tsavorite.core"
+  "Seamless.Transport.Kestrel": "Server"
 }

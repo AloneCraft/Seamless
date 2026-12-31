@@ -55,22 +55,22 @@ public sealed class ベンチマーク選択キューロジック {
         }
         {
             var 永続化 = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.Seamless永続化);
-            var Tsavorite = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessTsavorite);
-            Assert.NotEqual(永続化.右プロジェクト,Tsavorite.右プロジェクト);
+            var Partitioned = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.SeamlessPartitioned);
+            Assert.NotEqual(永続化.右プロジェクト,Partitioned.右プロジェクト);
             var カタログ = new[]{
                 new global::UI.ベンチマークケース(永続化.右プロジェクト,永続化.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqInt32","Sum"),
-                new global::UI.ベンチマークケース(Tsavorite.右プロジェクト,Tsavorite.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqInt32","Sum"),
+                new global::UI.ベンチマークケース(Partitioned.右プロジェクト,Partitioned.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqInt32","Sum"),
             };
             var 選択一覧 = new Dictionary<string,bool>(StringComparer.OrdinalIgnoreCase);
-            foreach(var タブ in new[] { 永続化,Tsavorite }) {
+            foreach(var タブ in new[] { 永続化,Partitioned }) {
                 foreach(var 行 in global::UI.ベンチマーク行グループ化ロジック.行を作成(カタログ,タブ)) {
                     選択一覧[global::UI.ベンチマーク選択キューロジック.行選択キーを作成(タブ,行.行キー)]=true;
                 }
             }
-            var キュー = global::UI.ベンチマーク選択キューロジック.全タブから選択ケースを作成(カタログ,[永続化,Tsavorite],選択一覧);
+            var キュー = global::UI.ベンチマーク選択キューロジック.全タブから選択ケースを作成(カタログ,[永続化,Partitioned],選択一覧);
             Assert.Equal(2,キュー.Count);
             Assert.Contains(キュー,項目 => 項目.アセンブリ名==永続化.右アセンブリ名);
-            Assert.Contains(キュー,項目 => 項目.アセンブリ名==Tsavorite.右アセンブリ名);
+            Assert.Contains(キュー,項目 => 項目.アセンブリ名==Partitioned.右アセンブリ名);
         }
         {
             var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.System配列);

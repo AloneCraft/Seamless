@@ -275,6 +275,11 @@
       "parent": "main",
       "forkPoint": "4c6444632c5fd1fe85e9ab5c7cbfaa197cdfb10d",
       "purpose": "全件の読み取り・集計・結合を速くする作業(2026-12-31、作業途中)"
+    },
+    "以前の保存基盤を削除する": {
+      "parent": "main",
+      "forkPoint": "4c6444632c5fd1fe85e9ab5c7cbfaa197cdfb10d",
+      "purpose": "Tsavorite を削除して新しい保存先だけにする(2026-12-31、作業途中)"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

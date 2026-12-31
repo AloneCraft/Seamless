@@ -35,7 +35,7 @@ public sealed class PersistedEnumerableRootTests {
     [LinqIntercept(true,LinqInstrumentation.Counter)]
     private static int CountEvenImpl()=>Source().AsX().Count(static value=>value%2==0);
 
-    // Benchmark.db の実測(実行ID=7)では Persisted<T>/Tsavorite<T> の Contains_value が
+    // Benchmark.db の実測(実行ID=7)では Persisted<T>/Partitioned<T> の Contains_value が
     // FLinq 対 System.Linq で最大 142x のメモリ差・24x の時間差を示したが、同じ実行で
     // Contains_value 自体が BenchmarkDotNet の "takes too long to run" で3件失敗してもいる。
     // このテストは同一の Set<int> に対する Contains を隔離して比較する(GC.GetAllocatedBytesForCurrentThread

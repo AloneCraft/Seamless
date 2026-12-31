@@ -18,8 +18,8 @@ public static class StorageReadCostModel{
         return new(profile.ComparisonId,executionId,"ObservedRequests",observed.Groups.Select(読取群の費用を試算する).ToArray());
 
         ReadCost 読取群の費用を試算する(QueryStorageReadSummary.ReadGroup 読取群){
-            if(profile.SchemaVersion!=1||profile.ComparisonId==Guid.Empty||profile.Measurement!="TsavoriteDefaultNativeRead"
-                ||profile.FileCache!="Bypassed"||profile.IssueSchedule!="WaitForBatch"){
+            if(profile.SchemaVersion!=1||profile.ComparisonId==Guid.Empty||profile.Measurement!="UnbufferedRead"
+                ||profile.FileCache!="Bypassed"||profile.IssueSchedule!="Blocking"){
                 return 結果を組み立てる("UnsupportedBasis");
             }
             if(observed.RuntimeIdentity is null||profile.RuntimeIdentity!=observed.RuntimeIdentity){

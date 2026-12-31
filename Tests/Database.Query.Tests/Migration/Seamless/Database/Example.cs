@@ -7,7 +7,7 @@ using Test.Seamless.Database.Example.Keys;
 namespace Test.Seamless.Database.Example {
 
     /// <summary>
-    /// Tsavorite に「シリアライズ済み bytes」を保存し、Read 後に <see cref="Records.Type0.Stack"/> を通して
+    /// 保存先に「シリアライズ済み bytes」を保存し、Read 後に <see cref="Records.Type0.Stack"/> を通して
     /// MemoryPack デシリアライズ（= ref struct view からの復元）する使い方サンプル。
     /// </summary>
     public sealed class 使い方 {
@@ -19,7 +19,7 @@ namespace Test.Seamless.Database.Example {
             // 値は「Read で bytes を受け取り、それを Stack view に渡して復元する」前提で bytes として保存する。
             var valueBytes = MemoryPackSerializer.Serialize(書き込みたいデータ);
 
-            var readBytes = RoundTrip_Tsavorite2_0BETA3(key,valueBytes);
+            var readBytes = RoundTrip(key,valueBytes);
 
             // Read で得た bytes を Stack view に渡して復元 (implicit cast)
             Records.Type0 castedValue = new Records.Type0.Stack(readBytes);
@@ -28,9 +28,10 @@ namespace Test.Seamless.Database.Example {
             Assert.Equal(書き込みたいデータ.Column3,castedValue.Column3);
         }
 
-        private static byte[] RoundTrip_Tsavorite2_0BETA3(Key0 key,byte[] valueBytes) {
-            using var store = Store.Create().Create<Key0,byte[]>(new global::Seamless.Collections.Serializers.MemoryPack(),new global::Seamless.Collections.Serializers.MemoryPack());
-            using var dict = store.Create();
+        private static byte[] RoundTrip(Key0 key,byte[] valueBytes) {
+            using var store = global::Seamless.Execution.Store.CreateMemory();
+            using var data = global::Seamless.Collections.Partitioned.StoreExtensions.CreatePartitioned<Key0,byte[]>(store);
+            using var dict = data.Create();
 
             dict[key]=valueBytes;
 

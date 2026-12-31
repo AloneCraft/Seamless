@@ -138,7 +138,6 @@ var rows = reader.SalesPeopleView().ToArray();
           <li class="py-1">👉 <a href="performance/CSharpの性能限界を引き出す技術.md">C#の性能限界を引き出す技術</a></li>
           <li class="py-1">👉 <a href="performance/ハードウェア適合とNUMA.md">ハードウェア適合と NUMA / Affinity</a></li>
           <li class="py-1">👉 <a href="performance/メモリアクセスとゼロアロケーション.md">メモリアクセス効率化とゼロアロケーション</a></li>
-          <li class="py-1">👉 <a href="performance/Tsavoriteチューニング.md">Tsavorite / FASTER チューニング</a></li>
           <li class="py-1">👉 <a href="performance/技術的知見と落とし穴.md">開発中に得られた技術的知見と落とし穴</a></li>
         </ul>
       </div>

@@ -6,7 +6,7 @@ public sealed class SharedTransactions(EGenEngineFixture fixture):IClassFixture<
     [EGenFact,Trait("Category","Integration")]public async Task NativeTradeOrderUsesSharedWalAndReturnsMarketMessagesAfterCommit(){
         Assert.True(fixture.Available,"Unavailable: EGen is required for the shared transaction acceptance test.");
         var engine=fixture.Engine!;var path=Path.Combine(Path.GetTempPath(),"Seamless.C12.TpcE",Guid.NewGuid().ToString("N"));
-        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000,TsavoriteSegmentBytes=NativeTestProgress.SegmentBytes};
+        var scale=new TpcEScale{Customers=1000,InitialTradeDays=1,MarketDays=1305,NewsItemBytes=100_000};
         try{
             ((IHarnessFrameEngine)engine).Clock=static ()=>638_000_000_000_001;((IHarnessFrameEngine)fixture.Twin!).Clock=static ()=>638_000_000_000_001;
             await using(var sut=new Compliance.TpcETransactionalSut(engine,scale,path,Path.Combine(Environment.GetEnvironmentVariable("TPCE_EGEN_BUILD")??@"G:\GitHub\Seamless\Work\TpcE\egen-build","EGenHarness.dll"))){

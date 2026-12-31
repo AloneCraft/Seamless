@@ -43,8 +43,8 @@ internal sealed class StageReplayCapture:IDisposable{
         ActivitySource.AddActivityListener(this.listener);
     }
 
-    // 版の表の全件読みと、Tsavorite を直接読む走査が、記録を出す先の名前。
-    private static bool IsScanTimeline(string name)=>name is "Seamless.ScanTimeline" or "Tsavorite.ScanPageTimeline";
+    // 版の表の全件読みが、記録を出す先の名前。
+    private static bool IsScanTimeline(string name)=>name=="Seamless.ScanTimeline";
 
     internal static string JoinSourceKey(string artifactHash,string source)=>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(artifactHash+"\n"+source)));

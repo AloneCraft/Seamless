@@ -25,7 +25,7 @@ function Get-FileDigest([string]$path, [Security.Cryptography.SHA256]$algorithm)
 
 $managementFiles = @(
     '.management-initialize.lock', 'management.lock', 'system', 'generations', 'drafts', 'backups',
-    'temporary', 'Temp', 'Temp.link', 'Temp.lnk', 'execution-history-tsavorite-v1',
+    'temporary', 'Temp', 'Temp.link', 'Temp.lnk', 'execution-history-v3',
     'server.pfx', 'local-server.cer', 'local-connection.json', 'manager-connection.json',
     'seamless-management.local.json'
 )
@@ -173,7 +173,7 @@ try {
     }
     [IO.File]::Delete($stamp)
     Write-Host '開発サーバーをビルドして発行しています。'
-    & dotnet publish (Join-Path $projectDirectory 'Server.csproj') -c Debug -m:1 -p:SeamlessPublishGarnetFromRuntime=true -o $staging
+    & dotnet publish (Join-Path $projectDirectory 'Server.csproj') -c Debug -m:1 -o $staging
     if ($LASTEXITCODE -ne 0) { throw "Server の発行に失敗しました。終了コード $LASTEXITCODE" }
     Write-StartupTiming 'publish'
     if (!(Test-Path -LiteralPath (Join-Path $staging 'Server.exe') -PathType Leaf)) {

@@ -1,15 +1,15 @@
 using MemoryPack;
 using Seamless.Collections.Persisted;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Store=Seamless.Execution.Store;
 
 internal static class Program{
     public static void Main(string[] args){
         var backend=args.FirstOrDefault()?.ToLowerInvariant() switch{
-            null or "tsavorite"=>Backend.Tsavorite,
+            null or "partitioned"=>Backend.Partitioned,
             "persisted"=>Backend.Persisted,
-            var value=>throw new ArgumentException($"Unknown backend '{value}'. Use tsavorite or persisted."),
+            var value=>throw new ArgumentException($"Unknown backend '{value}'. Use partitioned or persisted."),
         };
         var dataPath=args.Length>1?args[1]:Path.Combine(AppContext.BaseDirectory,"VirtualDbData",backend.ToString());
         Directory.CreateDirectory(dataPath);
@@ -17,20 +17,20 @@ internal static class Program{
         using var database=Store.Open(dataPath);
         var queries=new StockQueries();
         switch(backend){
-            case Backend.Tsavorite: RunTsavorite(database,queries); break;
+            case Backend.Partitioned: RunPartitioned(database,queries); break;
             case Backend.Persisted: RunPersisted(database,queries); break;
             default: throw new ArgumentOutOfRangeException();
         }
     }
 
-    private static void RunTsavorite(Store store,StockQueries queries){
-        using var table=store.CreateTsavorite<int,Stock>("securities-tsavorite",expectedCount:8);
+    private static void RunPartitioned(Store store,StockQueries queries){
+        using var table=store.CreatePartitioned<int,Stock>("securities-partitioned",expectedCount:8);
         using var rows=table.Create();
         if(rows.Count==0){
             foreach(var row in SeedData()) rows.Add(row.Id,row);
             store.Save();
         }
-        PrintReport(Backend.Tsavorite,store,rows.Values,queries);
+        PrintReport(Backend.Partitioned,store,rows.Values,queries);
     }
 
     private static void RunPersisted(Store store,StockQueries queries){
@@ -66,7 +66,7 @@ internal static class Program{
     ];
 }
 
-enum Backend{Tsavorite,Persisted}
+enum Backend{Partitioned,Persisted}
 
 [MemoryPackable]
 readonly partial record struct Stock(int Id,string Symbol,string Name,decimal Price,decimal ChangePercent,bool IsTrading);

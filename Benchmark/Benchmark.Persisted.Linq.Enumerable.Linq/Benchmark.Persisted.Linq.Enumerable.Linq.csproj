@@ -11,7 +11,7 @@
     <RootNamespace>Benchmark.Persisted.Linq.Enumerable.Linq</RootNamespace>
     <AssemblyName>Benchmark.Persisted.Linq.Enumerable.Linq</AssemblyName>
     <Persisted>true</Persisted>
-    <DefineConstants>$(DefineConstants);PERSISTED</DefineConstants>
+    <DefineConstants>$(DefineConstants);PERSISTED;PERSISTED_SET_ROOT</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <Compile Remove="artifacts/**" />

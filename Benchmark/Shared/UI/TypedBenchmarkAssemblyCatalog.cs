@@ -21,7 +21,7 @@ internal static class 型付きベンチマークアセンブリカタログ {
 #if SCALABLE_BENCHMARK
     [
         typeof(global::Shared.Scalable.Persisted.Collections.Set.SetInt32),
-        typeof(global::Shared.Scalable.Tsavorite.Collections.Set.SetInt32),
+        typeof(global::Shared.Scalable.Partitioned.Collections.Set.SetInt32),
     ];
 #else
     [
@@ -42,10 +42,10 @@ internal static class 型付きベンチマークアセンブリカタログ {
         typeof(global::Benchmark.Persisted.Linq.Enumerable.IEnumerable.FLinq.IEnumerableFLinqInt32),
         typeof(global::Benchmark.Persisted.Linq.Enumerable.Linq.LinqInt32),
         typeof(global::Benchmark.Persisted.Linq.Enumerable.ValueLinq.ValueLinqInt32),
-        typeof(global::Benchmark.Tsavorite.Linq.Enumerable.FLinq.FLinqInt32),
-        typeof(global::Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq.IEnumerableFLinqInt32),
-        typeof(global::Benchmark.Tsavorite.Linq.Enumerable.Linq.LinqInt32),
-        typeof(global::Benchmark.Tsavorite.Linq.Enumerable.ValueLinq.ValueLinqInt32),
+        typeof(global::Benchmark.Partitioned.Linq.Enumerable.FLinq.FLinqInt32),
+        typeof(global::Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq.IEnumerableFLinqInt32),
+        typeof(global::Benchmark.Partitioned.Linq.Enumerable.Linq.LinqInt32),
+        typeof(global::Benchmark.Partitioned.Linq.Enumerable.ValueLinq.ValueLinqInt32),
         typeof(global::Benchmark.System.Linq.Enumerable.Ideal.IdealInt32),
         typeof(global::Benchmark.System.Linq.Enumerable.IEnumerable.Ideal.IdealInt32),
         typeof(global::Benchmark.System.Linq.Enumerable.Range.Ideal.IdealInt32),

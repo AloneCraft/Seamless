@@ -12,7 +12,7 @@ using Seamless.Collections;
 namespace Seamless.Execution;
 /// <summary>
 /// 保存場所・寿命・メモリとディスクの上限を持つ共通ストア。
-/// エンジン(Tsavorite / Persisted)は拡張メソッドでこのストアからデータ本体を作り、<see cref="Register{T}"/> で子資源として登録する。
+/// エンジン(Partitioned / Persisted)は拡張メソッドでこのストアからデータ本体を作り、<see cref="Register{T}"/> で子資源として登録する。
 /// 永続ストアは <see cref="Save"/> を呼んだ時点だけが確定し、破棄しただけでは確定しない。
 /// </summary>
 public sealed class Store:IDisposable{

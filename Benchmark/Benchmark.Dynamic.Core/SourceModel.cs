@@ -13,7 +13,7 @@ public enum SourceKind{
     Range,
     List,
     Persisted,
-    Tsavorite,
+    Partitioned,
 }
 
 public enum SourceTarget{
@@ -23,8 +23,8 @@ public enum SourceTarget{
     SystemList,
     SystemPersisted,
     SeamlessPersisted,
-    SystemTsavorite,
-    SeamlessTsavorite,
+    SystemPartitioned,
+    SeamlessPartitioned,
 }
 
 public enum ExecutionPath{
@@ -139,7 +139,7 @@ public readonly record struct QueryCardinalityRange{
 public static class SourceTargetFacts{
     public static SourceFamily GetFamily(this SourceTarget target){
         return target switch{
-            SourceTarget.SeamlessPersisted or SourceTarget.SeamlessTsavorite=>SourceFamily.Seamless,
+            SourceTarget.SeamlessPersisted or SourceTarget.SeamlessPartitioned=>SourceFamily.Seamless,
             _=>SourceFamily.System,
         };
     }
@@ -151,31 +151,30 @@ public static class SourceTargetFacts{
             SourceTarget.SystemRange=>SourceKind.Range,
             SourceTarget.SystemList=>SourceKind.List,
             SourceTarget.SystemPersisted or SourceTarget.SeamlessPersisted=>SourceKind.Persisted,
-            SourceTarget.SystemTsavorite or SourceTarget.SeamlessTsavorite=>SourceKind.Tsavorite,
+            SourceTarget.SystemPartitioned or SourceTarget.SeamlessPartitioned=>SourceKind.Partitioned,
             _=>throw new ArgumentOutOfRangeException(nameof(target)),
         };
     }
 
     public static QueryOrderSemantics GetInitialOrder(this SourceTarget target){
         return target.GetSourceKind() switch{
-            SourceKind.Persisted or SourceKind.Tsavorite=>QueryOrderSemantics.Unordered,
+            SourceKind.Persisted or SourceKind.Partitioned=>QueryOrderSemantics.Unordered,
             _=>QueryOrderSemantics.Ordered,
         };
     }
 
     public static bool RequiresDispose(this SourceTarget target){
-        return target.GetSourceKind() is SourceKind.Persisted or SourceKind.Tsavorite;
+        return target.GetSourceKind() is SourceKind.Persisted or SourceKind.Partitioned;
     }
 
     public static bool RequiresSameThread(this SourceTarget target){
-        return target.GetSourceKind()==SourceKind.Tsavorite;
+        return target.GetSourceKind()==SourceKind.Partitioned;
     }
 
     public static CountCost GetCountCost(this SourceTarget target){
         return target.GetSourceKind() switch{
-            // 源は Tsavorite のシングル用(Create())で、件数をデータ本体が管理するので O(1)。
-            // 件数を持たないマルチ用(BeginParallel の区間)は ScanCount で全走査になるが、この源には使わない。
-            SourceKind.Array or SourceKind.List or SourceKind.Persisted or SourceKind.Tsavorite=>CountCost.Constant,
+            // Partitioned は件数をデータ本体が管理するので O(1)。
+            SourceKind.Array or SourceKind.List or SourceKind.Persisted or SourceKind.Partitioned=>CountCost.Constant,
             _=>CountCost.Unknown,
         };
     }

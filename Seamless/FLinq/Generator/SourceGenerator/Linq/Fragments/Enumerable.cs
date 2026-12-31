@@ -42,7 +42,7 @@ internal abstract class Enumerable(int 番号):Fragment(番号), ConsumeDirectEx
     // Example: int[] first; first.Except(second).Consume(c) can generate
     // `var __setSrcSpan0=__src0.GetSpan();` instead of
     // `if(__src0.TryGetSpan(...)) { ... } else { while(__src0.TryGetNext(...)) ... }`.
-    // IEnumerable<T>, Tsavorite, and Persisted roots return null, so they keep the runtime/fallback path.
+    // IEnumerable<T>, Partitioned, and Persisted roots return null, so they keep the runtime/fallback path.
     public virtual string? GetDirectSpanExpression(string enumeratorName) => null;
     public virtual string? DirectArrayExpression => null;
     public virtual string? NonEnumeratedCountExpression => null;

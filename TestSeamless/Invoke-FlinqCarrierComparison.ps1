@@ -67,7 +67,7 @@ try{
                 $profiles+=@{Rows=$rows;Storage=$storage;Workers=$workers;Kind='Database'}
             }
         }
-        foreach($provider in @('Array','List','Tsavorite','Persisted')){
+        foreach($provider in @('Array','List','Partitioned','Persisted')){
             $profiles+=@{Rows=$rows;Provider=$provider;Kind='Collection'}
         }
     }

@@ -8,6 +8,6 @@ namespace Benchmark.Optimization.PipelineFusion {
     public class Range_start_count:global::Shared.Linq.Optimization.PipelineFusion.Range.Where_predicate;
     public class PersistedInt32:global::Shared.Linq.Optimization.PipelineFusion.Persisted<int>.Where_predicate;
     public class PersistedClassInt32:global::Shared.Linq.Optimization.PipelineFusion.Persisted<ClassInt32>.Where_predicate;
-    public class TsavoriteInt32:global::Shared.Linq.Optimization.PipelineFusion.Tsavorite<int>.Where_predicate;
-    public class TsavoriteClassInt32:global::Shared.Linq.Optimization.PipelineFusion.Tsavorite<ClassInt32>.Where_predicate;
+    public class PartitionedInt32:global::Shared.Linq.Optimization.PipelineFusion.Partitioned<int>.Where_predicate;
+    public class PartitionedClassInt32:global::Shared.Linq.Optimization.PipelineFusion.Partitioned<ClassInt32>.Where_predicate;
 }

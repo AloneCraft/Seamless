@@ -495,7 +495,7 @@ public sealed partial class QuerySourceEmitter{
             SourceKind.Array when path is ExecutionPath.SystemLinq or ExecutionPath.FLinqNoOptimizations or ExecutionPath.FLinqOptimized or ExecutionPath.ZLinq=>element.ClrTypeName+"[]",
             SourceKind.List when path is ExecutionPath.SystemLinq or ExecutionPath.ZLinq=>$"global::System.Collections.Generic.List<{element.ClrTypeName}>",
             SourceKind.Persisted when target==SourceTarget.SeamlessPersisted&&path is ExecutionPath.FLinqNoOptimizations or ExecutionPath.FLinqOptimized=>$"global::Seamless.Collections.Persisted.Set<{element.ClrTypeName}>",
-            SourceKind.Tsavorite when target==SourceTarget.SeamlessTsavorite&&path is ExecutionPath.FLinqNoOptimizations or ExecutionPath.FLinqOptimized=>$"global::Seamless.Collections.Tsavorite.HashSet<{element.ClrTypeName}>",
+            SourceKind.Partitioned when target==SourceTarget.SeamlessPartitioned&&path is ExecutionPath.FLinqNoOptimizations or ExecutionPath.FLinqOptimized=>$"global::Seamless.Collections.Partitioned.HashSet<{element.ClrTypeName}>",
             _=>$"global::System.Collections.Generic.IEnumerable<{element.ClrTypeName}>",
         };
         return $"({type}){parameter}!";

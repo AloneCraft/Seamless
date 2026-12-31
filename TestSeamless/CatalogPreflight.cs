@@ -15,9 +15,6 @@ public static class CatalogPreflight{
             foreach(var schema in database.Catalog.Schemas){
                 foreach(var table in schema.Tables){
                     Check(database.Name,schema.Name,table.Name,"Table",()=>{
-                        var binding=database.Tables.Single(item=>item.SourceSchema==schema.Name&&item.SourceTable==table.Name);
-                        var relation=binding.SourceSchema+"."+binding.ObjectName.Split('.')[^1];var checkpoint=Path.Combine(directory,"direct","data",database.StorageKey,relation,"checkpoint","cpr-checkpoints","00000000-0000-0000-0000-000000000000","snapshot.obj.dat");
-                        if(checkpoint.Length>=248){throw new InvalidDataException($"Storage path exceeds the Tsavorite checkpoint budget for '{database.Name}.{schema.Name}.{table.Name}'. Choose a shorter -ManagedRoot.");}
                         var plan=engine.Prepare("SELECT * FROM "+Quote(schema.Name)+"."+Quote(table.Name),database.Name);ValidateWire(plan.Columns,database.Name,schema.Name,table.Name);
                     });
                 }
@@ -31,7 +28,7 @@ public static class CatalogPreflight{
             }
         }
         File.WriteAllText(Path.Combine(directory,"preflight.json"),JsonSerializer.Serialize(outcomes,new JsonSerializerOptions{WriteIndented=true}));
-        if(failed){throw new InvalidDataException("Source objects contain unsupported definitions, types, collations or storage paths. See preflight.json; the current generation has not been changed.");}
+        if(failed){throw new InvalidDataException("Source objects contain unsupported definitions, types or collations. See preflight.json; the current generation has not been changed.");}
     }
     private static void ValidateWire(IReadOnlyList<SqlColumn> columns,string database,string schema,string name){
         var metadata=columns.Select(column=>new ColumnMetadata(column.Name,column.Type.ClrType,column.Type.Name,column.IsNullable,false,column.Ordinal,column.Type.Length,column.Type.Precision,column.Type.Scale,column.Type.Collation,sourceDatabase:database,sourceSchema:schema,sourceTable:name)).ToArray();

@@ -83,11 +83,11 @@ public sealed class 動的ベンチマーク画面モデル {
     [Fact,Trait("Category","Unit")]
     public void ソース選択一覧() {
         var 設定=new メモリ設定 {
-            ["Benchmark.Dynamic.選択ソース"]="SystemList,SeamlessTsavorite",
+            ["Benchmark.Dynamic.選択ソース"]="SystemList,SeamlessPartitioned",
         };
         var 対象=new global::Benchmark.Dynamic.UI.動的ベンチマーク画面モデル(new 偽実行調停(),設定);
         Assert.Equal(
-            [SourceTarget.SystemList,SourceTarget.SeamlessTsavorite],
+            [SourceTarget.SystemList,SourceTarget.SeamlessPartitioned],
             対象.ソース選択一覧.Where(項目=>項目.選択済みか).Select(項目=>項目.対象));
     }
 

@@ -112,7 +112,7 @@ internal sealed partial class Program{
                 var key=checked(committed.FirstKey+offset);
                 var found=table.TryGetValue(key,out var row);
                 if(found!=(offset<retained)||(found&&row!=BudgetRow(key,offset))){
-                    throw new InvalidDataException($"Unexpected Tsavorite result for key {key} after savepoint rollback.");
+                    throw new InvalidDataException($"Unexpected table result for key {key} after savepoint rollback.");
                 }
             }
         }

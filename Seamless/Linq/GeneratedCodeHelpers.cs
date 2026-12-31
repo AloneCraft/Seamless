@@ -57,7 +57,7 @@ public static class GeneratedCodeHelpers {
     public static InvalidOperationException NoElements() =>
         new("Sequence contains no elements");
     /// <summary>
-    /// 件数の分からない源(Tsavorite のマルチ用など)から配列へ集めるとき、満杯になった配列を倍に伸ばす。
+    /// 件数の分からない源から配列へ集めるとき、満杯になった配列を倍に伸ばす。
     /// 伸ばすのは log n 回だけなので、要素ごとに呼ぶ側を小さく保つためインライン化しない。
     /// </summary>
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

@@ -1,7 +1,6 @@
 using Benchmark.TpcE.Core;
 using Seamless.Execution;
 using Seamless.Transactions;
-using Seamless.Collections.Tsavorite;
 using Store=Seamless.Execution.Store;
 namespace Benchmark.TpcE.Tests;
 
@@ -9,7 +8,7 @@ public sealed class VersionedTransactions{
     private static VersionedTpcEDatabase Open(Store store)=>new(store,new(){Customers=8,InitialTradeDays=0,MarketDays=1,ExpectedRunTrades=64},new(){Concurrency=TransactionConcurrencyMode.Optimistic,
         History=new(){MaxRetainedMemoryBytes=4<<20,MaxRetainedStorageBytes=4<<20,MaxMetadataBytes=1<<20,MaintenanceReserveMemoryBytes=256<<10,MaintenanceReserveStorageBytes=256<<10,MaintenanceWaitTimeout=TimeSpan.FromSeconds(5)}},
         new(){MemoryLimitBytes=64<<20,TemporaryStorageLimitBytes=16<<20,TemporaryDirectory=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,MaximumQueryWorkers=2},
-        new(){IndexSize=64,PageSize=4096,SegmentSize=65536,LogMemorySize=65536});
+        4096);
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

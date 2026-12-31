@@ -3,7 +3,7 @@ using Seamless.Collections;
 namespace Benchmark.TpcC.Core;
 // TPC-C 5.11 の 9 表(1.3)。金額は decimal(仕様は正確な数値型を要求する)。
 // 日時は 1970-01-01 からの秒(仕様は 1 秒の分解能)。null になり得る O_CARRIER_ID と OL_DELIVERY_D は 0 で表す(範囲外の値で常に同じ)。
-// 鍵は詰め物の入らない unmanaged(Tsavorite と Persisted は鍵をバイト列で比べる)。
+// 鍵は詰め物の入らない unmanaged(Partitioned と Persisted は鍵をバイト列で比べる)。
 
 public readonly record struct WarehouseKey(int Id);
 /// <summary>WAREHOUSE(1.3.1)。</summary>

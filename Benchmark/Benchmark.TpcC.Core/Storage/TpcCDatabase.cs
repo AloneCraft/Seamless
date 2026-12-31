@@ -29,7 +29,7 @@ public class TpcCDatabase<TPartition>:ITpcCDatabase where TPartition:TpcCPartiti
     public TPartition Partition(int partition)=>this.partitions[partition];
     /// <summary>倉庫 w(1 始まり)を持つ区画。</summary>
     public TPartition For(int warehouse)=>this.partitions[this.Scale.PartitionOf(warehouse)];
-    /// <summary>全区画の Tsavorite の操作用オブジェクトを閉じる(保存で件数を記録させる経路を通すため)。</summary>
+    /// <summary>全区画の Partitioned の操作用オブジェクトを閉じる(保存で件数を記録させる経路を通すため)。</summary>
     public void ReleaseHandles(){
         foreach(var partition in this.partitions){
             partition.ReleaseHandles();
@@ -61,18 +61,18 @@ public class TpcCDatabase<TPartition>:ITpcCDatabase where TPartition:TpcCPartiti
         GC.SuppressFinalize(this);
     }
 }
-/// <summary>Tsavorite に置いた TPC-C の DB。</summary>
-public sealed class TsavoriteTpcCDatabase:TpcCDatabase<TsavoriteTpcCPartition>{
+/// <summary>Partitioned に置いた TPC-C の DB。</summary>
+public sealed class PartitionedTpcCDatabase:TpcCDatabase<PartitionedTpcCPartition>{
     /// <summary>全区画を 1 つの Store に置く(保存が原子的)。</summary>
-    public TsavoriteTpcCDatabase(Store store,TpcCScale scale):base(scale,partition=>new TsavoriteTpcCPartition(store,scale,partition)){
+    public PartitionedTpcCDatabase(Store store,TpcCScale scale):base(scale,partition=>new PartitionedTpcCPartition(store,scale,partition)){
     }
     /// <summary>区画ごとに別の Store に置く。</summary>
-    public TsavoriteTpcCDatabase(IReadOnlyList<Store> stores,TpcCScale scale):base(scale,PerPartition(stores,scale)){
+    public PartitionedTpcCDatabase(IReadOnlyList<Store> stores,TpcCScale scale):base(scale,PerPartition(stores,scale)){
     }
-    private static Func<int,TsavoriteTpcCPartition> PerPartition(IReadOnlyList<Store> stores,TpcCScale scale){
+    private static Func<int,PartitionedTpcCPartition> PerPartition(IReadOnlyList<Store> stores,TpcCScale scale){
         if(stores.Count!=scale.PartitionCount){
             throw new ArgumentException("one store per partition is required.",nameof(stores));
         }
-        return partition=>new TsavoriteTpcCPartition(stores[partition],scale,partition);
+        return partition=>new PartitionedTpcCPartition(stores[partition],scale,partition);
     }
 }

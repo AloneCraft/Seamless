@@ -30,7 +30,6 @@
     <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
     <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="true" />
     <Using Include="Seamless.Collections" />
-    <Using Include="Seamless.Collections.Tsavorite" />
     <Using Include="Seamless.TestKit" />
   </ItemGroup>
   <ItemGroup>

@@ -51,10 +51,10 @@
     <ProjectReference Include="../Benchmark.Persisted.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Persisted.Linq.Enumerable.IEnumerable.FLinq.csproj" />
     <ProjectReference Include="../Benchmark.Persisted.Linq.Enumerable.Linq/Benchmark.Persisted.Linq.Enumerable.Linq.csproj" />
     <ProjectReference Include="../Benchmark.Persisted.Linq.Enumerable.ValueLinq/Benchmark.Persisted.Linq.Enumerable.ValueLinq.csproj" />
-    <ProjectReference Include="../Benchmark.Tsavorite.Linq.Enumerable.FLinq/Benchmark.Tsavorite.Linq.Enumerable.FLinq.csproj" />
-    <ProjectReference Include="../Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Tsavorite.Linq.Enumerable.IEnumerable.FLinq.csproj" />
-    <ProjectReference Include="../Benchmark.Tsavorite.Linq.Enumerable.Linq/Benchmark.Tsavorite.Linq.Enumerable.Linq.csproj" />
-    <ProjectReference Include="../Benchmark.Tsavorite.Linq.Enumerable.ValueLinq/Benchmark.Tsavorite.Linq.Enumerable.ValueLinq.csproj" />
+    <ProjectReference Include="../Benchmark.Partitioned.Linq.Enumerable.FLinq/Benchmark.Partitioned.Linq.Enumerable.FLinq.csproj" />
+    <ProjectReference Include="../Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq/Benchmark.Partitioned.Linq.Enumerable.IEnumerable.FLinq.csproj" />
+    <ProjectReference Include="../Benchmark.Partitioned.Linq.Enumerable.Linq/Benchmark.Partitioned.Linq.Enumerable.Linq.csproj" />
+    <ProjectReference Include="../Benchmark.Partitioned.Linq.Enumerable.ValueLinq/Benchmark.Partitioned.Linq.Enumerable.ValueLinq.csproj" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../Worker/Worker.csproj" ReferenceOutputAssembly="false" OutputItemType="BenchmarkWorkerOutput" GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained" />

@@ -14,9 +14,11 @@
 dotnet run --project Benchmark/Experiments/Experiments.csproj -c Release -p:ExperimentMode=LockModes -- 1,2,4,8 90 uniform 16 0
 ```
 
-引数は、人数、読む使用区間の割合、偏り、1つの使用区間の行数、上限のメモリ（0なら溢れない）、方法、件数、1回のミリ秒、回数。方法は `single`、`table`、`range`、`database`、`tsavorite` と、表を4つに分ける `table4`、`range4`、`database4`。`exclusive` は、範囲の錠の表で、書く使用区間だけ表全体を押さえて始める。`range64`・`range1k`・`range4k`・`range64k` は、範囲の数だけを変える。
+引数は、人数、読む使用区間の割合、偏り、1つの使用区間の行数、上限のメモリ（0なら溢れない）、方法、件数、1回のミリ秒、回数。方法は `single`、`table`、`range`、`database` と、表を4つに分ける `table4`、`range4`、`database4`。`exclusive` は、範囲の錠の表で、書く使用区間だけ表全体を押さえて始める。`range64`・`range1k`・`range4k`・`range64k` は、範囲の数だけを変える。
 
 ## 錠なしと表の錠
+
+「Tsavorite版」の列は、製品から削除する前（2026-12-31 より前）に測った値。いまのコードでは測れない。
 
 数字は、全員の合計で1秒に処理した行数（100万行）。
 

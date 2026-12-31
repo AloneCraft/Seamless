@@ -14,13 +14,12 @@
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Collections/**;Execution/**;Transactions/**;Collections/Persisted/**;Collections/Tsavorite/**;Transactions/Collections/**;Linq/**;Database/**;Database/Rdbms/**;Database/Query/**;Database/Compilation/**;Database/Transfer/**;Database/SqlServer/**;Database/SqlTranslation/**;Database/SqlServer/Functions/**;Database/Client/**;Database/Client/Results/**;Security/**;Authentication/**;SeamlessManager/**;Database/Server/**;Database/Gateway/**;Transport/Kestrel/**;SeamlessManager/Server/**;Database/Tool/**;FLinq/Generator/**;Linq/Analyzers/**;Database/Generator/**;Tsavorite/Core/**" />
-    <Compile Include="Collections/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Collections/Persisted/**;Collections/Tsavorite/**" />
+    <Compile Include="*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Collections/**;Execution/**;Transactions/**;Collections/Persisted/**;Transactions/Collections/**;Linq/**;Database/**;Database/Rdbms/**;Database/Query/**;Database/Compilation/**;Database/Transfer/**;Database/SqlServer/**;Database/SqlTranslation/**;Database/SqlServer/Functions/**;Database/Client/**;Database/Client/Results/**;Security/**;Authentication/**;SeamlessManager/**;Database/Server/**;Database/Gateway/**;Transport/Kestrel/**;SeamlessManager/Server/**;Database/Tool/**;FLinq/Generator/**;Linq/Analyzers/**;Database/Generator/**" />
+    <Compile Include="Collections/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Collections/Persisted/**" />
     <Compile Include="Execution/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Transactions/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Transactions/Collections/**" />
     <Compile Include="Collections/Persisted/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Collections/Persisted/Work/*.cs" />
-    <Compile Include="Collections/Tsavorite/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Transactions/Collections/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**" />
     <Compile Include="Linq/**/*.cs" Exclude="**/bin/**;**/obj/**;**/Artifacts/**;**/Work/**;Linq/Analyzers/**" />
   </ItemGroup>
@@ -71,19 +70,4 @@
   <ItemGroup>
     <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
-  </ItemGroup>
-  <ItemGroup>
-    <ProjectReference Include="Tsavorite/Core/Tsavorite.Core.csproj" />
-    <Reference Include="Garnet.common">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-    <Reference Include="Tsavorite.devices.AzureStorageDevice">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-  </ItemGroup>
-  <Import Project="Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" />
 </Project>

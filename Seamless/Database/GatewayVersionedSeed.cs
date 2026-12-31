@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 /// <summary>共通domainへ参加する前の、初期snapshotだけを構築できる私有能力。</summary>

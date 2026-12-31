@@ -75,11 +75,11 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認05() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルTsavorite辞書);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルPartitioned辞書);
         var 行一覧 = global::UI.ベンチマーク行グループ化ロジック.行を作成(
             [
-                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Dictionary.DictionaryStringInt32","Add"),
-                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Dictionary.DictionaryManagedStructManagedStruct","Add"),
+                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Dictionary.DictionaryStringInt32","Add"),
+                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Dictionary.DictionaryManagedStructManagedStruct","Add"),
             ],
             ソースタブ);
 
@@ -107,13 +107,13 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認07() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
         var 行一覧 = global::UI.ベンチマーク行グループ化ロジック.行を作成(
             [
-                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Tsavorite.Linq.Enumerable.FLinq","Benchmark.Tsavorite.Linq.Enumerable.FLinqInt32","All_predicate"),
-                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Tsavorite.Linq.Enumerable.FLinq","Benchmark.Tsavorite.Linq.Enumerable.FLinqString","All_predicate"),
-                ケースを作成(ソースタブ.右プロジェクト,"Benchmark.Tsavorite.Linq.Enumerable.Linq","Benchmark.Tsavorite.Linq.Enumerable.LinqInt32","All_predicate"),
-                ケースを作成(ソースタブ.右プロジェクト,"Benchmark.Tsavorite.Linq.Enumerable.Linq","Benchmark.Tsavorite.Linq.Enumerable.LinqString","All_predicate"),
+                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Partitioned.Linq.Enumerable.FLinq","Benchmark.Partitioned.Linq.Enumerable.FLinqInt32","All_predicate"),
+                ケースを作成(ソースタブ.左プロジェクト,"Benchmark.Partitioned.Linq.Enumerable.FLinq","Benchmark.Partitioned.Linq.Enumerable.FLinqString","All_predicate"),
+                ケースを作成(ソースタブ.右プロジェクト,"Benchmark.Partitioned.Linq.Enumerable.Linq","Benchmark.Partitioned.Linq.Enumerable.LinqInt32","All_predicate"),
+                ケースを作成(ソースタブ.右プロジェクト,"Benchmark.Partitioned.Linq.Enumerable.Linq","Benchmark.Partitioned.Linq.Enumerable.LinqString","All_predicate"),
             ],
             ソースタブ);
 
@@ -144,15 +144,15 @@ public sealed class ベンチマーク行グループ化ロジック {
     [Fact]
     public void 仕様確認08() {
         var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.Seamless永続化);
-        var 別タブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var 別タブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
         var 行一覧 = global::UI.ベンチマーク行グループ化ロジック.行を作成(
             [
                 ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.FLinqInt32","AggregateBy_keySelector"),
                 ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.FLinqString","AggregateBy_keySelector"),
                 ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
                 ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
-                ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
-                ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
             ],
             ソースタブ);
 
@@ -164,16 +164,16 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認09() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
         var 別タブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.Seamless永続化);
         var 行一覧 = global::UI.ベンチマーク行グループ化ロジック.行を作成(
             [
-                ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.FLinqInt32","AggregateBy_keySelector"),
-                ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.FLinqString","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.FLinqInt32","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.左プロジェクト,ソースタブ.左アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.FLinqString","AggregateBy_keySelector"),
                 ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
                 ケースを作成(ソースタブ.右プロジェクト,別タブ.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
-                ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
-                ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqInt32","AggregateBy_keySelector"),
+                ケースを作成(ソースタブ.右プロジェクト,ソースタブ.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqString","AggregateBy_keySelector"),
             ],
             ソースタブ);
 
@@ -186,12 +186,12 @@ public sealed class ベンチマーク行グループ化ロジック {
     [Fact]
     public void 仕様確認10() {
         var 永続化 = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.Seamless永続化);
-        var Tsavorite = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitioned = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
         var 行一覧 = global::UI.ベンチマーク行グループ化ロジック.行を作成(
             [
                 ケースを作成(永続化.左プロジェクト,永続化.左アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.FLinqClassInt32","AggregateBy_keySelector","Persisted<ClassInt32>"),
                 ケースを作成(永続化.右プロジェクト,永続化.右アセンブリ名,"Benchmark.Persisted.Linq.Enumerable.LinqClassInt32","AggregateBy_keySelector","Persisted<ClassInt32>"),
-                ケースを作成(Tsavorite.右プロジェクト,Tsavorite.右アセンブリ名,"Benchmark.Tsavorite.Linq.Enumerable.LinqClassInt32","AggregateBy_keySelector","Tsavorite<ClassInt32>"),
+                ケースを作成(Partitioned.右プロジェクト,Partitioned.右アセンブリ名,"Benchmark.Partitioned.Linq.Enumerable.LinqClassInt32","AggregateBy_keySelector","Partitioned<ClassInt32>"),
             ],
             永続化);
 
@@ -298,10 +298,10 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認17() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルTsavoriteセット);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルPartitionedセット);
         var 行一覧 = ベンチマーク比較フォーマッター.比較行を構築(
             [
-                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Tsavorite.Collections.Set.SetInt32",20),
+                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Partitioned.Collections.Set.SetInt32",20),
             ],
             ソースタブ,
             131072);
@@ -314,10 +314,10 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認18() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルTsavorite辞書);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルPartitioned辞書);
         var 行一覧 = ベンチマーク比較フォーマッター.比較行を構築(
             [
-                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Tsavorite.Collections.Dictionary.DictionaryStringInt32",20),
+                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Partitioned.Collections.Dictionary.DictionaryStringInt32",20),
             ],
             ソースタブ,
             131072);
@@ -389,13 +389,13 @@ public sealed class ベンチマーク行グループ化ロジック {
 
     [Fact]
     public void 仕様確認22() {
-        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルTsavoriteセット);
+        var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.スケーラブルPartitionedセット);
         var 引数一覧 = new ベンチマーク引数[] {
             new("Count","131072"),
             new("Index","131072"),
         };
         var ケース一覧 = new ベンチマーク比較行一致ケース[] {
-            new("Shared.Scalable.Tsavorite.Collections.Set.SetInt32",ベンチマーク引数フォーマッター.キーを作成(引数一覧)),
+            new("Shared.Scalable.Partitioned.Collections.Set.SetInt32",ベンチマーク引数フォーマッター.キーを作成(引数一覧)),
         };
         var 完全一致 = new ベンチマーク比較行(
             "<int>.Add",
@@ -448,9 +448,9 @@ public sealed class ベンチマーク行グループ化ロジック {
             Assert.False(ベンチマーク比較行一致ロジック.一致か("Aggregate_func","<int>.Aggregate_func",ソースタブ.タブ,ケース一覧,別型));
         }
         {
-            var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+            var ソースタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
             var ケース一覧 = new ベンチマーク比較行一致ケース[] {
-                new("Benchmark.Tsavorite.Linq.Enumerable.FLinqInt32",string.Empty),
+                new("Benchmark.Partitioned.Linq.Enumerable.FLinqInt32",string.Empty),
             };
             var 完全一致 = new ベンチマーク比較行(
                 "<int>.All_predicate",
@@ -483,8 +483,8 @@ public sealed class ベンチマーク行グループ化ロジック {
     public void 仕様確認25() {
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Persisted.Linq.Enumerable.FLinqInt32"));
         Assert.Equal("string",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Persisted.Linq.Enumerable.LinqString"));
-        Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Tsavorite.Linq.Enumerable.FLinqInt32"));
-        Assert.Equal("string",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Tsavorite.Linq.Enumerable.LinqString"));
+        Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Partitioned.Linq.Enumerable.FLinqInt32"));
+        Assert.Equal("string",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Partitioned.Linq.Enumerable.LinqString"));
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.System.Linq.Enumerable.FLinqInt32"));
         Assert.Equal("string",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.System.Linq.Enumerable.ZLinqString"));
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.ArrayInt32"));
@@ -492,7 +492,7 @@ public sealed class ベンチマーク行グループ化ロジック {
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.IEnumerableInt32"));
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.Range_start_count"));
         Assert.Equal("int",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.PersistedInt32"));
-        Assert.Equal("ClassInt32",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.TsavoriteClassInt32"));
+        Assert.Equal("ClassInt32",スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("Benchmark.Optimization.All.PartitionedClassInt32"));
         Assert.Equal(string.Empty,スケーラブルベンチマーク名フォーマッター.ベンチマーク型表示を作成("System.Array.FLinq"));
     }
 

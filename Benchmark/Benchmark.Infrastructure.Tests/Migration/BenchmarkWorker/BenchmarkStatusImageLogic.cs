@@ -183,7 +183,7 @@ public sealed class ベンチマーク状態画像ロジック {
     public void 仕様確認12() {
         var 理由 = "System.InvalidOperationException: boom\r\n   at Sample.Type.メソッド()";
         var ログ = ベンチマーク失敗表示ロジック.ログ文を作成(
-            "Scalable.Tsavorite.Dictionary",
+            "Scalable.Partitioned.Dictionary",
             "Add",
             65536,
             0,
@@ -192,7 +192,7 @@ public sealed class ベンチマーク状態画像ロジック {
             "Shared.Scalable.Persisted.Collections.Dictionary.DictionaryStringInt32");
 
         Assert.Contains("ベンチマークに失敗しました。",ログ,StringComparison.Ordinal);
-        Assert.Contains("プロジェクト=Scalable.Tsavorite.Dictionary",ログ,StringComparison.Ordinal);
+        Assert.Contains("プロジェクト=Scalable.Partitioned.Dictionary",ログ,StringComparison.Ordinal);
         Assert.Contains("型=Shared.Scalable.Persisted.Collections.Dictionary.DictionaryStringInt32",ログ,StringComparison.Ordinal);
         Assert.Contains("要素数=65536",ログ,StringComparison.Ordinal);
         Assert.Contains("CPU=0",ログ,StringComparison.Ordinal);

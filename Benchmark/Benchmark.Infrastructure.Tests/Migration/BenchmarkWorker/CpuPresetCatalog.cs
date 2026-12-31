@@ -267,11 +267,11 @@ public sealed class CPUプリセットカタログ {
     [Fact]
     public void 仕様確認20() {
         var システムタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.System配列);
-        var Tsavoriteタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessTsavorite);
+        var Partitionedタブ = ベンチマークソースタブ一覧.取得(ベンチマークソースタブ.SeamlessPartitioned);
 
         Assert.Throws<InvalidDataException>(() => ベンチマーク比較フォーマッター.比較行を構築([
             報告行を作成(システムタブ.左プロジェクト,"Select","Completed",1,0),
-            報告行を作成(Tsavoriteタブ.左プロジェクト,"Select","Completed",1,0),
+            報告行を作成(Partitionedタブ.左プロジェクト,"Select","Completed",1,0),
         ],システムタブ));
     }
 

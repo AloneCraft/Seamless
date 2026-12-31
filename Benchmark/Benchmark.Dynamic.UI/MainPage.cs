@@ -63,9 +63,8 @@ public sealed class MainPage:ContentPage {
     }
 
     private (int 最適化,WorkerStorageSettings 設定) ストレージ設定を作る(){
-        var 明示=this.測定設定.明示設定;
         return (this.測定設定.最適化フラグ,new WorkerStorageSettings(this.測定設定.プロファイル,this.測定設定.拡張,this.測定設定.保存,
-            IndexBytes:明示.IndexBytes,MemoryBytes:明示.LogMemoryBytes,MemoryLimitBytes:this.測定設定.メモリ予算,DiskLimitBytes:this.測定設定.ディスク予算,ProfileCatalogJSON:this.測定設定.プロファイルJSON,IOMode:this.測定設定.入出力,AccessPattern:this.測定設定.アクセス));
+            MemoryLimitBytes:this.測定設定.メモリ予算,DiskLimitBytes:this.測定設定.ディスク予算,ProfileCatalogJSON:this.測定設定.プロファイルJSON,IOMode:this.測定設定.入出力,AccessPattern:this.測定設定.アクセス));
     }
 
     public void ライブ検証を終了する() {

@@ -86,7 +86,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
             if(type is not null&&!AllowedSystemType(type)){reason="DB処理・計算の対応範囲外のAPIです: "+symbol?.ToDisplayString();}
             if(ns.StartsWith("Seamless.Management",StringComparison.Ordinal)&&type?.ToDisplayString()!="Seamless.Management.Server.ManagementExecutionContext"){reason="管理用APIは問い合わせコードから利用できません。";}
             if(ns.StartsWith("Seamless.Execution",StringComparison.Ordinal)||type?.ToDisplayString()=="Seamless.Database.DatabaseContainerOptions"&&node is not IdentifierNameSyntax){reason="保存先・実行環境は管理サーバーが設定します。";}
-            if(ns.StartsWith("Seamless.Transactions",StringComparison.Ordinal)||ns.StartsWith("Seamless.Collections.Tsavorite",StringComparison.Ordinal)||ControlsDatabaseTransaction(symbol)||symbol?.Name.Contains("Gateway")==true&&ns.StartsWith("Seamless.Database",StringComparison.Ordinal)){reason="取引・永続化・DBの寿命は管理サーバーが制御します。";}
+            if(ns.StartsWith("Seamless.Transactions",StringComparison.Ordinal)||ns.StartsWith("Seamless.Collections.Partitioned",StringComparison.Ordinal)||ControlsDatabaseTransaction(symbol)||symbol?.Name.Contains("Gateway")==true&&ns.StartsWith("Seamless.Database",StringComparison.Ordinal)){reason="取引・永続化・DBの寿命は管理サーバーが制御します。";}
             if(node is BaseObjectCreationExpressionSyntax&&type is not null&&(IsDatabaseType(type)||type.ToDisplayString()=="Seamless.Management.Server.ManagementExecutionContext")){
                 reason="DBと取引の実行の文脈は管理サーバーから受け取ってください。";
             }
@@ -144,7 +144,7 @@ public sealed class ManagedDatabaseCodePolicyAnalyzer:DiagnosticAnalyzer{
     private static bool IsDatabaseType(INamedTypeSymbol type){for(var parent=type.BaseType;parent is not null;parent=parent.BaseType){if(parent.ToDisplayString()=="Seamless.Database.DatabaseContainer"){return true;}}return type.ToDisplayString()=="Seamless.Database.DatabaseContainer";}
     private static bool AllowedSystemType(INamedTypeSymbol type){
         var ns=type.ContainingNamespace.ToDisplayString();if(ns=="System"){return type.Name is not "AppDomain" and not "AppContext" and not "Environment" and not "GC" and not "Console" and not "Type" and not "Activator" and not "Delegate" and not "RuntimeMethodHandle" and not "RuntimeTypeHandle";}
-        if(ns.StartsWith("Tsavorite",StringComparison.Ordinal)||ns.StartsWith("Seamless.Database.Client",StringComparison.Ordinal)||ns.StartsWith("Seamless.Transport",StringComparison.Ordinal)){return false;}if(!ns.StartsWith("System.",StringComparison.Ordinal)){return true;}
+        if(ns.StartsWith("Seamless.Database.Client",StringComparison.Ordinal)||ns.StartsWith("Seamless.Transport",StringComparison.Ordinal)){return false;}if(!ns.StartsWith("System.",StringComparison.Ordinal)){return true;}
         if(ns=="System.Collections.Generic"&&type.Name is "IAsyncEnumerable" or "IAsyncEnumerator"){return false;}
         if(ns=="System.Linq"||ns.StartsWith("System.Collections",StringComparison.Ordinal)||ns.StartsWith("System.Numerics",StringComparison.Ordinal)||ns.StartsWith("System.Globalization",StringComparison.Ordinal)||ns.StartsWith("System.Text",StringComparison.Ordinal)||ns.StartsWith("System.Buffers",StringComparison.Ordinal)){return true;}
         if(ns=="System.Threading"&&type.Name=="CancellationToken"){return true;}

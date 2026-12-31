@@ -48,6 +48,6 @@ namespace Benchmark.Optimization.PredicatePushdown {
     public class Range_start_count:global::Shared.Linq.Optimization.PredicatePushdown.Range;
     public class PersistedInt32:global::Shared.Linq.Optimization.PredicatePushdown.Persisted<int>;
     public class PersistedClassInt32:global::Shared.Linq.Optimization.PredicatePushdown.Persisted<ClassInt32>;
-    public class TsavoriteInt32:global::Shared.Linq.Optimization.PredicatePushdown.Tsavorite<int>;
-    public class TsavoriteClassInt32:global::Shared.Linq.Optimization.PredicatePushdown.Tsavorite<ClassInt32>;
+    public class PartitionedInt32:global::Shared.Linq.Optimization.PredicatePushdown.Partitioned<int>;
+    public class PartitionedClassInt32:global::Shared.Linq.Optimization.PredicatePushdown.Partitioned<ClassInt32>;
 }

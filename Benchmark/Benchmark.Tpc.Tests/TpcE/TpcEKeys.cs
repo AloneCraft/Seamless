@@ -48,7 +48,7 @@ public sealed class TpcEKeys{
 
     [Fact,Trait("Category","Unit")]public void NoPadding(){
         {
-            //Tsavorite と Persisted はキーをバイト列で比べるので、パディングがあると同じキーが別物になる。全キーで大きさ=項目の大きさの合計
+            //Partitioned と Persisted はキーをバイト列で比べるので、パディングがあると同じキーが別物になる。全キーで大きさ=項目の大きさの合計
             var keyTypes=typeof(TpcEDatabaseBase).Assembly.GetTypes().Where(static type=>type.IsValueType&&type.Name.EndsWith("Key",StringComparison.Ordinal)&&type.Namespace=="Benchmark.TpcE.Core").ToList();
             keyTypes.Add(typeof(NameHash));
             Assert.True(keyTypes.Count>=33);

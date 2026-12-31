@@ -1475,9 +1475,9 @@ public sealed partial class FLinqIncrementalGenerator {
                 builder.AppendLine(outDeclaration);
             }
             var resultName = variable.Identifier.ValueText;
-            // Persisted/Tsavorite の直接型ルート(ProviderNativeRootBase)は Count プロパティで O(1) の
+            // Persisted/Partitioned の直接型ルート(ProviderNativeRootBase)は Count プロパティで O(1) の
             // 件数を持つが、汎用 struct の TryGetNonEnumeratedCount はどのソースでも使える汎用実装のため
-            // 常に false を返す。Tsavorite.HashSet<T> は ICollection<T> を実装しているため、素の
+            // 常に false を返す。Partitioned.HashSet<T> は ICollection<T> を実装しているため、素の
             // System.Linq.Enumerable.TryGetNonEnumeratedCount は true を返せる — 汎用 struct 経由に
             // 委ねると素の呼び出しより悪い(false になる)結果を返す退行になるため、ここで NativeCountExpression
             // を直接使う fast path へ分岐する。
@@ -1490,7 +1490,7 @@ public sealed partial class FLinqIncrementalGenerator {
                     }
                     builder.AppendLine($"{outTarget}=checked((int)({nativeCount}));");
                 } else {
-                    // 件数を持たない根(マルチ用の Tsavorite 等)は、列挙子を開かずに素の System.Linq と同じ false を返す。
+                    // 件数を持たない根は、列挙子を開かずに素の System.Linq と同じ false を返す。
                     builder.AppendLine($"bool {resultName}=false;");
                     if(!string.IsNullOrEmpty(nativeCounterCall)) {
                         builder.AppendLine(nativeCounterCall);
@@ -1833,7 +1833,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// <list type="number">
     ///   <item><description>ノードにクエリ式が含まれなければ false を即返す。</description></item>
     ///   <item><description><c>OptimizeVisitor.RewriteQueriesToExtensionMethods</c> で構文木を書き換える。等価なら false。</description></item>
-    ///   <item><description>書き換え済みノードに <c>TsavoriteQueryLowering</c> アノテーションを付与し、元の構文ツリーを新ツリーで置き換えた新 <see cref="Microsoft.CodeAnalysis.Compilation"/> を作成する。</description></item>
+    ///   <item><description>書き換え済みノードに <c>FLinqQueryLowering</c> アノテーションを付与し、元の構文ツリーを新ツリーで置き換えた新 <see cref="Microsoft.CodeAnalysis.Compilation"/> を作成する。</description></item>
     ///   <item><description>新ツリーからアノテーション付きノードを探し、そのセマンティックモデルと包含型シンボルを out パラメータで返す。</description></item>
     /// </list>
     /// 成功時は呼び出し元が <c>statement</c> / <c>semanticModel</c> / <c>containingType</c> を差し替えて続行する。
@@ -1855,7 +1855,7 @@ public sealed partial class FLinqIncrementalGenerator {
         }
 
         var rewritten = OptimizeVisitor.RewriteQueriesToExtensionMethods(node);
-        return TryRebindRewritten(node,rewritten,semanticModel,containingType,"TsavoriteQueryLowering",
+        return TryRebindRewritten(node,rewritten,semanticModel,containingType,"FLinqQueryLowering",
             out loweredNode,out loweredSemanticModel,out loweredContainingType);
     }
 
@@ -1948,7 +1948,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten=AlgebraicRewriter.Rewrite(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
-                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalAlgebraicRewrite",out var nextNode,out var nextModel,out var nextType)){
+                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"FLinqGlobalAlgebraicRewrite",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
@@ -1963,7 +1963,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten=OptimizeVisitor.Optimize(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
-                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalPredicatePushdown",out var nextNode,out var nextModel,out var nextType)){
+                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"FLinqGlobalPredicatePushdown",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
@@ -1978,7 +1978,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten=ProjectionMergeVisitor.Merge(current.Node,current.SemanticModel,edits);
             if(!SyntaxFactory.AreEquivalent(current.Node,rewritten)){
-                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"TsavoriteGlobalProjectionMerge",out var nextNode,out var nextModel,out var nextType)){
+                if(!TryRebindRewritten(current.Node,rewritten,current.SemanticModel,current.ContainingType,"FLinqGlobalProjectionMerge",out var nextNode,out var nextModel,out var nextType)){
                     trace?.Rollback(checkpoint);
                     return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.RebindFailure(state);
                 }
@@ -2017,7 +2017,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var trace=this.state.Trace;
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten = AlgebraicRewriter.Rewrite(rewrittenNode,rewrittenSemanticModel,edits);
-            if(!TryRebindRewritten(rewrittenNode,rewritten,rewrittenSemanticModel,rewrittenContainingType,"TsavoriteAlgebraicRewrite",
+            if(!TryRebindRewritten(rewrittenNode,rewritten,rewrittenSemanticModel,rewrittenContainingType,"FLinqAlgebraicRewrite",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
             }
@@ -2059,7 +2059,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var trace=this.state.Trace;
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten = OptimizeVisitor.Optimize(pushedNode,pushedSemanticModel,edits);
-            if(!TryRebindRewritten(pushedNode,rewritten,pushedSemanticModel,pushedContainingType,"TsavoritePredicatePushdown",
+            if(!TryRebindRewritten(pushedNode,rewritten,pushedSemanticModel,pushedContainingType,"FLinqPredicatePushdown",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
             }
@@ -2103,7 +2103,7 @@ public sealed partial class FLinqIncrementalGenerator {
             var trace=this.state.Trace;
             var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
             var rewritten = ProjectionMergeVisitor.Merge(mergedNode,mergedSemanticModel,edits);
-            if(!TryRebindRewritten(mergedNode,rewritten,mergedSemanticModel,mergedContainingType,"TsavoriteProjectionMerge",
+            if(!TryRebindRewritten(mergedNode,rewritten,mergedSemanticModel,mergedContainingType,"FLinqProjectionMerge",
                 out var nextNode,out var nextModel,out var nextType)) {
                 break;
             }
@@ -2168,7 +2168,7 @@ public sealed partial class FLinqIncrementalGenerator {
 
     private string クエリLowering確認コメント生成(SyntaxNode original,SyntaxNode lowered){
         // 式本体の改行は維持し、診断表示の全行をコメント内に閉じ込める。
-        var text=$"Tsavorite query lowered: {NormalizeExpressionText(original.ToString())}=>{NormalizeExpressionText(lowered.ToString())}";
+        var text=$"FLinq query lowered: {NormalizeExpressionText(original.ToString())}=>{NormalizeExpressionText(lowered.ToString())}";
         return "// "+text.Replace("\r\n","\n",StringComparison.Ordinal)
             .Replace('\r','\n').Replace('\u0085','\n').Replace('\u2028','\n').Replace('\u2029','\n')
             .Replace("\n","\n// ",StringComparison.Ordinal);

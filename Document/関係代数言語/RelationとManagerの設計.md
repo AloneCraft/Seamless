@@ -121,7 +121,7 @@
 
 **決定（2026年12月6日、利用者）**：Relation の列の型は、blittable の型（参照を含まない型。C# の `unmanaged` の制約を満たす型）と `string` だけにする（[言語仕様](検討の経緯と試し.md#抜けの点検2026年12月6日) の K4）。
 
-- 利用者の理由：blittable と `string` に特殊化すれば、Tsavorite の性能を最大限に生かした速さを保てる。Relation の制限の1つとする。Relation と blittable は本来関係が無いので、あとでゆるめる可能性はある。
+- 利用者の理由：blittable と `string` に特殊化すれば、表の保存先の性能を最大限に生かした速さを保てる。Relation の制限の1つとする。Relation と blittable は本来関係が無いので、あとでゆるめる可能性はある。
 - あわせて守れること：C# の行の等しさは列ごとに比べ、`byte[]` やクラスの列は中身ではなく参照で比べる。この制限でそうした列が無くなり、重複の除去・集合の演算・商・結合のキーが関係代数の意味になる。
 - 許す型：数値、`bool`、`char`、`DateTime`・`DateTimeOffset`・`DateOnly`・`TimeOnly`・`TimeSpan`、`Guid`、`decimal`、列挙型、参照を含まない構造体、`string`。参照を含む構造体（`string` を中に持つものを含む）・配列・クラスは許さない。
 - 見分け方：既存の特殊化と同じく、`unmanaged` の制約（生成器ではシンボルの `IsUnmanagedType`）と `string` かどうかで判定する。

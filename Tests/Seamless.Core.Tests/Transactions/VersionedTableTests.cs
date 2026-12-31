@@ -1,5 +1,4 @@
 using Seamless.Collections.Iteration;
-using Seamless.Collections.Tsavorite;
 using Seamless.Collections.Partitioned;
 using Seamless.Execution;
 using Seamless.Transactions.Collections;
@@ -11,7 +10,7 @@ public sealed partial class VersionedTableTests{
     private static Task StartBlockedScan(Action scan)=>
         Task.Factory.StartNew(scan,CancellationToken.None,TaskCreationOptions.LongRunning,TaskScheduler.Default);
     [Fact]
-    public async Task RealTsavoriteTablesShareASnapshotAndMergePrivateChangesIntoBothIterationPaths(){
+    public async Task TablesShareASnapshotAndMergePrivateChangesIntoBothIterationPaths(){
         await using var fixture=new Fixture();await fixture.Seed();
         await using var tx=await fixture.Owner.BeginAsync();var left=fixture.Left.For(tx);var right=fixture.Right.For(tx);
         Assert.Equal(100,left[1].Balance);left[1]=(1,70);Assert.True(left.Remove(1));Assert.True(left.Add((1,70)));Assert.Equal(70,left[1].Balance);Assert.True(left.Remove(2));Assert.True(left.Add((100,500)));
@@ -242,7 +241,6 @@ public sealed partial class VersionedTableTests{
             this.store=Store.CreateMemory(new StoreLimits{MemoryBytes=32<<20,DiskBytes=0},parentBudget:this.resources.Budget);
             this.Owner=new(null,null,null,new TransactionCoordinatorOptions{Concurrency=TransactionConcurrencyMode.Optimistic,ParentBudget=this.resources.Budget,
                 History=new(){MaxRetainedMemoryBytes=historyBytes,MaxRetainedStorageBytes=0,MaxMetadataBytes=256<<10,MaintenanceReserveMemoryBytes=64<<10,MaintenanceReserveStorageBytes=0,MaintenanceWaitTimeout=TimeSpan.FromSeconds(3)}});
-            var tuning=new TsavoriteTuning{IndexSize=indexBytes,PageSize=4096,SegmentSize=1<<16,LogMemorySize=1<<16};
             this.Left=new(0,1,"left",this.store.CreatePartitionedHistory("left",VersionedTransactionalTable<int,(int,long)>.StorageIdentity("left",encoding)),this.resources,1024,static row=>row.Id,encoding);
             this.Right=new(0,2,"right",this.store.CreatePartitionedHistory("right",VersionedTransactionalTable<int,(int,long)>.StorageIdentity("right",encoding)),this.resources,1024,static row=>row.Id,encoding);
             this.Owner.Register(this.Left);this.Owner.Register(this.Right);

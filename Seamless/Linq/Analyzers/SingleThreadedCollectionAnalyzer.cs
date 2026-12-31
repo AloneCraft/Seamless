@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.Operations;
 namespace Seamless.Linq.Analyzers;
 
 /// <summary>
-/// シングル用のコレクション(Tsavorite の <c>Create()</c> で作る HashSet / Set / Dictionary、Database の Table)は、1 つのスレッドが順に使う前提で、
+/// シングル用のコレクション(1人専用の保存先の <c>Create()</c> で作る HashSet / Set / Dictionary、Database の Table)は、1 つのスレッドが順に使う前提で、
 /// 複数のスレッドが同時に使うと結果が誤ったり例外になったりする(BUG-0016)。<c>Task.Run</c> や <c>Parallel.For</c> などに渡したラムダが、
 /// ラムダの外のシングル用のコレクションを捕捉している形を警告する。スレッドごとに <c>BeginParallel().Create()</c> で作ること。
 /// 見逃す形: インターフェイス型の変数、メソッド呼び出しをまたぐ共有、フィールドを経由した間接的な共有。
@@ -120,8 +120,8 @@ public sealed class SingleThreadedCollectionAnalyzer:DiagnosticAnalyzer {
             if(ns=="Seamless.Database"&&definition.Name=="Table"){
                 return true;
             }
-            if(ns=="Seamless.Collections.Tsavorite"&&definition.Name=="Collection"
-                &&current.TypeArguments.Length>0&&current.TypeArguments[current.TypeArguments.Length-1].Name=="ExclusiveAccess"){
+            if(ns=="Seamless.Collections.Partitioned"&&definition.Name is "HashSet" or "Set" or "Dictionary"
+                &&current.TypeArguments.Length>0&&current.TypeArguments[current.TypeArguments.Length-1].Name=="SingleUser"){
                 return true;
             }
         }

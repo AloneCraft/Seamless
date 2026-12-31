@@ -1,4 +1,4 @@
-#if TSAVORITE || PERSISTED
+#if PARTITIONED || PERSISTED
 using OrderDependentBenchmark = Shared.Linq.UnorderedBenchmarkDisabledAttribute;
 #else
 using OrderDependentBenchmark = BenchmarkDotNet.Attributes.BenchmarkAttribute;
@@ -9,20 +9,20 @@ using OrderDependentBenchmark = BenchmarkDotNet.Attributes.BenchmarkAttribute;
 
 namespace Shared.Linq;
 
-#if TSAVORITE || PERSISTED
+#if PARTITIONED || PERSISTED
 [AttributeUsage(AttributeTargets.Method,AllowMultiple = false)]
 internal sealed class UnorderedBenchmarkDisabledAttribute:Attribute;
 #endif
 
-#if TSAVORITE
-public abstract class Base<T>:global::Common.TsavoriteBase<T> where T : notnull {
+#if PARTITIONED
+public abstract class Base<T>:global::Common.PartitionedBase<T> where T : notnull {
 #elif PERSISTED
 public abstract class Base<T>:global::Common.PersistedBase<T> where T : notnull {
 #else
 public abstract class Base<T>:global::Common.Base<T> where T : notnull {
 #endif
     private static void ExecuteOrderDependent(Action action) {
-#if (TSAVORITE || PERSISTED) && BENCH_AS_TEST && !IENUMERABLE_ROOT
+#if (PARTITIONED || PERSISTED) && BENCH_AS_TEST && !IENUMERABLE_ROOT
         global::Xunit.Assert.Throws<NotSupportedException>(action);
 #else
         action();
@@ -188,7 +188,12 @@ public abstract class Base<T>:global::Common.Base<T> where T : notnull {
     public void Append_element() => ExecuteOrderDependent(() => this.Append_element_Impl());
 
     [LinqIntercept(true)]
+#if PERSISTED_SET_ROOT
+    // 根が Persisted の Set<T> のまま。Persisted の Set<T> には、戻り値のない Append がある。拡張メソッドの方を名指しで呼ぶ。
+    private void Append_element_Impl() => UnorderedGuard.Append(this.srcCount(StreamShapeCount).AsX<T>(),Value(0)).Consume(this.consumer);
+#else
     private void Append_element_Impl() => this.srcCount(StreamShapeCount).AsX<T>().Append(Value(0)).Consume(this.consumer);
+#endif
     // [Average]
     [BenchFact, Benchmark]
     public void Average() => this.Average_Impl();
@@ -897,6 +902,6 @@ public abstract class Array<T>(int count):Base<T>(count) where T : notnull;
 public abstract class IEnumerable<T>(int count):Base<T>(count) where T : notnull;
 public abstract class List<T>(int count):Base<T>(count) where T : notnull;
 public abstract class Persisted<T>(int count):Base<T>(count) where T : notnull;
-public abstract class Tsavorite<T>(int count):Base<T>(count) where T : notnull;
+public abstract class Partitioned<T>(int count):Base<T>(count) where T : notnull;
 
 #pragma warning restore CS0618

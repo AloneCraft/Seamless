@@ -8,9 +8,9 @@ namespace Seamless.FLinq.Generator;
 // 単一 return / 式本体は従来どおり LambdaFunc（式インライン）で扱い、それ以外のブロックだけここに来る。
 //
 // BlockBody には、生成時に return を
-//   __Tsavorite_DEST__ = (expr); goto __Tsavorite_LABEL__;
+//   __FLinq_DEST__ = (expr); goto __FLinq_LABEL__;
 // へ書き換え済みのブロック内文テキストが入る（書き換えは Interceptor 側の Roslyn rewriter が行う）。
-// RenderInlineAssign 時に __Tsavorite_DEST__ を代入先へ、__Tsavorite_LABEL__ を一意ラベルへ、
+// RenderInlineAssign 時に __FLinq_DEST__ を代入先へ、__FLinq_LABEL__ を一意ラベルへ、
 // ラムダ引数名を実引数へ置換し、末尾にラベルを置いて「文の塊」を作る。
 internal sealed class BlockFunc:FuncFragment {
     // 引数・dest・label 置換前のブロック内文テキスト。
@@ -42,8 +42,8 @@ internal sealed class BlockFunc:FuncFragment {
         }
 
         body=body
-            .Replace("__Tsavorite_DEST__",destination)
-            .Replace("__Tsavorite_LABEL__",label);
+            .Replace("__FLinq_DEST__",destination)
+            .Replace("__FLinq_LABEL__",label);
 
         // ブロックを {} で囲ってローカル宣言をスコープに閉じ込め、末尾に goto 先ラベルを置く。
         prelude.Append($"{{\n{body}\n}}\n{label}: ;");

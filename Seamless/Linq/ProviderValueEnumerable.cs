@@ -25,24 +25,14 @@ public static partial class Enumerable {
         new(new(source??throw new global::System.ArgumentNullException(nameof(source))));
 
     [return: UnorderedEnumerable]
-    public static ValueEnumerable<TsavoriteHashSetEnumerator<T>,T> AsValueEnumerable<T>(
-        this global::Seamless.Collections.Tsavorite.HashSet<T> source) =>
+    public static ValueEnumerable<PartitionedHashSetEnumerator<T,TLock>,T> AsValueEnumerable<T,TLock>(
+        this global::Seamless.Collections.Partitioned.HashSet<T,TLock> source)
+        where TLock : struct, global::Seamless.Collections.Partitioned.ILockStrategy =>
         new(new(source??throw new global::System.ArgumentNullException(nameof(source))));
 
     [return: UnorderedEnumerable]
-    public static ValueEnumerable<TsavoriteSetEnumerator<TKey,TRecord>,TRecord> AsValueEnumerable<TKey,TRecord>(
-        this global::Seamless.Collections.Tsavorite.Set<TKey,TRecord> source)
-        where TRecord : global::Seamless.Collections.IRecord<TKey> =>
-        new(new(source??throw new global::System.ArgumentNullException(nameof(source))));
-
-    [return: UnorderedEnumerable]
-    public static ValueEnumerable<TsavoriteParallelHashSetEnumerator<T>,T> AsValueEnumerable<T>(
-        this global::Seamless.Collections.Tsavorite.ParallelHashSet<T> source) =>
-        new(new(source??throw new global::System.ArgumentNullException(nameof(source))));
-
-    [return: UnorderedEnumerable]
-    public static ValueEnumerable<TsavoriteParallelSetEnumerator<TKey,TRecord>,TRecord> AsValueEnumerable<TKey,TRecord>(
-        this global::Seamless.Collections.Tsavorite.ParallelSet<TKey,TRecord> source)
-        where TRecord : global::Seamless.Collections.IRecord<TKey> =>
+    public static ValueEnumerable<PartitionedSetEnumerator<TKey,TRecord,TLock>,TRecord> AsValueEnumerable<TKey,TRecord,TLock>(
+        this global::Seamless.Collections.Partitioned.Set<TKey,TRecord,TLock> source)
+        where TRecord : global::Seamless.Collections.IRecord<TKey> where TLock : struct, global::Seamless.Collections.Partitioned.ILockStrategy =>
         new(new(source??throw new global::System.ArgumentNullException(nameof(source))));
 }

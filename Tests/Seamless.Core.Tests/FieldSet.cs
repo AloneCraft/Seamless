@@ -1010,23 +1010,6 @@ public partial class FieldSet{
     // ---- 保存 ----
     private static readonly FieldSet<int,Line> Lines=[new(300,3),new(-1,1),new(2,2)];
     private static readonly FieldSet<string> Tags=["急ぎ","","贈り物"];
-    [Fact,Trait("Category","Unit")]public void Tsavorite(){
-        using var store=CommonStore.CreateTemporary(new(){MemoryBytes=1L<<28,DiskBytes=1L<<28});
-        using var data=global::Seamless.Collections.Tsavorite.StoreExtensions.CreateTsavoriteSet<int,Order>(store,"orders");
-        using var set=data.Create();
-        var rows=Orders(500);
-        foreach(var row in rows){
-            Assert.True(set.Add(row));
-        }
-        foreach(var row in rows){
-            Assert.True(set.TryGetValue(row.Key,out var found));
-            Assert.Equal(row,found);
-            // 順番を変えて作った同じ集合は、同じ行になる
-            Assert.False(set.Add(row with{Lines=[..row.Lines.Reverse()],Tags=[..row.Tags.Reverse()]}));
-            Assert.Throws<PrimaryKeyViolationException>(()=>set.Add(row with{Lines=row.Lines.Add(new(9_999,9))}));
-        }
-        Assert.Equal(rows.Length,set.Count);
-    }
     [Theory,InlineData(1L<<28,500),InlineData(1L<<20,6_000),Trait("Category","Unit")]public void Partitioned(long memory,int count){
         using var store=CommonStore.CreateTemporary(new(){MemoryBytes=memory,DiskBytes=1L<<30});
         using var data=store.CreatePartitionedSet<int,Order>();

@@ -1,5 +1,3 @@
-using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
 namespace Seamless.Database;
 
 using global::System.Linq;
@@ -7,7 +5,7 @@ using global::System.Linq;
 /// 宣言的データベースコンテナの基底。
 /// 派生 partial クラスの表の宣言と、生成される IReader への拡張メンバー(ビュー・関数)から、
 /// Seamless.Database の source generator がスキーマメタデータと取り込み配線を生成する。
-/// Table 実体は Tsavorite ストアで、<see cref="DatabaseContainerOptions"/> により
+/// Table 実体は独自の保存先(Seamless.Collections.Partitioned)で、<see cref="DatabaseContainerOptions"/> により
 /// メモリ範囲内運用とストレージ利用を切り替える。
 /// </summary>
 public abstract partial class DatabaseContainer:IDisposable {

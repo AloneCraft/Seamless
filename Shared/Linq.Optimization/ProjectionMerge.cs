@@ -16,6 +16,6 @@ namespace Benchmark.Optimization.ProjectionMerge {
     public class Range_start_count:global::Shared.Linq.Optimization.ProjectionMerge.Range;
     public class PersistedInt32:global::Shared.Linq.Optimization.ProjectionMerge.Persisted<int>;
     public class PersistedClassInt32:global::Shared.Linq.Optimization.ProjectionMerge.Persisted<ClassInt32>;
-    public class TsavoriteInt32:global::Shared.Linq.Optimization.ProjectionMerge.Tsavorite<int>;
-    public class TsavoriteClassInt32:global::Shared.Linq.Optimization.ProjectionMerge.Tsavorite<ClassInt32>;
+    public class PartitionedInt32:global::Shared.Linq.Optimization.ProjectionMerge.Partitioned<int>;
+    public class PartitionedClassInt32:global::Shared.Linq.Optimization.ProjectionMerge.Partitioned<ClassInt32>;
 }

@@ -22,29 +22,16 @@
     <ProjectReference Include="../../Tests/Seamless.TestKit/Seamless.TestKit.csproj" />
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="MemoryPack" />
-    <PackageReference Include="Microsoft.Garnet" PrivateAssets="all" ExcludeAssets="all" GeneratePathProperty="true" />
     <PackageReference Include="ZLinq" />
     <PackageReference Include="coverlet.collector" PrivateAssets="all" />
     <Using Include="Common" />
     <Using Include="BenchmarkDotNet.Attributes" />
     <Using Include="Seamless.Collections" />
-    <Using Include="Seamless.Collections.Tsavorite" />
+    <Using Include="Seamless.Collections.Partitioned" />
     <Using Include="Seamless.TestKit" />
     <Using Include="Xunit" />
     <Using Include="ZLinq" />
   </ItemGroup>
   <Import Project="../../Shared/Scalable.Persisted.Collections/Scalable.Persisted.Collections.projitems" Label="Shared" />
-  <Import Project="../../Shared/Scalable.Tsavorite.Collections/Scalable.Tsavorite.Collections.projitems" Label="Shared" />
-  <ItemGroup>
-    <ProjectReference Include="../../Seamless/Tsavorite/Core/Tsavorite.Core.csproj" />
-    <Reference Include="Garnet.common">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Garnet.common.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-    <Reference Include="Tsavorite.devices.AzureStorageDevice">
-      <HintPath>$(PkgMicrosoft_Garnet)/lib/net10.0/Tsavorite.devices.AzureStorageDevice.dll</HintPath>
-      <Private>true</Private>
-    </Reference>
-  </ItemGroup>
-  <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" />
+  <Import Project="../../Shared/Scalable.Partitioned.Collections/Scalable.Partitioned.Collections.projitems" Label="Shared" />
 </Project>

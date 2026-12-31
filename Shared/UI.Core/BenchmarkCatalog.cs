@@ -9,9 +9,9 @@ public sealed record ベンチマークプロジェクト(string 表示名,strin
 public static class ベンチマークカタログ{
     public static IReadOnlyList<ベンチマークプロジェクト>スケーラブルプロジェクト一覧{get;}=[
         new("Scalable.Persisted.Set","Benchmark.Scalable.Persisted.Collections","Shared.Scalable.Persisted.Collections.Set."),
-        new("Scalable.Tsavorite.Set","Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Set."),
+        new("Scalable.Partitioned.Set","Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Set."),
         new("Scalable.Persisted.Dictionary","Benchmark.Scalable.Persisted.Collections","Shared.Scalable.Persisted.Collections.Dictionary."),
-        new("Scalable.Tsavorite.Dictionary","Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Dictionary."),
+        new("Scalable.Partitioned.Dictionary","Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Dictionary."),
         new("Scalable.Persisted.List","Benchmark.Scalable.Persisted.Collections","Shared.Scalable.Persisted.Collections.List."),
     ];
 
@@ -140,7 +140,7 @@ public static class ベンチマークカタログ{
                     ||現在.Name.StartsWith("IEnumerable`",StringComparison.Ordinal)
                     ||現在.Name.StartsWith("List`",StringComparison.Ordinal)
                     ||現在.Name.StartsWith("Persisted`",StringComparison.Ordinal)
-                    ||現在.Name.StartsWith("Tsavorite`",StringComparison.Ordinal)
+                    ||現在.Name.StartsWith("Partitioned`",StringComparison.Ordinal)
                     ||現在.Name=="Range_start_count")) {
                 return 現在;
             }

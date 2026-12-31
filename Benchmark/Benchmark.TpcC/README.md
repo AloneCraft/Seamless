@@ -3,7 +3,7 @@
 TPC-C 由来・非監査・TPC-C の結果と比較不可。
 HammerDB モードは TPROC-C v6.1 の SQL Server 向け規則を再現します。このランナーの速度は検査込みの直列実行の値です。HammerDB の結果でも、公式の性能結果でもありません。
 
-2 変種は TL (Tsavorite / LINQ)、TF (Tsavorite / FLinq) です。既定では両変種に同じ入力を流し、区画数が2以上なら区画1つのシャドーも比較します。
+2 変種は TL (Partitioned / LINQ)、TF (Partitioned / FLinq) です。既定では両変種に同じ入力を流し、区画数が2以上なら区画1つのシャドーも比較します。
 
 ```powershell
 dotnet run -c Release --project Benchmark/Benchmark.TpcC -- describe

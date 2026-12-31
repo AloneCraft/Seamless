@@ -1,5 +1,5 @@
 using PersistedCollections=Seamless.Collections.Persisted;
-using TsavoriteCollections=Seamless.Collections.Tsavorite;
+using PartitionedCollections=Seamless.Collections.Partitioned;
 namespace Benchmark.Tpc.Core;
 /// <summary>索引表を置くキーと値の入れ物。保存先ごとに実装する(LINQ は使わない)。</summary>
 public interface IKeyValueStore<TKey,TValue>:IDisposable
@@ -14,19 +14,19 @@ public interface IKeyValueStore<TKey,TValue>:IDisposable
     /// <summary>生きている項目を順不同で列挙する。</summary>
     IEnumerable<KeyValuePair<TKey,TValue>> Enumerate();
 }
-/// <summary>Tsavorite の辞書に置いた入れ物。</summary>
-public sealed class TsavoriteKeyValueStore<TKey,TValue>:IKeyValueStore<TKey,TValue>,IHandleOwner
+/// <summary>Partitioned の辞書に置いた入れ物。</summary>
+public sealed class PartitionedKeyValueStore<TKey,TValue>:IKeyValueStore<TKey,TValue>,IHandleOwner
     where TKey:unmanaged
     where TValue:unmanaged{
-    private readonly TsavoriteCollections.DictionaryStore<TKey,TValue> data;
-    private TsavoriteCollections.IDictionary<TKey,TValue>? handle;
-    public TsavoriteKeyValueStore(TsavoriteCollections.DictionaryStore<TKey,TValue> data,string name){
+    private readonly PartitionedCollections.DictionaryStore<TKey,TValue> data;
+    private PartitionedCollections.Dictionary<TKey,TValue>? handle;
+    public PartitionedKeyValueStore(PartitionedCollections.DictionaryStore<TKey,TValue> data,string name){
         this.data=data;
         this.Name=name;
         this.handle=data.Create();
     }
     public string Name{get;}
-    private TsavoriteCollections.IDictionary<TKey,TValue> Handle=>this.handle??throw new InvalidOperationException($"{this.Name}: the handle is released.");
+    private PartitionedCollections.Dictionary<TKey,TValue> Handle=>this.handle??throw new InvalidOperationException($"{this.Name}: the handle is released.");
     public bool TryGet(TKey key,out TValue value)=>this.Handle.TryGetValue(key,out value);
     public void Put(TKey key,TValue value){
         this.Handle[key]=value;

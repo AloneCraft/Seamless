@@ -21,7 +21,7 @@ internal static class DatabaseMigration{
     /// <summary>旧ホストの命令。管理情報の行をパイプで返す。</summary>
     internal const string ExportCommand="export-management-for-migration";
     /// <summary>動いた記録など、.NET に縛られる診断の履歴。移さずに、新しい側で最初から取る。</summary>
-    private static readonly string[] Diagnostics=["execution-history-tsavorite-v1","query-trace-tsavorite-v1","resource-heat-v1"];
+    private static readonly string[] Diagnostics=["execution-history-v3","query-trace-v3","resource-heat-v1"];
     /// <summary>新しい管理領域へ写さない物。管理情報と世代は、別に移す。</summary>
     private static readonly string[] Excluded=["system","generations","backups","temporary","removed-generations","management.lock",LocalManagerConnection.FileName,MigrationRecord.FileName,..Diagnostics];
     private static readonly EnumerationOptions AllFiles=new(){RecurseSubdirectories=false,AttributesToSkip=0,IgnoreInaccessible=false};

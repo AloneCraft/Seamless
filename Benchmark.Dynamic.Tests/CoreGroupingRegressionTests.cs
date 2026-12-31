@@ -27,7 +27,7 @@ public sealed class CoreGroupingRegressionTests{
         Assert.Contains("OptimizedLinq_JoinEmptyOuterImpl",suite.ExpandedSource);
         Assert.Contains("OptimizedLinq_CustomFirst",suite.ExpandedSource);
         Assert.Contains("OptimizedLinq_SelectAnonymousOrderBy_Optimized",suite.ExpandedSource);
-        Assert.DoesNotContain("__TsavoriteAnonRecords_",suite.ExpandedSource);
+        Assert.DoesNotContain("__PartitionedAnonRecords_",suite.ExpandedSource);
         foreach(var item in suite.Cases){
             var result=suite.Run(item.ID);
             Assert.True(result.Status=="Passed",result.ID+"\n"+result.Error+"\n"+result.Output);

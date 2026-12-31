@@ -1,7 +1,7 @@
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using Operations=Seamless.Collections.Tsavorite.TsavoriteSetOperations;
+using Operations=Seamless.Collections.SetOperations;
 namespace Seamless.Collections.Partitioned;
 /// <summary>
 /// 重複のない集合。等しいかどうかは、書き出したバイトの列が同じかどうかで決める。
@@ -47,6 +47,7 @@ public class HashSet<T,TLock>:global::System.Collections.Generic.ISet<T>,Seamles
     }
     public bool IsDisposed{get;private set;}
     void ITableHandle.End()=>this.IsDisposed=true;
+    global::Seamless.Execution.IQueryStorageSource ITableHandle.Storage=>this.table;
     public bool IsReadOnly=>false;
     public int Count=>checked((int)this.Table.GetCount(this.usage));
     public long GetLongCount()=>this.Table.GetCount(this.usage);

@@ -1,6 +1,4 @@
-﻿using Seamless.Collections.Tsavorite;
-using Tsavorite.core;
-namespace Seamless.Database.System;
+﻿namespace Seamless.Database.System;
 
 public sealed class SystemTable<TKey,TRecord>:global::System.Collections.Generic.IReadOnlyCollection<TRecord>
     where TKey:struct

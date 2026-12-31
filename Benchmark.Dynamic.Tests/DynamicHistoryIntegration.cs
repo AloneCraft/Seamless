@@ -11,14 +11,14 @@ public sealed class DynamicHistoryIntegration{
     [Theory]
     [InlineData("Memory")]
     [InlineData("Temporary")]
-    public async Task ActualStoreGrowthIsSavedWithLiveMeasurement(string kind){
+    public async Task ActualStoreConditionsAreSavedWithLiveMeasurement(string kind){
         var directory=DynamicDatabase.一時ルートを作成();
         try{
             var databasePath=Path.Combine(directory,"history.db");
-            var ir=CorpusChainBuilder.Build(new("growth-history","test",["Where","Count"]),SourceTarget.SeamlessTsavorite,4096);
-            var request=new WorkerRunRequest("growth-history",Seed256.Parse("42"),1,2,2,4096,OperatorSetMode.Maximum,[SourceTarget.SeamlessTsavorite],
+            var ir=CorpusChainBuilder.Build(new("store-history","test",["Where","Count"]),SourceTarget.SeamlessPartitioned,4096);
+            var request=new WorkerRunRequest("store-history",Seed256.Parse("42"),1,2,2,4096,OperatorSetMode.Maximum,[SourceTarget.SeamlessPartitioned],
                 new("test",0,1,0,1),RandomQueryGenerator.GeneratorVersion,QueryCapabilityProfile.CurrentProfileVersion.ToString(),BuiltInOperatorCatalog.OperatorSetVersion.ToString(),StorageSettings:new(Kind:kind));
-            var completed=await new DynamicWorkerExecutionRunner().ExecuteAsync(request,ir,0,SourceTarget.SeamlessTsavorite,0,CancellationToken.None);
+            var completed=await new DynamicWorkerExecutionRunner().ExecuteAsync(request,ir,0,SourceTarget.SeamlessPartitioned,0,CancellationToken.None);
             Assert.True(completed.Status==WorkerExecutionStatus.Succeeded,completed.DiagnosticsJson);
             await using(var recorder=new DynamicHistoryRecorder(databasePath)){
                 await recorder.BeginAsync(request);
@@ -26,18 +26,14 @@ public sealed class DynamicHistoryIntegration{
                 await recorder.CompleteAsync("Completed");
             }
             var repository=new BenchmarkRepository(new BenchmarkDatabase(databasePath));
-            var changes=repository.GetChanges(request.RunId);
-            Assert.NotEmpty(changes);
-            Assert.Contains(changes,change=>change.Applied&&change.TransitionNanoseconds>=0);
-            Assert.All(changes,change=>Assert.Equal(request.RunId,change.RunID));
             var measurements=repository.GetMeasurements(request.RunId);
             Assert.Equal(4,measurements.Count);
             Assert.All(measurements,measurement=>Assert.Equal(kind,measurement.Conditions.StoreKind));
             string? storageDirectory=null;
             if(kind=="Temporary"){storageDirectory=Path.GetTempPath();}
             Assert.All(measurements,measurement=>Assert.Equal(Seamless.Execution.ProfileEnvironment.Storage(storageDirectory),measurement.Conditions.StorageKey));
-            var parameters=System.Text.Json.JsonSerializer.Deserialize<ProfileParameters>(measurements[0].Conditions.ParametersJSON)!;
-            Assert.Equal(64,parameters.Initial!.IndexBytes);Assert.True(parameters.Effective.IndexBytes>64);
+            // Partitioned には調整する設定がないので、設定なしと記録する。
+            Assert.All(measurements,measurement=>Assert.Equal("{}",measurement.Conditions.ParametersJSON));
         }finally{Directory.Delete(directory,true);}
     }
     [Fact]

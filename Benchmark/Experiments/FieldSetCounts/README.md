@@ -31,11 +31,11 @@ dotnet build Benchmark/Experiments/Experiments.csproj -c Release -p:ExperimentMo
 ```
 
 ```bash
-dotnet Benchmark/Experiments/bin/FieldSetCounts/Release/net10.0/FieldSetCounts.dll partitioned fixed 64 524288 7 80
-dotnet Benchmark/Experiments/bin/FieldSetCounts/Release/net10.0/FieldSetCounts.dll partitioned fixed 64 524288 1 1 保存先の空のフォルダー
+dotnet Benchmark/Experiments/bin/FieldSetCounts/Release/net10.0/FieldSetCounts.dll fixed 64 524288 7 80
+dotnet Benchmark/Experiments/bin/FieldSetCounts/Release/net10.0/FieldSetCounts.dll fixed 64 524288 1 1 保存先の空のフォルダー
 ```
 
-引数は順に、保存先（`partitioned` か `tsavorite`）、行（`fixed` か `text`）、親1件あたりの子の件数、子の総数、回数、1回の測定の時間（ミリ秒）。フォルダーを足すと、保存の大きさだけを測る。
+引数は順に、行（`fixed` か `text`）、親1件あたりの子の件数、子の総数、回数、1回の測定の時間（ミリ秒）。フォルダーを足すと、保存の大きさだけを測る。
 
 ## 条件
 
@@ -44,7 +44,7 @@ dotnet Benchmark/Experiments/bin/FieldSetCounts/Release/net10.0/FieldSetCounts.d
 - 4論理CPUの Linux、.NET 10。**ほかの担当のビルドが同じ機械で動いていた。** 測定の開始時の負荷平均は1.5〜4.1。時間の値そのものより、比を見る。
 - 行内と別の表は、同じプロセスの中で続けて測り、順番は毎回混ぜた。慣らしの1回を捨て、7回の中央値と最小〜最大を出す。
 - 全体を2回通して測った。追加を除く比154個のうち141個は、2回の差が1.2倍以内。追加は2回目で測り方を直したので、下の表は全部2回目の値。
-- Tsavorite の索引は件数の4分の1のバケット、ページは4 MB、メモリのログは512 MB にした。
+- 比べた Tsavorite 版（2026-12-31 に製品から削除。コードも残していない）の索引は件数の4分の1のバケット、ページは4 MB、メモリのログは512 MB にした。
 
 ## 目安
 

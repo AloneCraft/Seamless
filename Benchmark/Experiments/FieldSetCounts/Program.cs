@@ -1,22 +1,19 @@
 using System.Diagnostics;
-using System.Numerics;
 using MemoryPack;
 using Seamless.Collections;
 using Seamless.Collections.Partitioned;
-using Seamless.Collections.Tsavorite;
 using Seamless.Execution;
 using Store=Seamless.Execution.Store;
 // 親の行の FieldSet に子の行を入れる場合と、子の行を別の表に置く場合を、同じプロセスで交互に測る。
-// 引数: partitioned|tsavorite fixed|text 親1件あたりの子の件数 子の総数 回数 1回の測定の時間(ミリ秒) [保存の大きさを測るフォルダー]
-if(args.Length!=6&&args.Length!=7){
-    Console.WriteLine("usage: FieldSetCounts partitioned|tsavorite fixed|text count total rounds milliseconds [directory]");
+// 引数: fixed|text 親1件あたりの子の件数 子の総数 回数 1回の測定の時間(ミリ秒) [保存の大きさを測るフォルダー]
+if(args.Length!=5&&args.Length!=6){
+    Console.WriteLine("usage: FieldSetCounts fixed|text count total rounds milliseconds [directory]");
     return 1;
 }
-var settings=new Settings(args[0],args[1],int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]),int.Parse(args[5]));
+var settings=new Settings("partitioned",args[0],int.Parse(args[1]),int.Parse(args[2]),int.Parse(args[3]),int.Parse(args[4]));
 var directory="";
-if(args.Length==7){
-    directory=args[6];
-}else{
+if(args.Length==6){
+    directory=args[5];
 }
 switch(settings.Shape){
     case "fixed":
@@ -33,59 +30,33 @@ return 0;
 void Run<TLine>() where TLine:struct,ILine<TLine>{
     if(directory.Length==0){
         using var store=Store.CreateTemporary(new(){MemoryBytes=6L<<30,DiskBytes=8L<<30});
-        if(settings.Store=="partitioned"){
-            using var parentData=store.CreatePartitioned<int,Parent<TLine>>("parents",settings.Parents);
-            using var emptyData=store.CreatePartitioned<int,Parent<TLine>>("empties",settings.Parents);
-            using var childData=store.CreatePartitioned<long,TLine>("children",settings.Total);
-            using var parents=parentData.Create();
-            using var empties=emptyData.Create();
-            using var children=childData.Create();
-            Measure<TLine,PartitionedTable<int,Parent<TLine>>,PartitionedTable<long,TLine>>(new PartitionedTable<int,Parent<TLine>>(parents),new PartitionedTable<int,Parent<TLine>>(empties),new PartitionedTable<long,TLine>(children));
-        }else{
-            using var parentData=store.CreateTsavorite<int,Parent<TLine>>("parents",Tuning(settings.Parents),settings.Parents);
-            using var emptyData=store.CreateTsavorite<int,Parent<TLine>>("empties",Tuning(settings.Parents),settings.Parents);
-            using var childData=store.CreateTsavorite<long,TLine>("children",Tuning(settings.Total),settings.Total);
-            using var parents=parentData.Create();
-            using var empties=emptyData.Create();
-            using var children=childData.Create();
-            Measure<TLine,TsavoriteTable<int,Parent<TLine>>,TsavoriteTable<long,TLine>>(new TsavoriteTable<int,Parent<TLine>>(parents),new TsavoriteTable<int,Parent<TLine>>(empties),new TsavoriteTable<long,TLine>(children));
-        }
+        using var parentData=store.CreatePartitioned<int,Parent<TLine>>("parents",settings.Parents);
+        using var emptyData=store.CreatePartitioned<int,Parent<TLine>>("empties",settings.Parents);
+        using var childData=store.CreatePartitioned<long,TLine>("children",settings.Total);
+        using var parents=parentData.Create();
+        using var empties=emptyData.Create();
+        using var children=childData.Create();
+        Measure<TLine,PartitionedTable<int,Parent<TLine>>,PartitionedTable<long,TLine>>(new PartitionedTable<int,Parent<TLine>>(parents),new PartitionedTable<int,Parent<TLine>>(empties),new PartitionedTable<long,TLine>(children));
     }else{
         var field=Size<TLine>(Path.Combine(directory,"field"),false);
         var separate=Size<TLine>(Path.Combine(directory,"separate"),true);
         Console.WriteLine($"SIZE\t{settings.Store}\t{settings.Shape}\t{settings.Count}\t{(double)field/settings.Total:F1}\t{(double)separate/settings.Total:F1}");
     }
 }
-// 索引は、件数の4分の1のバケット(1つ64バイト)。ログは溢れない大きさにする。4,096件の行も1ページに入る大きさにする。
-TsavoriteTuning Tuning(int entries)=>new(){IndexSize=(long)BitOperations.RoundUpToPowerOf2((uint)Math.Max(1,entries/4))*64,PageSize=1<<22,SegmentSize=1<<28,LogMemorySize=1<<29};
 // 同じ中身を保存して、保存先のフォルダーの大きさを返す
 long Size<TLine>(string path,bool separate) where TLine:struct,ILine<TLine>{
     var parentName="parents";
     using(var store=Store.Open(path,new(){MemoryBytes=6L<<30,DiskBytes=8L<<30})){
-        if(settings.Store=="partitioned"){
-            using var parentData=store.CreatePartitioned<int,Parent<TLine>>(parentName,settings.Parents);
-            using var parents=parentData.Create();
-            if(separate){
-                using var childData=store.CreatePartitioned<long,TLine>("children",settings.Total);
-                using var children=childData.Create();
-                FillSeparate<TLine,PartitionedTable<int,Parent<TLine>>,PartitionedTable<long,TLine>>(new PartitionedTable<int,Parent<TLine>>(parents),new PartitionedTable<long,TLine>(children));
-                store.Save();
-            }else{
-                FillField<TLine,PartitionedTable<int,Parent<TLine>>>(new(parents));
-                store.Save();
-            }
+        using var parentData=store.CreatePartitioned<int,Parent<TLine>>(parentName,settings.Parents);
+        using var parents=parentData.Create();
+        if(separate){
+            using var childData=store.CreatePartitioned<long,TLine>("children",settings.Total);
+            using var children=childData.Create();
+            FillSeparate<TLine,PartitionedTable<int,Parent<TLine>>,PartitionedTable<long,TLine>>(new PartitionedTable<int,Parent<TLine>>(parents),new PartitionedTable<long,TLine>(children));
+            store.Save();
         }else{
-            using var parentData=store.CreateTsavorite<int,Parent<TLine>>(parentName,Tuning(settings.Parents),settings.Parents);
-            using var parents=parentData.Create();
-            if(separate){
-                using var childData=store.CreateTsavorite<long,TLine>("children",Tuning(settings.Total),settings.Total);
-                using var children=childData.Create();
-                FillSeparate<TLine,TsavoriteTable<int,Parent<TLine>>,TsavoriteTable<long,TLine>>(new TsavoriteTable<int,Parent<TLine>>(parents),new TsavoriteTable<long,TLine>(children));
-                store.Save();
-            }else{
-                FillField<TLine,TsavoriteTable<int,Parent<TLine>>>(new(parents));
-                store.Save();
-            }
+            FillField<TLine,PartitionedTable<int,Parent<TLine>>>(new(parents));
+            store.Save();
         }
     }
     var bytes=new DirectoryInfo(path).EnumerateFiles("*",SearchOption.AllDirectories).Sum(static f=>f.Length);
@@ -357,21 +328,6 @@ internal readonly struct PartitionedTable<TKey,TValue>(Seamless.Collections.Part
     public void Remove(TKey key)=>table.Remove(key);
     public bool HasBatch{get=>true;}
     public void TryGetMany(TKey[] keys,TValue[] values,bool[] found)=>table.TryGetValues(keys,values,found);
-    public long Sum<TSummed>() where TSummed:ISummed<TValue>{
-        var sum=0L;
-        foreach(var pair in table){
-            sum+=TSummed.Sum(pair.Value);
-        }
-        return sum;
-    }
-}
-internal readonly struct TsavoriteTable<TKey,TValue>(Seamless.Collections.Tsavorite.IDictionary<TKey,TValue> table):ITable<TKey,TValue>{
-    public bool TryGet(TKey key,out TValue value)=>table.TryGetValue(key,out value!);
-    public void Set(TKey key,TValue value)=>table[key]=value;
-    public void Add(TKey key,TValue value)=>table.Add(key,value);
-    public void Remove(TKey key)=>table.Remove(key);
-    public bool HasBatch{get=>false;}
-    public void TryGetMany(TKey[] keys,TValue[] values,bool[] found)=>throw new NotSupportedException();
     public long Sum<TSummed>() where TSummed:ISummed<TValue>{
         var sum=0L;
         foreach(var pair in table){

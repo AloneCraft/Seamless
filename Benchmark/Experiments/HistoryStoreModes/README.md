@@ -1,5 +1,7 @@
 # 履歴保存方式の小規模比較
 
+この文書は履歴。Tsavorite を製品から削除したので（2026-12-31）、比較のコードと台本も消した。下の流し方は、いまは使えない。
+
 現行の`HistoryStore`と、Tsavoriteのhead索引＋専用追記arenaを比較する独立したprototype。製品の共通取引、WAL、Gateway、Native、FLinqの保存先を切り替える機能ではない。単体appendの時間を業務commitの時間とは呼ばない。
 
 ## `hlog` のメモリマップ比較

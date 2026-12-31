@@ -10,7 +10,7 @@ internal enum SourceKind {
     IEnumerable,
     Range,
     Persisted,
-    Tsavorite,
+    Partitioned,
     Unknown,
 }
 
@@ -546,8 +546,8 @@ internal sealed class IlAuditor(MetadataCatalog catalog) {
         if(name.StartsWith("Benchmark.Persisted.",StringComparison.Ordinal)) {
             return SourceKind.Persisted;
         }
-        if(name.StartsWith("Benchmark.Tsavorite.",StringComparison.Ordinal)) {
-            return SourceKind.Tsavorite;
+        if(name.StartsWith("Benchmark.Partitioned.",StringComparison.Ordinal)) {
+            return SourceKind.Partitioned;
         }
         if(name.StartsWith("Benchmark.System.",StringComparison.Ordinal)) {
             return SourceKind.Array;
@@ -567,8 +567,8 @@ internal sealed class IlAuditor(MetadataCatalog catalog) {
                     return SourceKind.Range;
                 case "Persisted`1":
                     return SourceKind.Persisted;
-                case "Tsavorite`1":
-                    return SourceKind.Tsavorite;
+                case "Partitioned`1":
+                    return SourceKind.Partitioned;
             }
             current=type.GetDeclaringType();
         }

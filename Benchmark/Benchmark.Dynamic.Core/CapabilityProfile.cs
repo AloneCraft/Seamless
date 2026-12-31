@@ -17,7 +17,7 @@ public enum SourceRootRoute{
     Range,
     List,
     PersistedSet,
-    TsavoriteHashSet,
+    PartitionedHashSet,
     ZLinqFromArray,
     ZLinqFromEnumerable,
     ZLinqFromList,
@@ -100,7 +100,7 @@ public static class QueryCapabilityProfiles{
 
     /// <summary>
     /// その Source でその要素型を使えるか。int 以外の要素型は、配列・List・IEnumerable だけ。
-    /// Range は int だけ、永続系(Persisted・Tsavorite)は int 以外の保存を確かめていないので対象外。
+    /// Range は int だけ、永続系(Persisted・Partitioned)は int 以外の保存を確かめていないので対象外。
     /// </summary>
     public static bool SupportsElementType(SourceTarget sourceTarget,QueryElementType elementType){
         return elementType==QueryElementType.Int
@@ -173,7 +173,7 @@ public static class QueryCapabilityProfiles{
 
     private static QueryCapabilityProfile CreateProfile(SourceTarget target){
         var sourceKind=target.GetSourceKind();
-        var isProvider=sourceKind is SourceKind.Persisted or SourceKind.Tsavorite;
+        var isProvider=sourceKind is SourceKind.Persisted or SourceKind.Partitioned;
         var operators=new List<OperatorCapability>();
         foreach(var descriptor in BuiltInOperatorCatalog.All){
             var paths=new List<OperatorPathCapability>();
@@ -258,15 +258,15 @@ public static class QueryCapabilityProfiles{
                 SourceKind.Range=>SourceRootRoute.Range,
                 SourceKind.List=>SourceRootRoute.List,
                 SourceKind.Persisted=>SourceRootRoute.PersistedSet,
-                SourceKind.Tsavorite=>SourceRootRoute.TsavoriteHashSet,
+                SourceKind.Partitioned=>SourceRootRoute.PartitionedHashSet,
                 _=>throw new ArgumentOutOfRangeException(nameof(target)),
             };
             return new(path,systemRoot,LinqBindingTarget.SystemLinq,"System.Linq.Enumerable",false,false);
         }
-        var preservesProviderRoot=target.GetFamily()==SourceFamily.Seamless&&target.GetSourceKind() is SourceKind.Persisted or SourceKind.Tsavorite;
+        var preservesProviderRoot=target.GetFamily()==SourceFamily.Seamless&&target.GetSourceKind() is SourceKind.Persisted or SourceKind.Partitioned;
         SourceRootRoute flinqRoot;
         if(preservesProviderRoot){
-            flinqRoot=target.GetSourceKind()==SourceKind.Persisted?SourceRootRoute.PersistedSet:SourceRootRoute.TsavoriteHashSet;
+            flinqRoot=target.GetSourceKind()==SourceKind.Persisted?SourceRootRoute.PersistedSet:SourceRootRoute.PartitionedHashSet;
         }else{
             flinqRoot=target.GetSourceKind() switch{
                 SourceKind.Array=>SourceRootRoute.Array,

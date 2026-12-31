@@ -92,11 +92,6 @@ if($scalable -and $effectiveArguments.Contains('run')){
     $request | ConvertTo-Json -Depth 100 | Set-Content -LiteralPath $copy -Encoding utf8
     $effectiveArguments[$requestIndex+1]=$copy
 }
-$sweep=@($effectiveArguments | Where-Object { [IO.Path]::GetFileName($_) -match '^Benchmark\.Tsavorite\.ParameterSweep\.Headless\.(dll|csproj)$' }).Count -gt 0
-if($sweep -and -not $effectiveArguments.Contains('--working')){
-    $effectiveArguments.Add('--working')
-    $effectiveArguments.Add((Join-Path $testDirectory 'ParameterSweep'))
-}
 $start=[Diagnostics.ProcessStartInfo]::new('dotnet')
 $start.WorkingDirectory=$root
 $start.UseShellExecute=$false

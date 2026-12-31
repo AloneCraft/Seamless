@@ -5,7 +5,7 @@ using System.Linq;
 using System.Text.Json.Nodes;
 using MemoryPack;
 using Seamless.Collections;
-using Seamless.Collections.Tsavorite;
+using Seamless.Collections.Partitioned;
 using Xunit;
 using RowShapeType=Seamless.Collections.RowShape;
 using StoreType=Seamless.Execution.Store;
@@ -25,7 +25,7 @@ public sealed partial class SavedFormat{
     public readonly record struct Changed(byte Flag,int Value,DateTimeOffset At,decimal? Price);
     [MemoryPackable]public readonly partial record struct Address(string? City,int Number);
     [MemoryPackable]public sealed partial record Tree(int Id,Tree? Left,Tree?[]? Others);
-    [MemoryPackable]public readonly partial record struct Rich(int Id,string? Name,Address Home,Tree? Tree,DateTimeOffset? At,FieldSet<int> Numbers,List<string>? Texts,Dictionary<string,int>? Counts,Guid[]? Marks,Uri? Unknown);
+    [MemoryPackable]public readonly partial record struct Rich(int Id,string? Name,Address Home,Tree? Tree,DateTimeOffset? At,FieldSet<int> Numbers,List<string>? Texts,System.Collections.Generic.Dictionary<string,int>? Counts,Guid[]? Marks,Uri? Unknown);
     [Fact,Trait("Category","Integration")]public void Check(){
         WithStore(directory=>{
             //記録する内容
@@ -132,17 +132,17 @@ public sealed partial class SavedFormat{
             Assert.Contains("見本の値 2",RefuseUnchanged(directory,()=>StoreType.CheckSaved(directory,Shape)));
             Assert.Contains("MemoryPack 1.21.0",RefuseUnchanged(directory,()=>{
                 using var store=StoreType.Open(directory);
-                store.CreateTsavorite<int,Rich>("rich");
+                store.CreatePartitioned<int,Rich>("rich");
             }));
         });
         WithStore(directory=>{
             //行の型が違う。列は並んだ順の番号で見分けるので、名前だけの違いは読める
             Assert.Contains("列 Value が System.Int64",RefuseUnchanged(directory,()=>{
                 using var store=StoreType.Open(directory);
-                store.CreateTsavorite<byte,Changed>("plain");
+                store.CreatePartitioned<byte,Changed>("plain");
             }));
             using(var store=StoreType.Open(directory)){
-                using var rows=store.CreateTsavoriteSet<byte,Renamed>("plain").Create();
+                using var rows=store.CreatePartitionedSet<byte,Renamed>("plain").Create();
                 Assert.True(rows.TryGetValue(1,out var found));
                 Assert.Equal(5,found.Second);
             }
@@ -160,11 +160,11 @@ public sealed partial class SavedFormat{
                     CheckData(store);
                     Assert.Empty(store.Unverified);
                     //保存にない名前は、空の表として作らずに断る
-                    Assert.Contains("'other' はありません",Assert.Throws<InvalidDataException>(()=>store.CreateTsavoriteSet<byte,Plain>("other")).Message);
+                    Assert.Contains("'other' はありません",Assert.Throws<InvalidDataException>(()=>store.CreatePartitionedSet<byte,Plain>("other")).Message);
                 }
                 using(var store=OpenCopy()){
                     //写しの中だけが変わり、保存はできない
-                    using var plain=store.CreateTsavoriteSet<byte,Plain>("plain").Create();
+                    using var plain=store.CreatePartitionedSet<byte,Plain>("plain").Create();
                     Assert.True(plain.Add(PlainRow with{Flag=2}));
                     Assert.Throws<NotSupportedException>(()=>store.Save());
                 }
@@ -203,13 +203,13 @@ public sealed partial class SavedFormat{
                 //行の形と見本の違いは、読むときも断る
                 Assert.Contains("列 Value が System.Int64",RefuseUnchanged(directory,()=>{
                     using var store=OpenCopy();
-                    store.CreateTsavorite<byte,Changed>("plain");
+                    store.CreatePartitioned<byte,Changed>("plain");
                 }));
                 //表のフォルダーがなければ、空の表として作らずに断る
                 Directory.Delete(Path.Combine(directory,"data","plain"),true);
                 Assert.Contains($"フォルダーがありません。場所: {directory}",RefuseUnchanged(directory,()=>{
                     using var store=OpenCopy();
-                    store.CreateTsavoriteSet<byte,Plain>("plain");
+                    store.CreatePartitionedSet<byte,Plain>("plain");
                 }));
                 Edit(directory,static root=>root["Saved"]!["Number"]=3);
                 Assert.Contains("保存形式は 3",RefuseUnchanged(directory,()=>OpenCopy()));
@@ -294,18 +294,18 @@ public sealed partial class SavedFormat{
     }
     private static RowShapeType? Shape(string name){
         if(name=="plain"){
-            return RowShapeType.Of<byte,Plain>();
+            return StoredShape.OfSet<byte,Plain>();
         }else{
-            return RowShapeType.Of<int,Rich>();
+            return StoredShape.OfDictionary<int,Rich>();
         }
     }
     private static readonly Plain PlainRow=new(1,5,new DateTimeOffset(2026,12,26,0,0,0,TimeSpan.FromHours(-5)),1.5m);
     private static readonly Rich RichRow=new(1,"名前",new("市",2),null,null,[1,2],["a"],null,null,null);
     private static void CheckData(StoreType store){
-        using var plain=store.CreateTsavoriteSet<byte,Plain>("plain").Create();
+        using var plain=store.CreatePartitionedSet<byte,Plain>("plain").Create();
         Assert.True(plain.TryGetValue(1,out var found));
         Assert.Equal(PlainRow,found);
-        using var rich=store.CreateTsavorite<int,Rich>("rich").Create();
+        using var rich=store.CreatePartitioned<int,Rich>("rich").Create();
         Assert.True(rich.TryGetValue(1,out var other));
         Assert.Equal((RichRow.Name,RichRow.Home,RichRow.Numbers),(other.Name,other.Home,other.Numbers));
     }
@@ -314,10 +314,10 @@ public sealed partial class SavedFormat{
         try{
             var directory=Path.Combine(root,"app");
             using(var store=StoreType.Open(directory)){
-                using(var plain=store.CreateTsavoriteSet<byte,Plain>("plain").Create()){
+                using(var plain=store.CreatePartitionedSet<byte,Plain>("plain").Create()){
                     plain.Add(PlainRow);
                 }
-                using(var rich=store.CreateTsavorite<int,Rich>("rich").Create()){
+                using(var rich=store.CreatePartitioned<int,Rich>("rich").Create()){
                     rich.Add(1,RichRow);
                 }
                 store.Save();

@@ -1557,7 +1557,7 @@ public sealed partial class FLinqIncrementalGenerator {
         switch(fragment){
             case BlockFunc block:
                 var body=SyntaxFactory.ParseStatement("{"+block.BlockBody+"}",options:GeneratedExpressionParseOptions);
-                var results=body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Where(static assignment=>assignment.Left is IdentifierNameSyntax{Identifier.ValueText:"__Tsavorite_DEST__"}).Select(static assignment=>assignment.Right).ToArray();
+                var results=body.DescendantNodes().OfType<AssignmentExpressionSyntax>().Where(static assignment=>assignment.Left is IdentifierNameSyntax{Identifier.ValueText:"__FLinq_DEST__"}).Select(static assignment=>assignment.Right).ToArray();
                 var text=Rewrite(body,results,plan).ToFullString();
                 block.BlockBody=text.Substring(1,text.Length-2);
                 break;
@@ -1749,7 +1749,7 @@ public sealed partial class FLinqIncrementalGenerator {
                 fragment=lambdaBlockFunc;
                 if(sharesOuterVariable){
                     fragment=RenderMappedDelegate(fragment,"{"+System.Text.RegularExpressions.Regex.Replace(
-                        System.Text.RegularExpressions.Regex.Replace(lambdaBlockFunc.BlockBody,@"__Tsavorite_DEST__\s*=","return "),@"goto\s+__Tsavorite_LABEL__\s*;","")+"}",ref uniqueNumber);
+                        System.Text.RegularExpressions.Regex.Replace(lambdaBlockFunc.BlockBody,@"__FLinq_DEST__\s*=","return "),@"goto\s+__FLinq_LABEL__\s*;","")+"}",ref uniqueNumber);
                 }else{
                 }
                 return true;
@@ -3119,18 +3119,6 @@ public sealed partial class FLinqIncrementalGenerator {
         if(IsPartitionedSetType(expressionType,out _)) {
             return new PartitionedSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
         }
-        if(IsTsavoriteParallelSetType(expressionType,out _)) {
-            return new TsavoriteParallelSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
-        }
-        if(IsTsavoriteParallelHashSetType(expressionType,out _)) {
-            return new TsavoriteParallelHashSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
-        }
-        if(IsTsavoriteConcreteSetType(expressionType,out _)) {
-            return new TsavoriteSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
-        }
-        if(IsTsavoriteConcreteHashSetType(expressionType,out _)) {
-            return new TsavoriteHashSetRoot(number,sourceExpression,elementTypeName,enumeratorTypeName);
-        }
         if(IsPersistedConcreteListType(expressionType,out _)) {
             return new RandomAccessListRoot(number,sourceExpression,elementTypeName);
         }
@@ -3309,7 +3297,7 @@ public sealed partial class FLinqIncrementalGenerator {
     }
 
     // 複数文ブロック本体（try-catch 含む）を文インライン展開する BlockFunc を構築する。
-    // return 文は __Tsavorite_DEST__ への代入 + goto __Tsavorite_LABEL__ へ書き換える。
+    // return 文は __FLinq_DEST__ への代入 + goto __FLinq_LABEL__ へ書き換える。
     private bool TryBuildBlockFunc(
         BlockSyntax block,
         IReadOnlyList<string> parameters,
@@ -3410,7 +3398,7 @@ public sealed partial class FLinqIncrementalGenerator {
         return true;
     }
 
-    // ブロック本体内の return 文を __Tsavorite_DEST__ = (expr); goto __Tsavorite_LABEL__; へ書き換える。
+    // ブロック本体内の return 文を __FLinq_DEST__ = (expr); goto __FLinq_LABEL__; へ書き換える。
     // ネストした lambda / 匿名メソッド / local function の return は対象外（中へ降りない）。
     private sealed class ReturnToResultRewriter(
         SemanticModel? semanticModel,
@@ -3469,8 +3457,8 @@ public sealed partial class FLinqIncrementalGenerator {
                     : NormalizeGeneratedExpressionText(expr.ToString())
                 : null;
             var statementText = returnExpression is not null
-                ? $"{{ __Tsavorite_DEST__ = ({returnExpression}); goto __Tsavorite_LABEL__; }}"
-                : "{ goto __Tsavorite_LABEL__; }";
+                ? $"{{ __FLinq_DEST__ = ({returnExpression}); goto __FLinq_LABEL__; }}"
+                : "{ goto __FLinq_LABEL__; }";
             return SyntaxFactory.ParseStatement(statementText);
         }
 

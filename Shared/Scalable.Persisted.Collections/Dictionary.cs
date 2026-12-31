@@ -1,22 +1,22 @@
 namespace Shared.Scalable.Persisted.Collections.Dictionary;
 
 public class DictionaryStringString
-    :PersistedSerializedDictionaryScalable<ManagedStoreDictionaryStrategy<StringDictTypeProvider,StringDictTypeProvider,string,string>,string,string>;
+    :PersistedSerializedDictionaryScalable<DictionaryStrategy<StringDictTypeProvider,StringDictTypeProvider,string,string>,string,string>;
 
 public class DictionaryStringInt32
-    :PersistedSerializedDictionaryScalable<UnmanagedValueDictionaryStrategy<StringDictTypeProvider,IntDictTypeProvider,string,int>,string,int>;
+    :PersistedSerializedDictionaryScalable<DictionaryStrategy<StringDictTypeProvider,IntDictTypeProvider,string,int>,string,int>;
 
 public class DictionaryInt32String
-    :PersistedSerializedDictionaryScalable<UnmanagedKeyDictionaryStrategy<IntDictTypeProvider,StringDictTypeProvider,int,string>,int,string>;
+    :PersistedSerializedDictionaryScalable<DictionaryStrategy<IntDictTypeProvider,StringDictTypeProvider,int,string>,int,string>;
 
 public class DictionaryInt32Int32
-    :PersistedBlittableDictionaryScalable<UnmanagedStoreDictionaryStrategy<IntDictTypeProvider,IntDictTypeProvider,int,int>,int,int>;
+    :PersistedBlittableDictionaryScalable<DictionaryStrategy<IntDictTypeProvider,IntDictTypeProvider,int,int>,int,int>;
 
 public class DictionaryUnmanagedStructUnmanagedStruct
-    :PersistedBlittableDictionaryScalable<UnmanagedStoreDictionaryStrategy<UnmanagedStructDictTypeProvider,UnmanagedStructDictTypeProvider,UnmanagedStruct,UnmanagedStruct>,UnmanagedStruct,UnmanagedStruct>;
+    :PersistedBlittableDictionaryScalable<DictionaryStrategy<UnmanagedStructDictTypeProvider,UnmanagedStructDictTypeProvider,UnmanagedStruct,UnmanagedStruct>,UnmanagedStruct,UnmanagedStruct>;
 
 public class DictionaryManagedStructManagedStruct
-    :PersistedSerializedDictionaryScalable<ManagedStoreDictionaryStrategy<ManagedStructDictTypeProvider,ManagedStructDictTypeProvider,ManagedStruct,ManagedStruct>,ManagedStruct,ManagedStruct>;
+    :PersistedSerializedDictionaryScalable<DictionaryStrategy<ManagedStructDictTypeProvider,ManagedStructDictTypeProvider,ManagedStruct,ManagedStruct>,ManagedStruct,ManagedStruct>;
 
 public class DictionaryManagedClassManagedClass
-    :PersistedSerializedDictionaryScalable<ManagedStoreDictionaryStrategy<ManagedClassDictTypeProvider,ManagedClassDictTypeProvider,ManagedClass,ManagedClass>,ManagedClass,ManagedClass>;
+    :PersistedSerializedDictionaryScalable<DictionaryStrategy<ManagedClassDictTypeProvider,ManagedClassDictTypeProvider,ManagedClass,ManagedClass>,ManagedClass,ManagedClass>;

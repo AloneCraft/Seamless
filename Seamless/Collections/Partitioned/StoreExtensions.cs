@@ -34,7 +34,7 @@ public sealed class DictionaryStore<TKey,TValue>:IDisposable{
     public void Dispose()=>this.table.Dispose();
 }
 /// <summary>
-/// 共通ストア(<see cref="Store"/>)から、独自の保存先のコレクションを作る。使い方は Tsavorite 版と同じ。
+/// 共通ストア(<see cref="Store"/>)から、独自の保存先のコレクションを作る。
 /// 行はメモリに置き、ストアのメモリの上限に達したら、使っていない行から一時ファイルへ移す。メモリだけのストアでは、上限で例外になる。
 /// <c>prefetch</c> は、まとめて引くときにメモリの先読みを使うかの設定。<c>index</c> は索引の置き場所で、1人で使う表だけで選べる。
 /// 錠の型を渡すと、複数のスレッドから使える表になる。
@@ -43,13 +43,13 @@ public sealed class DictionaryStore<TKey,TValue>:IDisposable{
 /// 複数の人が使う表は、保存している間、読む人も書く人も待たせる。1人で使う表は、使っているスレッドから保存する。
 /// </summary>
 public static class StoreExtensions{
-    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>CreatePartitioned<TKey,TValue>(store,TemporaryName(),expectedCount,prefetch,index);
+    public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>CreatePartitioned<TKey,TValue>(store,TemporaryName(store),expectedCount,prefetch,index);
     public static DictionaryStore<TKey,TValue> CreatePartitioned<TKey,TValue>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>
         new(CreateTable<TKey,TValue,global::System.Collections.Generic.KeyValuePair<TKey,TValue>,PairRow<TKey,TValue>,SingleUser>(store,name,expectedCount,prefetch,index:index));
-    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>CreatePartitionedHashSet<T>(store,TemporaryName(),expectedCount,prefetch,index);
+    public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>CreatePartitionedHashSet<T>(store,TemporaryName(store),expectedCount,prefetch,index);
     public static HashSetStore<T> CreatePartitionedHashSet<T>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory)=>new(CreateTable<T,T,T,WholeKeyRow<T>,SingleUser>(store,name,expectedCount,prefetch,index:index));
     public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory) where TRecord:IRecord<TKey>{
-        return CreatePartitionedSet<TKey,TRecord>(store,TemporaryName(),expectedCount,prefetch,index);
+        return CreatePartitionedSet<TKey,TRecord>(store,TemporaryName(store),expectedCount,prefetch,index);
     }
     public static SetStore<TKey,TRecord> CreatePartitionedSet<TKey,TRecord>(this Store store,string name,long expectedCount=0,PrefetchMode prefetch=PrefetchMode.Auto,IndexPlacement index=IndexPlacement.Memory) where TRecord:IRecord<TKey>{
         return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser>(store,name,expectedCount,prefetch,index:index));
@@ -66,7 +66,14 @@ public static class StoreExtensions{
     /// <summary>過去の時点を読める辞書を作る。行の形は <paramref name="schemaIdentity"/> で区別する。</summary>
     public static HistoryStore CreatePartitionedHistory(this Store store,string name,string schemaIdentity,int pageBytes=4096)=>
         HistoryStore.Create(store,name,schemaIdentity,pageBytes);
-    private static string TemporaryName()=>"work-"+Guid.NewGuid().ToString("N");
+    private static string TemporaryName(Store store){
+        ArgumentNullException.ThrowIfNull(store);
+        if(store.Kind==StoreKind.Persistent){
+            throw new InvalidOperationException("永続ストアの表には、開き直すときに使う名前が要ります。");
+        }else{
+            return "work-"+Guid.NewGuid().ToString("N");
+        }
+    }
     internal static RowTable<TKey,TRow,TItem,TStrategy,TLock> CreateTable<TKey,TRow,TItem,TStrategy,TLock>(Store store,string name,long expectedCount,PrefetchMode prefetch,SharedLock? gate=null,System.Collections.Generic.IReadOnlyCollection<IMemorySharer>? sharers=null,IndexPlacement index=IndexPlacement.Memory,bool usesCodecs=false,ResourceBudget? budget=null) where TStrategy:struct,IRowStrategy<TKey,TRow,TItem> where TLock:struct,ILockStrategy{
         ArgumentNullException.ThrowIfNull(store);
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
@@ -124,7 +131,7 @@ public static class StoreExtensions{
     internal static HashSet<T> CreateOwnedHashSet<T>(){
         var store=Store.CreateTemporary();
         try{
-            return new(CreateTable<T,T,T,WholeKeyRow<T>,SingleUser>(store,TemporaryName(),0,PrefetchMode.Auto),store);
+            return new(CreateTable<T,T,T,WholeKeyRow<T>,SingleUser>(store,TemporaryName(store),0,PrefetchMode.Auto),store);
         }catch{
             store.Dispose();
             throw;
@@ -133,7 +140,7 @@ public static class StoreExtensions{
     internal static Set<TKey,TRecord> CreateOwnedSet<TKey,TRecord>() where TRecord:IRecord<TKey>{
         var store=Store.CreateTemporary();
         try{
-            return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser>(store,TemporaryName(),0,PrefetchMode.Auto),store);
+            return new(CreateTable<TKey,TRecord,TRecord,RecordRow<TKey,TRecord>,SingleUser>(store,TemporaryName(store),0,PrefetchMode.Auto),store);
         }catch{
             store.Dispose();
             throw;

@@ -6,14 +6,14 @@ namespace Test.Benchmark;
 public sealed class ベンチマークカタログ引数 {
     [Fact]
     public void 仕様確認01() {
-        var メソッド = メソッドを読み込む("Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Set.SetInt32","Add");
+        var メソッド = メソッドを読み込む("Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Set.SetInt32","Add");
         var 引数一覧 = 引数集合一覧を取得(メソッド).First();
 
         Assert.Equal(
-            ["Count","Index","Page","Segment","Memory","Fraction"],
+            ["Count"],
             引数一覧.Select(static 引数 => 引数.名前).ToArray());
         Assert.Equal(
-            ["65536","64","4096","4096","8388608","1"],
+            ["65536"],
             引数一覧.Select(static 引数 => 引数.値).ToArray());
     }
 
@@ -32,22 +32,22 @@ public sealed class ベンチマークカタログ引数 {
 
     [Fact]
     public void 仕様確認03() {
-        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルTsavoriteセット);
-        var 引数一覧 = 引数集合一覧を取得(メソッドを読み込む("Benchmark.Scalable.Tsavorite.Collections","Shared.Scalable.Tsavorite.Collections.Set.SetInt32","Add")).First();
+        var ソースタブ = global::UI.ベンチマークソースタブ一覧.取得(global::UI.ベンチマークソースタブ.スケーラブルPartitionedセット);
+        var 引数一覧 = 引数集合一覧を取得(メソッドを読み込む("Benchmark.Scalable.Partitioned.Collections","Shared.Scalable.Partitioned.Collections.Set.SetInt32","Add")).First();
         var 行一覧 = global::UI.ベンチマーク比較フォーマッター.比較行を構築(
             [
-                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Tsavorite.Collections.Set.SetInt32",引数一覧),
+                報告行を作成(ソースタブ.左プロジェクト,"Add","Shared.Scalable.Partitioned.Collections.Set.SetInt32",引数一覧),
             ],
             ソースタブ);
 
         var 行 = Assert.Single(行一覧);
 
         Assert.Equal("65536",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Count"));
-        Assert.Equal("64",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Index"));
-        Assert.Equal("4096",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Page"));
-        Assert.Equal("4096",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Segment"));
-        Assert.Equal("8388608",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Memory"));
-        Assert.Equal("1",global::UI.ベンチマーク引数フォーマッター.値を取得(行.引数一覧,"Fraction"));
+        Assert.DoesNotContain(行.引数一覧,引数 => string.Equals(引数.名前,"Index",StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(行.引数一覧,引数 => string.Equals(引数.名前,"Page",StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(行.引数一覧,引数 => string.Equals(引数.名前,"Segment",StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(行.引数一覧,引数 => string.Equals(引数.名前,"Memory",StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(行.引数一覧,引数 => string.Equals(引数.名前,"Fraction",StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
