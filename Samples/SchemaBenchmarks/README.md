@@ -21,6 +21,7 @@ dotnet test Tests/Management.Tests/Management.Tests.csproj --filter FullyQualifi
 | XLarge | 100,000 |
 | Stress | 1,000,000 |
 | Custom | 環境変数 SEAMLESS_SCHEMA_ROWS |
+行数とメモリは独立に指定する。`SEAMLESS_SCHEMA_MEMORY` を省略するか `Standard` にすると従来どおり DB 1 GiB、取引64 MiB。`$env:SEAMLESS_SCHEMA_MEMORY='Large'` では DB 8 GiB、取引512 MiB を指定する。これらは試験用の上限であり、行配列、コンパイル、比較用の結果などを含むプロセス全体の上限ではない。設定を切り替えてもデータ・クエリ・検証内容は同じ。試験後は `$env:SEAMLESS_SCHEMA_MEMORY=$null` で元に戻せる。
 規模ごとの数はこの試験用の設定値。各試験は別々のメモリ上の DB に seed 42 で生成したデータを入れ、列ごとの値を全行で比較する。キーと件数だけの照合ではない。照合用に結果も保持するため、大規模設定では実メモリと DB の上限を事前に確認する。
 SampleData.Prepare で行配列を生成し、返された関数でロードする。それぞれの時間と呼び出しスレッドの割り当てバイト数を分けて記録する。コンパイル、DB を開く処理、結果の照合は範囲外。初回の JIT や遅延初期化を含み、実行順も固定されている。性能の優劣を判定する測定には反復と順序の制御が別途必要。
 ## 開発用ソリューションとして配布する場合
@@ -40,3 +41,4 @@ EdgeCase と Enterprise は別々のソリューションで配布する。各�
 Release では上の `dotnet test` に `-c Release` を加える。Custom は `$env:SEAMLESS_SCHEMA_ROWS='37'` のように指定する。
 - `FullyQualifiedName~WriteCostsPreserveAllRows` は seed 42 で毎回新しい DB を用意する。事前結合の作成は Join、配列化、InsertRange を含む。EdgeCase の Parent0.Value と Enterprise の受注明細.数量に対応する値を全行で1ずつ増やす。Table はキー列挙と UpdateRange、Relation は射影して集合全体を代入する。非正規化表を独立に更新するので、正規化表と同時に書き込む費用は含まない。更新前の結合結果から期待値を作り、3方式の全列・全行を照合する。初回を除外して更新順を交替し3回測定する。
 - `FullyQualifiedName~SchemaLookupTests` は該当する子を8行に固定し、全体を100、1,000、10,000行に変える。Children は親を取得して拡張プロパティで子を数え、Filtered は子の外部キーで直接絞る。DB を開く処理は含めず、初回を除いて順序を交替し4回ずつ実行する。最後に親を削除し、無関係の子が残ることも調べる。
+100万行の再現には `$env:SEAMLESS_SCHEMA_SIZE='Stress'` と `$env:SEAMLESS_SCHEMA_MEMORY='Large'` の両方を指定し、Release の ThreeQueriesReturnTheSameRows を実行する。[2026-12-31 の測定](../../Document/performance/20261231-百万行Release.csv) は bb160452b の製品コードによる。Standard では当時の行ストアがデータ投入時に512 MiBの上限に達したため、速度は集計していない。
