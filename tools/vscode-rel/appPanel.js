@@ -271,6 +271,11 @@ class AppBridge {
             const send = (name, body) => (long ? this.long : this.short).request(name, body, target, {
                 token: source.token, progress: text => this.post({ type: 'progress', id, text })
             });
+            // 直る場所を先に見せるため、書き換えずに変更内容だけを返す。
+            if (method === 'previewSchemaEdit') {
+                const { changes } = await send('previewSchemaBuffers', { documents: this.schemaDocuments().documents, edit: params });
+                return { changes };
+            }
             if (method === 'schemaDiagram' || method === 'editSchemaDiagram') {
                 return await this.schemaBuffers(send, method === 'editSchemaDiagram' ? params : undefined);
             }

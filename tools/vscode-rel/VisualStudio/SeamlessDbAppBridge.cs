@@ -128,6 +128,12 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             var method=message.Value<string>("method");
             var target=message.Value<string>("target");
             var parameters=this.WithConnection(message["params"]);
+            // 直る場所を先に見せるため、書き換えずに変更内容だけを返す。
+            if(method=="previewSchemaEdit"){
+                var preview=new JObject{["documents"]=this.host.SchemaDocuments(this.ProjectFolder("Schema")),["edit"]=parameters??throw new InvalidDataException("変更を指定してください。")};
+                var proposed=await this.send("previewSchemaBuffers",preview,source.Token,target,Progress,false);
+                return new JObject{["changes"]=proposed?["changes"] as JArray??throw new InvalidDataException("スキーマの解析結果が不正です。")};
+            }
             if(method is "schemaDiagram" or "editSchemaDiagram"){
                 var folder=this.ProjectFolder("Schema");
                 var documents=this.host.SchemaDocuments(folder);

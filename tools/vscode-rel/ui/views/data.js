@@ -6,6 +6,21 @@ import { アイコン } from '../icons.js';
 import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, ツリー名, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
+/** 変更の前と後で違う行。行の数が変わるファイルは、違う範囲をまとめて1つにする。 */
+export function 直る場所(changes) {
+    return changes.flatMap(({ path, before, after }) => {
+        const 前 = before.split(/\r?\n/);
+        const 後 = after.split(/\r?\n/);
+        if (前.length === 後.length) {
+            return 前.flatMap((行, i) => 行 === 後[i] ? [] : [{ path, line: i + 1, before: 行.trim(), after: 後[i].trim() }]);
+        }
+        let 頭 = 0;
+        let 尾 = 0;
+        while (頭 < 前.length && 前[頭] === 後[頭]) 頭++;
+        while (尾 < Math.min(前.length, 後.length) - 頭 && 前[前.length - 1 - 尾] === 後[後.length - 1 - 尾]) 尾++;
+        return [{ path, line: 頭 + 1, before: 前.slice(頭, 前.length - 尾).join('\n'), after: 後.slice(頭, 後.length - 尾).join('\n') }];
+    });
+}
 export async function ツリー(文脈, システム = false, 受信) {
     const DB = await 文脈.DB();
     const items = (await 全部読む(条件 => 文脈.要求('schemas', 条件), { databaseId: DB.id })).filter(スキーマ => (スキーマ.name === 'System') === システム);
@@ -84,7 +99,19 @@ export async function ツリー(文脈, システム = false, 受信) {
                         return;
                     }
                 }
-                await 文脈.要求('editSchemaDiagram', { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } });
+                const 変更 = { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } };
+                if (!型か) {
+                    const { changes } = await 文脈.要求('previewSchemaEdit', 変更);
+                    // ほかの所へ移って入力を取り消したときは、何もしない。
+                    if (!欄.isConnected) return;
+                    const 場所 = 直る場所(changes);
+                    // 宣言の1行だけなら、使っている場所はない。
+                    if (場所.length > 1 && !await 確認('使っている場所も直します', 要素('div.直る場所', {}, 場所.map(({ path, line, before, after }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span.前', {}, before), 要素('span', {}, after)))), [{ 文: 場所.length + 'か所を直す', 値: true }])) {
+                        終了();
+                        return;
+                    }
+                }
+                await 文脈.要求('editSchemaDiagram', 変更);
                 if (!列) {
                     物.現在の経路 = 経路.slice(0, 経路.lastIndexOf('.') + 1) + 値;
                     物.現在名 = 値;

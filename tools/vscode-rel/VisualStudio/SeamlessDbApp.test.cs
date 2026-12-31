@@ -127,6 +127,8 @@ internal static class SeamlessDbAppTests{
         await Host("{type:'request',id:22,method:'sourceLocation',params:{objectId:'受注'},target:'development'}");
         Check((string)sent.Last().Parameters["documents"]["Views.cs"]=="編集中","未保存の宣言へ移動できません。");
         mode="edit";
+        var proposed=await Host("{type:'request',id:23,method:'previewSchemaEdit',params:{revision:'1'},target:'development'}");
+        Check(proposed.Value<bool>("ok")&&((JArray)proposed["result"]["changes"]).Count==2&&host.Applied==0,"確認の前に書き換えました。");
         Check(!(await Host(read)).Value<bool>("ok")&&host.Applied==0,"読み取りで書き込みました。");
         Check((await Host(edit)).Value<bool>("ok")&&host.Applied==1&&(string)sent.Last().Parameters["edit"]["revision"]=="1","複数ファイルを一括で渡せません。");
         mode="outside";
