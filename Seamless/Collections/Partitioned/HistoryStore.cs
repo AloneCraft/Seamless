@@ -22,6 +22,13 @@ public interface IHistoryStrategy<TSelf> where TSelf:struct,IHistoryStrategy<TSe
 /// </summary>
 public sealed class HistoryStore{
     private const int ValueHeader=17;
+    // 17バイト目の印。消した行は、中身を捨てた形と、その場に残した形がある
+    private const byte Live=0;
+    private const byte Erased=1;
+    /// <summary>消した行の中身を残した形。1つ前の版の番号は、残した中身の版。中身より前の版はない。</summary>
+    private const byte Kept=2;
+    /// <summary><see cref="Kept"/> と同じで、中身より前の版もある。その番号を、中身の後ろの8バイトに置く。</summary>
+    private const byte KeptWithOlder=3;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> latest;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> old;
     private readonly ResourceBudget budget;
@@ -95,14 +102,14 @@ public sealed class HistoryStore{
         BinaryPrimitives.WriteInt64LittleEndian(value,version);
         BinaryPrimitives.WriteInt64LittleEndian(value.AsSpan(8),previous);
         if(deleted){
-            value[16]=1;
+            value[16]=Erased;
         }else{
         }
         row.CopyTo(value.AsSpan(ValueHeader));
         return value;
     }
     private static (long Version,long Previous,bool Deleted) Header(ReadOnlySpan<byte> value){
-        if(value.Length<ValueHeader||value[16]>1){
+        if(value.Length<ValueHeader||value[16]>KeptWithOlder||value[16]==KeptWithOlder&&value.Length<ValueHeader+8){
             throw new InvalidDataException("The versioned row format is invalid.");
         }else{
         }
@@ -111,11 +118,41 @@ public sealed class HistoryStore{
             throw new InvalidDataException("The committed version is invalid.");
         }else{
         }
-        return (version,BinaryPrimitives.ReadInt64LittleEndian(value[8..]),value[16]!=0);
+        return (version,BinaryPrimitives.ReadInt64LittleEndian(value[8..]),value[16]!=Live);
     }
+    /// <summary>消した行は、中身を残していても空にして返す。</summary>
     private static HistoryRecord Record(byte[] key,byte[] value){
         var header=Header(value);
-        return new(key,value[ValueHeader..],header.Version,header.Deleted);
+        if(header.Deleted){
+            return new(key,[],header.Version,true);
+        }else{
+            return new(key,value[ValueHeader..],header.Version,false);
+        }
+    }
+    /// <summary>最新の行に、中身を残したまま消した印を付ける。書き換えるのは先頭だけで、前の版がある行には8バイト足す。</summary>
+    private static byte[] Erase(byte[] value,long version,(long Version,long Previous,bool Deleted) header){
+        if(header.Previous>=0){
+            var length=value.Length;
+            Array.Resize(ref value,checked(length+8));
+            BinaryPrimitives.WriteInt64LittleEndian(value.AsSpan(length),header.Previous);
+            value[16]=KeptWithOlder;
+        }else{
+            value[16]=Kept;
+        }
+        BinaryPrimitives.WriteInt64LittleEndian(value,version);
+        BinaryPrimitives.WriteInt64LittleEndian(value.AsSpan(8),header.Version);
+        return value;
+    }
+    /// <summary>消した行に残した中身を、消す前の形に戻す。中身を残していなければ null。</summary>
+    private static byte[]? Restore(byte[] value){
+        var version=BinaryPrimitives.ReadInt64LittleEndian(value.AsSpan(8));
+        if(value[16]==Kept){
+            return EncodeValue(value.AsSpan(ValueHeader),version,-1,false);
+        }else if(value[16]==KeptWithOlder){
+            return EncodeValue(value.AsSpan(ValueHeader..^8),version,BinaryPrimitives.ReadInt64LittleEndian(value.AsSpan(^8)),false);
+        }else{
+            return null;
+        }
     }
     private static bool TryRead(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> table,byte[] key,out byte[] value){
         var use=table.Begin(false);
@@ -157,9 +194,12 @@ public sealed class HistoryStore{
         while(true){
             var header=Header(value);
             if(header.Version<=readVersion){
-                return new(key,value[ValueHeader..],header.Version,header.Deleted);
+                return Record(key,value);
             }else if(header.Previous<0){
                 return null;
+            }else if(Restore(value) is {} kept){
+                // 消す前の行は、消した行の中に残っている
+                value=kept;
             }else if(!TryRead(this.old,OldKey(key,header.Previous),out value)){
                 throw new InvalidDataException("A retained history record could not be read.");
             }else{
@@ -174,7 +214,18 @@ public sealed class HistoryStore{
             var previous=-1L;
             if(TryRead(this.latest,own,out var current)){
                 var header=Header(current);
-                if(header.Version==commitVersion){
+                if(deleted&&!header.Deleted&&header.Version!=commitVersion){
+                    Put(this.latest,own,Erase(current,commitVersion,header));
+                    this.Installed(commitVersion);
+                    return;
+                }else if(header.Version==commitVersion){
+                    if(deleted&&header.Deleted){
+                        return;
+                    }else if(Restore(current) is {} kept){
+                        // 同じ確定の中で消してから足し直した。残した中身は、ここで古い版の表へ移す
+                        Put(this.old,OldKey(own,header.Previous),kept);
+                    }else{
+                    }
                     previous=header.Previous;
                 }else{
                     // 読み手が新しい最新の行を見たときには、たどる先がもうあるようにする

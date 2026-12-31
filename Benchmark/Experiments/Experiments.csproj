@@ -86,6 +86,26 @@
         <Compile Include="ProductTransactions/Program.Spill*.cs" Condition="'$(ExperimentMode)'=='ProductSpill'" />
       </ItemGroup>
     </When>
+    <When Condition="'$(ExperimentMode)'=='DeletedRows'">
+      <PropertyGroup>
+        <OutputType>Exe</OutputType>
+        <TargetFramework>net10.0</TargetFramework>
+        <LangVersion>preview</LangVersion>
+        <Nullable>enable</Nullable>
+        <ImplicitUsings>enable</ImplicitUsings>
+        <IsPackable>false</IsPackable>
+        <AssemblyName>DeletedRows</AssemblyName>
+        <RootNamespace>DeletedRows</RootNamespace>
+      </PropertyGroup>
+      <ItemGroup>
+        <PackageReference Include="MemoryPack" />
+        <ProjectReference Include="../../Seamless/Database/Database.csproj" />
+        <ProjectReference Include="../../Seamless/Runtime.csproj" />
+        <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+        <Compile Include="DeletedRows/**/*.cs" />
+      </ItemGroup>
+    </When>
     <When Condition="'$(ExperimentMode)'=='HistoryStoreModes'">
       <PropertyGroup>
         <OutputType>Exe</OutputType>
@@ -353,12 +373,13 @@
     <None Include="QueryLookups/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='QueryLookups'" />
     <None Include="UpdateMethods/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdateMethods'" />
     <None Include="StoreComparison/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='StoreComparison'" />
+    <None Include="DeletedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='DeletedRows'" />
     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
   </ItemGroup>
   <Import Project="../../Seamless/Tsavorite/Core/buildTransitive/Seamless.Tsavorite.Core.targets" Condition="'$(ExperimentMode)'=='TransactionModes'" />
   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench or StoreComparison." />
+    <Error Condition="'$(ExperimentMode)'!='TransactionModes' And '$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='HistoryStoreModes' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison' And '$(ExperimentMode)'!='DeletedRows'" Text="Unknown ExperimentMode. Use TransactionModes, ProductTransactions, ProductSpill, HistoryStoreModes, PartitionedTable, UpdateMethods, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench, StoreComparison or DeletedRows." />
   </Target>
   <PropertyGroup>
     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>

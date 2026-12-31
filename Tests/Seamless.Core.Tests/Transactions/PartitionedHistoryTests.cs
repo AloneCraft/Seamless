@@ -78,6 +78,50 @@ public sealed partial class PartitionedHistoryTests{
         Assert.Equal(Versions,history.MaximumCommittedVersion);
     }
 
+    /// <summary>消す、足し直す、同じ確定の中で消して足す、を同じキーに重ねても、どの時点も正しく読める。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public void RepeatedErasuresOfOneKeyAreVisibleAtEveryCommittedVersion(int seed){
+        using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});
+        var history=store.CreatePartitionedHistory("rows","test");
+        var random=new Random(seed);
+        var models=new List<SortedDictionary<int,long>>{new()};
+        var newest=new SortedDictionary<int,(long Version,bool Deleted)>();
+        var first=0;
+        for(var version=1;version<=400;version++){
+            var next=new SortedDictionary<int,long>(models[^1]);
+            for(var change=random.Next(1,6);change>0;change--){
+                var key=random.Next(3);
+                var deleted=random.Next(2)==0;
+                if(deleted){
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),[],version,true);
+                    next.Remove(key);
+                }else{
+                    var value=random.NextInt64();
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(value),version,false);
+                    next[key]=value;
+                }
+                newest[key]=(version,deleted);
+                var record=history.ReadRecord(BitConverter.GetBytes(key))!.Value;
+                Assert.Equal(newest[key],(record.CommitVersion,record.Deleted));
+                Assert.Equal(deleted,record.Row.Length==0);
+            }
+            models.Add(next);
+            if(version==200){
+                Check(history,models[^1],version);
+                history.Reclaim();
+                first=version;
+            }else{
+            }
+        }
+        for(var version=first;version<=400;version++){
+            Check(history,models[version],version);
+        }
+    }
+
     [Fact]
     public void SavedStoreKeepsTheLatestRowsAndTheLargestVersion(){
         var path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"history-"+Guid.NewGuid().ToString("N"));
