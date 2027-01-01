@@ -49,10 +49,6 @@
         "title": "SeamlessDB: バックアップから復元"
       },
       {
-        "command": "seamless.importSchema",
-        "title": "SeamlessDB: ほかの DB から取り込む"
-      },
-      {
         "command": "seamless.attachServer",
         "title": "Seamless: 実行中の Server を照合"
       },

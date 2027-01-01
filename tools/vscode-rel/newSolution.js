@@ -49,13 +49,14 @@ function renameSolution(from, to) {
     return to;
 }
 
-/** 別の場所に作るとき。場所を選んで開くと、開いた窓で作る画面が出る。 */
-async function chooseFolder(vscode) {
+/** 別の場所に作るとき。場所を選んで開くと、開いた窓で、選んだ作り方の画面が出る。 */
+async function chooseFolder(vscode, state, 作り方) {
     const chosen = await vscode.window.showOpenDialog({
         title: 'SeamlessDB を作るフォルダー（空のフォルダーか、プロジェクトの無いソリューション）', openLabel: 'ここに作る',
         canSelectFolders: true, canSelectFiles: false, canSelectMany: false
     });
     if (chosen?.length) {
+        await state.update(pendingKey, { step: 'choose', root: chosen[0].fsPath, 作り方, at: Date.now() });
         // 開いているフォルダーがあるときは、作業を閉じないように別の窓で開く。
         await vscode.commands.executeCommand('vscode.openFolder', chosen[0], { forceNewWindow: !!vscode.workspace.workspaceFolders?.length });
     }
@@ -88,6 +89,11 @@ async function resume(vscode, state, connect, show) {
     if (pending?.step === 'show' && folders.some(folder => samePath(folder.uri.fsPath, pending.root))) {
         await state.update(pendingKey, undefined);
         show(pending.root, pending.then);
+        return true;
+    }
+    if (pending?.step === 'choose' && Date.now() - pending.at <= 10 * 60 * 1000 && folders.some(folder => samePath(folder.uri.fsPath, pending.root))) {
+        await state.update(pendingKey, undefined);
+        show(pending.root, { view: '作成', args: { 作り方: pending.作り方 } });
         return true;
     }
     // 名前を変えるのは、フォルダーを閉じた窓だけ。古い予定は実行しない。

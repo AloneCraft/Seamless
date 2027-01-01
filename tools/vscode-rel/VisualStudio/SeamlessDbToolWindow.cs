@@ -171,7 +171,7 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
             ErrorHandler.Failed(solution.GetSolutionInfo(out var folder,out _,out _))||string.IsNullOrEmpty(folder)){return null;}
         return folder.TrimEnd(Path.DirectorySeparatorChar);
     }
-    // 開いていないときは、作る・開くのボタンを出す。親のフォルダーを開いたときは、下のソリューションも並べる。
+    // 開いていないときは、開くボタンと作り方の案内を出す。親のフォルダーを開いたときは、下のソリューションも並べる。
     private void ShowStart(){
         ThreadHelper.ThrowIfNotOnUIThread();
         this.Show("SeamlessDB のソリューションを開くと、ここで DB を操作できます。空のフォルダーか空のソリューションを開くと、そこに作れます。");
@@ -182,9 +182,8 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
                 this.AddStartButton(Path.GetFileName(child)+" を開く",dte=>dte.Solution.Open(solution));
             }
         }
-        this.AddStartButton("新しく作る",dte=>dte.ExecuteCommand("File.NewProject"));
         this.AddStartButton("ソリューションを開く",dte=>dte.ExecuteCommand("File.OpenProject"));
-        this.start.Children.Add(new TextBlock{Text="新しく作るときは、テンプレートの一覧で「SeamlessDB」を検索してください。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0),Foreground=this.message.Foreground});
+        this.start.Children.Add(new TextBlock{Text="新しく作るときは、Visual Studio の「新しいプロジェクトの作成」で SeamlessDB を選びます。",TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,8,0,0),Foreground=this.message.Foreground});
     }
     private void AddStartButton(string text,Action<EnvDTE.DTE> run){
         var button=new Button{Content=text,Margin=new Thickness(0,0,0,4),Padding=new Thickness(12,4,12,4),HorizontalAlignment=HorizontalAlignment.Left};

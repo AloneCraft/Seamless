@@ -73,5 +73,17 @@ async function 描く(場所, 引数, 文脈) {
     // 見本は、下の区切りより後に置く。名前の入力や接続の欄は、その上に出す。
     中.insertBefore(下, 中.lastChild);
     中.insertBefore(作業.場所, 中.lastChild);
+    // 「＋」で選んだ作り方の入力を、最初から出す。
+    async function 受け取る({ 作り方 } = {}) {
+        if (作り方 === 'import') {
+            await 取り込んで作る();
+        } else if (作り方 === 'empty') {
+            名前を聞く('none');
+        } else if (作り方 === 'sample') {
+            中.querySelector('.見本 button').focus();
+        }
+    }
+    await 受け取る(引数);
+    return { 受け取る };
 }
 export const 画面 = { 作成: { 題: () => 'SeamlessDB を作る', 共通: true, 一つだけ: true, 描く } };
