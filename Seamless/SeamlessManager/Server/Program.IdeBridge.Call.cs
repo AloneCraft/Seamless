@@ -7,7 +7,7 @@ public static partial class Program{
         "userProfiles","editUserProfile","authorizationDatabases","authorizationDatabase","authorizationScope","authorizationScopeChange","authorizationChange","authorizationOperation",
         "auditEvents","auditSummaries","auditDelivery","auditReadBuffer","history",
         "catalogDatabases","catalogSchemas","catalogObjects","catalogQueries","catalogDetails","catalogPublishedDetails","catalogSource","functions","functionDetails","definitionInfo",
-        "plans","queryPlans","executeAdHocQuery","executeObject","executeFunction","queryTrace","watchQueryTrace","queryExecutionHistory",
+        "plans","queryPlans","executeAdHocQuery","assistAdHocQuery","executeObject","executeFunction","queryTrace","watchQueryTrace","queryExecutionHistory",
         "queryResourceHeat","readPhysicalHost","measurePhysicalCores","measurePhysicalCache","measurePhysicalMemory","measurePhysicalDisk","measurePhysicalPairSmoke","surveyPhysicalInterference","savePhysicalPlacementMeasurements",
         "startStoreMove","readStoreMoves","storePlacementComparison","readDatabaseCalibrationSettings","saveDatabaseCalibrationSettings",
         "databaseBackups","saveDatabaseBackupSchedule","saveDatabaseRehearsalSchedule","databaseBackupOperation"

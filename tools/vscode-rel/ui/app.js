@@ -1,6 +1,7 @@
 import { 要素, ボタン, 入れ替え, ソースの開き方, エラーの出し方, エラー } from './dom.js';
 import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである, 一覧だけ } from './host.js';
 import { アイコン } from './icons.js';
+import { 編集欄を作る } from './editor.js';
 import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
 import { 主な画面, 組々 } from './menu.js';
 import * as ホーム from './views/home.js';
@@ -46,6 +47,7 @@ const 文脈 = (対象, 項目) => ({
     開閉,
     鍵: (画面, 引数) => 鍵を作る(画面, 引数, 対象),
     選択を示す,
+    編集欄を作る,
     変更: () => 変更々.get(対象),
     /** 保存していない行の数を、札と窓の題に示す。 */
     未保存(件数) {

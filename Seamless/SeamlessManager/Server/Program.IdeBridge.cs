@@ -176,7 +176,7 @@ public static partial class Program{
             }
             return new(request.Id,true,new IdeBridgeStatusResult(solutionRoot,serverRoot,true,hasStore,endpoint.Pid,endpoint.InstanceId,endpoint.PipeName));
         }
-        if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
+        if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "assistAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
             return await WithIdeOperationsAsync(serverRoot,request.Target,async operations=>{
                 if(request.Method=="info"){
                     return new IdeBridgeResponse(request.Id,true,await operations.InfoAsync(cancellation).ConfigureAwait(false));
@@ -227,6 +227,13 @@ public static partial class Program{
                         throw new ManagementException("InvalidRequest","executeAdHocQuery には params.database と params.code が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ExecuteAdHocQueryAsync(queryRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="assistAdHocQuery"){
+                    var assistRequest=request.Read<AdHocQueryAssistRequest>();
+                    if(assistRequest is null||string.IsNullOrWhiteSpace(assistRequest.Database)||assistRequest.Code is null){
+                        throw new ManagementException("InvalidRequest","assistAdHocQuery には params.database と params.code が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.AssistAdHocQueryAsync(assistRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="executeObject"){
                     var objectRequest=request.Read<ObjectExecutionRequest>();

@@ -71,7 +71,8 @@ test('復旧用の確認ファイルは、同じ名前のファイルを上書�
 test('画面の読み込み先と CSP を Webview 用に書き換える', () => {
     const webview = { cspSource: 'https://webview', asWebviewUri: uri => 'https://webview/' + uri };
     const html = renderHtml(webview, 'ui', fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8'), (root, name) => root + '/' + name);
-    assert.match(html, /default-src 'none'; style-src https:\/\/webview; script-src https:\/\/webview;/);
+    assert.match(html, /default-src 'none'; style-src https:\/\/webview 'unsafe-inline'; script-src https:\/\/webview;/);
+    assert.match(html, /font-src https:\/\/webview/);
     assert.match(html, /href="https:\/\/webview\/ui\/app\.css"/);
     assert.match(html, /src="https:\/\/webview\/ui\/app\.js"/);
     assert.doesNotMatch(html, /'self'/);

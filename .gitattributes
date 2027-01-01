@@ -70,3 +70,5 @@ Tests/*/SavedSamples/** -text -diff
 
 # SSMS SQLの複数行文字列内のCRLFを、checkout環境に関係なく保持する。
 Seamless.Database.Gateway/Sql/Compatibility/Ssms*.sql -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+# 配布物をそのまま置いた編集部品。改行の変換も差分の表示もしない。
+tools/vscode-rel/ui/vendor/** -text -diff

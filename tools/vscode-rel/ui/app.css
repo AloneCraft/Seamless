@@ -325,9 +325,7 @@ svg text.副 { fill: var(--薄い); font-size: 12px; }
 .浮動倍率 input[type=range]{writing-mode:vertical-lr;direction:rtl;height:100px;min-width:0;width:18px}
 nav .枝.列{display:flex;align-items:baseline;gap:4px}
 nav .枝.列 .列型{margin-inline-start:auto;text-align:right;white-space:nowrap}
-.クエリ入力{display:grid;grid-template-columns:auto minmax(0,1fr)}
-.クエリ入力 textarea.コード,.クエリ入力 .クエリ行{line-height:1.5;margin:0}
-.クエリ入力 .クエリ行{height:0;min-height:100%;padding:4px 8px;overflow:hidden;text-align:right;color:var(--薄い);background:var(--側面);user-select:none}
+.クエリ入力{height:220px;min-height:100px;resize:vertical;overflow:hidden;border:1px solid var(--境界,#8884)}
 .関係表.隣接{border-color:var(--強調);outline:1px dashed var(--強調);outline-offset:3px}
 nav .枝.列:focus-visible{outline:1px solid var(--強調);outline-offset:-1px}
 nav .枝.列 .結果型{margin-inline-start:auto;text-align:right}

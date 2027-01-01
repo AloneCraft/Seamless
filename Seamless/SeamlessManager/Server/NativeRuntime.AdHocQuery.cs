@@ -89,10 +89,8 @@ internal sealed partial class NativeRuntime{
         }
         var (expressionOnly,expressionStatement,syntaxDiagnostics)=ParseAdHocSyntax(inputCode);
         if(syntaxDiagnostics.Length!=0){return new(syntaxDiagnostics,null);}
-        var prefix="using System;using System.Linq;using System.Collections.Generic;";
-        if(!request.IsRelational){prefix=string.Concat(QueryNamespaces(entry).Select(static name=>"global using "+EscapeQualifiedName(name)+";"))+prefix;}
-        var parameters=SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
-        prefix+="namespace SeamlessAdHoc {";
+        var prefix=AdHocPrefix(entry,request.IsRelational);
+        var parameters=AdHocParameters(reader);
         string suffix;
         var stageEntry=request.OptimizationStages is not null||(!request.IsRelational&&request.DraftObject is null);
         if(stageEntry){
@@ -354,6 +352,12 @@ internal sealed partial class NativeRuntime{
         return item with{Path=path,Start=start,Length=Math.Clamp(item.Length,0,length-start)};
     }
 
+    private static string AdHocPrefix(Type entry,bool relational){
+        var prefix="using System;using System.Linq;using System.Collections.Generic;";
+        if(!relational){prefix=string.Concat(QueryNamespaces(entry).Select(static name=>"global using "+EscapeQualifiedName(name)+";"))+prefix;}
+        return prefix+"namespace SeamlessAdHoc {";
+    }
+    private static string AdHocParameters(Type reader)=>SourceTypeName(reader)+" q,global::System.Threading.CancellationToken cancellation";
     private static DiagnosticInfo[] CheckAdHocSymbols(SemanticModel model,int start,int length,string databaseAssembly){
         var diagnostics=new List<DiagnosticInfo>();
         var span=new Microsoft.CodeAnalysis.Text.TextSpan(start,length);

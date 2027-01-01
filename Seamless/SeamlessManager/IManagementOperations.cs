@@ -66,6 +66,8 @@ public interface IManagementOperations{
     Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default);
     Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<AdHocQueryResult>(new ManagementException("Unsupported","この接続はC#クエリに対応していません。"));
+    Task<AdHocQueryAssistResult> AssistAdHocQueryAsync(AdHocQueryAssistRequest request,CancellationToken cancellationToken=default)=>
+        Task.FromException<AdHocQueryAssistResult>(new ManagementException("Unsupported","この接続はクエリの補完に対応していません。"));
     Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<ObjectExecutionResult>(new ManagementException("Unsupported","この接続はオブジェクト実行に対応していません。"));
     Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default);

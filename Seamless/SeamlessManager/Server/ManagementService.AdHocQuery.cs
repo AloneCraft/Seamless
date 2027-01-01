@@ -1,6 +1,10 @@
 namespace Seamless.Management.Server;
 
 public sealed partial class ManagementService{
+    public Task<AdHocQueryAssistResult> AssistAdHocQueryAsync(UserAccount user,AdHocQueryAssistRequest request,CancellationToken cancellation=default){
+        var id=this.AuthorizeRowDatabase(user,request.Database,ManagementPermission.View,false);
+        return this.runtime.AssistAdHocQueryAsync(request,id,cancellation);
+    }
     public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(UserAccount user,AdHocQueryRequest request,CancellationToken cancellation=default){
         request=request with{
             DraftObject=request.DraftObject?.Freeze(),

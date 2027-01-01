@@ -10,7 +10,7 @@ const panels = new Map();
 function renderHtml(webview, uiUri, html, joinPath) {
     const source = webview.cspSource;
     return html
-        .replace("style-src 'self'; script-src 'self'; img-src 'self' data:", `style-src ${source}; script-src ${source}; img-src ${source} data:`)
+        .replace("style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'", `style-src ${source} 'unsafe-inline'; script-src ${source}; img-src ${source} data:; font-src ${source}`)
         .replace('href="app.css"', `href="${webview.asWebviewUri(joinPath(uiUri, 'app.css'))}"`)
         .replace('src="app.js"', `src="${webview.asWebviewUri(joinPath(uiUri, 'app.js'))}"`);
 }

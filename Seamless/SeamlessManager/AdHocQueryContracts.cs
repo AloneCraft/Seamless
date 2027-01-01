@@ -120,3 +120,16 @@ public sealed record QueryScanTimeline(QueryScanEvent[] Events){
 }
 public sealed record QueryScanReceiver(string PlanKey,string NodeId,string Label);
 public sealed record QueryScanEvent(string Kind,long Page,long Frame,long Ticks,long? EndTicks,bool? ReadAhead,uint? ErrorCode);
+
+/// <summary>クエリ入力欄の補完と引数の案内。Position はクエリ欄の文の先頭から数えた位置。</summary>
+public sealed record AdHocQueryAssistRequest(string Database,long ExpectedVersion,string Code,int Position){
+    public bool IsRelational{get;init;}
+}
+/// <summary>呼び出し中のメソッドの宣言。Parameters は Label の中にそのまま現れる。</summary>
+public sealed record QuerySignature(string Label,string[] Parameters);
+public sealed record AdHocQueryAssistResult(int Start,int Length,CodeCompletionItem[] Items){
+    public QuerySignature[] Signatures{get;init;}=[];
+    public int ActiveSignature{get;init;}
+    public int ActiveParameter{get;init;}
+    public string? UnavailableReason{get;init;}
+}
