@@ -28,6 +28,9 @@ internal interface ISeamlessDbHost{
     void StartDevelopment();
     /// <summary>保存していない行の数を、画面の題に示す。</summary>
     void ShowUnsaved(int count);
+    /// <summary>次に開いたときも同じにする画面の切り替え。利用者ごとに保存する。</summary>
+    JObject Recall();
+    void Remember(string name,JToken value);
     void NewSolution();
     /// <summary>開いている場所に作る。閉じて開き直すので、返事を待たない。then は開き直した後に出す画面。</summary>
     void CreateHere(string name,bool sample,bool rename,JObject then);
@@ -240,6 +243,11 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
             case "openSource":
                 this.host.OpenDocument(this.SourceFile(parameters.Value<string>("project")??"Schema",Text("file")),parameters.Value<int?>("start")??0,parameters.Value<int?>("length")??0,
                     parameters.Value<string>("find"),parameters.Value<int?>("line")??0,parameters.Value<int?>("column")??1);
+                return true;
+            case "recall":
+                return this.host.Recall();
+            case "remember":
+                this.host.Remember(parameters.Value<string>("name"),parameters["value"]);
                 return true;
             case "unsaved":
                 this.host.ShowUnsaved(parameters.Value<int>("count"));

@@ -342,3 +342,20 @@ test('保存している間の表は戻さない', async () => {
     assert.equal(全体.反映(false), true);
     assert.equal(値, 0);
 });
+test('Ctrl+0 の合図で、表の文字の大きさを100%に戻す', async () => {
+    const { 文字倍率 } = await import('./ui/dom.js');
+    const 受け = {};
+    const 枠 = { style: {}, setAttribute() { }, addEventListener: (名, 処理) => { 受け[名] = 処理; } };
+    const old = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = () => ({ fontSize: '10px' });
+    try {
+        文字倍率(枠);
+        受け.wheel({ ctrlKey: true, deltaY: -1, preventDefault() { } });
+        assert.equal(Math.round(parseFloat(枠.style.fontSize)), 11);
+        受け.zoomreset();
+        assert.equal(枠.style.fontSize, '');
+    } finally {
+        globalThis.getComputedStyle = old;
+    }
+});
+

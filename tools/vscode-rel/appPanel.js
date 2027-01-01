@@ -447,6 +447,18 @@ function watchSchema(vscode, solutionRoot, bridge, post, ownsRename) {
 // 左の一覧を出しているソリューション。
 const listing = new Set();
 
+/** 次に開いたときも同じにする画面の切り替え。ソリューションに関係なく、利用者ごとに保存する。 */
+function 画面の設定(state) {
+    const key = 'seamless.screenSettings';
+    return {
+        recall: () => state.get(key) ?? {},
+        remember: async ({ name, value }) => {
+            await state.update(key, { ...state.get(key), [name]: value });
+            return true;
+        }
+    };
+}
+
 /** ソリューションごとに画面を1枚だけ開き、指定した所を表示する。 */
 function openApp(vscode, context, serverDll, solutionRoot, { view, args, target } = {}, options = {}) {
     let entry = panels.get(solutionRoot);
@@ -459,7 +471,7 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
         });
         const bridge = new AppBridge(vscode, solutionRoot, message => panel.webview.postMessage(message),
             options.createClient ?? (() => new ManagementBridgeClient(serverDll, solutionRoot)), options.onChanged,
-            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); });
+            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); }, 画面の設定(context.globalState));
         entry = { panel, bridge };
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
@@ -488,4 +500,4 @@ function refreshApps() {
     }
 }
 
-module.exports = { AppBridge, listing, openApp, openSource, refreshApps, renderHtml, watchSchema };
+module.exports = { AppBridge, listing, openApp, openSource, refreshApps, renderHtml, 画面の設定, watchSchema };

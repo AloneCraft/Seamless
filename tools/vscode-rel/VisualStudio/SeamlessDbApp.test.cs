@@ -32,6 +32,9 @@ internal static class SeamlessDbAppTests{
         public void ShowInFolder(string path)=>this.Opened=path;
         public void OpenDocument(string path,int start,int length,string find,int line,int column)=>this.Opened=path+"|"+start+"|"+length;
         public void ShowUnsaved(int count){}
+        internal readonly JObject Settings=new JObject();
+        public JObject Recall()=>(JObject)this.Settings.DeepClone();
+        public void Remember(string name,JToken value)=>this.Settings[name]=value.DeepClone();
         public void StartDevelopment(){}
         public void NewSolution(){}
         internal string Created;
@@ -155,6 +158,8 @@ internal static class SeamlessDbAppTests{
         Check(!(await Host("{type:'host',id:6,action:'openSource',params:{file:'../Shop.slnx'}}")).Value<bool>("ok"),"Schema プロジェクトの外を開きました。");
         Check(!(await Host("{type:'host',id:8,action:'openSource',params:{file:'Program.cs',project:'Server'}}")).Value<bool>("ok"),"許していないプロジェクトを開きました。");
         Check(!(await Host("{type:'host',id:7,action:'openEverything'}")).Value<bool>("ok"),"知らない操作を受け入れました。");
+        await Host("{type:'host',id:12,action:'remember',params:{name:'関係のある表だけ',value:true}}");
+        Check((await Host("{type:'host',id:13,action:'recall'}"))["result"].Value<bool>("関係のある表だけ"),"画面の切り替えを覚えていません。");
         var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:false,rename:true,then:{view:'取り込み'}}}");
         Check(made.Value<string>("result")=="reopening"&&host.Created=="A|False|True|取り込み","作る操作を渡せません。");
         Console.WriteLine("PASS: page protocol, cancellation, registered connections and files");

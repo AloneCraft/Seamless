@@ -250,6 +250,11 @@ export function 作業欄() {
 export function 文字倍率(枠, 対象 = 枠) {
     let 元;
     let 段 = 0;
+    枠.setAttribute('data-zoom', '');
+    枠.addEventListener('zoomreset', () => {
+        段 = 0;
+        対象.style.fontSize = '';
+    });
     枠.addEventListener('wheel', 事象 => {
         if (!事象.ctrlKey || 事象.defaultPrevented || !事象.deltaY) return;
         事象.preventDefault();

@@ -63,6 +63,8 @@ export async function 編集欄を作る(枠, { 例, 補完, 引数, 失敗 }) {
         fixedOverflowWidgets: true, renderLineHighlight: 'line', quickSuggestions: false,
         occurrencesHighlight: 'off', unicodeHighlight: { ambiguousCharacters: false, invisibleCharacters: false }
     });
+    枠.setAttribute('data-zoom', '');
+    枠.addEventListener('zoomreset', () => editor.trigger('seamless', 'editor.action.fontZoomReset', null));
     const model = editor.getModel();
     model.setEOL(monaco.editor.EndOfLineSequence.LF);
     const 位置へ = 番号 => model.getPositionAt(番号);

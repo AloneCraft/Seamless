@@ -489,6 +489,14 @@ addEventListener('keydown', 事象 => {
     事象.preventDefault();
     履歴.反映(やり直し);
 });
+// Ctrl+0 は、出ている拡大縮小をすべて100%に戻す。表のセルでは、値を NULL にする操作が先に使う。
+addEventListener('keydown', 事象 => {
+    if (!(事象.ctrlKey || 事象.metaKey) || 事象.altKey || 事象.shiftKey || 事象.key !== '0' || 事象.defaultPrevented) return;
+    事象.preventDefault();
+    for (const 枠 of document.querySelectorAll('[data-zoom]')) {
+        if (枠.getClientRects().length > 0) 枠.dispatchEvent(new CustomEvent('zoomreset'));
+    }
+});
 // ボタンの処理で受け止めなかった失敗も、黙って消さない。
 addEventListener('unhandledrejection', 出来事 => { エラー(出来事.reason?.message ?? String(出来事.reason)); });
 ソースの開き方(場所 => IDE('openSource', 場所));

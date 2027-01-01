@@ -435,6 +435,14 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         return VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,text,"SeamlessDB",
             OLEMSGICON.OLEMSGICON_QUERY,OLEMSGBUTTON.OLEMSGBUTTON_YESNO,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_SECOND)==yes;
     }
+    private static string SettingsPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SeamlessDB","VisualStudio","screen-settings.json");
+    JObject ISeamlessDbHost.Recall()=>File.Exists(SettingsPath)?JObject.Parse(File.ReadAllText(SettingsPath)):new JObject();
+    void ISeamlessDbHost.Remember(string name,JToken value){
+        var settings=((ISeamlessDbHost)this).Recall();
+        settings[name]=value;
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+        File.WriteAllText(SettingsPath,settings.ToString());
+    }
     void ISeamlessDbHost.ShowUnsaved(int count)=>this.Caption=(count>0?"● ":"")+"SeamlessDB";
     private static EnvDTE.DTE Automation(){
         ThreadHelper.ThrowIfNotOnUIThread();

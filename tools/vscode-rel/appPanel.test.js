@@ -403,3 +403,11 @@ test('同一 .rel 内の改名では入力済みの宣言に触れず、参照�
     const proposal = await bridge.proposeRename(send, original, doc, 'List.rel', { 'List.rel': after });
     assert.deepEqual(proposal.preview.changes, [{ path: 'List.rel', before: after, after: after.replace('商品', '製品') }]);
 });
+test('画面の切り替えは利用者の保存領域に残し、次に開いた画面へ返す', async () => {
+    const { 画面の設定 } = require('./appPanel');
+    const stored = {};
+    const state = { get: key => stored[key], update: async (key, value) => { stored[key] = value; } };
+    await 画面の設定(state).remember({ name: '関係のある表だけ', value: true });
+    await 画面の設定(state).remember({ name: '自動整列の対象', value: 2 });
+    assert.deepEqual(画面の設定(state).recall(), { 関係のある表だけ: true, 自動整列の対象: 2 });
+});
