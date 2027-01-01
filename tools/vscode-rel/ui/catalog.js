@@ -69,7 +69,7 @@ const 別名 = { Int32: 'int', Int64: 'long', Int16: 'short', Byte: 'byte', SByt
 export function 短い型(列) {
     const 型 = 型名(列);
     // 名前空間だけを消し、<…> の中の型は残す。
-    const 短い = 別名[型] ?? 型.replace(/[\w.]+\./g, '');
+    const 短い = 型.replace(/[\w.]+\./g, '').replace(/[A-Z]\w*(\[\])?/g, 語 => 別名[語] ?? 別名[語.replace('[]', '')]?.concat('[]') ?? 語);
     const 許す = 列.isNullable ?? /^System\.Nullable`1|\?$/.test(String(列.type ?? ''));
     return 短い + (許す ? '?' : '');
 }
@@ -145,7 +145,9 @@ export function 変更の文(変更) {
 export const 制約々 = ({ constraints }) => (constraints ?? []).filter(({ kind }) => kind !== 'PRIMARY KEY' && kind !== 'FOREIGN KEY')
     .map(({ name, kind, isDisabled }) => ({ 名: name, 文: ({ CHECK: '値の検査', UNIQUE: '重複なし' }[kind] ?? kind) + (isDisabled ? '・無効' : '') }));
 export function ツリー名(物) {
-    if (!['Function', 'ScalarFunction', 'TableFunction'].includes(物.kind)) return 物.name;
+    if (!['Function', 'ScalarFunction', 'TableFunction', 'StoredProcedure'].includes(物.kind)) return 物.name;
     const 引数 = 物.parameters?.map(列 => 短い型(列) + ' ' + 列.name).join(', ') ?? '…';
-    return 物.name + '(' + 引数 + ')';
+    // 手続きは戻り値の型も並べる。引数がまだ分からない物(DB にない物)は、戻り値も分からない。
+    const 戻り = 物.kind === 'StoredProcedure' && 物.parameters ? ': ' + (物.returnType ? 短い型({ type: 物.returnType }) : 'void') : '';
+    return 物.name + '(' + 引数 + ')' + 戻り;
 }

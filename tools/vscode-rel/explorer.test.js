@@ -318,3 +318,11 @@ test('ツリーに関数の引数と型を宣言順に表示する', async () =>
     assert.equal(ツリー名({ kind: 'ScalarFunction', name: '合計', parameters: [] }), '合計()');
     assert.equal(ツリー名({ kind: 'View', name: '一覧' }), '一覧');
 });
+test('一覧の手続きは、引数と戻り値の型を表示する', async () => {
+    const { ツリー名 } = await import('./ui/catalog.js');
+    const parameters = [{ name: 'name', type: 'System.String', isNullable: true }, { name: 'total', type: 'ref System.Int32', isNullable: false }];
+    const returnType = 'Seamless.Collections.IUnorderedEnumerable<Model.Row<System.Int32?, System.Byte[]>>';
+    assert.equal(ツリー名({ kind: 'StoredProcedure', name: 'Take', parameters, returnType }), 'Take(string? name, ref int total): IUnorderedEnumerable<Row<int?, byte[]>>');
+    assert.equal(ツリー名({ kind: 'StoredProcedure', name: 'Run', parameters: [] }), 'Run(): void');
+    assert.equal(ツリー名({ kind: 'StoredProcedure', name: '追加' }), '追加(…)');
+});
