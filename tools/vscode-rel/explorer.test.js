@@ -92,6 +92,17 @@ test('ソリューションがないときは、作る・開くの案内を出�
     assert.deepEqual(executed, [['seamless.newSolution']]);
 });
 
+test('案内を出している場所に DB を作ったら、読み直しで一覧に替わる', t => {
+    let created = false;
+    const { explorer, webview } = sidebar([folder], { isSolution: () => created, findBelow: () => [] });
+    t.after(() => explorer.dispose());
+    assert.match(webview.html, /data-command="newSolution"/);
+    created = true;
+    explorer.refresh();
+    assert.match(webview.html, /<body class="一覧だけ">/);
+    assert.match(webview.html, /app\.js/);
+});
+
 test('左の一覧は Webview で宣言し、古い一覧の設定を残さない', () => {
     const { contributes } = require('./package.json');
     assert.equal(contributes.views.seamlessDb[0].type, 'webview');

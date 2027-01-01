@@ -32,6 +32,28 @@ public sealed class SchemaRenameReferenceTests{
         Assert.Equal(Source.Replace("x.Price","x.Cost").Replace("p.Price","p.Cost").Replace("int Price{","int Cost{"),updated);
     }
     [Fact]
+    public void ColumnRenameFollowsReferencesThatRelyOnImplicitUsings(){
+        // ひな形の Schema は ImplicitUsings で System.Linq を使う。解析にそれが無いと、集計の中の列を見落とす。
+        const string source="""
+            using Seamless.Database;
+            using Seamless.Linq;
+            namespace Demo{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public static class Reads{
+                    extension(Db.IReader q){
+                        public decimal TotalPrice()=>q.Product.Sum(p=>p.Price);
+                    }
+                }
+            }
+            namespace Demo.Tables{
+                public partial struct Product{[Key]public partial int Id{get;}public partial decimal Price{get;}}
+            }
+            """;
+        var updated=Schema(SchemaRelations.EditMember(SchemaRelations.Define(new("1",[new("Schema.cs",source)],[])),"Product",new("Cost","Price")));
+        Assert.Equal(source.Replace("p.Price","p.Cost").Replace("decimal Price{","decimal Cost{"),updated);
+    }
+    [Fact]
     public void ResultColumnRenameFollowsReferences(){
         var updated=Schema(SchemaRelations.EditMember(Before(),"CheapProducts",new("Total","Amount")));
         Assert.Equal(Source.Replace("int Amount)","int Total)").Replace("Amount:x.Price","Total:x.Price").Replace("c.Amount","c.Total"),updated);
@@ -41,6 +63,23 @@ public sealed class SchemaRenameReferenceTests{
     public void ProcedureRenameFollowsReferences(){
         var updated=Schema(SchemaRelations.EditMember(Before(),"CountCheap",new("CountLow")));
         Assert.Equal(Source.Replace("CountCheap","CountLow"),updated);
+    }
+    [Theory]
+    [InlineData("public StoredProcedure<int> Reprice(int id)=>this.StoredProcedure(()=>id);","this.Reprice(1)")]
+    [InlineData("public StoredProcedure<int> Reprice=>this.StoredProcedure(()=>1);","this.Reprice")]
+    public void ProcedureReturningStoredProcedureCanBeRenamed(string declaration,string use){
+        var source="""
+            using Seamless.Database;
+            namespace Demo{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options){
+                    DECLARATION
+                    public StoredProcedure<int> Twice()=>USE;
+                }
+            }
+            """.Replace("DECLARATION",declaration,StringComparison.Ordinal).Replace("USE",use,StringComparison.Ordinal);
+        var updated=Schema(SchemaRelations.EditMember(SchemaRelations.Define(new("1",[new("Schema.cs",source)],[])),"Reprice",new("ChangePrice")));
+        Assert.Equal(source.Replace("Reprice","ChangePrice"),updated);
     }
     [Fact]
     public void TableAndViewRenamesFollowReferences(){
@@ -75,6 +114,47 @@ public sealed class SchemaRenameReferenceTests{
         var before=SchemaRelations.Define(new("1",[new("Schema.cs",source)],[]));
         var updated=Schema(SchemaRelations.EditMember(before,"Item",new("Goods")));
         Assert.Equal(source.Replace("struct Item{","struct Goods{").Replace("<Keys.Item,Tables.Item>Item{","<Keys.Goods,Tables.Goods>Goods{"),updated);
+    }
+    [Fact]
+    public async Task RenameFollowsReferencesThroughTheGeneratedClient(){
+        const string schema="""
+            using Seamless.Database;
+            namespace Demo{
+                internal static partial class DatabaseGenerator{public const string NativePublicApi="Demo.Queries";}
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public sealed class Queries(Db db){
+                    public Tables.Product[] All()=>db.Product.ToArray();
+                }
+            }
+            namespace Demo.Tables{
+                public partial struct Product{[Key]public partial int Id{get;}public partial decimal Price{get;}}
+            }
+            """;
+        const string client="""
+            using Demo;
+            using Demo.Client;
+            namespace App{static class Use{public static async System.Threading.Tasks.Task<decimal> Read(QueriesClient client){
+                await foreach(var item in client.AllAsync()){return item.Price;}
+                return 0;
+            }}}
+            """;
+        var root=Directory.CreateTempSubdirectory("rename-client").FullName;
+        foreach(var role in new[]{"Schema","Server","Client","Migration"}){
+            Directory.CreateDirectory(Path.Combine(root,"Demo."+role));
+            File.WriteAllText(Path.Combine(root,"Demo."+role,"Demo."+role+".csproj"),"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net10.0</TargetFramework><LangVersion>14</LangVersion></PropertyGroup></Project>");
+        }
+        File.WriteAllText(Path.Combine(root,"Demo.slnx"),"<Solution/>");
+        File.WriteAllText(Path.Combine(root,"Demo.Schema","Schema.cs"),schema);
+        File.WriteAllText(Path.Combine(root,"Demo.Client","Program.cs"),client);
+        // ひな形の Client と同じ、クライアントを生成する目印。
+        File.WriteAllText(Path.Combine(root,"Demo.Client","DatabaseGenerator.cs"),
+            "namespace Demo.Client;internal static class DatabaseGenerator{public const string ClientContract=\"Demo.Queries\";public const string ClientModule=\"application\";public const string ClientDatabase=\"application\";}");
+        var projects=DevelopmentProjects.Read(root)!;
+        var opened=await SchemaRelations.PreviewAsync(projects,new([],null),default);
+        var preview=await SchemaRelations.PreviewAsync(projects,new([],new(opened.Diagram.Revision,"Product",Member:new("Cost","Price"))),default);
+        Assert.Empty(preview.Unresolved);
+        var change=Assert.Single(preview.Changes,item=>item.Path=="../Demo.Client/Program.cs");
+        Assert.Equal(client.Replace("item.Price","item.Cost"),change.After);
     }
     [Fact]
     public async Task RenameFollowsReferencesInOtherProjects(){

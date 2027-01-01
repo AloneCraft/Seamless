@@ -4,7 +4,11 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management.Server;
 /// <summary>一覧からの名前の変更で、宣言と参照を書き換える。</summary>
 internal static partial class SchemaRenames{
-    internal static CSharpCompilation Analyze(Definition definition)=>new RuntimeCompiler().CompileSchemaForCodeAssistance(definition.Source);
+    internal static CSharpCompilation Analyze(Definition definition){
+        var compilation=new RuntimeCompiler().CompileSchemaForCodeAssistance(definition.Source);
+        // ソースの一覧には、SDK が自動で足す using が入らない。無いと Sum などの型が決まらず、中の参照を見落とす。
+        return compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(ImplicitUsings,(CSharpParseOptions)compilation.SyntaxTrees.First().Options,"ImplicitUsings.g.cs"));
+    }
     /// <summary>書き換えでコンパイルエラーが増えるときは、直しきれない参照があるので変更しない。</summary>
     internal static void CheckErrors(CSharpCompilation before,Definition updated)=>CheckAddedErrors(before,Analyze(updated));
     private static void CheckAddedErrors(CSharpCompilation before,CSharpCompilation after){
@@ -89,11 +93,16 @@ internal static partial class SchemaRenames{
         var found=definition.Source.Files.Where(SourceEditor.IsCSharp).SelectMany(file=>{
             var tree=compilation.SyntaxTrees.Single(item=>item.FilePath==file.Path);
             var model=compilation.GetSemanticModel(tree);
-            return tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Where(method=>method.Identifier.ValueText==old)
-                .Select(method=>model.GetDeclaredSymbol(method)!).Where(method=>method.GetAttributes().Any(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ProcedureAttribute"));
+            // 手続きは、[Procedure] を付けたメソッドか、StoredProcedure<T> を返すメソッド・プロパティ。
+            return tree.GetRoot().DescendantNodes().Where(node=>node is MethodDeclarationSyntax method&&method.Identifier.ValueText==old||
+                    node is PropertyDeclarationSyntax property&&property.Identifier.ValueText==old)
+                .Select(node=>model.GetDeclaredSymbol(node)!).Where(symbol=>
+                    symbol is IMethodSymbol method&&method.GetAttributes().Any(attribute=>attribute.AttributeClass?.ToDisplayString()=="Seamless.Database.ProcedureAttribute")||
+                    (symbol is IPropertySymbol property?property.Type:((IMethodSymbol)symbol).ReturnType) is INamedTypeSymbol{Name:"StoredProcedure",Arity:1} result&&
+                    result.ContainingNamespace.ToDisplayString()=="Seamless.Database");
         }).ToArray();
         if(found.Length>1){
-            found=found.Where(method=>method.Parameters.FirstOrDefault()?.Type.ToDisplayString() is{} receiver&&
+            found=found.Where(symbol=>(symbol as IMethodSymbol)?.Parameters.FirstOrDefault()?.Type.ToDisplayString() is{} receiver&&
                 (receiver.EndsWith("."+schema+".IReader",StringComparison.Ordinal)||receiver.EndsWith("I"+schema.Replace(".","",StringComparison.Ordinal)+"Transaction",StringComparison.Ordinal))).ToArray();
         }
         if(found.Length==0){return null;}
