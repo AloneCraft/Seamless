@@ -4,7 +4,7 @@ import { アイコン } from './icons.js';
 import { 編集欄を作る } from './editor.js';
 import { 画面の履歴, 取り消しキー } from './history.js';
 import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
-import { 主な画面, 組々 } from './menu.js';
+import { 主な画面, 組々, 組の画面 } from './menu.js';
 import * as ホーム from './views/home.js';
 import * as 作成 from './views/create.js';
 import * as データ from './views/data.js';
@@ -135,7 +135,7 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         本体.append(場所);
         const 中 = 要素('div');
         // 対象を持たない画面からは、今選んでいる DB の画面へ移る。
-        const タブ々 = 組 && Object.entries(組.画面).map(([別, 別の題]) => {
+        const タブ々 = 組 && 組の画面(組, 状態).map(([別, 別の題]) => {
             const 選んだ = 別 === 名前;
             const タブ = 要素('button.タブ' + (選んだ ? '.選択' : ''), { type: 'button', role: 'tab', 'aria-selected': String(選んだ), tabindex: 選んだ ? '0' : '-1', onclick: () => { 開く(別, {}, 共通 ? 対象 : 先); 開いた.get(選択中).組のタブ.focus?.(); } }, 別の題);
             if (選んだ) {
@@ -163,6 +163,10 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
             今の項目.読めなかった = false;
             Promise.resolve(定義.描く(中, 引数, 文脈(先, 今の項目))).then(操作 => {
                 今の項目.操作 = 操作;
+                if (今の項目.待つ引数) {
+                    操作?.受け取る?.(今の項目.待つ引数);
+                    今の項目.待つ引数 = null;
+                }
                 今の項目.読めなかった = 中.querySelector('.停止') !== null;
             }, 誤り => {
                 今の項目.読めなかった = true;
@@ -177,7 +181,12 @@ export function 開く(名前, 引数 = {}, 先 = 対象) {
         };
         描く();
     } else if (定義.一つだけ) {
-        項目.操作?.受け取る?.(引数);
+        // 読み込みの途中に届いた引数は、読み終えてから渡す。
+        if (項目.操作) {
+            項目.操作.受け取る?.(引数);
+        } else {
+            項目.待つ引数 = 引数;
+        }
     }
     選ぶ(鍵);
 }
@@ -394,7 +403,7 @@ async function 案内を描く() {
     const 変更 = 変更の文(変更々.get(対象));
     const 画面の釦 = (名前, 題, 絵) => 要素('button', { type: 'button', 'data-key': 鍵を作る(名前, {}, 対象), onclick: () => 開く(名前) }, 絵 && アイコン(絵), 題);
     const 詳細 = 要素('details', { open: くわしい, ontoggle: () => { くわしい = 詳細.open; } }, 要素('summary', {}, 'くわしい機能'),
-        組々.map(組 => 画面の釦(Object.keys(組.画面)[0], 組.題, '設定')), システム);
+        組々.map(組 => 画面の釦(組の画面(組, 状態)[0][0], 組.題, '設定')), システム);
     入れ替え(案内,
         ソリューション欄,
         要素('div.対象', { role: 'group', 'aria-label': '操作する DB' }, ['development', 'production'].map(値 =>

@@ -31,6 +31,12 @@ function findSolutionsBelow(folderPath, isSolution = isSeamlessSolutionFolder) {
         .map(entry => path.join(folderPath, entry.name)).filter(child => isSolution(child));
 }
 
+const 作り方々 = [
+    { label: 'ほかの DB から取り込んで作る', 作り方: 'import' },
+    { label: '空で作る', 作り方: 'empty' },
+    { label: '見本を作る', 作り方: 'sample' }
+];
+
 /** SeamlessDB エクスプローラー。Visual Studio と同じ画面(ui/)の一覧を、左端に出す。 */
 class SeamlessDbExplorerView {
     constructor(vscode, context, serverDll, options = {}) {
@@ -179,9 +185,14 @@ function register(vscode, context, serverDll, open = openApp) {
             client.dispose();
         }
     };
-    command('seamless.newSolution', () => {
+    // 作り方を先に選び、その後で場所を決める。
+    command('seamless.newSolution', async () => {
+        const 作り方 = (await vscode.window.showQuickPick(作り方々, { title: 'SeamlessDB を作る', placeHolder: '作り方を選んでください' }))?.作り方;
+        if (!作り方) {
+            return undefined;
+        }
         const opened = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-        return opened && isEmptyPlace(opened) ? show(opened) : chooseFolder(vscode);
+        return opened && isEmptyPlace(opened) ? show(opened, { view: '作成', args: { 作り方 } }) : chooseFolder(vscode, context.globalState, 作り方);
     });
     command('seamless.createHere', async (root, request) => {
         const result = await createHere(vscode, context.globalState, connect, root, request);
@@ -202,7 +213,6 @@ function register(vscode, context, serverDll, open = openApp) {
     command('seamless.openSolutionFolder', root => vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(root)));
     command('seamless.browseSolution', () => vscode.commands.executeCommand('workbench.action.files.openFolder'));
     viewCommand('seamless.openApp', '公開');
-    viewCommand('seamless.importSchema', '取り込み');
     viewCommand('seamless.exportDatabase', '書き出し');
     viewCommand('seamless.showBackups', 'バックアップ');
     viewCommand('seamless.restoreBackup', '復元');

@@ -295,6 +295,11 @@
       "parent": "main",
       "forkPoint": "25abec9d76c9540dea07e99b1f937e185b5998c6",
       "purpose": "管理画面への要望メモを整理して仕様を聞き取る"
+    },
+    "作り方の選択と取り込みの出し分け": {
+      "parent": "main",
+      "forkPoint": "c0af15dca",
+      "purpose": "「＋」で作り方を先に選び、取り込めない DB では取り込みを出さず、VS の重複ボタンを消す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

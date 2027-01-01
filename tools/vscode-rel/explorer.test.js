@@ -329,3 +329,31 @@ test('一覧の手続きは、引数と戻り値の型を表示する', async ()
     assert.equal(ツリー名({ kind: 'StoredProcedure', name: 'Run', parameters: [] }), 'Run(): void');
     assert.equal(ツリー名({ kind: 'StoredProcedure', name: '追加' }), '追加(…)');
 });
+
+test('取り込みは、空の構成と途中で止まった取り込みにだけ出す', async () => {
+    const { 組々, 組の画面 } = await import('./ui/menu.js');
+    const 出し入れ = 組々[0];
+    const 名 = 状態 => 組の画面(出し入れ, 状態).map(([画面]) => 画面);
+    assert.deepEqual(名(null), ['取り込み', '書き出し']);
+    assert.deepEqual(名({ emptySchema: true }), ['取り込み', '書き出し']);
+    assert.deepEqual(名({ emptySchema: false }), ['書き出し']);
+    assert.deepEqual(名({ emptySchema: false, interruptedImport: ['x'] }), ['取り込み', '書き出し']);
+});
+
+test('「＋」で選んだ作り方は、フォルダーを開き直した後の作成画面へ渡す', async context => {
+    const { chooseFolder, resume } = require('./newSolution');
+    const chosen = temporary(context);
+    let stored;
+    const state = { get: () => stored, update: async (key, value) => { stored = value; } };
+    const vscode = {
+        workspace: {},
+        window: { showOpenDialog: async () => [{ fsPath: chosen }] },
+        commands: { executeCommand: async () => { } }
+    };
+    await chooseFolder(vscode, state, 'sample');
+    vscode.workspace.workspaceFolders = [{ uri: { fsPath: chosen } }];
+    const shown = [];
+    assert.equal(await resume(vscode, state, null, (root, next) => shown.push([root, next])), true);
+    assert.deepEqual(shown, [[chosen, { view: '作成', args: { 作り方: 'sample' } }]]);
+    assert.equal(await resume(vscode, state, null, () => assert.fail()), false);
+});

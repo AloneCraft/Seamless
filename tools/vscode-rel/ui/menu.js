@@ -10,6 +10,10 @@ export const 組々 = [
     { 題: 'Server と PC の設定', 画面: { 状態: 'Server の状態と設定', 物理構成: 'PC の構成と保存先', 校正: '校正の設定' } }
 ];
 
+/** 取り込みは、作ったばかりの空の構成と、途中で止まった取り込みにだけ出す。状態を読む前は隠さない。 */
+const 取り込める = 状態 => 状態?.emptySchema !== false || 状態.interruptedImport?.length > 0;
+export const 組の画面 = (組, 状態) => Object.entries(組.画面).filter(([名]) => 名 !== '取り込み' || 取り込める(状態));
+
 /** ホームで勧める、今の状態から次にすること。 */
 export function 次の一手({ emptySchema, production, development }) {
     if (emptySchema && !production) {
