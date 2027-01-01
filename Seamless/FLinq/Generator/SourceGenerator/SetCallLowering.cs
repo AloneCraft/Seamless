@@ -9,7 +9,7 @@ namespace Seamless.FLinq.Generator;
 /// ビュー・関数の本体はこの形で書く(Document/refactoring-designs/20261112-DBアクセスモデル.md の手順3)。
 /// <list type="bullet">
 /// <item><description>集合の連鎖の先頭に IEnumerable<T> への変換を挟み、以降を System.Linq.Enumerable の演算へ結び付ける。</description></item>
-/// <item><description>Set の Select・SelectMany・Join・LeftJoin・RightJoin・GroupJoin と、結果を作る関数を渡す GroupBy は結果の重複を除くので、下げた後に Distinct() を足す。Where・Union・Intersect・Except・Distinct は System.Linq も同じ結果になる。</description></item>
+/// <item><description>Set の Select・SelectMany・Join・LeftJoin・RightJoin・GroupJoin と、結果を作る関数を渡す GroupBy は結果の重複を除くので、一意性を証明できないときに下げた後で Distinct() を足す。Where・Union・Intersect・Except・Distinct は System.Linq も同じ結果になる。</description></item>
 /// <item><description>ビュー・関数が行の並びを作る System.Linq.Enumerable の静的呼び出し(<see cref="CollectRowCalls"/> の目印)は、同じ演算の拡張呼び出しへ変える。重複は残す。</description></item>
 /// <item><description>下げるのは、結果を LINQ の演算が受け取る連鎖だけ。ISet のまま使う箇所(Count プロパティ・ISet の変数へ代入など)は元のまま残す。</description></item>
 /// </list>
@@ -237,13 +237,59 @@ internal static class SetCallLowering{
             // 結果を写す演算は重複が出うるので、下げた後に重複を除く。GroupBy は結果を作る関数を渡す形だけ(組そのものはキーで重複しない)。
             var projects=method.Name is "Select" or "SelectMany" or "Join" or "LeftJoin" or "RightJoin" or "GroupJoin"
                 ||method.Name=="GroupBy"&&method.Parameters.Any(static parameter=>parameter.Name=="resultSelector");
-            if(projects&&!IsCollectionOfSetSelectMany(node,model)){
+            if(projects&&!IsCollectionOfSetSelectMany(node,model)&&!PreservesJoinKeys(node,originalReceiver,method,model)){
                 lowered=SyntaxFactory.InvocationExpression(SyntaxFactory.MemberAccessExpression(SyntaxKind.SimpleMemberAccessExpression,
                     lowered,SyntaxFactory.IdentifierName("Distinct"))).WithAdditionalAnnotations(new SyntaxAnnotation(AddedDistinctAnnotation));
             }
             return lowered.WithTriviaFrom(node);
         }
 
+        // .rel の生成した位置指定レコードで、両側の主キーを結果から復元できる場合だけ組の一意性が残る。
+        private static bool PreservesJoinKeys(InvocationExpressionSyntax select,ExpressionSyntax source,IMethodSymbol method,SemanticModel model){
+            if(method.Name!="Select"||source is not InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:MemberAccessExpressionSyntax left}} join
+                ||!IsSetCall(join,model,out var pairs)||pairs.Name!="JoinPairs"
+                ||join.ArgumentList.Arguments.Count!=3||join.ArgumentList.Arguments[0].Expression is not MemberAccessExpressionSyntax right
+                ||join.ArgumentList.Arguments[1].Expression is not SimpleLambdaExpressionSyntax outer||join.ArgumentList.Arguments[2].Expression is not SimpleLambdaExpressionSyntax inner
+                ||select.ArgumentList.Arguments.Count!=1||select.ArgumentList.Arguments[0].Expression is not SimpleLambdaExpressionSyntax{Body:ObjectCreationExpressionSyntax{ArgumentList:{} args} creation} projection
+                ||model.GetTypeInfo(creation).Type is not INamedTypeSymbol{IsRecord:true,IsValueType:true,DeclaringSyntaxReferences.Length:1} result
+                ||!result.DeclaringSyntaxReferences[0].SyntaxTree.FilePath.EndsWith(".Relational.g.cs",StringComparison.Ordinal)
+                ||result.DeclaringSyntaxReferences[0].GetSyntax() is not RecordDeclarationSyntax{ParameterList:{} parameters}||parameters.Parameters.Count!=args.Arguments.Count){return false;}
+            var a=new HashSet<string>(StringComparer.Ordinal);
+            var b=new HashSet<string>(StringComparer.Ordinal);
+            foreach(var argument in args.Arguments){
+                if(argument.NameColon is not null||argument.Expression is not MemberAccessExpressionSyntax{Expression:MemberAccessExpressionSyntax{Expression:IdentifierNameSyntax row} side} field
+                    ||row.Identifier.ValueText!=projection.Parameter.Identifier.ValueText||!model.GetConversion(field).IsIdentity){return false;}
+                var columns=side.Name.Identifier.ValueText switch{"Item1"=>a,"Item2"=>b,_=>null};
+                if(columns is null){return false;}
+                columns.Add(field.Name.Identifier.ValueText);
+            }
+            // 等値結合のキーは片方が残れば両側を決定する。変換・演算を含む式には適用しない。
+            var x=KeyParts(outer);
+            var y=KeyParts(inner);
+            if(x.Length!=y.Length){return false;}
+            for(var i=0;i<x.Length;i++){
+                if(x[i] is not MemberAccessExpressionSyntax{Expression:IdentifierNameSyntax l} lhs||l.Identifier.ValueText!=outer.Parameter.Identifier.ValueText
+                    ||y[i] is not MemberAccessExpressionSyntax{Expression:IdentifierNameSyntax r} rhs||r.Identifier.ValueText!=inner.Parameter.Identifier.ValueText
+                    ||!model.GetConversion(lhs).IsIdentity||!model.GetConversion(rhs).IsIdentity
+                    ||!SymbolEqualityComparer.Default.Equals(model.GetTypeInfo(lhs).Type,model.GetTypeInfo(rhs).Type)){return false;}
+                if(a.Contains(lhs.Name.Identifier.ValueText)){b.Add(rhs.Name.Identifier.ValueText);}
+                if(b.Contains(rhs.Name.Identifier.ValueText)){a.Add(lhs.Name.Identifier.ValueText);}
+            }
+            return HasKey(left,a)&&HasKey(right,b);
+            static ExpressionSyntax[] KeyParts(SimpleLambdaExpressionSyntax lambda)=>lambda.Body switch{
+                TupleExpressionSyntax tuple=>tuple.Arguments.Select(arg=>arg.Expression).ToArray(),
+                ExpressionSyntax key=>[key],
+                _=>[]
+            };
+            bool HasKey(MemberAccessExpressionSyntax input,HashSet<string> columns){
+                // 任意の ISet は行の識別子が同じでも異なる行を含められる。DB が生成した読取元に限る。
+                if(model.GetSymbolInfo(input).Symbol is not IPropertySymbol{ContainingType:{TypeKind:TypeKind.Interface,Name:"IReader"},Type:INamedTypeSymbol{TypeArguments.Length:1} set} property
+                    ||property.DeclaringSyntaxReferences.Length!=1||!property.DeclaringSyntaxReferences[0].SyntaxTree.FilePath.EndsWith(".Container.g.cs",StringComparison.Ordinal)
+                    ||set.TypeArguments[0] is not INamedTypeSymbol row){return false;}
+                var keys=row.GetMembers().OfType<IPropertySymbol>().Where(p=>p.GetAttributes().Any(attr=>attr.AttributeClass?.ToDisplayString()=="Seamless.Database.KeyAttribute")).ToArray();
+                return keys.Length>0&&keys.All(key=>columns.Contains(key.Name));
+            }
+        }
         private static bool IsCollectionOfSetSelectMany(InvocationExpressionSyntax node,SemanticModel model){
             SyntaxNode current=node;
             while(current.Parent is ParenthesizedExpressionSyntax parenthesized){current=parenthesized;}

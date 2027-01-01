@@ -223,6 +223,55 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         using var result=new RuntimeCompiler().Compile(new("1",[new("Mixed.cs",source)],[]));
         Assert.Contains(result.Result.Diagnostics,item=>item.Code=="SDB015"&&item.Severity=="Error");
     }
+    [Fact]
+    public void OnlyKeyPreservingNaturalJoinCanSkipDeduplication(){
+        const string source="""
+            using Seamless.Database;
+            namespace Pairs{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public static class Fixture{
+                    public static void Seed(Db db){
+                        db.Child=new(new Relations.Child[]{new(new(1,1),7),new(new(1,2),7),new(new(2,1),7)});
+                        db.Parent=new(new Relations.Parent[]{new(new(7),20)});
+                    }
+                }
+            }
+            namespace Pairs.Relations{
+                public partial struct Parent{[Key]public partial int Owner{get;}public partial int Price{get;}}
+                public partial struct Child{[Key]public partial int A{get;}[Key]public partial int B{get;}public partial int Owner{get;}}
+            }
+            """;
+        const string rel="""
+            Full
+                Child
+                join Parent
+                project A, B, Owner, Price
+            Partial
+                Child
+                join Parent
+                project A, Owner, Price
+            """;
+        var input=new SourceSnapshot("1",[new("Tables.cs",source),new("Joins.rel",rel)],[]);
+        var compiler=new RuntimeCompiler();
+        using var compiled=compiler.Compile(input);
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(d=>d.Severity=="Error")));
+        var context=new AssemblyLoadContext("JoinProof_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType("Pairs.Db")!,BenchmarkOptions())!;
+            CompiledFixtureCall.Invoke(assembly.GetType("Pairs.Fixture")!.GetMethod("Seed")!,null,[db]);
+            int Count(string name){
+                using var result=Assert.Single(db.Queries,q=>q.Name==name).Execute(db);
+                return ((System.Collections.IEnumerable)result.Value!).Cast<object>().Count();
+            }
+            Assert.Equal(3,Count("Full"));
+            Assert.Equal(2,Count("Partial"));
+        }finally{context.Unload();}
+        var code=string.Join("\n",compiler.GenerateSources(input).Where(file=>file.Kind=="FLinq").Select(file=>file.Text));
+        Assert.Contains("HashSetSlim<global::Pairs.Views.Partial>",code,StringComparison.Ordinal);
+        Assert.DoesNotContain("HashSetSlim<global::Pairs.Views.Full>",code,StringComparison.Ordinal);
+    }
     private static DatabaseContainerOptions BenchmarkOptions(){
         var large=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_MEMORY") switch{
             null or "Standard"=>false,
@@ -251,6 +300,15 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         var columns=fields.Split(',');
         var files=new[]{"",".Seed",".Compare"}.Select(suffix=>new SourceFile(name+suffix+".cs",File.ReadAllText(PathOf(name+suffix)))).ToList();
         files.Add(new(name+".rel",File.ReadAllText(Path.ChangeExtension(PathOf(name),".rel"))));
+        var diagnose=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_DIAGNOSTICS")=="1";
+        if(diagnose){
+            // 同じ値を返しながらキーを式にし、直接射影の一意性証明を使わない比較対象を同じ DB に置く。
+            var original=files.Last().Text;
+            var projected=name=="EdgeCase"?"Id0":"受注番号";
+            var control=original.Replace("RelationRows","ControlRows",StringComparison.Ordinal)
+                .Replace("project "+projected+",","project "+projected+" = "+projected+" + 0,",StringComparison.Ordinal);
+            files[^1]=files.Last() with{Text=original.TrimEnd()+"\n"+control};
+        }
         using var compiled=new RuntimeCompiler().Compile(new SourceSnapshot("1",[..files],[]));
         Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
         var context=new AssemblyLoadContext("Compare_"+Guid.NewGuid(),true);
@@ -263,18 +321,22 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             CompiledFixtureCall.Invoke(assembly.GetType(name+".Comparison")!.GetMethod("Materialize")!,null,[db]);
             var queries=new[]{Assert.Single(db.Queries,item=>item.Name=="FlatRows"),
                 Assert.Single(db.Queries,item=>item.Name=="JoinedRows"),Assert.Single(db.Queries,item=>item.Name=="RelationRows")};
+            if(diagnose){queries=[..queries,Assert.Single(db.Queries,item=>item.Name=="ControlRows")];}
             string[]? expected=null;
-            for(var round=0;round<=3;round++){
+            for(var round=0;round<=(diagnose?12:3);round++){
                 for(var step=0;step<queries.Length;step++){
                     var query=queries[(step+round)%queries.Length];
                     var start=System.Diagnostics.Stopwatch.GetTimestamp();
                     var allocated=GC.GetAllocatedBytesForCurrentThread();
                     object[] rows;
+                    long opened=0;
                     using(var result=query.Execute(db)){
+                        if(diagnose){opened=System.Diagnostics.Stopwatch.GetTimestamp();}
                         rows=((System.Collections.IEnumerable)result.Value!).Cast<object>().ToArray();
                     }
                     var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
                     var time=System.Diagnostics.Stopwatch.GetElapsedTime(start);
+                    if(diagnose&&round!=0){output.WriteLine($"Open {name} {round} {query.Name} {System.Diagnostics.Stopwatch.GetElapsedTime(start,opened).TotalMilliseconds:F4} ms");}
                     Assert.Equal(count,rows.Length);
                     if(rows.Length!=0){
                         var getters=columns.Select(field=>CompiledFixtureCall.Bind(rows[0].GetType().GetProperty(field)!.GetMethod!)).ToArray();
