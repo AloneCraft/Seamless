@@ -673,8 +673,6 @@ internal sealed partial class ExternalTransferService(ManagementService? service
                 new ViewImportOptions(IViewTranslator.For(catalog)){PreserveDuplicateRows=true});
     }
 
-    internal static bool IsSplitImportedDefinition(Definition definition)=>definition.Source.Files.Length>1&&IsImportedDefinition(definition);
-
     internal static bool IsImportedDefinition(Definition definition)=>definition.Kind==DefinitionKind.Database&&definition.IsSqlImport;
 
     internal static ObjectDefinitionPart[] ReadDatabaseSourceForDisplay(Definition definition)=>

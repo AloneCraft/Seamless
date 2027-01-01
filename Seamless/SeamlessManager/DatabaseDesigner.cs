@@ -355,7 +355,6 @@ public static partial class DatabaseDesigner{
         var files=definition.Source.Files.Select(file=>file.Path==syntax.SyntaxTree.FilePath?file with{Text=text}:file).ToArray();
         return definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
     }
-    internal static string[] RelationshipKeyOrder(TableDesign 表)=>表.ImportedKeyOrder.Length>0?表.ImportedKeyOrder:表.Columns.Where(列=>列.PrimaryKey).Select(列=>列.Name).ToArray();
     internal static string? RelationshipProblem(TableDesign 子,TableDesign? 親,ForeignKeyDesign 参照,bool 取り込みか){
         if(親 is null){return "参照先のテーブルがありません。";}
         if(子.UsesRelation!=親.UsesRelation){return "Table と Relation の間には外部キーを宣言できません。";}

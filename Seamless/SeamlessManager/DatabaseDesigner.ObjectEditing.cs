@@ -244,24 +244,6 @@ public static partial class DatabaseDesigner{
         if(current.Fingerprint!=baseline.Fingerprint){throw new ManagementException("Conflict","同じ対象が別の操作で変更されています。入力を保持して差分を確認してください。");}
         return current;
     }
-    internal static ObjectDefinitionDesign RebaseFunctionStructure(Definition latest,CatalogObject target,ObjectDefinitionDesign baseline,bool editsParameters,bool editsResult){
-        var current=ReadObjectDefinition(latest,target);
-        if(editsParameters&&!baseline.Parameters.SequenceEqual(current.Parameters)
-            ||editsResult&&(baseline.Object.Kind!=current.Object.Kind||baseline.ReturnType!=current.ReturnType||!baseline.Columns.SequenceEqual(current.Columns))){throw Conflict();}
-        if(current.Fingerprint==baseline.Fingerprint){return current;}
-        var previousMethod=Method(baseline);
-        var currentMethod=Method(current);
-        if(previousMethod is null||currentMethod is null
-            ||editsParameters&&!SyntaxFactory.AreEquivalent(previousMethod.ParameterList,currentMethod.ParameterList)
-            ||editsResult&&(!SyntaxFactory.AreEquivalent(previousMethod.ReturnType,currentMethod.ReturnType)||!ResultDeclarations(baseline).SequenceEqual(ResultDeclarations(current)))){
-            throw Conflict();
-        }
-        return current;
-
-        static ManagementException Conflict()=>new("Conflict","同じ対象が別の操作で変更されています。入力を保持して差分を確認してください。");
-        static MethodDeclarationSyntax? Method(ObjectDefinitionDesign design)=>design.Parts.SingleOrDefault(part=>part.Role=="Member") is{} part?SyntaxFactory.ParseMemberDeclaration(part.Text) as MethodDeclarationSyntax:null;
-        static IEnumerable<(string Id,string Text)> ResultDeclarations(ObjectDefinitionDesign design)=>design.Parts.Where(part=>part.Role=="Record").Select(part=>(part.Id,part.Text));
-    }
     private static DiagnosticInfo[] ObjectSyntaxDiagnostics(Definition definition)=>Compilation(definition).SyntaxTrees.SelectMany(tree=>tree.GetDiagnostics()).Where(diagnostic=>diagnostic.Severity==DiagnosticSeverity.Error).Select(SourceEditor.ToDiagnostic).ToArray();
     private static bool InjectedObjectParameter(IParameterSymbol parameter)=>parameter.Type.ToDisplayString()=="Seamless.Management.Server.ManagementExecutionContext";
     private static SeparatedSyntaxList<ParameterSyntax> ObjectParameterList(SeparatedSyntaxList<ParameterSyntax> original,IReadOnlyList<ParameterSyntax> values){

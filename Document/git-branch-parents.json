@@ -320,6 +320,11 @@
       "parent": "main",
       "forkPoint": "c40dbaa90",
       "purpose": "Persisted の一覧から、末尾を消す Remove() を削除する"
+    },
+    "使っていないファイルと操作を削る": {
+      "parent": "main",
+      "forkPoint": "4d32b5367",
+      "purpose": "参照のないファイル、呼ばれていない関数、常に空の記録を削除する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

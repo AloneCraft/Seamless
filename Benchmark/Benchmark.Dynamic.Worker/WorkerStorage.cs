@@ -11,13 +11,6 @@ public static class WorkerStorage{
     public static ProfileSettings Requested(WorkerStorageSettings settings)=>new(){
         InitialCapacity=settings.InitialCapacity,InitialDataBytes=settings.InitialDataBytes
     };
-    public static ConfigurationChange[] Changes(SourceFixture fixture,string runID,int interval){
-        return fixture.Stores.SelectMany((owner,source)=>owner.GrowthEvents.Concat(owner.GrowthDecisions.Values.Where(change=>change.Decision.Status!=Status.Grow&&change.Context.RequiredBytes>change.Context.CurrentBytes))
-            .Select(change=>new ConfigurationChange(Guid.NewGuid().ToString("N"),runID,interval,
-                JsonSerializer.Serialize(new{Source=source,change.Component,change.Context.Resource,Bytes=change.Context.CurrentBytes}),
-                JsonSerializer.Serialize(new{Source=source,change.Component,change.Context.Resource,Bytes=change.Decision.TargetBytes}),
-                change.Decision.Reason,change.Decision.Status==Status.Grow,change.ElapsedNanoseconds,"","",change.RecordedAt))).ToArray();
-    }
     public static StoreOptions Options(WorkerStorageSettings settings,string workload="*"){
         var options=new StoreOptions{Profile=Enum.Parse<Profile>(settings.Profile),Workload=workload,Environment=ProfileEnvironment.Current};
         if(settings.ProfileCatalogJSON is not null){options=options with{Profiles=ProfileCatalog.FromJSON(settings.ProfileCatalogJSON)};}

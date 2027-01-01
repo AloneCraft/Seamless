@@ -1134,14 +1134,6 @@ public sealed partial class SqlExecutionEngine{
     }
     private DatabaseRegistration Resolve(SessionContext session)=>this.registry.Resolve(session.DatabaseName);
     private void EnsureWritable(DatabaseRegistration database){if(database.IsReadOnly){throw new SqlQueryException($"Database '{database.Name}' is read only.",3906);}}
-    private QueryResult DatabaseList(){
-        var rows=new List<object?[]>{new object?[]{"master",1,"Japanese_CI_AS",(byte)0,"ONLINE",SqlServerVersion.CompatibilityLevel,false,(byte)0,"MULTI_USER",true,(byte)1,"FULL"}};
-        var id=5;
-        foreach(var db in this.registry.Databases){rows.Add([db.Name,id++,"Japanese_CI_AS",(byte)0,"ONLINE",SqlServerVersion.CompatibilityLevel,db.IsReadOnly,(byte)0,"MULTI_USER",true,(byte)1,"FULL"]);}
-        var reference=this.registry.Databases.First();
-        if(!SystemCatalogEmulator.TryEmulate("SELECT * FROM sys.databases",reference.Adapter,out var shape)){throw new InvalidOperationException("System catalog shape is unavailable.");}
-        return new(shape.Columns,rows,rows.Count);
-    }
     private static bool TryDatabaseName(string sql,SessionContext session,out QueryResult result){
         if(string.Equals(sql.Trim().TrimEnd(';').Trim(),"SELECT DB_NAME()",StringComparison.OrdinalIgnoreCase)){
             result=new([new ColumnMetadata("",typeof(string),"nvarchar",false,false,0)],[new object?[]{session.DatabaseName}],1);return true;

@@ -120,14 +120,6 @@ public static partial class DatabaseDesigner{
             }
         }
     }
-    internal static ObjectDefinitionPart? ReadRelationalMemberPart(Definition definition,CatalogObject target){
-        var matches=RelationalSourceObjects(definition).Where(candidate=>candidate.Id==target.Id).Take(2).ToArray();
-        if(matches.Length!=1||matches[0].SourceDeclaration is not{} location){return null;}
-        var file=definition.Source.Files.Single(候補=>候補.Path==location.Path);
-        return new(target.Id,"Member",location.Path,location.Start,location.Length,file.Text.Substring(location.Start,location.Length));
-    }
-    internal static (int Start,int Length)[] RelationalDeclarationRanges(string text)=>
-        global::Shared.Database.Generation.RelationalParser.Parse(text).File.Declarations.Select(declaration=>(declaration.Span.Start,declaration.Span.Length)).ToArray();
     public static QueryDesign ReadQuery(Definition definition,string path){
         var compilation=Compilation(definition);
         var query=FindQueryMember(compilation,definition,path)??throw new ManagementException("NotFound","問い合わせがありません: "+path);
