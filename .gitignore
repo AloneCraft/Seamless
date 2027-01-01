@@ -414,3 +414,11 @@ Document/api/*.yml
 Document/api/toc.yml
 !Document/api/index.md
 Document/api/.manifest
+# SSMS 比較の公開物 (Update-SsmsWorkspace.ps1 が作る。追跡しない)
+/TestSeamless/Ssms/SQLServer/Generated/
+/TestSeamless/Ssms/SeamlessDB/Generated/
+/TestSeamless/Ssms/SQLServer/SQLServer.ssmssqlproj
+/TestSeamless/Ssms/SeamlessDB/SeamlessDB.ssmssqlproj
+/TestSeamless/Ssms/managed-ssms-files.json
+/TestSeamless/Ssms/.seamless-ssms-owner
+/TestSeamless/Ssms/.ssms-publish.lock
