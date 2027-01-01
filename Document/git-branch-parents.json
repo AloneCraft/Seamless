@@ -305,6 +305,11 @@
       "parent": "main",
       "forkPoint": "380e50006",
       "purpose": "管理画面の実画面確認で見つけた不具合を直す。DB 作成後に左の一覧が案内のまま残る、片付けの失敗で作成が失敗になる、名前の入力欄が見えない、列の名前の変更で集計や Client の参照が直らない、StoredProcedure を返す手続きの名前を変えられない"
+    },
+    "フォルダーを選ぶ窓の文を直す": {
+      "parent": "main",
+      "forkPoint": "a3fa0cbdf",
+      "purpose": "「＋」の後のフォルダー選びで、選んだフォルダーの中に直接ファイルができると分かる文にする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

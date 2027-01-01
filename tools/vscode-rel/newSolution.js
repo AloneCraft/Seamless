@@ -52,7 +52,7 @@ function renameSolution(from, to) {
 /** 別の場所に作るとき。場所を選んで開くと、開いた窓で、選んだ作り方の画面が出る。 */
 async function chooseFolder(vscode, state, 作り方) {
     const chosen = await vscode.window.showOpenDialog({
-        title: 'SeamlessDB を作るフォルダー（空のフォルダーか、プロジェクトの無いソリューション）', openLabel: 'ここに作る',
+        title: '空のフォルダーを選びます。この中に直接ファイルができます（プロジェクトの無いソリューションも選べます）', openLabel: 'このフォルダーの中に作る',
         canSelectFolders: true, canSelectFiles: false, canSelectMany: false
     });
     if (chosen?.length) {
