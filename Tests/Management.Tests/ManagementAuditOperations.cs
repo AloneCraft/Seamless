@@ -48,10 +48,6 @@ public sealed class ManagementAuditOperations{
             Assert.Equal(25,next.Items.Length);Assert.False(next.HasMore);Assert.Equal(125,first.Items.Concat(next.Items).Select(item=>item.EventId).Distinct().Count());
             Assert.Equal(7,Assert.Single((await operations.ReadSummariesAsync(new(Text:"AuditDemo"))).Items).Count);
             Assert.NotNull(await operations.ReadAuditStatusAsync());Assert.NotNull(await operations.AuditDeliveryStatusAsync());
-            var plans=await operations.PlansAsync("db");Assert.NotEmpty(plans);
-            Assert.Contains(plans.SelectMany(plan=>plan.Nodes),node=>node.Kind=="SourceOperator"&&node.Label=="Where");
-            Assert.Contains(plans.SelectMany(plan=>plan.Nodes),node=>node.SourcePath is not null&&node.Start>=0);
-            Assert.All(plans,plan=>Assert.Contains("digraph ExecutionPlan",plan.ToDot()));
             Assert.Equal("InvalidRequest",(await Assert.ThrowsAsync<ManagementException>(()=>operations.AuditEventsAsync(new(FromUtc:DateTimeOffset.UtcNow,ToUtc:DateTimeOffset.UtcNow.AddDays(-1))))).Code);
         }
     }

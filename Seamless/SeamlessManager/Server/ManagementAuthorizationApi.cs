@@ -62,7 +62,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             "gatewaySetSqlHistoryReader" or "readDatabaseCalibrationSettings" or "saveDatabaseCalibrationSettings"=>this.Catalog is not null,
             "debuggerAttached"=>true,
             "serverHealth"=>this.Catalog is not null,
-            "readPhysicalHost" or "savePhysicalPlacementMeasurements"=>this.PhysicalStore is not null,
+            "readPhysicalHost"=>this.PhysicalStore is not null,
             "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
             "authorizationDatabases" or "authorizationDatabase" or "authorizationChange" or "authorizationScope" or "authorizationScopeChange" or "authorizationOperation" or "authorizationSubjectChange" or "authorizationSubjectOperation"=>true,
             _=>false
@@ -80,18 +80,10 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             operation.CancellationToken.ThrowIfCancellationRequested();
             return System.Diagnostics.Debugger.IsAttached;
         }
-        if(request.Operation is "readPhysicalHost" or "savePhysicalPlacementMeasurements" && this.PhysicalStore is{} physicalStore){
+        if(request.Operation=="readPhysicalHost"&&this.PhysicalStore is{} physicalStore){
             void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             Authorize();
-            if(request.Operation=="readPhysicalHost"){
-                return await physicalStore.ObservePhysicalHostAsync(_=>()=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
-            }
-            lock(physicalStore.Gate){
-                operation.CancellationToken.ThrowIfCancellationRequested();
-                Authorize();
-                physicalStore.SavePhysicalMeasurements(ManagementJson.ReadRequest<PhysicalPlacementMeasurements>(request.Payload));
-            }
-            return true;
+            return await physicalStore.ObservePhysicalHostAsync(_=>()=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
         }
         if(request.Operation=="serverHealth"&&this.Catalog is{} monitored){
             operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);

@@ -25,7 +25,7 @@ public sealed class ObjectExecutionProfiling{
         Assert.True(region.Complete);
         Assert.Equal(3,count.InputCount);
         Assert.Equal(2,count.OutputCount);
-        var plans=await client.PlansAsync("db");
+        var plans=fixture.Service.Plans(fixture.Owner,"db").Plans;
         var plan=Assert.Single(plans,plan=>QueryVisualizationData.PlanKey(plan)==region.PlanKey);
         Assert.Contains(plan.Nodes,node=>node.Id==count.NodeId&&node.Label=="Where");
 

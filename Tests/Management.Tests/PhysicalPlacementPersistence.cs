@@ -63,13 +63,11 @@ public sealed class PhysicalPlacementPersistence{
                 using var client=new ManagementClient("localhost",server.Port,certificate);
                 await client.LoginAsync("viewer","ViewerPassword-123");
                 Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>client.ReadPhysicalHostAsync())).Code);
-                Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>client.SavePhysicalPlacementMeasurementsAsync(new("invalid",[])))).Code);
                 Assert.Null(store.QueryPlacement.Current);
                 await client.LoginAsync("admin","TestPassword-123");
                 fingerprint=(await client.ReadPhysicalHostAsync()).PlacementFingerprint;
                 Assert.NotNull(fingerprint);
                 Assert.NotNull(store.QueryPlacement.Current);
-                Assert.True(await client.SavePhysicalPlacementMeasurementsAsync(new(fingerprint,[])));
             }
             using var reopened=new ManagementStore(root);
             Assert.Equal(fingerprint,reopened.Read<PhysicalPlacementObservation>("physicalHost","current")?.Fingerprint);

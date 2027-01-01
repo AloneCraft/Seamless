@@ -28,10 +28,7 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
     public async Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
         (await this.CallAsync<PhysicalStorePlacementResponse>("storePlacementComparison","system",request,cancellationToken).ConfigureAwait(false)).Comparison;
     /// <summary>確定済みの物理構成に対応する配置の比較結果を管理DBに登録する。</summary>
-    public Task<bool> SavePhysicalPlacementMeasurementsAsync(PhysicalPlacementMeasurements measurements,CancellationToken cancellationToken=default)=>
-        this.CallAsync<bool>("savePhysicalPlacementMeasurements","system",measurements,cancellationToken);
     public Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<ResourceHeatReadResult>("queryResourceHeat","system",query,cancellationToken);
-    public Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryTraceWatchResult>("watchQueryTrace","system",query,cancellationToken);
     public Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>this.CallAsync<QueryExecutionHistoryPage>("queryExecutionHistory","system",query,cancellationToken);
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>
         this.CallAsync<RecoveryGuideDocument>("recoveryGuide","*",new RecoveryGuideRequest(scenario),cancellationToken);
@@ -79,8 +76,6 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<JsonElement>("dropValidation","",new{id},cancellationToken);
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.CallAsync<ChangePreview>("preview","",key,cancellationToken);
-    public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.CallAsync<bool>("cancelConfirmation","",key,cancellationToken);
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.CallAsync<bool>("discardUnpublishedDatabase","",key,cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>
@@ -102,10 +97,6 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<TableRows>("readRows",request.Database,request,cancellationToken);
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default)=>
         this.CallAsync<TableRowCommit>("commitRows",batch.Database,batch,cancellationToken);
-    public async Task<ExecutionPlanDocument[]> PlansAsync(string definitionId,CancellationToken cancellationToken=default)=>
-        (await this.CallAsync<BuildResult>("plans","",new{id=definitionId},cancellationToken).ConfigureAwait(false)).Plans;
     public Task<QueryPlanResult> QueryPlansAsync(QueryPlanRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<QueryPlanResult>("queryPlans","",request,cancellationToken);
-    public Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>
-        this.CallAsync<CatalogPage<DefinitionSummary>>("catalogQueries","",request,cancellationToken);
 }

@@ -30,7 +30,6 @@ public interface IManagementOperations{
     Task<PhysicalStorePlacementComparison?> StorePlacementComparisonAsync(PhysicalStorePlacementRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<PhysicalStorePlacementComparison?>(new ManagementException("Unsupported","この接続はストア配置の比較に対応していません。"));
     Task<ResourceHeatReadResult> QueryResourceHeatAsync(ResourceHeatQuery query,CancellationToken cancellationToken=default)=>Task.FromException<ResourceHeatReadResult>(new ManagementException("Unsupported","この接続は資源履歴に対応していません。"));
-    Task<QueryTraceWatchResult> WatchQueryTraceAsync(QueryTraceWatchQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryTraceWatchResult>(new ManagementException("Unsupported","この接続はクエリトレース通知に対応していません。"));
     Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>Task.FromException<QueryExecutionHistoryPage>(new ManagementException("Unsupported","この接続は実績履歴に対応していません。"));
     Task<AuthorizationScopeInfo> AuthorizationScopeAsync(AuthorizationScopeQuery query,CancellationToken cancellationToken=default)=>Task.FromException<AuthorizationScopeInfo>(new ManagementException("Unsupported","サーバー全体のロール管理に対応していません。"));
     Task<AuthorizationChangeResult> ChangeAuthorizationScopeAsync(AuthorizationScopeEdit edit,CancellationToken cancellationToken=default)=>Task.FromException<AuthorizationChangeResult>(new ManagementException("Unsupported","サーバー全体のロール管理に対応していません。"));
@@ -45,8 +44,6 @@ public interface IManagementOperations{
     Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<CatalogDatabase>(new ManagementException("Unsupported","この接続はDB名変更に対応していません。"));
     Task<CatalogPage<CatalogObject>> ObjectsAsync(CatalogRequest request,CancellationToken cancellationToken=default);
-    Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>
-        Task.FromException<CatalogPage<DefinitionSummary>>(new ManagementException("Unsupported","この接続は公開クエリ一覧に対応していません。"));
     Task<Draft> GetDraftAsync(string id,CancellationToken cancellationToken=default);
     Task<Draft?> FindDraftAsync(string id,CancellationToken cancellationToken=default)=>
         Task.FromException<Draft?>(new ManagementException("Unsupported","この接続は個人下書きの任意照会に対応していません。"));
@@ -56,7 +53,6 @@ public interface IManagementOperations{
     Task<ValidationDatabase> CreateValidationDraftAsync(DraftKey key,CancellationToken cancellationToken=default);
     Task DropValidationAsync(string id,CancellationToken cancellationToken=default);
     Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default);
-    Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>Task.FromResult(false);
     Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         Task.FromException<bool>(new ManagementException("Unsupported","この接続は未公開DBの下書き破棄に対応していません。"));
     Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default);
@@ -71,7 +67,6 @@ public interface IManagementOperations{
     Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<ObjectExecutionResult>(new ManagementException("Unsupported","この接続はオブジェクト実行に対応していません。"));
     Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default);
-    Task<ExecutionPlanDocument[]> PlansAsync(string definitionId,CancellationToken cancellationToken=default);
     Task<QueryPlanResult> QueryPlansAsync(QueryPlanRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<QueryPlanResult>(new ManagementException("Unsupported","この接続は対象別の実行計画に対応していません。"));
     /// <summary>復元の手順とプロンプト(対応機能 RecoveryGuideV1)。管理領域の場所と中断した移行はサーバーが調べる。</summary>

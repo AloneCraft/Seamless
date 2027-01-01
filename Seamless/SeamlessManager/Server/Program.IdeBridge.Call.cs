@@ -3,14 +3,14 @@ namespace Seamless.Management.Server;
 public static partial class Program{
     /// <summary>両 IDE の共通の画面が、管理の接続口へそのまま渡せる操作。パスワード・ソース・公開を扱う操作は含めない。</summary>
     private static readonly HashSet<string> IdeCallOperations=new(StringComparer.Ordinal){
-        "info","serverSettings","saveServerSettings","serverHealth","recoveryGuide",
+        "info","serverSettings","serverHealth","recoveryGuide",
         "userProfiles","editUserProfile","authorizationDatabases","authorizationDatabase","authorizationScope","authorizationScopeChange","authorizationChange","authorizationOperation",
         "auditEvents","auditSummaries","auditDelivery","auditReadBuffer","history",
-        "catalogDatabases","catalogSchemas","catalogObjects","catalogQueries","catalogDetails","catalogPublishedDetails","catalogSource","functions","functionDetails","definitionInfo",
-        "plans","queryPlans","executeAdHocQuery","assistAdHocQuery","executeObject","executeFunction","queryTrace","watchQueryTrace","queryExecutionHistory",
-        "queryResourceHeat","readPhysicalHost","measurePhysicalCores","measurePhysicalCache","measurePhysicalMemory","measurePhysicalDisk","measurePhysicalPairSmoke","surveyPhysicalInterference","savePhysicalPlacementMeasurements",
+        "functions","functionDetails",
+        "queryPlans","executeAdHocQuery","assistAdHocQuery","executeObject","executeFunction","queryTrace","queryExecutionHistory",
+        "queryResourceHeat","readPhysicalHost","measurePhysicalCores","measurePhysicalCache","measurePhysicalMemory","measurePhysicalDisk","measurePhysicalPairSmoke","surveyPhysicalInterference",
         "startStoreMove","readStoreMoves","storePlacementComparison","readDatabaseCalibrationSettings","saveDatabaseCalibrationSettings",
-        "databaseBackups","saveDatabaseBackupSchedule","saveDatabaseRehearsalSchedule","databaseBackupOperation"
+        "saveDatabaseBackupSchedule","saveDatabaseRehearsalSchedule"
     };
     private static async Task<IdeBridgeResponse> CallManagementAsync(IdeBridgeRequest request,string serverRoot,CancellationToken cancellation){
         var operation=request.Params?.GetProperty("operation").GetString()??"";
