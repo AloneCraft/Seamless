@@ -86,6 +86,8 @@ public readonly record struct WindowFrame {
     public static WindowFrame Rows(WindowBound start,WindowBound end)=>new(start,end,false);
     public static WindowFrame Range(WindowBound start,WindowBound end)=>new(start,end,true);
 
+    // 順序で範囲の中身が変わるか。RANGE と区画全体の範囲は、同じ並べ替え値があっても中身が一つに決まる。
+    internal bool DependsOnRowOrder=>!this.IsRange&&!(this.start.Offset==long.MinValue&&this.end.Offset==long.MaxValue);
     internal (int Start,int End) Bounds(int position,int count,int peerStart,int peerEnd) {
         if(this.IsRange) {
             return(this.start.Offset==long.MinValue?0:peerStart,this.end.Offset==long.MaxValue?count:peerEnd);
@@ -96,21 +98,88 @@ public readonly record struct WindowFrame {
     }
 }
 
-/// <summary>現在行のフレームに標準 LINQ の集計を適用する。</summary>
+/// <summary>現在行のフレームに標準 LINQ の集計を適用し、現在行の順位を返す。</summary>
+/// <remarks>
+/// 区画の先頭から始まる範囲の集計は、何も捕まえていないラムダに限り、区画内の途中結果を控えて行数に比例する手間にする。
+/// そのようなラムダが書き換わる静的な値を読むと、控えた後の変化は反映されない。
+/// 何かを捕まえたラムダと、区画の途中から始まる範囲は、呼ぶたびに範囲の行を足し直す。
+/// </remarks>
 public sealed partial class WindowContext<T> {
-    private readonly IEnumerable<T> rows;
-    private readonly int count;
-    internal WindowContext(IEnumerable<T> rows,int count) {
-        this.rows=rows;
-        this.count=count;
+    private readonly WindowSlot<T> slot;
+    internal WindowContext(WindowSlot<T> slot)=>this.slot=slot;
+
+    public int Count()=>this.slot.End-this.slot.Start;
+    public long LongCount()=>this.slot.End-this.slot.Start;
+    /// <summary>現在行の順位。同じ並べ替え値の行は同じ順位になり、範囲の指定には左右されない。</summary>
+    public int Rank()=>this.slot.Rank;
+    /// <summary>区画内の現在行の番号。範囲の指定には左右されない。集合で現在行と同じ並べ替え値の行があるときは例外にする。</summary>
+    public int RowNumber()=>this.slot.RowNumber;
+    public int Count(Func<T,bool> predicate)=>
+        this.TryPrefix(predicate,0,static(state,row,test)=>test(row)?checked(state+1):state,out var count)?count:SystemEnumerable.Count(this.Rows(),predicate);
+    public long LongCount(Func<T,bool> predicate)=>
+        this.TryPrefix(predicate,0L,static(state,row,test)=>test(row)?checked(state+1):state,out var count)?count:SystemEnumerable.LongCount(this.Rows(),predicate);
+    public TResult? Min<TResult>(Func<T,TResult> selector)=>
+        this.Count()>0&&this.TryPrefix(selector,default((bool Has,TResult Value)),static(state,row,select)=>{
+            var value=select(row);
+            if(value is null) {
+                return state;
+            }
+            if(!state.Has||Comparer<TResult>.Default.Compare(value,state.Value)<0) {
+                return(true,value);
+            }
+            return state;
+        },out var result)?result.Value:SystemEnumerable.Min(this.Rows(),selector);
+    public TResult? Max<TResult>(Func<T,TResult> selector)=>
+        this.Count()>0&&this.TryPrefix(selector,default((bool Has,TResult Value)),static(state,row,select)=>{
+            var value=select(row);
+            if(value is null) {
+                return state;
+            }
+            if(!state.Has||Comparer<TResult>.Default.Compare(value,state.Value)>0) {
+                return(true,value);
+            }
+            return state;
+        },out var result)?result.Value:SystemEnumerable.Max(this.Rows(),selector);
+
+    private IEnumerable<T> Rows() {
+        var(partition,start,end)=(this.slot.Rows,this.slot.Start,this.slot.End);
+        for(var position=start;position<end;position++) {
+            yield return partition[position];
+        }
     }
 
-    public int Count()=>this.count;
-    public long LongCount()=>this.count;
-    public int Count(Func<T,bool> predicate)=>SystemEnumerable.Count(this.rows,predicate);
-    public long LongCount(Func<T,bool> predicate)=>SystemEnumerable.LongCount(this.rows,predicate);
-    public TResult? Min<TResult>(Func<T,TResult> selector)=>SystemEnumerable.Min(this.rows,selector);
-    public TResult? Max<TResult>(Func<T,TResult> selector)=>SystemEnumerable.Max(this.rows,selector);
+    // 先頭から始まる範囲なら、区画内の途中結果を順に伸ばして控える。控えはラムダと集計の組ごとに持つ。
+    private bool TryPrefix<TSelector,TState>(TSelector selector,TState seed,Func<TState,T,TSelector,TState> step,out TState state) where TSelector:Delegate {
+        ArgumentNullException.ThrowIfNull(selector,selector is Func<T,bool>?"predicate":"selector");
+        if(this.slot.Start!=0||!CapturesNothing(selector)) {
+            state=seed;
+            return false;
+        }
+        var caches=this.slot.Rows.Cache<Dictionary<(Delegate Selector,Delegate Step),object>>();
+        lock(caches) {
+            if(!caches.TryGetValue((selector,step),out var cached)) {
+                cached=new List<TState>{seed};
+                caches.Add((selector,step),cached);
+            }
+            var prefixes=(List<TState>)cached;
+            while(prefixes.Count<=this.slot.End) {
+                var next=step(prefixes[prefixes.Count-1],this.slot.Rows[prefixes.Count-1],selector);
+                prefixes.Add(next);
+            }
+            state=prefixes[this.slot.End];
+        }
+        return true;
+    }
+
+    // 静的メソッドか、C# のコンパイラが「何も捕まえていないラムダ」を置く型のメソッドだけを控える。
+    // ローカル変数や this を捕まえたラムダは、行ごとに値が変わり得るので控えない。
+    private static bool CapturesNothing(Delegate selector) {
+        if(!selector.HasSingleTarget) {
+            return false;
+        }
+        var name=selector.Target?.GetType().Name;
+        return name is null||name=="<>c"||name.StartsWith("<>c__",StringComparison.Ordinal)&&!name.StartsWith("<>c__DisplayClass",StringComparison.Ordinal);
+    }
 }
 
 public static partial class Enumerable {
@@ -118,18 +187,19 @@ public static partial class Enumerable {
     public static IEnumerable<TResult> SelectWindow<T,TKey,TOrder,TResult>(this IEnumerable<T> source,
         WindowDefinition<T,TKey,TOrder> window,WindowFrame frame,Func<T,WindowContext<T>,TResult> selector) {
         ArgumentNullException.ThrowIfNull(selector);
-        return SelectWindowCore(source,window,frame,frame,(row,context,_)=>selector(row,context),false);
+        return SelectWindowCore(source,window,frame,frame,static slot=>new WindowContext<T>(slot),(row,context,_)=>selector(row,context),false);
     }
 
     /// <summary>共通の分割と順序で二つのフレームを計算し、入力順で返す。</summary>
     public static IEnumerable<TResult> SelectWindow<T,TKey,TOrder,TResult>(this IEnumerable<T> source,
         WindowDefinition<T,TKey,TOrder> window,(WindowFrame First,WindowFrame Second) frames,
         Func<T,WindowContext<T>,WindowContext<T>,TResult> selector)=>
-        SelectWindowCore(source,window,frames.First,frames.Second,selector,false);
+        SelectWindowCore(source,window,frames.First,frames.Second,static slot=>new WindowContext<T>(slot),selector,false);
 
-    internal static IEnumerable<TResult> SelectWindowCore<T,TKey,TOrder,TResult>(IEnumerable<T> source,
+    // 直接呼び出しと FLinq の展開が共有する、区画分け・並べ替え・同順位の検査。集計の持ち方だけが context で変わる。
+    internal static IEnumerable<TResult> SelectWindowCore<T,TKey,TOrder,TContext,TResult>(IEnumerable<T> source,
         WindowDefinition<T,TKey,TOrder> window,WindowFrame first,WindowFrame second,
-        Func<T,WindowContext<T>,WindowContext<T>,TResult> selector,bool requireUniqueOrder) {
+        Func<WindowSlot<T>,TContext> context,Func<T,TContext,TContext,TResult> selector,bool isSet) {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(selector);
@@ -137,12 +207,18 @@ public static partial class Enumerable {
 
         IEnumerable<TResult> Execute() {
             var input=SystemEnumerable.ToArray(SystemEnumerable.Select(source,(value,index)=>new WindowRow<T,TOrder>(value,index,window.OrderKey(value))));
+            var requireUniqueOrder=isSet&&(first.DependsOnRowOrder||second.DependsOnRowOrder);
             foreach(var partition in SystemEnumerable.GroupBy(input,row=>window.PartitionKey(row.Value),window.PartitionComparer)) {
                 var ordered=SystemEnumerable.ToArray(partition);
                 Array.Sort(ordered,(left,right)=>{
                     var compare=window.OrderComparer.Compare(left.Key,right.Key);
                     return compare!=0?compare:left.Index.CompareTo(right.Index);
                 });
+                var values=new T[ordered.Length];
+                for(var position=0;position<ordered.Length;position++) {
+                    values[position]=ordered[position].Value;
+                }
+                var rows=new WindowRows<T>(values);
                 var peerStart=0;
                 while(peerStart<ordered.Length) {
                     var peerEnd=peerStart+1;
@@ -154,25 +230,23 @@ public static partial class Enumerable {
                     }
                     for(var position=peerStart;position<peerEnd;position++) {
                         var row=ordered[position];
-                        row.First=Frame(first);
-                        row.Second=first==second?row.First:Frame(second);
-                        WindowContext<T> Frame(WindowFrame frame) {
-                            var bounds=frame.Bounds(position,ordered.Length,peerStart,peerEnd);
-                            return new(Read(ordered,bounds.Start,bounds.End),bounds.End-bounds.Start);
-                        }
+                        row.Rows=rows;
+                        row.Position=position;
+                        row.PeerStart=peerStart;
+                        row.PeerEnd=peerEnd;
                     }
                     peerStart=peerEnd;
                 }
             }
             foreach(var row in input) {
-                yield return selector(row.Value,row.First!,row.Second!);
+                var firstContext=Context(first);
+                var secondContext=first==second?firstContext:Context(second);
+                yield return selector(row.Value,firstContext,secondContext);
+                TContext Context(WindowFrame frame) {
+                    var bounds=frame.Bounds(row.Position,row.Rows!.Count,row.PeerStart,row.PeerEnd);
+                    return context(new(row.Rows!,bounds.Start,bounds.End,row.Position,row.PeerStart,isSet&&row.PeerEnd-row.PeerStart>1));
+                }
             }
-        }
-    }
-
-    private static IEnumerable<T> Read<T,TOrder>(WindowRow<T,TOrder>[] partition,int start,int end) {
-        for(var position=start;position<end;position++) {
-            yield return partition[position].Value;
         }
     }
 
@@ -180,8 +254,10 @@ public static partial class Enumerable {
         internal readonly T Value=value;
         internal readonly int Index=index;
         internal readonly TOrder Key=key;
-        internal WindowContext<T>? First;
-        internal WindowContext<T>? Second;
+        internal WindowRows<T>? Rows;
+        internal int Position;
+        internal int PeerStart;
+        internal int PeerEnd;
     }
 }
 
@@ -193,12 +269,17 @@ public static partial class Set {
         return SelectWindow(source,window,(frame,frame),(row,context,_)=>selector(row,context));
     }
 
-    /// <summary>二つのフレームで射影する。分割内の並べ替えキーは一意であること。</summary>
+    /// <summary>二つのフレームで射影する。どちらかが ROWS の区画全体でない範囲なら、分割内の並べ替えキーは一意であること。</summary>
     public static SeamlessSet.ISet<TResult> SelectWindow<T,TKey,TOrder,TResult>(this SeamlessSet.ISet<T> source,
         WindowDefinition<T,TKey,TOrder> window,(WindowFrame First,WindowFrame Second) frames,
-        Func<T,WindowContext<T>,WindowContext<T>,TResult> selector) {
+        Func<T,WindowContext<T>,WindowContext<T>,TResult> selector)=>
+        SelectWindowCore(source,window,frames,static slot=>new WindowContext<T>(slot),selector);
+
+    internal static SeamlessSet.ISet<TResult> SelectWindowCore<T,TKey,TOrder,TContext,TResult>(SeamlessSet.ISet<T> source,
+        WindowDefinition<T,TKey,TOrder> window,(WindowFrame First,WindowFrame Second) frames,
+        Func<WindowSlot<T>,TContext> context,Func<T,TContext,TContext,TResult> selector) {
         RequireSet(source,nameof(source));
-        var rows=Enumerable.SelectWindowCore(source,window,frames.First,frames.Second,selector,true);
+        var rows=Enumerable.SelectWindowCore(source,window,frames.First,frames.Second,context,selector,true);
         return new DistinctSequenceSet<TResult>(()=>rows);
     }
 }
