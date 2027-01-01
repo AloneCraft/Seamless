@@ -14,16 +14,11 @@ public sealed partial class SourceProjectBuildInspection{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"imported-query-"+Guid.NewGuid().ToString("N"));
         var solution=Path.Combine(root,"solution");
         var definition=NativeWorkflow.Database();
-        using var sources=new SourceProjectService();
-        var project=await sources.CreateSourceProjectAsync(new(solution,definition.Database,new(definition,1,0)));
-        // 管理する DB の印は生成したプロジェクトのまま残し、参照だけを試験中の版にそろえる。
-        var settings=System.Xml.Linq.XElement.Load(project.ProjectPath);
-        settings.Descendants("PackageReference").Single().ReplaceWith(DirectReferenceProject(project).Element("ItemGroup")!.Elements());
-        settings.Save(project.ProjectPath);
+        var project=WriteDatabaseProject(solution,definition);
         const string configuration="Release";
         await Build(project.ProjectPath,Path.Combine(root,"build"),configuration);
         var assembly=Directory.EnumerateFiles(Path.Combine(root,"build","bin"),Path.GetFileNameWithoutExtension(project.ProjectPath)+".dll",SearchOption.AllDirectories).Single();
-        var input=await SourceProjectService.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=configuration},CancellationToken.None);
+        var input=await SolutionSources.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=configuration},CancellationToken.None);
         using var store=ManagementStore.Initialize(Path.Combine(root,"published"),"owner","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
         var user=service.AuthenticateLocal("owner");
@@ -44,7 +39,7 @@ public sealed partial class SourceProjectBuildInspection{
         service.UseSdkBuilds=true;
         definition=definition with{Source=input.Source};
         var saved=service.SaveDraft(user,new(definition,0,1));
-        var context=new SourceBuildInspectionContext(project.Id,new(definition,1,saved.Revision),new(project.ProjectPath,input.Files){Configuration=configuration});
+        var context=new SourceBuildInspectionContext("imported",new(definition,1,saved.Revision),new(project.ProjectPath,input.Files){Configuration=configuration});
         var inspected=SourceBuildArtifactInspector.Inspect(context,assembly,CancellationToken.None);
         using(var use=service.SourceBuilds.Use()){
             var build=service.SourceBuilds.Capture(context,assembly,inspected.BundleHash,CancellationToken.None);

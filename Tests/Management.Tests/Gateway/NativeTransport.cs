@@ -180,14 +180,13 @@ public sealed class NativeTransport{
         Assert.Equal(new byte[]{9},await next.ExecuteScalarAsync<byte[],byte[]>("wire","echo","fixture","wire",[9],timeout.Token));
     }
     [Fact,Trait("Category","Integration")]
-    public async Task GatewaySharesPendingWriteBudgetAcrossNativeHttpAndTds(){
+    public async Task GatewaySharesPendingWriteBudgetAcrossNativeAndTds(){
         const int limit=8*1024*1024+5;
         using var database=new RuntimeSqlGeneratedRoot(new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20});
         var databases=new DatabaseRegistry();
         databases.Register("fixture",new InProcessDatabaseAdapter(database),schemaFingerprint:"wire");
         using var gateway=new GatewayServer(databases,new(){
-            NativePort=0,TdsPort=0,HttpPort=0,MaximumPendingWriteBytes=limit,NativeFrameWriteTimeout=TimeSpan.FromSeconds(8),
-            Http=new(){ListenAddress=IPAddress.Loopback}
+            NativePort=0,TdsPort=0,MaximumPendingWriteBytes=limit,NativeFrameWriteTimeout=TimeSpan.FromSeconds(8)
         });
         var module=new Module();
         var version=typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
@@ -197,9 +196,7 @@ public sealed class NativeTransport{
         ]),module,version);
         gateway.Start();
         using var deadline=new CancellationTokenSource(TimeSpan.FromSeconds(20));
-        var httpRequest="GET /api/databases HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"u8.ToArray();
         var tdsRequest=new byte[]{TdsConstants.PacketTypePreLogin,1,0,9,0,0,1,0,0};
-        await VerifyResponseAsync(gateway.HttpPort,httpRequest,"HTTP/1.1 200"u8.ToArray());
         await VerifyResponseAsync(gateway.TdsPort,tdsRequest,new byte[]{4});
 
         using var stalled=new TcpClient(AddressFamily.InterNetwork){ReceiveBufferSize=4096};
@@ -207,13 +204,12 @@ public sealed class NativeTransport{
         var request=new NativeQueryRequest("wire","large","fixture","wire",MemoryPackSerializer.Serialize(Array.Empty<byte>()));
         await NativeFrame.WriteAsync(stalled.GetStream(),NativeFrame.Request,MemoryPackSerializer.Serialize(request),deadline.Token);
         while(gateway.SharedPendingWriteBytes!=limit){await Task.Delay(10,deadline.Token);}
-        await Task.WhenAll(VerifyResponseAsync(gateway.HttpPort,httpRequest,null),VerifyResponseAsync(gateway.TdsPort,tdsRequest,null));
+        await VerifyResponseAsync(gateway.TdsPort,tdsRequest,null);
         Assert.Equal(limit,gateway.SharedPendingWriteBytes);
         await module.Released.Task.WaitAsync(deadline.Token);
         Assert.Equal(0,gateway.SharedPendingWriteBytes);
         Assert.InRange(Volatile.Read(ref module.LargeRowsStarted),1,7);
 
-        await VerifyResponseAsync(gateway.HttpPort,httpRequest,"HTTP/1.1 200"u8.ToArray());
         await VerifyResponseAsync(gateway.TdsPort,tdsRequest,new byte[]{4});
         await using var recovered=new NativeQueryClient("127.0.0.1",gateway.NativePort);
         Assert.Equal(new byte[]{9},await recovered.ExecuteScalarAsync<byte[],byte[]>("wire","echo","fixture","wire",[9],deadline.Token));

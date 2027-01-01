@@ -45,13 +45,13 @@ public sealed class ApplicationServer<T>:IAsyncDisposable where T:DatabaseContai
         Task.FromResult((T)service.OpenProductionDatabase(typeof(T))),default);
     internal static Task<ApplicationServer<T>> OpenDevelopmentAsync(DevelopmentProjects projects,CancellationToken cancellationToken){
         var root=projects.DevelopmentStore;
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         if(ManagementStore.CanInitialize(root)){ApplicationCommand.InitializeStore(root);}
         return OpenStoreAsync(root,true,true,async (service,token)=>
             (T)await service.OpenDevelopmentDatabaseAsync(projects,typeof(T),token).ConfigureAwait(false),cancellationToken);
     }
     private static async Task<ApplicationServer<T>> OpenStoreAsync(string root,bool development,bool listen,Func<ManagementService,CancellationToken,Task<T>> open,CancellationToken cancellation){
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         ManagementStore? store=null;
         ManagementService? service=null;
         ApplicationServer<T>? result=null;

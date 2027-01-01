@@ -22,7 +22,7 @@ namespace Seamless.FLinq.Generator;
 //   - Where(a).Where(b)...          -> 連続 Where を静的コスト＋selectivity で安全に順入替（純粋・全域な述語のみ）
 //
 // 単発の書換のみ行い、合成（Count()>0 -> Any() の後の Where(p).Any() -> Any(p) 等）は
-// interceptor 側の再束縛ループ（TryRewriteScalarAlgebra）が収束させる。
+// interceptor 側の再束縛ループ（TryOptimizeGlobalFixedPoint）が収束させる。
 internal sealed class AlgebraicRewriter:CSharpSyntaxRewriter {
     private readonly SemanticModel model;
     private readonly INamedTypeSymbol? enumerableType;

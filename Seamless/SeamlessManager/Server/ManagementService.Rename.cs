@@ -61,7 +61,7 @@ public sealed partial class ManagementService{
         if(current.Definition.Kind==DefinitionKind.Database&&ManagementPlacement.IsEntryName(name)){
             var destination=Path.Combine(this.store.Root,"drafts",name);
             if(!ManagementStore.SameDraftPath(Path.Combine(this.store.Root,"drafts",current.Database),destination)){
-                SourceWorkspace.CheckLinks(destination);
+                ManagedFiles.CheckLinks(destination);
                 if(Directory.Exists(destination)&&Directory.EnumerateFileSystemEntries(destination).Any()){
                     throw new ManagementException("Conflict","新しい名前の下書きフォルダーがすでに使用されています。"+destination);
                 }

@@ -57,7 +57,7 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
     }
     /// <summary>移行元の写しを作る。稼働中なら業務を止めず、1つの時点にそろった写しを受け取る。</summary>
     private static async Task CopySourceAsync(string source,string destination,string work,CancellationToken cancellation){
-        SourceWorkspace.CheckLinks(source);
+        ManagedFiles.CheckLinks(source);
         if(LocalManagerConnection.Read(source) is{} connection){
             var backup=Path.Combine(work,"snapshot");
             using var client=ManagementClient.ForLocalPipe(connection.GetPipeEndpoint());
@@ -86,20 +86,20 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
         var project=Path.GetDirectoryName(projects.MigrationProject)!;
         var path=Path.Combine(project,output,Path.GetFileNameWithoutExtension(projects.MigrationProject)+".dll");
         var reference=Path.Combine(project,output,Path.GetFileName(schema));
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         var written=File.GetLastWriteTimeUtc(path);
         var newer=Directory.EnumerateFiles(project,"*.cs",SearchOption.AllDirectories)
             .Any(file=>Path.GetRelativePath(project,file).Split(Path.DirectorySeparatorChar)[0] is not("bin" or "obj")&&File.GetLastWriteTimeUtc(file)>written);
-        if(!File.Exists(path)||newer||SourceProjectService.HashSourceFile(reference)!=SourceProjectService.HashSourceFile(schema)){
+        if(!File.Exists(path)||newer||SolutionSources.HashSourceFile(reference)!=SolutionSources.HashSourceFile(schema)){
             throw new ManagementException("BuildRequired","Migration プロジェクトの出力が古いままです。ソリューション全体をビルドし直してください。");
         }
         return File.ReadAllBytes(path);
     }
-    private static Task<SourceProjectService.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
+    private static Task<SolutionSources.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
         ManagementService.ReadApplicationInputAsync(projects,typeof(T),cancellation);
     private static Task<ReleasePlan> PreviewAsync(DevelopmentProjects projects,string? source,CancellationToken cancellation)=>
         PlanAsync(projects,source,ReadInputAsync(projects,cancellation),cancellation);
-    private static async Task<ReleasePlan> PlanAsync(DevelopmentProjects projects,string? source,Task<SourceProjectService.SolutionInput> input,CancellationToken cancellation){
+    private static async Task<ReleasePlan> PlanAsync(DevelopmentProjects projects,string? source,Task<SolutionSources.SolutionInput> input,CancellationToken cancellation){
         var generations=new SolutionGenerations(projects.Root);
         var current=generations.Current;
         if(source is not null&&current is not null){throw new ManagementException("Conflict","運用用の版があるため、取り込みから新しく作れません。");}
@@ -183,7 +183,7 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
         }catch(IOException){notices.Add("開発用 DB は使用中のため残しました。開発用 Server を止めてから、作り直してください。");}
         return new(true,plan,plan.Candidate,restarted,rows,notices.ToArray());
     }
-    private static Dictionary<string,long> Migrate(DevelopmentProjects projects,SourceProjectService.SolutionInput input,string target,CancellationToken cancellation){
+    private static Dictionary<string,long> Migrate(DevelopmentProjects projects,SolutionSources.SolutionInput input,string target,CancellationToken cancellation){
         using var store=new ManagementStore(target);
         using var service=new ManagementService(store,null,startAuditWorker:false);
         return service.MigrateApplication(input,projects,typeof(T),ReadMigrationCode(projects),cancellation);
@@ -221,7 +221,7 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
         var removed=0;
         foreach(var path in Directory.GetFiles(saved,"*.cs",SearchOption.AllDirectories)){
             var current=Path.Combine(project,Path.GetRelativePath(saved,path));
-            if(!File.Exists(current)||SourceProjectService.HashSourceFile(current)!=SourceProjectService.HashSourceFile(path)){continue;}
+            if(!File.Exists(current)||SolutionSources.HashSourceFile(current)!=SolutionSources.HashSourceFile(path)){continue;}
             File.Delete(current);
             removed++;
         }
@@ -239,7 +239,7 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
         var generations=new SolutionGenerations(projects.Root);
         var current=generations.Current??throw new ManagementException("NotFound","運用用の版がまだありません。");
         var target=projects.DevelopmentStore;
-        SourceWorkspace.CheckLinks(target);
+        ManagedFiles.CheckLinks(target);
         if(LocalManagerConnection.Read(target) is not null){throw new ManagementException("Busy","開発用の Server を止めてから実行してください。");}
         report("運用用の写しを作っています。");
         await using var folder=new WorkFolder(projects.Root,"clone");

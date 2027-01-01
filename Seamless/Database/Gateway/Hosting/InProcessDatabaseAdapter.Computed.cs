@@ -56,7 +56,7 @@ public sealed partial class InProcessDatabaseAdapter{
             }finally{computedDepth--;}
         };
     internal void NormalizePersistedComputed(SessionContext session){
-        foreach(var (binding,columns) in this.persistedComputed){if(columns.Length==0){continue;}using var scope=new ExecutionScope(new(){ParentBudget=this.database.Options.ParentBudget,CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Select(binding.Encode).ToStorage();foreach(var encoded in rows){session.CancellationToken.ThrowIfCancellationRequested();var row=binding.Decode(encoded);var values=columns.ToDictionary(column=>column.Name,column=>column.Get(row));var updated=binding.UpdateRecord(row,binding.MapValues(values));if(!encoded.AsSpan().SequenceEqual(binding.Encode(updated))){binding.SetOrUpdateRecord(this.database,row,updated);}}}
+        foreach(var (binding,columns) in this.persistedComputed){if(columns.Length==0){continue;}using var scope=new ExecutionScope(new(){ParentBudget=this.database.Options.ParentBudget,CancellationToken=session.CancellationToken});using var rows=Store(scope,binding.GetRows(this.database).Cast<object>(),null,binding.Encode);foreach(var encoded in rows){session.CancellationToken.ThrowIfCancellationRequested();var row=binding.Decode(encoded);var values=columns.ToDictionary(column=>column.Name,column=>column.Get(row));var updated=binding.UpdateRecord(row,binding.MapValues(values));if(!encoded.AsSpan().SequenceEqual(binding.Encode(updated))){binding.SetOrUpdateRecord(this.database,row,updated);}}}
     }
 
     internal Func<TRow,TRow>? FullRowMigrationNormalizer<TRow>(string path) where TRow:struct{

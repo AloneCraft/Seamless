@@ -69,11 +69,11 @@ internal static class ManagedDatabaseFiles{
         return result;
 
         void Visit(string current){
-            SourceWorkspace.CheckLinks(current);
+            ManagedFiles.CheckLinks(current);
             foreach(var file in Directory.EnumerateFiles(current)){
                 var relative=Path.GetRelativePath(root,file).Replace('\\','/');
                 if(relative==name+".cs"||!IsExtraPath(name,relative)){continue;}
-                SourceWorkspace.CheckLinks(file);
+                ManagedFiles.CheckLinks(file);
                 var info=new FileInfo(file);
                 if(info.Length>MaximumExtraFileBytes){throw new ManagementException("Limit","追加ファイルが大きすぎます(1 MiBまで)。"+file);}
                 if(files.Count>=MaximumExtraFiles){throw new ManagementException("Limit","追加ファイルが多すぎます("+MaximumExtraFiles+"個まで)。"+directory);}
@@ -92,7 +92,7 @@ internal static class ManagedDatabaseFiles{
             var path=Target(directory,extra.Path);
             if(File.Exists(path)){continue;}
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            SourceWorkspace.Atomic(path,extra.Text);
+            ManagedFiles.Atomic(path,extra.Text);
         }
     }
 
@@ -114,7 +114,7 @@ internal static class ManagedDatabaseFiles{
         if(!path.StartsWith(root,OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal)){
             throw new ManagementException("Validation","追加ファイルのパスが下書きのフォルダの外を指しています。"+relative);
         }
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return path;
     }
 

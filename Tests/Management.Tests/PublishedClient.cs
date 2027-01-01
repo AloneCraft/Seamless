@@ -8,12 +8,11 @@ public sealed partial class SourceProjectBuildInspection{
     public async Task PublishedClientBuildsFromRelationalMetadataAndStreamsAcrossOwnerPipe(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"typed-"+Guid.NewGuid().ToString("N"));
         var definition=RelationalProjectDefinition();
-        var project=SourceWorkspace.CreatePackageProject(Path.Combine(root,"db"),new(definition,1,0),definition.Source,definition.Database,"Inventory");
-        var references=DirectReferenceProject(new("","",[],"",[],definition.Source));
+        var project=WriteDatabaseProject(Path.Combine(root,"db"),definition with{Database="Inventory"});
+        var references=DirectReferenceProject(definition.Source);
         foreach(var copy in references.Descendants("Private")){copy.Value="false";}
         var db=XElement.Load(project.ProjectPath);
         db.Element("PropertyGroup")!.Add(new XElement("SeamlessDatabaseBuild",true));
-        db.Descendants("PackageReference").Single().ReplaceWith(references.Element("ItemGroup")!.Elements());
         db.Element("ItemGroup")!.Add(new XElement("CompilerVisibleProperty",new XAttribute("Include","SeamlessDatabaseBuild")));
         db.Save(project.ProjectPath);
         var artifacts=Path.Combine(root,"out");

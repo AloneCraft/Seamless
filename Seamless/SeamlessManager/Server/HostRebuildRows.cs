@@ -12,7 +12,7 @@ internal static class HostRebuildRows{
     internal static string[] Arguments(string command,string root,string id,long version,string artifact)=>
         [command,"--root",root,"--database-id",id,"--version",version.ToString(CultureInfo.InvariantCulture),"--artifact",artifact];
     internal static void Export(DatabaseInstance instance,string directory,string receipt){
-        SourceWorkspace.CheckLinks(directory);
+        ManagedFiles.CheckLinks(directory);
         try{
             RowTransfer.Export(instance.Database,directory,receipt);
         }catch(NotSupportedException error){

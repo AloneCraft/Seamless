@@ -24,7 +24,7 @@ internal static class EmptyDatabaseRebuild{
         if(!relative.StartsWith("generations"+Path.DirectorySeparatorChar,StringComparison.Ordinal)){
             throw new InvalidDataException("公開世代が管理領域の世代フォルダーにありません。");
         }
-        SourceWorkspace.CheckLinks(Path.Combine(generation,"data"));
+        ManagedFiles.CheckLinks(Path.Combine(generation,"data"));
         using(var instance=new DatabaseInstance(active.Definition,Path.Combine(generation,"data"),runtime.ReadArtifact(active))){
             instance.Open();
             read(instance,Receipt(store.InstanceId,id,version,artifact));
@@ -33,7 +33,7 @@ internal static class EmptyDatabaseRebuild{
     }
     internal static OperationInfo Run(string root,string id,long version,string artifact,string backup,string verificationCopy,string verifier,CancellationToken cancellation,bool preserveRows=false,TimeSpan? idleLimit=null){
         root=Path.GetFullPath(root);backup=Path.GetFullPath(backup);verificationCopy=Path.GetFullPath(verificationCopy);verifier=Path.GetFullPath(verifier);
-        foreach(var path in new[]{root,backup,verificationCopy,verifier}){SourceWorkspace.CheckLinks(path);}
+        foreach(var path in new[]{root,backup,verificationCopy,verifier}){ManagedFiles.CheckLinks(path);}
         if(Path.GetRelativePath(backup,verificationCopy).Split(Path.DirectorySeparatorChar)[0]!=".."||
             Path.GetRelativePath(verificationCopy,backup).Split(Path.DirectorySeparatorChar)[0]!=".."){
             throw new ArgumentException("バックアップと検証用コピーは同じ階層の独立した領域を指定してください。");

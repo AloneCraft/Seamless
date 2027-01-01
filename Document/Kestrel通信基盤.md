@@ -2,9 +2,9 @@
 
 ## 通信の入口
 
-管理RPC、ネイティブRPC、TDSは独自プロトコルを維持し、Kestrelの公開ConnectionHandlerとIDuplexPipeで接続を扱う。HTTP APIはKestrelの標準HTTP処理へ接続する。SQL、DB取引、WAL、世代の公開と復旧はプロトコルの内側に残る。MVC、Razor、gRPCへ変換しない。
+管理RPC、ネイティブRPC、TDSは独自プロトコルを維持し、Kestrelの公開ConnectionHandlerとIDuplexPipeで接続を扱う。GatewayにHTTPのAPIはない（2026-11-12の決定で削除した）。SQL、DB取引、WAL、世代の公開と復旧はプロトコルの内側に残る。MVC、Razor、gRPCへ変換しない。
 
-管理TCPはTLSを必須とし、ネイティブTCPにも明示的なTLS設定を用意する。証明書・ホスト名の検証はクライアントで維持する。平文・TLS専用のネイティブとTDSはLoopbackへ限定する。認証付きネイティブは明示したIPを指定できる。TDSのPreLoginを通常のTLS接続へ置き換えない。HTTPのHTTPS設定は後述する。
+管理TCPはTLSを必須とし、ネイティブTCPにも明示的なTLS設定を用意する。証明書・ホスト名の検証はクライアントで維持する。平文・TLS専用のネイティブとTDSはLoopbackへ限定する。認証付きネイティブは明示したIPを指定できる。TDSのPreLoginを通常のTLS接続へ置き換えない。
 
 管理IPCはCurrentUserOnlyのNamedPipeを残し、TCPと同じ要求処理へ接続する。IPCのOS利用者をTCPへ渡さない。TCPの受付を認証・認可の成功として扱わない。
 
@@ -28,11 +28,11 @@ Gateway CLIは、既存の`Authorization.Native`、`NativeCertificatePath`に加
 
 ホストは`NativeQueryServer.CreateAuthenticated`と有限の`NativeServerLimits`を指定する。保存・ロード時に検証した公開RPCだけを許可する場合は、`NativeGatewayAuthorization.ForPublishedQueries`を使用する。`NativeQueryExecution`は、その取引から見えるquery世代、manifest／DLL hash、実module・definition、全依存DBのWAL・DB ID・物理世代・schema fingerprint・DLL hashを照合した情報である。実行前の再解決後にも同じ権限leaseで照合し、最新一覧だけと比較して旧取引を拒否しない。引数は実際のmoduleの型から作った検査器で、MemoryPack復元前に確認する。型を推測したり、要求ごとにDLLを読み直したりしない。
 
-Gateway CLIでは共通の`Authorization`設定を追加した。管理領域の初期ポリシーとOIDC設定には、後述する既存の`initialize-authorization`を使う。既存の`HttpAuthorization`も維持し、二つを同時には指定しない。共通設定には`ManagementRoot`、`ManagementInstanceId`、`GatewayWalId`、`Databases`、必要なら`ManagementEndpoint`を指定する。HTTPとNativeは管理ストアを一重に所有し、保存ポリシーの変更を次の操作から反映する。
+Gateway CLIでは`Authorization`設定を使う。管理領域の初期ポリシーとOIDC設定には、後述する既存の`initialize-authorization`を使う。旧名の`HttpAuthorization`は受け付けず、指定すると起動を中止する（`Authorization`へ名前を変える）。設定には`ManagementRoot`、`ManagementInstanceId`、`GatewayWalId`、`Databases`、必要なら`ManagementEndpoint`を指定する。管理ストアはGatewayが一重に所有し、保存ポリシーの変更を次の操作から反映する。
 
-Gatewayは同じDBを組織認証で保護する場合、本人確認がない入口を併設しない。HTTPだけを保護する構成（旧`HttpAuthorization`を含む）では、HTTPSと設定した認可管理TLSが起動し、TDSとNativeは停止した状態になる。明示的に認証を設定したHTTPS、Native、TDSは同じGatewayで併設できる。停止した入口のポートは`--ready-file`で`null`となる。組み込み利用時にNativeの待受けを停止する設定は`GatewayServerOptions.NativeEnabled=false`。従来の非保護構成ではループバックTDSを使用できる。
+Gatewayは同じDBを組織認証で保護する場合、本人確認がない入口を併設しない。`Authorization`には保護TDS（`ProtectTds=true`）かNative（`Native`）の少なくとも一方が必要で、どちらも無い設定は起動を中止する。指定しなかった入口は停止し、そのポートは`--ready-file`で`null`となる。組み込み利用時にNativeの待受けを停止する設定は`GatewayServerOptions.NativeEnabled=false`。非保護の構成ではループバックTDSを使用できる。
 
-Gateway CLIで保護TDSを起動する場合は、`Authorization.ProtectTds=true`、`Endpoints.TdsEnabled=true`（既定）、`TdsCertificatePath`を設定する。TDS専用構成はさらに`Authorization.ProtectHttp=false`を指定する。証明書は秘密鍵付きPFXで、相対パスの基準は設定JSONのディレクトリ。PFXのパスワードは環境変数`SEAMLESS_GATEWAY_TDS_CERT_PASSWORD`から読み込む。保護TDSで`Endpoints.RequestLogPath`は指定できない。起動情報の`TdsAuthenticated`と`TdsPort`で、組織認証付きの入口と実際のポートを確認する。
+Gateway CLIで保護TDSを起動する場合は、`Authorization.ProtectTds=true`、`Endpoints.TdsEnabled=true`（既定）、`TdsCertificatePath`を設定する。証明書は秘密鍵付きPFXで、相対パスの基準は設定JSONのディレクトリ。PFXのパスワードは環境変数`SEAMLESS_GATEWAY_TDS_CERT_PASSWORD`から読み込む。保護TDSで`Endpoints.RequestLogPath`は指定できない。起動情報の`TdsAuthenticated`と`TdsPort`で、組織認証付きの入口と実際のポートを確認する。
 
 インポートしたテーブル値関数で `ORIGINAL_LOGIN()` を使うときは、既存のGateway設定JSONの `Authorization.SqlLogins` に `{ "Name": "Website", "Subject": { "AuthorityId": "<OIDC設定のId>", "Value": "<認証済みのsub>" } }` 形式の要素を登録する。1主体に1件を登録でき、名前は大文字小文字を区別せず重複を拒否する。設定はGatewayの起動時に読み込む。DBへのアクセスには別途既存の認可が必要。
 
@@ -64,73 +64,31 @@ Microsoft JDBCの一覧取得では、保護TDSからデータベース名、ス
 
 | Native保護設定 | 内容 |
 |---|---|
-| `Authorization.ProtectHttp` | 既定true。Native専用ではfalseにする。falseならHTTPを起動せず、HTTP証明書を要求しない。 |
 | `Authorization.Native.Queries` | 承認した公開RPCの一覧。対象DB ID、module/query ID、query世代ID、manifest／DLL hash、永続resource ID、全依存DBの承認とアクセス集合を持つ。 |
 | `Queries[].Databases` | 各依存DBのDB ID、物理世代ID、schema fingerprint、DLL hash。すべて一致する実行物だけを許可する。 |
 | `Queries[].Access` | resource ID、`Permissions`、`Delegated`を明示する。委任しないアクセスは実行者にも要求し、委任したアクセスはその正確なDLLとともに信頼する開発者が承認する。公開RPC自体のExecute権限は常に要求する。 |
-| `Authorization.Native.ApprovalFile` | 起動時の `Queries` に加え、稼働中に公開版の承認を追加するローカルJSON。相対パスの基準はGateway設定ファイル。省略時は起動時の承認だけを使う。 |
 | `Authorization.Native.Limits` | 接続・TLS確立・要求・受信frame・保持要求・未完了送信の有限上限と期限。`MaximumConcurrentHandshakes`の既定は32。`MaximumConcurrentRequests`の既定64は、保護入口の認可lease取得と所属再確認も含む。従来のNative専用上限と重ねて指定しない。共有バッファ予算を使う場合、その値はNative上限以下にする。 |
 | `MaximumConcurrentAuthentications` / `AuthenticationTimeout` | `Authorization.Native`内の初回アプリ認証枠と期限。既定32・15秒。枠超過では有界の最初のframeを受け取ってからBusyを返し、認証元への照会を始めない。 |
 | `Authorization.Native.TransactionOutcomeKeySha256` | 認証付きNativeの取引結果照会を有効にするSHA-256の16進値。指定時は、同じ32バイト鍵をBase64で `SEAMLESS_GATEWAY_NATIVE_OUTCOME_KEY` に設定する。省略時は従来の保護入口の動作を維持する。 |
-| `Authorization.MaximumConcurrentIdentityVerifications` | 保護HTTP、Native、権限管理RPCが共有するOIDC検証枠。旧`HttpAuthorization`でも指定できる。既定32、起動時に正の整数を指定する。 |
+| `Authorization.MaximumConcurrentIdentityVerifications` | 保護TDS、Native、権限管理RPCが共有するOIDC検証枠。既定32、起動時に正の整数を指定する。 |
 
-承認ファイルには `ManagementInstanceId`、`GatewayWalId`、追加承認の累積一覧 `Queries` を記述する。Gatewayの設定と同じアクセス制御のローカル領域に置き、初回は空の `Queries` でも起動できる。更新時は同じディレクトリの一時ファイルを完成させ、承認ファイルを原子的に置き換える。最大4 MiBで、Gatewayは起動時と稼働中に読み込む。稼働中に追加する項目は、現在公開されている世代と成果物が完全に一致する場合にだけ受理する。新しい項目すべてが有効なら一度に反映し、読み取り・検証に失敗した場合や稼働中に既存項目を変更・削除しようとした場合は従来の承認を維持する。再起動時は起動設定と、その時点の承認ファイルから読み直す。ファイルによる承認はC#のビルドや公開操作とは独立する。
-
-認可用TLSリスナーが `GatewayPublicationIdentityV1` を通知する場合は、`ManagementClient.GatewayPublicationAsync` で現在公開されているクエリの識別情報を取得できる。対象DBの認可リソースID、モジュールID、クエリIDを指定する。GatewayはOIDC認証と対象・全依存DBの `ManagePermissions` を確認する。応答は管理インスタンスID、WAL ID、公開版と依存DBの世代ID、マニフェスト・DLL・スキーマの照合情報を返す。未承認の公開版も対象になり、ソース、実行コード、行データは応答に含めない。この操作は参照専用で、承認は別の明示操作とする。
-
-### Managerで組織アカウントを使って公開版を参照する
-
-接続設定の「組織アカウントでGatewayに接続…」で、管理者から受け取った接続プロファイルを選ぶ。接続先にはGatewayの認可管理用TLSポートを指定する。専用画面で「組織サインイン」を選び、既定のブラウザーで認証を完了する。管理用TLSの証明書・ホスト名、インスタンスIDと対応能力を照合してから認証へ進む。
-
-```json
-{
-  "ホスト": "gateway.example.net",
-  "ポート": 14436,
-  "インスタンスID": "22222222-2222-4222-8222-222222222222",
-  "証明書": "gateway-root.cer",
-  "コールバックポート": 0,
-  "認証元": {
-    "id": "33333333-3333-4333-8333-333333333333",
-    "authority": "https://login.example.net",
-    "audience": "seamless-database-api",
-    "clientId": "seamless-manager"
-  }
-}
-```
-
-- `証明書` は、OSの信頼ストアを使う場合は省略できる。相対パスはプロファイルのフォルダーを基準に解決する。
-- 認証元には公開クライアントとして `http://127.0.0.1:{port}/callback` を登録する。`コールバックポート` が0または省略の場合はOSが空きポートを割り当てる。認証元が登録ポートの一致を要求する場合は同じ固定ポートを指定する。[RFC 8252](https://www.rfc-editor.org/rfc/rfc8252.html#section-7.3)
-- 開発用HTTP認証は `認証元.developmentLoopback` を明示し、Gatewayも同じPCにある場合だけ選択する。
-- 次に開いたときの再開に使う更新用資格情報はWindows資格情報マネージャーへ保存する。Managerの設定には接続プロファイルに対応する主体IDだけを保存する。専用画面の「サインアウト」で、その保存済み資格情報と主体IDを削除する。
-
-サインイン後、公開クエリを選択して「公開版を取得」を押す。対象DBとすべての依存DBに `ManagePermissions` があるクエリだけを、モジュールIDとクエリIDの順に1ページずつ表示する。承認の有無にかかわらず、現在有効な公開版を表示する。一覧を利用できない旧サーバーでは、DBの認可資源ID、モジュールID、クエリIDを入力して照会する。
-
-`GatewayPublicationListV1` を持つ認可管理リスナーでは `ManagementClient.GatewayPublicationsAsync` を利用できる。ページサイズの既定は50件、最大は100件。続きのカーソルは公開カタログと認可の状態に結び付く。公開版・認可ポリシー・適用される役割が変わった場合は一覧を更新する。詳細取得には選択した世代IDを渡し、別の世代が公開された場合は再選択を求める。
-
-### 選択した公開版を承認する
-
-公開版の詳細を取得し、「選択した公開版の承認…」を開く。対象DBで公開クエリと同名の実行資源を選び、必要なアクセスの資源・操作・委任の有無を指定する。各資源は依存DBの認可カタログから選ぶ。委任の指定により、実行者がその資源への直接の権限を持たなくても、承認された公開版に限って指定した操作が許可される。承認するコードとアクセスの指定を照合してから確定する。
-
-- **承認JSONを書き出す**。対象DBと全依存DBの `ManagePermissions` が必要。サーバーで現行世代と指定を検証した1件分のJSONを、新しいファイルに保存する。既存の承認一覧へ取り込むときは管理者が既存項目を保持する。書き出し操作による稼働中の権限変更はない。
-- **サーバーに承認を登録**。Gateway設定で `Native.ApprovalFile` と `Native.ManageApprovalFile: true` を指定し、対象インスタンスとWALに対応する承認ファイルを事前に用意する。呼出しには上記に加え `ManageServer` が必要。この構成では稼働中のファイル更新をGatewayの管理RPCに集約する。外部編集は停止中に行う。Gatewayは承認と登録ID・主体・権限版を同じファイルに保存し、保存が成功してから承認を反映する。
-
-同じ公開世代と同じ承認内容を再度要求した場合は登録済みの結果を返す。同じ世代への異なる承認は競合として拒否する。応答が途切れたときは、画面は結果を確認できなかった旨を表示する。登録済みの承認は対応する実行物のみに有効で、別の世代へは引き継がれない。
+公開クエリの承認は、起動設定の `Authorization.Native.Queries` だけで決まる。一覧に無い実行はすべて拒否し、変更は次の起動から反映する。稼働中に承認を足す承認ファイル、管理RPCの公開版の照会・一覧・書き出し・登録は削除した（2026-11-12の決定）。廃止した `ApprovalFile`・`ManageApprovalFile` を書いた設定は起動を中止する。承認に必要な公開版の識別（世代ID・マニフェストとDLLのハッシュ・依存DB）は、組み込みホストの `GatewayTransactionManager.InspectNativePublication` で取得する。DB定義.csに承認を書く方式は未実装。
 
 保護入口はTLS確立の前に専用枠を取得する。満員時はプロトコル応答を送らず接続を閉じる。確立成功時はアプリ認証を始める前に枠を返し、失敗・期限・切断・停止でも返す。TLS期限は15秒で、接続総数と初回認証の枠は別に数える。上限はリスナー起動時に設定する正の整数である。
 
 保護入口の新規要求は、認可leaseの取得・認証元への所属再確認・対象DBの解決より前に要求枠を取得する。通常RPCと新規取引を含め、終了・失敗・取消まで枠を保持する。枠不足時は既存のrecoverable Busyを返し、照会・DB実行を開始しない。開始済みの同じ取引IDに対する既知の制御（入れ子開始、確定、取消、savepoint、復帰）は枠を消費せず、既存leaseと取引所有権の検査を続ける。従来の開発入口の取引制御は維持する。
 
-初回本人確認と所属再確認は同じ検証枠を使う。満員時は新たな検証を待たせず、HTTPでは503、Nativeでは初回`Busy`または既存接続への回復可能エラー、権限管理RPCでは`AuthenticationBusy`を返す。検証終了・失敗・取消で枠を返す。既存の認可leaseで行う取引制御は検証枠を取得しない。枠は一つのGatewayが所有する検証器に適用され、アプリの接続総数、IdentityModelの内部メタデータ更新、別プロセスとの全体上限は別に扱う。
+初回本人確認と所属再確認は同じ検証枠を使う。満員時は新たな検証を待たせず、Nativeでは初回`Busy`または既存接続への回復可能エラー、権限管理RPCでは`AuthenticationBusy`を返す。検証終了・失敗・取消で枠を返す。既存の認可leaseで行う取引制御は検証枠を取得しない。枠は一つのGatewayが所有する検証器に適用され、アプリの接続総数、IdentityModelの内部メタデータ更新、別プロセスとの全体上限は別に扱う。
 
 認証付きNativeクライアントでは、`ConnectAsync`後に`ReauthenticateAsync`を呼ぶと、同じTLS接続で資格情報を更新できる。主体は初回認証に固定する。取引中の更新は拒否し、結果列挙中は送受信の順番を待つ。更新が規定のエラーで拒否された場合は以前の資格情報を維持する。送信後に応答を確認できなければ接続を閉じ、問い合わせや更新要求を自動再送しない。
 
-承認情報のGUI編集・自動書き出しは未接続であり、現時点では検証した成果物の情報を設定へ登録する。名前や公開型契約の一致だけで、別のDLLへ承認を引き継がない。依存DBの最新世代だけへ書き換えて旧取引の承認を失わせず、必要な旧世代の承認も保持する。これらの設定変更は次の起動から反映する。
+承認は、検証した成果物の情報を起動設定へ登録する。名前や公開型契約の一致だけで、別のDLLへ承認を引き継がない。依存DBの最新世代だけへ書き換えて旧取引の承認を失わせず、必要な旧世代の承認も保持する。これらの設定変更は次の起動から反映する。
 
 `ForPublishedQueries`で検証した通常RPCでは、引数・戻り値の実型がともに`bool`、`byte`、`sbyte`、`char`、`short`、`ushort`、`int`、`uint`、`long`、`ulong`、`float`、`double`のいずれかで、両方の完全なwire契約hashが一致すれば、クライアントのDB fingerprintが旧版でも呼び出せる。内部DDL後も公開契約が同じなら、同じクライアントDLLを利用できる。サーバーのmoduleと実DBのfingerprint、および新DLL・DB世代の承認は必ず照合する。公開型を変えた場合は旧型の要求を拒否する。
 
 現段階の資格はこの12種の固定幅型に限る。配列・Nullable・string・Guid・decimal・日時型・独自DTO等は従来のDB fingerprint確認を維持する。legacy静的登録とラムダの世代確認も維持する。v1 hashと保存済みmanifestは変更していない。DTOなど全型へ広げるための、配置・formatterを識別する版付き契約は未完成であり、固定幅型の確認結果をその完了と扱わない。
 
-Nativeを保護する新設定では、認可が未接続のTDSを起動しない。Native専用ならHTTPも起動しない。起動通知の`NativeAuthenticated`は利用者認証の有無を示し、無効なHTTP／TDSのportはnullになる。`NativeTls`だけを認証済みの意味に使わない。管理用TLS証明書にはHTTP証明書を優先し、Native専用ではNative証明書を共用する。従来の開発用設定のHTTP・TDSの既定動作は維持する。TDS認証、全プロトコル共通の資源上限は引き続き実装対象である。
+Nativeを保護する新設定では、認可が未接続のTDSを起動しない。起動通知の`NativeAuthenticated`は利用者認証の有無を示し、無効なTDSのportはnullになる。`NativeTls`だけを認証済みの意味に使わない。管理用TLS証明書にはNative証明書を使い、Nativeを保護しない場合はTDS証明書を使う。従来の開発用設定のTDSの既定動作は維持する。TDS認証、全プロトコル共通の資源上限は引き続き実装対象である。
 
 管理サーバーは起動設定の `maximumBufferedRequestBytes` またはCLIの `--maximum-buffered-request-bytes` で、TCP/TLSと同一ユーザーIPCが共有する要求予算を設定できる。正のバイト数を指定し、省略時は上限なし。検証済みのフレーム長を本文の復元前に確保し、要求処理と応答書き込みの終了まで保持する。枠を取れなかった場合は、要求を解析・実行せず接続を閉じる。通信サイズの合計であり、解析後のヒープサイズや応答のサイズは別に扱う。
 
@@ -140,58 +98,27 @@ Nativeを保護する新設定では、認可が未接続のTDSを起動しな�
 
 取引結果は `GetTransactionOutcomeAsync` で、開始時と同じDB名・利用者から照会する。Gatewayを再起動する場合も照会鍵とWALを引き継ぐ。別主体・別DBでは対応する結果がなければ `Unknown`。既存のメモリ保持のみの取消結果は再起動後に `Unknown` となり得る。照会の設定前に開始した取引はこの照会の対象外。組み込みホストは `NativeGatewayAuthorization` の `TransactionOutcomeKey` または公開RPC factoryの鍵付きoverloadを使う。
 
-## HTTPの公開設定
+## 保護モードの認可と権限の変更
 
-利用者の方針に従い、HTTPの既定はIPv6対応環境で`IPAddress.IPv6Any`、それ以外で`IPAddress.Any`とし、全インターフェースへ待ち受ける。IPv6対応環境ではIPv4/IPv6の両方を確認する。OSのHttpListener権限でLoopbackへ自動的に戻す動作はなくなった。公開IP、ルーター、ファイアウォールの設定によって外部からの到達範囲が決まる。本変更でそれらの設定は変更しない。
+保護モードでは、DBの一覧を `Discover` 権限で絞り込み、接続は認証元と主体の組へ束縛する。表・ビュー・SQL定義の関数は、対象ごとの権限（`Read`・`Execute`・更新種別）を要求し、対応付けがない対象は拒否する。公開された C# のビューと読み取り専用の関数は、[全クライアント共通の実行規則](20261114Argon.md#c-版関係代数版の公開定義の利用2026-12-11-合意)に従い、DBの `Discover` だけで実行できる。
 
-`HttpServerOptions.ListenAddress`で明示的なアドレスを選ぶ。`Certificate`を指定すると、そのHTTPリスナーをHTTPSにする。証明書は呼び出し元が所有し、リスナー停止後に破棄する。`GatewayServerOptions.Http`からも設定できる。ポート0を指定したとき、実際のポートはStart後にPortから取得する。
+`Authorization` では、管理DBの `ManagementRoot` と `ManagementInstanceId`、Gatewayの `GatewayWalId`、`Databases` を指定する。`Databases` の各要素は永続 `DatabaseId` とポリシーの `ResourceId` を持ち、必要に応じて `Tables` に永続 `TableId` と `ResourceId` の組を指定する。起動時に管理領域を排他取得するため、同じ管理領域を使う別の管理サーバーは停止しておく。`ManagementRoot` の相対パスは設定ファイルの場所が基準になる。起動成功時の `--ready-file` には共通WAL IDも出力する。
 
-配布CLIの `--gateway <configuration.json>` では、JSONのトップレベルに `HttpCertificatePath` を指定すると、HTTPリスナーがHTTPSで起動する。相対パスは設定ファイルがあるディレクトリを基準に解決する。秘密鍵付きPFXを使用し、パスワード付きPFXのパスワードはプロセスの `SEAMLESS_GATEWAY_HTTP_CERT_PASSWORD` から取得する。PFXの読み込み失敗や秘密鍵の欠落はストレージを開く前にエラーにする。[.NETのPFX読み込みAPI](https://learn.microsoft.com/en-us/dotnet/api/system.security.cryptography.x509certificates.x509certificateloader.loadpkcs12fromfile?view=net-10.0)
-
-```csharp
-var options=new GatewayServerOptions{
-    HttpPort=8443,
-    Http=new(){ListenAddress=IPAddress.Any,Certificate=serverCertificate,MaximumRequestBodyBytes=1024*1024}
-};
-```
-
-`MaximumRequestBodyBytes` はリスナー起動時の設定。未指定（null）は従来どおり上限なし、0は本文なしのみ許可する。上限を超えたSQLリクエストにはHTTP 413を返し、既存のセッションは維持する。長さ指定とチャンク転送の両方に適用する。HTTP/1.xでは読み残した本文がある接続を再利用しないよう、413の応答に接続終了を明示する。
-
-`MaximumConcurrentRequests` はリスナー起動時に指定する正の整数で、未指定（null）は従来どおり上限なし。枠はHTTP要求処理の開始から応答の書き込みと後処理が戻るまでを数える。上限に達した場合はアプリケーション内で待たせずHTTP 503を返す。接続数、アイドル中のセッション数、応答がクライアントへ届くまでの時間は別に扱う。
-
-`HttpServerOptions.MaximumConnections` は、応答後に待機中のkeep-aliveも含め、HTTPリスナーが維持する接続数を制限する。起動時に正の整数を指定し、未指定（null）は従来どおり上限なし。Gateway CLIのJSONでは `Endpoints.Http.MaximumConnections` に指定する。上限を超えた接続はKestrelが閉じる。HTTPの503を返す同時要求枠とは独立し、HTTPセッションの有効期限やTDS・ネイティブRPCの接続数はそれぞれの設定で扱う。[Kestrelの接続上限](https://learn.microsoft.com/en-us/dotnet/api/microsoft.aspnetcore.server.kestrel.core.kestrelserverlimits.maxconcurrentconnections?view=aspnetcore-10.0)
-
-`HttpServerOptions.MaximumBufferedRequestBodyBytes` は、同時処理するSQL要求の本文に対する共有上限。起動時に正のバイト数を指定し、省略時は上限なし。Content-Lengthがあれば本文の読み取り前に、チャンク転送では読み取ったバイトをデコードに渡す前に確保する。一要求だけで上限を超える場合は413、他の要求が枠を使用している場合は503を返す。拒否したSQLは実行しない。枠は応答完了、失敗、切断時に解放する。対象は本文の通信サイズで、デコード後のメモリ、Kestrel内部のパイプ、応答のメモリは別に扱う。
-
-HTTPセッション・取引トークンは取引状態の継続に使う。ホストが `HttpGatewayAuthorization` にOIDC検証器・現行の共通認可・DB識別子の解決を渡した場合、保護モードでHTTPSを要求する。カタログのDB一覧は `Discover` 権限で絞り込み、セッションは認証元と主体の組へ束縛する。ホストが解決済みDBの永続テーブルIDをポリシーの対象へ対応付けられる場合は、テーブル一覧を `Discover` で絞り込み、行の取得に `Read` を要求する。対象の対応付けがない場合、表の取得を拒否する。
-
-対象の対応付けがある保護モードでは、`POST /api/sql` で物理テーブル、ビュー、SQL定義のスカラー関数を参照する単一の `SELECT` を受け付ける。各DBの `Discover`、テーブルとSQL定義のビューの `Read`、SQL定義の関数の `Execute` を要求する。SQL定義のビューや関数の中で参照する対象にも呼び出し元の権限を適用し、管理者が対象ごとに指定した読取委任を併用できる。公開された C# のビューと読み取り専用の関数は、[全クライアント共通の実行規則](20261114Argon.md#c-版関係代数版の公開定義の利用2026-12-11-合意)に従い、DBの `Discover` だけで実行できる。中で読む表の権限は求めない。表の直接参照と定義の閲覧には、これまでどおり個別の権限が要る。計画は要求間で共有しない。
-
-選択したDBの物理テーブルに対し、単独の `INSERT`・`UPDATE`・`DELETE` を受け付ける。実際の対象テーブルに更新種別ごとの権限を要求し、`UPDATE` と `DELETE` には `Read` も必要となる。利用者が指定した更新式・条件で使う関数を認可する。各文は既存の取引で実行する。ストアドプロシージャ、テーブル関数、生成済みデリゲート、システムカタログ、一時表、`SELECT INTO`、CTE付きの更新、`USE`、複文、操作結果照会は保護モードの未対応範囲である。
-
-配布Gatewayの保護モードでは、HTTPセッションを作成した後に `BEGIN TRANSACTION` を実行できる。応答の `session.transactionId` を `X-Seamless-Transaction` に指定し、同じ `X-Seamless-Session` と、開始時のBearer資格情報を各要求に渡す。`COMMIT TRANSACTION` または `ROLLBACK TRANSACTION` まで開始時の権限を使用する。サインイン期限切れ後も、その取引だけを期限内に継続できる。終了後の要求には通常の認証が必要となる。`HttpAuthorization.MaximumTransactionDuration` の既定は30分。HTTPセッションのアイドル期限も別に適用される。
-
-配布CLIの `HttpAuthorization` で保護モードを選べる。管理DBの `ManagementRoot` と `ManagementInstanceId`、Gatewayの `GatewayWalId`、`Databases` を指定する。`Databases` の各要素は永続 `DatabaseId` とポリシーの `ResourceId` を持ち、必要に応じて `Tables` に永続 `TableId` と `ResourceId` の組を指定する。起動時に管理領域を排他取得するため、同じ管理領域を使う別の管理サーバーは停止しておく。`ManagementRoot` の相対パスは設定ファイルの場所が基準になる。既存のGatewayストレージを使用し、起動成功時の `--ready-file` には共通WAL IDも出力する。
-
-オンラインでDB内の権限を変更する場合は `HttpAuthorization.ManagementEndpoint` に `ListenAddress`（例 `"127.0.0.1"`）と `Port` を明示する。省略時は追加のリスナーを起動しない。ポート0はOSによる割当で、実際の値を起動通知の `AuthorizationManagementPort` に返す。HTTPのサーバー証明書を使い、既存管理RPCのTLS・フレーム処理を共用する。アドレス・ポート設定は次の起動から反映する。
+オンラインでDB内の権限を変更する場合は `Authorization.ManagementEndpoint` に `ListenAddress`（例 `"127.0.0.1"`）と `Port` を明示する。省略時は追加のリスナーを起動しない。ポート0はOSによる割当で、実際の値を起動通知の `AuthorizationManagementPort` に返す。サーバー証明書（Native、なければTDS）を使い、既存管理RPCのTLS・フレーム処理を共用する。アドレス・ポート設定は次の起動から反映する。
 
 このリスナーの能力は `AuthorizationManagementV1`。`ManagementClient.DatabaseAuthorizationAsync` で対象DBの編集情報を取得し、`ChangeDatabaseAuthorizationAsync` で基準版と空でない操作IDを持つ `DatabaseAuthorizationEdit` を送る。各呼出しにOIDC APIアクセストークンを指定する。DB管理者は担当DB内の通常権限を編集でき、管理権限の再委任にはサーバー管理権限が必要。既存のSeamlessアカウントによるログイン操作は、このリスナーでは受け付けない。
 
 `AuthorizationDatabaseListV1` がある場合は、`ManagementClient.AuthorizationDatabasesAsync` で権限編集の対象DBを取得できる。OIDCで認証し、DB単位の `ManagePermissions` を評価する。明示的に拒否されたDBは一覧に含めない。公開クエリの登録状況にかかわらず、認可ポリシーに登録された対象DBの名前と資源IDが返る。最大100件と512 KiBの項目予算でページに分ける。続きには同じ主体で `Version` と `NextCursor` を指定し、ポリシー版が変わって `Conflict` になった場合は最初から取得する。
 
-管理ツールの「Gateway管理」で組織サインインし、「DBの権限…」を開く。左からDBを選ぶと、右に対象・ロール・許可／拒否・割り当てが表示される。ロール行を選んで利用者またはグループの主体IDを入力すると割り当てできる。割り当て行を選ぶと解除できる。確定前に対象DB・権限版・ロール・主体を確認する。応答を確認できなかった場合は、表示された操作IDを控え、同じ組織アカウントで結果を照会する。
-
-選択したDBの「ロールを作成…」またはロール行の「選択したロールを編集…」から、名前、対象、操作、許可または明示拒否を指定する。規則は複数指定できる。編集時は同じ権限版から既存規則をすべて取得する。画面で扱う規則は1ロールにつき4,096件まで。これを超える既存ロールの画面編集は中止する。サーバーは対象DBの権限、基準版、DB管理権限の再委任制限を引き続き確認する。「選択したロールを削除…」でロールとその割り当てを一緒に削除する前に確認を表示する。
+権限の編集画面はない。呼び出し側が組織のアクセストークンを用意し、上の `ManagementClient` の操作を呼ぶ。サーバーは対象DBの権限、基準版、DB管理権限の再委任制限を確認する。応答を確認できなかった場合は、同じ組織アカウントと操作IDで結果を照会する。
 
 編集情報の `Items` はリソース・ロール名・ロール内の規則・割り当てのいずれか一つを持つ項目で、最大100件と512 KiBのJSON項目予算でページに分ける。`HasMore` がtrueなら同じDBと返された `Version`・`NextCursor` を次の呼出しへ指定する。途中に権限変更が確定した場合は `Conflict` を返すので、古いページと混ぜず最初から取得する。一つの項目自体が上限を超える場合は `Limit` を返し、内容を切り詰めない。
 
-変更後は次のHTTP要求から保存したポリシーを使う。開始済み取引は開始時の権限を保持する。応答を失った場合は、同じ主体で `AuthorizationChangeResultAsync` に操作IDを渡して結果を照会する。同じIDで変更を再適用しようとした場合は競合として拒否し、自動再送しない。結果が未登録の場合に、変更が失敗済みと判断しない。組織アカウントの無効化・再有効化は、権限割り当てとは別の操作としてGateway管理画面から行う。
+変更後は次の操作から保存したポリシーを使う。開始済み取引は開始時の権限を保持する。応答を失った場合は、同じ主体で `AuthorizationChangeResultAsync` に操作IDを渡して結果を照会する。同じIDで変更を再適用しようとした場合は競合として拒否し、自動再送しない。結果が未登録の場合に、変更が失敗済みと判断しない。組織アカウントの無効化・再有効化は、権限割り当てとは別の操作である。
 
 ビューとSQL定義のスカラー関数を許可する場合、対象DBの `SqlObjects` に `GenerationId`、`Kind`（`View` または `ScalarFunction`）、`Schema`、`Name`、`ResourceId` を指定する。スキーマ名とオブジェクト名は保存定義の表記と一致させる。`GenerationId` は起動通知 `--ready-file` の `Databases` に出る。スキーマを再生成した後は新しい世代の対応が必要であり、同名であっても旧世代の対応からの参照は拒否する。
 
 個々の `SqlObjects` で `DelegatedReadResources` に同一DBのテーブルの `ResourceId` を指定すると、そのビューや関数の定義内でだけ読取を委任できる。テーブルの対応付けは `Tables` にも必要となる。呼び出し元の明示拒否は優先する。呼び出し元が書いたSQLや関数引数、内側から呼び出した別のビュー・関数には委任を引き継がない。設定はGateway起動時に読み込み、変更は再起動後に反映する。
-
-ホストが認可を渡さない場合は既存のHTTP経路を使う。既存のURL、JSON、セッションヘッダー、取引IDと結果照会を維持する。旧公開`HttpListenerContext`オーバーロードも同じ要求処理へ接続する互換入口として残す。[HTTP認証と認可の設計](20261114Argon.md)
 
 管理CLIの `initialize-authorization` で、停止中の管理領域に版1の共通認可ポリシーを登録できる。OIDCのAPI用アクセストークンをリダイレクトした標準入力から受け取り、管理権限を確認し、指定先へバックアップしてからポリシーとOIDC設定を保存する。Gatewayはこの保存済みの設定で発行元を検証する。[初期登録の引数と保存仕様](20261114Argon.md)
 
@@ -205,7 +132,7 @@ Kestrelが接続・受送信パイプを所有する。管理要求とネイテ�
 
 管理RPCのTCP/TLS問い合わせでは、切断通知を問い合わせ実行と結果送信へ伝える。確定前に通知を検知した更新は取り消す。すでに確定した更新の応答を失った場合は、その事実と取消を区別する。ローカルIPCの切断は既存の読み書き失敗で扱う。
 
-Kestrelの接続停止が完了しても、開始済みのアプリ処理が終わったとは扱わない。共通のApplicationLifetimeで新しい処理の登録を止め、TCPハンドラーとHTTP要求のfinallyが完了するまで待ってからホストを破棄する。Kestrelの接続停止期限を超える処理でも同様である。取消を無視する処理を強制的に安全終了できるという保証ではなく、残った処理の実行中にDB・セッションの所有者を先に破棄しないための境界である。
+Kestrelの接続停止が完了しても、開始済みのアプリ処理が終わったとは扱わない。共通のApplicationLifetimeで新しい処理の登録を止め、TCPハンドラーのfinallyが完了するまで待ってからホストを破棄する。Kestrelの接続停止期限を超える処理でも同様である。取消を無視する処理を強制的に安全終了できるという保証ではなく、残った処理の実行中にDB・セッションの所有者を先に破棄しないための境界である。
 
 ## 資源制限
 
@@ -214,10 +141,9 @@ Kestrelの接続停止が完了しても、開始済みのアプリ処理が終�
 | 管理 | TCP+IPC合計32。TLSと最初の要求は各15秒。JSON本文16MiB。任意の要求・応答の共有予算、応答送信期限。テスト DB での同時デバッグ中は[所有者パイプの期限を保留](refactoring-designs/20261214-ServerとClientによるDB開発環境.md#最適化プロファイルとデバッグ) | 要求の実行期限、デコード後や直列化中のメモリ上限 |
 | ネイティブ | 1接続の実行は逐次。入力Channel容量1。任意の接続・同時要求上限、受信復元・要求・送信の予算、フレーム送受信期限。種別を含むフレーム16MiB、ラムダ準備は既存の小さい上限と構造検査 | 準備専用の処理枠、取引や結果生成も含む全体の資源予算 |
 | TDS | LoopbackのIPv4/IPv6、backlog1024。両待受けで共有する任意の接続上限、ログイン・未完メッセージ受信・パケット送信の期限、受信復元・要求・送信の共有予算。メッセージ16MiB、パケット長検査、入力Channel容量1 | 全体の同時実行数、デコード後の要求や取引の資源予算 |
-| HTTP | セッション既定128、アイドル5分。Kestrel標準HTTP処理。任意のHTTPS証明書・接続上限・本文長上限・同時要求上限、TLS15秒。本文と応答送信の予算、応答送信期限、埋め込みホストの保護モード | 配布CLIでの認証設定、SQLの対象別認可、デコード後や結果生成の資源予算 |
 | ソケットPipe | read/write各64KiBの閾値、非同期I/O、NoDelay | 接続数×閾値とは別の、復元中フレーム・DB・全サーバーの予算 |
 
-Channel容量1とは別に、受信処理が次の要求を復元して投入を待つ領域が一つある。64KiBはバッファの厳密な容量上限ではなく、最大サイズの一つの書き込みはこれを超え得る。HTTP本文長の既定は旧APIと同じ上限なし。リスナー単位の設定と全体の受信予算は別である。独自TCPにHTTP用の期限・上限が自動適用されるとは扱わない。
+Channel容量1とは別に、受信処理が次の要求を復元して投入を待つ領域が一つある。64KiBはバッファの厳密な容量上限ではなく、最大サイズの一つの書き込みはこれを超え得る。リスナー単位の設定と全体の受信予算は別である。
 
 `GatewayServerOptions.NativeMaximumConnections` はGatewayの構築時に指定する正の整数。未指定（null）は従来どおり上限なし。上限到達時は新しいネイティブ接続を閉じ、受付済みの接続はそのまま要求を処理する。TDSや管理RPCとの合算には使わない。
 
@@ -279,15 +205,13 @@ await using var client = await pool.RentAsync(cancellationToken);
 
 `GatewayServerOptions.MaximumReceiveBufferBytes` はGatewayのネイティブRPCとTDSが共有する受信復元予算。TDSは連結中の配列と拡張時に同時に存在する旧・新の配列、最終ペイロードへのコピーを予算に含める。枠が足りないメッセージは実行せず、その接続を閉じる。値は起動時に指定し、ネイティブ専用の上限とは同時に指定できない。
 
-`GatewayServerOptions.MaximumBufferedRequestBytes`（CLI設定の `Endpoints.MaximumBufferedRequestBytes`）は、受信復元とは別にGatewayのネイティブRPC・TDS・HTTP SQL本文が共有する要求予算。起動時に正のバイト数を指定する。ネイティブはフレーム長を解析前に、TDSは復元済みのペイロード長を実行待ちへ入れる前に確保する。HTTPはContent-Lengthを読み取り前に確保し、チャンク転送では読み取ったバイト数に合わせて枠を増やす。HTTP固有の本文予算も指定した場合は両方を満たす必要がある。HTTPは一要求だけで本文上限を超えると413、他の要求が枠を使っていると503を返す。ネイティブRPCとTDSは確保できなければ送信元の接続を閉じる。枠は応答処理の終了まで保持し、切断・取消・解析失敗でも解放する。省略時はGateway全体の要求予算を設けず、各入口の設定に従う。デコード後のヒープ使用量、管理RPC、パイプや送信側のメモリは別の制限を使う。
+`GatewayServerOptions.MaximumBufferedRequestBytes`（CLI設定の `Endpoints.MaximumBufferedRequestBytes`）は、受信復元とは別にGatewayのネイティブRPC・TDSが共有する要求予算。起動時に正のバイト数を指定する。ネイティブはフレーム長を解析前に、TDSは復元済みのペイロード長を実行待ちへ入れる前に確保する。ネイティブRPCとTDSは確保できなければ送信元の接続を閉じる。枠は応答処理の終了まで保持し、切断・取消・解析失敗でも解放する。省略時はGateway全体の要求予算を設けず、各入口の設定に従う。デコード後のヒープ使用量、管理RPC、パイプや送信側のメモリは別の制限を使う。
 
-`GatewayServerOptions.MaximumPendingWriteBytes` は、ネイティブRPCのフレーム、TDSのパケット、HTTPの応答本文を送る間の共有上限。起動時に正のバイト数を指定し、省略時は上限なし。ネイティブRPCとTDSはヘッダーを含むサイズをパイプへの書き込み前に確保し、フラッシュの完了・失敗・取消で解放する。HTTPは応答全体を確保する代わりに、最大16 KiBの送信単位で書く。SQL結果の一時ファイルからコピーする場合は、コピー用バッファの容量を送信完了まで保持する。枠を取れない場合は応答を書き始めず、または途中で接続を閉じる。すでに確定した更新の結果は、利用可能な経路で既存の結果照会を使う。フラッシュ後にソケットやパイプが保持するバイト数、行生成、管理RPCの応答は別に扱う。
+`GatewayServerOptions.MaximumPendingWriteBytes` は、ネイティブRPCのフレーム、TDSのパケットを送る間の共有上限。起動時に正のバイト数を指定し、省略時は上限なし。ネイティブRPCとTDSはヘッダーを含むサイズをパイプへの書き込み前に確保し、フラッシュの完了・失敗・取消で解放する。枠を取れない場合は応答を書き始めず、または途中で接続を閉じる。すでに確定した更新の結果は、利用可能な経路で既存の結果照会を使う。フラッシュ後にソケットやパイプが保持するバイト数、行生成、管理RPCの応答は別に扱う。
 
-`HttpServerOptions.MaximumPendingWriteBytes` はHTTPだけに上限を設定する場合に使い、Gateway全体の送信上限とは同時指定できない。`ResponseWriteTimeout` はHTTPの各送信単位に適用し、期限を超えた応答は中断する。いずれも省略時は制限なし。
+`GatewayServerOptions.MaximumConnections`（CLI設定の `Endpoints.MaximumConnections`）は、同じGatewayのネイティブRPC・TDSが共有する接続数の上限。正の整数を起動時に指定する。TLSを含む場合はハンドシェイク前に枠を取得し、接続終了時に返す。到達時は新しい接続を閉じ、受付済みの接続は処理を継続する。省略時はGateway全体の接続枠を設けない。各プロトコルの個別上限は共有上限と併用できる。別ホストの管理RPC・IPC、OSの待受キュー、実行中要求数、バッファ量は別の制限を使う。
 
-`GatewayServerOptions.MaximumConnections`（CLI設定の `Endpoints.MaximumConnections`）は、同じGatewayのネイティブRPC・TDS・HTTPが共有する接続数の上限。正の整数を起動時に指定する。TLSを含む場合はハンドシェイク前に枠を取得し、接続終了時に返す。到達時は新しい接続を閉じ、受付済みの接続は処理を継続する。省略時はGateway全体の接続枠を設けない。各プロトコルの個別上限は共有上限と併用できる。別ホストの管理RPC・IPC、OSの待受キュー、実行中要求数、バッファ量は別の制限を使う。
-
-`GatewayServerOptions.MaximumConcurrentTlsHandshakes`（CLI設定の `Endpoints.MaximumConcurrentTlsHandshakes`）は、同じGatewayのHTTPSとネイティブRPCのTLS確立処理が共有する上限。起動時に正の整数を指定し、認証付きネイティブRPCの個別上限と併用できる。上限に達した接続はTLS確立前に閉じる。枠はTLS確立、失敗、15秒の確立期限、切断で返す。省略時はGateway共通の確立枠を設けない。確立済みの接続、平文の待受け、TDS、別ホストの管理RPC・IPCはこの枠を使わない。
+`GatewayServerOptions.MaximumConcurrentTlsHandshakes`（CLI設定の `Endpoints.MaximumConcurrentTlsHandshakes`）は、同じGatewayのネイティブRPCのTLS確立処理が共有する上限。起動時に正の整数を指定し、認証付きネイティブRPCの個別上限と併用できる。上限に達した接続はTLS確立前に閉じる。枠はTLS確立、失敗、15秒の確立期限、切断で返す。省略時はGateway共通の確立枠を設けない。確立済みの接続、平文の待受け、TDS、別ホストの管理RPC・IPCはこの枠を使わない。
 
 `GatewayServerOptions.TdsMaximumConnections` もGatewayの構築時に指定する正の整数で、未指定（null）は従来どおりTDS固有の上限なし。IPv4・IPv6のループバック待受けが一つの上限を共有する。上限到達時は新しいTDS接続を閉じ、受付済みのSQL接続は維持する。
 
@@ -301,7 +225,7 @@ await using var client = await pool.RentAsync(cancellationToken);
 
 サーバーはASP.NET Core Runtime 10を必要とする。管理サーバーは従来からこのFrameworkReferenceを持つ。Gatewayにもサーバー基盤経由の依存が加わる。Native/Managementのクライアントにはこの依存を追加しない。通常の.csprojのビルドにはSDKが必要であり、運用時の共有ランタイムと区別する。
 
-Windows Debug/Releaseの既存通信テストと追加の分割・不正フレーム・借用・切断・HTTPSテストを使う。性能比較はReleaseで、移行開始時の作業ツリーから凍結したGateway DLLと同じクライアント・試験プログラムを使う。`dotnet Management.Tests.dll --transport-probe`は正式NativeQueryServer/Clientを別プロセスで起動し、小RPC、大きい結果、再接続、待機接続を測る。独立したecho実験ではない。再実行では全子孫を共通8論理CPUへ制限し、基準DLL、Releaseテスト成果物、作業、データ、キャッシュ、ログをFへ置く。
+Windows Debug/Releaseの既存通信テストと追加の分割・不正フレーム・借用・切断・TLSテストを使う。性能比較はReleaseで、移行開始時の作業ツリーから凍結したGateway DLLと同じクライアント・試験プログラムを使う。`dotnet Management.Tests.dll --transport-probe`は正式NativeQueryServer/Clientを別プロセスで起動し、小RPC、大きい結果、再接続、待機接続を測る。独立したecho実験ではない。再実行では全子孫を共通8論理CPUへ制限し、基準DLL、Releaseテスト成果物、作業、データ、キャッシュ、ログをFへ置く。
 
 待機1万TCP接続と、1万の同時問い合わせ・認証・取引・結果転送の保証は区別する。物理NICを通す別PC試験、接続戦略三種のGUI、全入口の認可、全体予算はこの差替えだけで完成しない。
 
@@ -348,11 +272,11 @@ Windowsのリポジトリルートから `pwsh -NoProfile -File TestSeamless/Tes
 | 区分 | 現在の到達範囲と不足 | 完了を示す証拠 |
 |---|---|---|
 | 並行Native読み取りの正確性 | 共有読み取りセッションを保護し、通信なしのメモリ・ディスクの欠落と重複を解消した。現行Windows Debug・ReleaseのDB取引回帰に加え、修正込みの配布CLIで1万本、識別値付き12万要求、上限超過の拒否と一時ポート回収後の再接続を確認した。 | 配布CLIで330秒の定率負荷をかけ、問い合わせの正確性と資源回収を照合する。 |
-| 共通認可の残り | HTTPの単一SELECT・DML・ビュー・SQL定義のスカラー関数、認可専用管理RPCのDB権限編集、組織主体の無効化・再有効化、保護TDSのOIDC・単文SQL・明示取引・ストアドプロシージャを共通認可へ接続済み。保護入口の未対応SQLとGUI権限編集が残る。 | 現行のポリシーと同じ主体・資源IDを各入口で検査し、権限変更の次操作への反映、取引中の権限保持、緊急取消を実接続で確認する。 |
+| 共通認可の残り | 認可専用管理RPCのDB権限編集、組織主体の無効化・再有効化、保護TDSのOIDC・単文SQL・明示取引・ストアドプロシージャを共通認可へ接続済み。保護入口の未対応SQLとGUI権限編集が残る。 | 現行のポリシーと同じ主体・資源IDを各入口で検査し、権限変更の次操作への反映、取引中の権限保持、緊急取消を実接続で確認する。 |
 | Visual Studio／VS Code実操作 | csprojと複合起動設定、通常ビルドは確認済み。IDEの画面で起動・アタッチ・ブレークポイントを操作した証拠は未完了。 | 隔離インスタンスでWindowsServerとManagerを同時起動し、IPC検出、デバッグ、停止を確認する。 |
 | DataGrip実操作 | 保護TDSではMicrosoft JDBC 13.4.0で混在プロシージャ実行、DB・スキーマ・テーブル・主キー・列一覧取得、発見拒否の除外、要求メモリ予算と復帰を確認済み。大量カタログ、全型の照合、DataGrip実画面確認が残る。 | 既存の運用接続に触れず、対象プロセス・接続先・サーバー世代を照合した画面証拠を残す。 |
-| ネイティブの保護と共通資源上限 | Loopbackの明示的TLS、OIDC認証・取引リース・公開実行物と依存DB世代の照合、明示待受IP、TLS確立枠、共有OIDC検証枠、資格情報更新、取引結果照会、稼働中の承認ファイル反映を追加済み。実画面操作、ビルド・公開との連携、全経路共通の接続・処理・バッファ予算が残る。 | [Argon統合仕様書](20261114Argon.md)に従い、接続確立・認証・準備・実行・バッファの各枠の上限と回収を検証する。 |
-| TLS・認証付き1万接続 | Windows Releaseの同一PCで10,000本同時保持、330秒・630秒の定率読み取り、所属再確認、保護HTTPS・TDSとの併設、上限拒否と枠回収・再接続を確認済み。 | 長時間の接続・切断と複合負荷、共通実行枠を検証し、提示負荷と実発行負荷、一時ポート、CPU・メモリ、停止後の回収を記録する。 |
+| ネイティブの保護と共通資源上限 | Loopbackの明示的TLS、OIDC認証・取引リース・公開実行物と依存DB世代の照合、明示待受IP、TLS確立枠、共有OIDC検証枠、資格情報更新、取引結果照会を追加済み。実画面操作、ビルド・公開との連携、全経路共通の接続・処理・バッファ予算が残る。 | [Argon統合仕様書](20261114Argon.md)に従い、接続確立・認証・準備・実行・バッファの各枠の上限と回収を検証する。 |
+| TLS・認証付き1万接続 | Windows Releaseの同一PCで10,000本同時保持、330秒・630秒の定率読み取り、所属再確認、保護HTTPS（当時。HTTPの入口はその後削除した）・TDSとの併設、上限拒否と枠回収・再接続を確認済み。 | 長時間の接続・切断と複合負荷、共通実行枠を検証し、提示負荷と実発行負荷、一時ポート、CPU・メモリ、停止後の回収を記録する。 |
 | 物理NIC・別PC | 同一PC内比較まで。利用者は現時点で別PCを利用できず、このPCでLinux試験をしない方針。 | 環境を利用できる場合に、NIC速度・RTT・保証・負荷条件を固定して別途確認する。Loopback値を物理NIC性能として報告しない。 |
 | 三つの接続方針 | 業務用ネイティブ・管理クライアントの三方針、サーバー推奨値取得、主体別プール、Managerからの起動設定保存をWindows Debug・Releaseで確認済み。実入力での受入と長時間の性能比較が残る。 | ネイティブ保護と主体隔離を前提に、設定の反映時点、再利用、破損接続の廃棄、更新を自動再送しないことを確認する。 |
 | 外部C#同期の全受入 | Manager内部操作で外部保存の個人下書きへの取り込み、未適用タブ、競合解消、Manager編集のみの取消を確認済み。 | [DB定義のCSharpプロジェクト連携.md](history/DB定義のCSharpプロジェクト連携.md)に従い、実際のIDE編集・ビルド、実入力中のフォーカス、依存タブと行編集の扱いを受け入れる。 |

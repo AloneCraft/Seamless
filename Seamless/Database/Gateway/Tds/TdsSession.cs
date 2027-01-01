@@ -6,7 +6,7 @@ using System.Security.Cryptography;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Authentication;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
@@ -15,7 +15,7 @@ using Seamless.Transport.Kestrel;
 
 namespace Seamless.Database.Gateway.Tds;
 
-internal sealed record TdsProtectedAccess(HttpGatewayAuthorization Policy,Func<AuthenticatedIdentity,CancellationToken,ValueTask<IAuthorizationSession>> SessionFactory);
+internal sealed record TdsProtectedAccess(SqlGatewayAuthorization Policy,Func<AuthenticatedIdentity,CancellationToken,ValueTask<IAuthorizationSession>> SessionFactory);
 
 public sealed partial class TdsSession{
     private const int MaximumProtectedDeclarationCharacters=64*1024;
@@ -256,7 +256,7 @@ public sealed partial class TdsSession{
                 catch(Exception ex)when(authenticated is not null&&!stopped.IsCancellationRequested&&ex is AuthorizationException or OidcAuthenticationException){
                     failure=ex;await packetWriter.SendErrorAsync("Operation authorization is unavailable.",stopped.Token,229);
                 }
-                catch(HttpSessionException ex)when(authenticated is not null&&!stopped.IsCancellationRequested){failure=ex;await packetWriter.SendErrorAsync("The identity is not permitted to use this SQL target.",stopped.Token,229);}
+                catch(SqlAccessDeniedException ex)when(authenticated is not null&&!stopped.IsCancellationRequested){failure=ex;await packetWriter.SendErrorAsync("The identity is not permitted to use this SQL target.",stopped.Token,229);}
                 catch(TdsPacketWriter.WriteAborted error){failure=error;throw;}
                 catch(global::Seamless.Transactions.TransactionCommitException ex)when(!stopped.IsCancellationRequested
                     &&ex.Outcome==global::Seamless.Transactions.TransactionOutcomeKind.Aborted&&ex.InnerException is DatabaseConstraintViolationException constraint){
@@ -443,7 +443,7 @@ public sealed partial class TdsSession{
         if(this.rowCountLimit>0&&statement is InsertStatement or UpdateStatement or DeleteStatement or ExecuteStatement){
             throw new SqlQueryException("SET ROWCOUNT with a positive value is supported only for SELECT.",40515);
         }
-        var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization,
+        var catalog=new AuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization,
             statement is SelectStatement?name=>this.FindProtectedMetadata(name,authorization):null,definitionDatabase);
         if(!metadataOnly&&SqlBatchInterpreter.IsLocalTemporaryStatement(statement)){
             return [this.sqlEngine.ExecuteAuthorizedTemporaryStatement(sql,statement,this.sessionContext,catalog,parameters,values)];
@@ -479,7 +479,7 @@ public sealed partial class TdsSession{
         var moduleName=statement switch{CreateViewStatement view=>view.SchemaObjectName,CreateProcedureStatement procedure=>procedure.ProcedureReference.Name,_=>null};
         if(!metadataOnly&&moduleName is{} module){
             if(module.DatabaseIdentifier is not null||module.ServerIdentifier is not null){throw new SqlQueryException("The definition cannot specify a database or server name.",166);}
-            var localCatalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection.Policy,authorization,definitionDatabase:this.sessionContext.DatabaseName);
+            var localCatalog=new AuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection.Policy,authorization,definitionDatabase:this.sessionContext.DatabaseName);
             return [this.sqlEngine.ExecuteAuthorizedModuleDefinition(sql,statement,this.sessionContext,localCatalog,(registration,current)=>{
                 var schema=GatewayDdlCompiler.SchemaOf(module,this.sqlEngine.Databases.SchemaResolution,current.Definition.Schemas,null);
                 if(!this.Protection.Policy.CanAccessNewObject(authorization,registration.Name,registration.Adapter,schema,module.BaseIdentifier.Value,SecurityPermission.Edit|SecurityPermission.Apply)){
@@ -639,7 +639,7 @@ public sealed partial class TdsSession{
                 OrderByClause:null,OffsetClause:null,ForClause:null,UniqueRowFilter:UniqueRowFilter.NotSpecified} projection}){throw UnsupportedProcedureCall();}
         var (target,arguments)=this.ReadProcedureInvocation(statements[^2],allowReturnTarget:true);
         var returnTarget=((ExecuteStatement)statements[^2]).ExecuteSpecification.Variable?.Name;
-        var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
+        var catalog=new AuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
         var variables=new Dictionary<string,SqlParameter>(StringComparer.OrdinalIgnoreCase);
         var values=new Dictionary<string,object?>(StringComparer.OrdinalIgnoreCase);
         foreach(var statement in statements.Take(statements.Count-2)){
@@ -718,7 +718,7 @@ public sealed partial class TdsSession{
                     ?rpc.Parameters.Select((argument,index)=>(argument.Name,IsSessionContextValue(argument.Name,index)?SessionContextArgument(argument.Value,argument.Type):argument.Value,argument.Output))
                     :Arguments(0);
                 if(this.ExecuteProtectedMetadataProcedure(target,metadataArguments,authorization) is{} metadata){return([metadata],[]);}
-                var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
+                var catalog=new AuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
                 if(!rpc.Parameters.Any(static argument=>argument.Output)){
                     return(this.EndProcedureCall(this.sqlEngine.ExecuteAuthorizedProcedure(target,this.sessionContext,catalog,
                         (parameters,_)=>BindNamedOrPositionalValues(parameters,Arguments(0)),publishReturnStatus:publishReturnStatus)),[]);
@@ -852,7 +852,7 @@ public sealed partial class TdsSession{
             returnTarget=parameter.Name;
         }
         if(!written.SetEquals(callerOrdinals.Keys)||callerOrdinals.Count!=declaredOutputs.Count){throw ArgumentsDoNotMatch();}
-        var catalog=new HttpAuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
+        var catalog=new AuthorizedSqlCatalog(this.sqlEngine.Databases,this.Protection!.Policy,authorization);
         var response=new List<TdsRpcParameter>(callerOrdinals.Count);
         var results=this.ExecuteProtectedProcedureOutputs(target,arguments,parameters,input,catalog,Publish,
             returnTarget is null?null:status=>Publish(returnTarget,SqlType.Int,status));
@@ -872,7 +872,7 @@ public sealed partial class TdsSession{
         return assigned;
     }
     private IReadOnlyList<QueryResult> ExecuteProtectedProcedureOutputs(SqlObjectName target,IList<ExecuteParameter> arguments,IReadOnlyList<SqlParameter> parameters,
-        IReadOnlyDictionary<string,object?> input,HttpAuthorizedSqlCatalog catalog,Action<string,SqlType,object?> publish,Action<int>? publishReturnStatus=null){
+        IReadOnlyDictionary<string,object?> input,AuthorizedSqlCatalog catalog,Action<string,SqlType,object?> publish,Action<int>? publishReturnStatus=null){
         var callerTypes=parameters.ToDictionary(parameter=>parameter.Name,parameter=>parameter.Type,StringComparer.OrdinalIgnoreCase);
         var formalOrdinals=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         var outputTypes=new Dictionary<string,SqlType>(StringComparer.OrdinalIgnoreCase);
@@ -896,7 +896,7 @@ public sealed partial class TdsSession{
         },publishReturnStatus);
     }
     // OUTPUT を受ける側の型。
-    private static SqlType ReceivedType(SqlType type,SqlType formal,SqlObjectName target,HttpAuthorizedSqlCatalog catalog){
+    private static SqlType ReceivedType(SqlType type,SqlType formal,SqlObjectName target,AuthorizedSqlCatalog catalog){
         // MAXを宣言するドライバーにも、同じ型で上限があるプロシージャの出力を返せる。
         if(type.Length==-1&&type.Name==formal.Name){type=formal;}
         if(!SqlExecutionEngine.SupportsOutput(type)){throw UnsupportedProcedureCall();}

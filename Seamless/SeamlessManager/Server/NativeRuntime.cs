@@ -32,7 +32,7 @@ internal sealed record ArtifactManifest(Definition Definition,string Sha256,stri
         if(this.Definition.Kind!=DefinitionKind.Database||!file.EndsWith(".cs",StringComparison.Ordinal)||!DatabaseDesigner.IsManagedDatabaseName(file[..^3])||
             this.Definition.Source.Files is not [var source,..]||source.Path!=file||source.Text.Length!=0||
             !ManagedDatabaseFiles.HasLayout(this.Definition.Source.Files,file[..^3])){throw new InvalidDataException("DBソースの保存情報が不正です。");}
-        var path=System.IO.Path.Combine(directory,file);SourceWorkspace.CheckLinks(path);
+        var path=System.IO.Path.Combine(directory,file);ManagedFiles.CheckLinks(path);
         using var stream=File.OpenRead(path);
         if(stream.Length>16L<<20){throw new ManagementException("Limit","DBソースが大きすぎます。");}
         using var reader=new StreamReader(stream,new System.Text.UTF8Encoding(false,true));
@@ -222,7 +222,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             }else{
                 relative=System.IO.Path.Combine("generations",Guid.NewGuid().ToString("N"));
             }
-            directory=this.Full(pending??relative);SourceWorkspace.CheckLinks(directory);
+            directory=this.Full(pending??relative);ManagedFiles.CheckLinks(directory);
             if(Directory.Exists(directory)||File.Exists(directory)){throw new ManagementException("Conflict","公開先が既にあります。"+directory);}
             Directory.CreateDirectory(directory);
         }
@@ -259,8 +259,8 @@ internal sealed partial class NativeRuntime:IDisposable{
         return this.ReadArtifactCore(version,null,validation:true);
     }
     private CompiledSource ReadArtifactCore(DefinitionVersion version,string? pendingPath,bool validation,bool plansOnly=false,string? copy=null){
-        var path=copy??this.Full(pendingPath??version.StoragePath);SourceWorkspace.CheckLinks(path);
-        var manifestPath=System.IO.Path.Combine(path,"manifest.json");SourceWorkspace.CheckLinks(manifestPath);
+        var path=copy??this.Full(pendingPath??version.StoragePath);ManagedFiles.CheckLinks(path);
+        var manifestPath=System.IO.Path.Combine(path,"manifest.json");ManagedFiles.CheckLinks(manifestPath);
         using var manifest=File.OpenRead(manifestPath);if(manifest.Length>64L<<20){throw new ManagementException("Limit","ビルドのmanifestは64MiB以下にしてください。");}
         var identity=JsonSerializer.Deserialize<ArtifactManifest>(manifest,ManagementJson.Options)??throw new InvalidDataException("ビルド情報がありません。");
         if(identity.ReadDefinition(path).Hash()!=version.Definition.Hash()||identity.Sha256!=version.ArtifactHash
@@ -296,7 +296,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         var generation=this.Full(version.StoragePath);
         if(!Directory.Exists(generation)){throw new DirectoryNotFoundException("公開世代がありません。"+generation);}
         var manifestPath=System.IO.Path.Combine(generation,"manifest.json");
-        SourceWorkspace.CheckLinks(manifestPath);
+        ManagedFiles.CheckLinks(manifestPath);
         using var file=File.OpenRead(manifestPath);
         if(file.Length>64L<<20){throw new InvalidDataException("公開世代の記録が大きすぎます。"+manifestPath);}
         var manifest=JsonSerializer.Deserialize<ArtifactManifest>(file,ManagementJson.Options);
@@ -492,7 +492,7 @@ internal sealed partial class NativeRuntime:IDisposable{
                     var leaf=System.IO.Path.GetFileName(pending);
                     if(!ManagementPlacement.IsPendingDirectory(leaf)){throw new InvalidDataException("未公開世代の配置が不正です。");}
                     foreach(var path in allocated.AsEnumerable().Reverse().Append(pending)){
-                        SourceWorkspace.CheckLinks(path);
+                        ManagedFiles.CheckLinks(path);
                         if(Directory.Exists(path)){Directory.Delete(path,true);}
                     }
                 }
@@ -584,7 +584,7 @@ internal sealed partial class NativeRuntime:IDisposable{
     internal static void WriteBackupDirectory(string destination,CancellationToken cancellation,Action<string> write){
         cancellation.ThrowIfCancellationRequested();
         destination=Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
-        SourceWorkspace.CheckLinks(destination);
+        ManagedFiles.CheckLinks(destination);
         if(Path.Exists(destination)){throw new IOException("バックアップ先は未使用の場所を指定してください。");}
         var parent=Path.GetDirectoryName(destination)??throw new IOException("バックアップ先に親フォルダーが必要です。");
         StageBackup(parent,staging=>{
@@ -602,7 +602,7 @@ internal sealed partial class NativeRuntime:IDisposable{
         }finally{
             try{
                 if(Directory.Exists(staging)){
-                    SourceWorkspace.CheckLinks(staging);
+                    ManagedFiles.CheckLinks(staging);
                     Directory.Delete(staging,recursive:!completed);
                 }
             }catch(Exception error)when(error is IOException or UnauthorizedAccessException){
@@ -645,7 +645,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             throw new IOException("バックアップ先はコピー元から独立した場所を指定してください。");
         }
         if(Directory.Exists(destination)||File.Exists(destination)){throw new IOException("コピー先は未使用の場所を指定してください。");}
-        SourceWorkspace.CheckLinks(destination);
+        ManagedFiles.CheckLinks(destination);
         Directory.CreateDirectory(destination);
         void CopyDirectory(string from,string to,GenerationArea area){
             foreach(var entry in Directory.EnumerateFileSystemEntries(from)){
@@ -668,7 +668,7 @@ internal sealed partial class NativeRuntime:IDisposable{
                 else{File.Copy(actual,target,false);OperationProgressBoard.Add(new FileInfo(target).Length);}
             }
         }
-        SourceWorkspace.CheckLinks(source);
+        ManagedFiles.CheckLinks(source);
         CopyDirectory(source,destination,bundleTables?GenerationArea.Root:GenerationArea.Other);
         if(bundleTables){TableStorage.Bundle(source,destination,cancellation);}
     }
@@ -699,7 +699,7 @@ internal sealed partial class NativeRuntime:IDisposable{
             using var instance=new DatabaseInstance(definition,path,compiled);
             instance.Open(scratch:true);
         }finally{
-            if(Directory.Exists(directory)){SourceWorkspace.CheckLinks(directory);Directory.Delete(directory,true);}
+            if(Directory.Exists(directory)){ManagedFiles.CheckLinks(directory);Directory.Delete(directory,true);}
         }
     }
 

@@ -1,10 +1,8 @@
 using System.Diagnostics;
-using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Security;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Data.SqlClient;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Client;
@@ -21,7 +19,7 @@ namespace Management.Tests;
 [Collection("AuditStorage")]
 public sealed class GatewaySubjectStatus{
     [Fact]
-    public Task OneManagementDisableRollsBackHttpAndNativeWritesBeforeTheirClientsClose()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    public Task OneManagementDisableRollsBackTdsAndNativeWritesBeforeTheirClientsClose()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var storage=Path.Combine(root,"db");
@@ -98,10 +96,10 @@ public sealed class GatewaySubjectStatus{
                 [new(ledgerTable,SecurityPermission.Insert)]);
             settings=new GatewayAuthorizationConfiguration(managementRoot,instance,host.Transactions.WalId,
                 [Mapping("sales",salesId,salesTable),Mapping("ledger",ledgerId,ledgerTable)]){
-                Native=new([approval]),ManagementEndpoint=new("127.0.0.1",0)
+                ProtectTds=true,Native=new([approval]),ManagementEndpoint=new("127.0.0.1",0)
             };
 
-            GatewayHttpDatabaseResource Mapping(string name,Guid databaseId,Guid tableId){
+            GatewayDatabaseResource Mapping(string name,Guid databaseId,Guid tableId){
                 var adapter=(InProcessDatabaseAdapter)host.Databases.Resolve(name).Adapter;
                 return new(adapter.Database.Options.GatewayProfile!.DatabaseId,databaseId,[new(Assert.Single(adapter.GetTables()).StableObjectId!.Value,tableId)]);
             }
@@ -110,17 +108,20 @@ public sealed class GatewaySubjectStatus{
         var password=Guid.NewGuid().ToString("N");
         var pfx=Path.Combine(root,"tls.pfx");
         await File.WriteAllBytesAsync(pfx,certificate.Export(X509ContentType.Pfx,password));
+        var pin=Path.Combine(root,"tls.cer");
+        await File.WriteAllBytesAsync(pin,certificate.Export(X509ContentType.Cert));
         var change=new AuthorizationSubjectChange(Guid.NewGuid(),writer,true){ExpectedInstanceId=instance};
         AuthorizationSubjectChangeResult? receipt=null;
         try{
             await RunGatewayAsync("before",async (record,token)=>{
-                using var http=Http(record,writerToken);
-                using var observer=Http(record,adminToken);
+                await using var tds=await OpenTdsAsync(record,writerToken,"sales",token);
+                await using var salesObserver=await OpenTdsAsync(record,adminToken,"sales",token);
+                await using var ledgerObserver=await OpenTdsAsync(record,adminToken,"ledger",token);
                 await using var native=Native(record,writerToken);
                 var management=Management(record);
-                await BeginHttpAsync(http,token);
-                await CheckSqlAsync(http,"sales","INSERT INTO dbo.Rows VALUES (2)",token);
-                Assert.Equal(new[]{1,2},await RowsAsync(http,"sales",token));
+                await using var pending=(SqlTransaction)await tds.BeginTransactionAsync(token);
+                await ExecuteAsync(tds,"INSERT INTO dbo.Rows VALUES (2)",token,pending);
+                Assert.Equal(new[]{1,2},await RowsAsync(tds,token,pending));
                 await using var transaction=await native.BeginTransactionAsync("ledger",token);
                 Assert.Equal(2,await InsertNativeAsync(transaction,2,token));
                 Assert.False(transaction.IsCompleted);
@@ -131,14 +132,14 @@ public sealed class GatewaySubjectStatus{
                 receipt=await management.ChangeAuthorizationSubjectAsync(adminToken,change,token);
                 Assert.True(receipt.Disabled);
                 await CheckDisabledAsync(record,token);
-                foreach(var name in new[]{"sales","ledger"}){
-                    Assert.Equal(new[]{1},await RowsAsync(observer,name,token));
-                    await CheckSqlAsync(observer,name,"INSERT INTO dbo.Rows VALUES (2)",token);
-                    await CheckSqlAsync(observer,name,"DELETE FROM dbo.Rows WHERE Id=2",token);
+                foreach(var observer in new[]{salesObserver,ledgerObserver}){
+                    Assert.Equal(new[]{1},await RowsAsync(observer,token));
+                    await ExecuteAsync(observer,"INSERT INTO dbo.Rows VALUES (2)",token);
+                    await ExecuteAsync(observer,"DELETE FROM dbo.Rows WHERE Id=2",token);
                 }
 
-                using var rejectedHttp=await SqlAsync(http,"sales","COMMIT TRANSACTION",token);
-                Assert.Contains(rejectedHttp.StatusCode,new[]{HttpStatusCode.Conflict,HttpStatusCode.Forbidden});
+                var rejectedTds=await DatabaseAssertions.ExceptionAsync(()=>pending.CommitAsync(token));
+                Assert.True(rejectedTds is SqlException or InvalidOperationException,rejectedTds?.ToString());
                 var rejectedNative=await DatabaseAssertions.ExceptionAsync(()=>transaction.CommitAsync(token));
                 Assert.True(rejectedNative is IOException or NativeQueryException,rejectedNative?.ToString());
                 Assert.True(transaction.IsCompleted);
@@ -149,21 +150,22 @@ public sealed class GatewaySubjectStatus{
                 var management=Management(record);
                 Assert.NotNull(receipt);
                 Assert.Equal(receipt,await management.AuthorizationSubjectChangeResultAsync(adminToken,change.OperationId,token));
-                using var observer=Http(record,adminToken);
-                Assert.Equal(new[]{1},await RowsAsync(observer,"sales",token));
-                Assert.Equal(new[]{1},await RowsAsync(observer,"ledger",token));
+                await using var salesObserver=await OpenTdsAsync(record,adminToken,"sales",token);
+                await using var ledgerObserver=await OpenTdsAsync(record,adminToken,"ledger",token);
+                Assert.Equal(new[]{1},await RowsAsync(salesObserver,token));
+                Assert.Equal(new[]{1},await RowsAsync(ledgerObserver,token));
                 var enabled=await management.ChangeAuthorizationSubjectAsync(adminToken,change with{OperationId=Guid.NewGuid(),Disabled=false},token);
                 Assert.False(enabled.Disabled);
-                using var http=Http(record,writerToken);
-                Assert.Equal(new[]{1},await RowsAsync(http,"sales",token));
+                await using var tds=await OpenTdsAsync(record,writerToken,"sales",token);
+                Assert.Equal(new[]{1},await RowsAsync(tds,token));
                 await using var native=Native(record,writerToken);
                 await using var transaction=await native.BeginTransactionAsync("ledger",token);
                 Assert.Equal(3,await InsertNativeAsync(transaction,3,token));
                 await transaction.RollbackAsync(token);
-                Assert.Equal(new[]{1},await RowsAsync(observer,"ledger",token));
+                Assert.Equal(new[]{1},await RowsAsync(ledgerObserver,token));
                 if(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_UI_TEST_EXE") is{} manager){
                     await VerifyManagerAsync(record,manager,token);
-                    Assert.Equal(new[]{1},await RowsAsync(http,"sales",token));
+                    Assert.Equal(new[]{1},await RowsAsync(tds,token));
                 }
             });
         }finally{File.Delete(pfx);}
@@ -172,19 +174,17 @@ public sealed class GatewaySubjectStatus{
         ManagementClient Management(JsonElement record)=>new("localhost",record.GetProperty("AuthorizationManagementPort").GetInt32(),certificate);
         NativeQueryClient Native(JsonElement record,string access)=>NativeQueryClient.ForAuthenticatedTls(
             _=>ValueTask.FromResult(access),port:record.GetProperty("NativePort").GetInt32(),trustedRoot:certificate);
-        HttpClient Http(JsonElement record,string access){
-            var trust=new X509ChainPolicy{TrustMode=X509ChainTrustMode.CustomRootTrust,RevocationMode=X509RevocationMode.NoCheck};
-            trust.CustomTrustStore.Add(certificate);
-            var client=new HttpClient(new SocketsHttpHandler{UseProxy=false,SslOptions=new SslClientAuthenticationOptions{CertificateChainPolicy=trust}}){
-                BaseAddress=new($"https://localhost:{record.GetProperty("HttpPort").GetInt32()}"),Timeout=TimeSpan.FromSeconds(15)
-            };
-            client.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",access);
-            return client;
+        async Task<SqlConnection> OpenTdsAsync(JsonElement record,string access,string database,CancellationToken token){
+            var builder=new SqlConnectionStringBuilder{DataSource=$"tcp:127.0.0.1,{record.GetProperty("TdsPort").GetInt32()}",InitialCatalog=database,
+                Encrypt=SqlConnectionEncryptOption.Strict,Pooling=false,ConnectTimeout=5,ConnectRetryCount=0};
+            builder["Server Certificate"]=pin;
+            var connection=new SqlConnection(builder.ConnectionString){AccessToken=access};
+            try{await connection.OpenAsync(token);return connection;}
+            catch{await connection.DisposeAsync();throw;}
         }
         async Task CheckDisabledAsync(JsonElement record,CancellationToken token){
-            using var http=Http(record,writerToken);
-            using var refused=await http.GetAsync("/api/databases",token);
-            Assert.Equal(HttpStatusCode.Forbidden,refused.StatusCode);
+            var refused=await Assert.ThrowsAsync<SqlException>(async()=>{await using var connection=await OpenTdsAsync(record,writerToken,"sales",token);});
+            Assert.Equal(18456,refused.Number);
             await using var native=Native(record,writerToken);
             var error=await Assert.ThrowsAsync<NativeAuthenticationException>(()=>native.ConnectAsync(token));
             Assert.Equal(NativeAuthenticationError.Rejected,error.Error);
@@ -194,31 +194,16 @@ public sealed class GatewaySubjectStatus{
             await foreach(var value in transaction.QueryAsync<int,int>("writer","insert",fingerprint,key,token)){results.Add(value);}
             return Assert.Single(results);
         }
-        static async Task<HttpResponseMessage> SqlAsync(HttpClient client,string database,string sql,CancellationToken token){
-            using var content=new StringContent(JsonSerializer.Serialize(new{query=sql}),Encoding.UTF8,"application/json");
-            return await client.PostAsync("/api/sql?database="+database,content,token);
+        static async Task ExecuteAsync(SqlConnection connection,string sql,CancellationToken token,SqlTransaction? transaction=null){
+            await using var command=new SqlCommand(sql,connection,transaction);
+            await command.ExecuteNonQueryAsync(token);
         }
-        static async Task CheckSqlAsync(HttpClient client,string database,string sql,CancellationToken token){
-            using var response=await SqlAsync(client,database,sql,token);
-            Assert.True(response.IsSuccessStatusCode,await response.Content.ReadAsStringAsync(token));
-        }
-        static async Task<int[]> RowsAsync(HttpClient client,string database,CancellationToken token){
-            using var response=await SqlAsync(client,database,"SELECT Id FROM dbo.Rows ORDER BY Id",token);
-            var text=await response.Content.ReadAsStringAsync(token);
-            Assert.True(response.IsSuccessStatusCode,text);
-            using var document=JsonDocument.Parse(text);
-            return document.RootElement.GetProperty("rows").EnumerateArray().Select(static row=>row.GetProperty("Id").GetInt32()).ToArray();
-        }
-        static async Task BeginHttpAsync(HttpClient client,CancellationToken token){
-            using var opened=await client.PostAsync("/api/session?database=sales",null,token);
-            Assert.Equal(HttpStatusCode.Created,opened.StatusCode);
-            using var info=JsonDocument.Parse(await opened.Content.ReadAsStringAsync(token));
-            client.DefaultRequestHeaders.Add("X-Seamless-Session",info.RootElement.GetProperty("id").GetString());
-            using var began=await SqlAsync(client,"sales","BEGIN TRANSACTION",token);
-            var text=await began.Content.ReadAsStringAsync(token);
-            Assert.True(began.IsSuccessStatusCode,text);
-            using var transaction=JsonDocument.Parse(text);
-            client.DefaultRequestHeaders.Add("X-Seamless-Transaction",transaction.RootElement.GetProperty("session").GetProperty("transactionId").GetGuid().ToString());
+        static async Task<int[]> RowsAsync(SqlConnection connection,CancellationToken token,SqlTransaction? transaction=null){
+            await using var command=new SqlCommand("SELECT Id FROM dbo.Rows ORDER BY Id",connection,transaction);
+            await using var reader=await command.ExecuteReaderAsync(token);
+            var rows=new List<int>();
+            while(await reader.ReadAsync(token)){rows.Add(reader.GetInt32(0));}
+            return rows.ToArray();
         }
         async Task VerifyManagerAsync(JsonElement record,string executable,CancellationToken token){
             var publicCertificate=Path.Combine(root,"public.cer");
@@ -251,12 +236,12 @@ public sealed class GatewaySubjectStatus{
             var stop=Path.Combine(root,label+".stop");
             await File.WriteAllTextAsync(config,JsonSerializer.Serialize(new{
                 StorageDirectory=storage,WorkingDirectory=working,CacheDirectory=cache,GeneratorAssemblyPath=generator,DotNetExecutable=dotnet,
-                Authorization=settings,NativeCertificatePath=pfx,HttpCertificatePath=pfx,DatabaseOptions=options,
-                Endpoints=new{NativePort=0,HttpPort=0,TdsPort=0,Http=new{ListenAddress="127.0.0.1"}}
+                Authorization=settings,NativeCertificatePath=pfx,TdsCertificatePath=pfx,DatabaseOptions=options,
+                Endpoints=new{NativePort=0,TdsPort=0}
             }));
             var start=new ProcessStartInfo(dotnet){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
             start.Environment["SEAMLESS_GATEWAY_NATIVE_CERT_PASSWORD"]=password;
-            start.Environment["SEAMLESS_GATEWAY_HTTP_CERT_PASSWORD"]=password;
+            start.Environment["SEAMLESS_GATEWAY_TDS_CERT_PASSWORD"]=password;
             foreach(var argument in new[]{typeof(CrashProbe).Assembly.Location,"--gateway-cli","--gateway",config,"--ready-file",ready,"--stop-file",stop}){
                 start.ArgumentList.Add(argument);
             }
@@ -274,7 +259,7 @@ public sealed class GatewaySubjectStatus{
                 Assert.Equal(process.Id,record.GetProperty("Pid").GetInt32());
                 ProcessStartTime.AssertSame(created,record.GetProperty("CreatedUtc").GetDateTime());
                 Assert.True(record.GetProperty("NativeAuthenticated").GetBoolean());
-                Assert.Equal(JsonValueKind.Null,record.GetProperty("TdsPort").ValueKind);
+                Assert.True(record.GetProperty("TdsAuthenticated").GetBoolean());
                 await verify(record,token);
                 await File.WriteAllTextAsync(stop,"stop",token);
                 await process.WaitForExitAsync(token);

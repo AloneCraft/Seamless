@@ -30,10 +30,9 @@ public sealed class ManagementServer{
             ServerInfo info;try{info=await client.InfoAsync();}catch(Exception error){throw new InvalidOperationException(string.Join("\n",failures.Select(item=>item.ToString())),error);}
             Assert.Equal(store.InstanceId,info.InstanceId);
             var localClient=ManagementClient.ForLocalPipe(server.PipeName!);Assert.Equal("admin",(await localClient.LocalIdentityAsync()).Name);Assert.Null(localClient.Token);Assert.Single((await localClient.CallAsync<CatalogPage<CatalogDatabase>>("catalogDatabases","",new{})).Items);
-            await Assert.ThrowsAsync<ManagementException>(()=>client.CallAsync<Page<DefinitionSummary>>("definitions","",new{}));
+            await Assert.ThrowsAsync<ManagementException>(()=>client.CallAsync<CatalogPage<CatalogDatabase>>("catalogDatabases","",new{}));
             await client.LoginAsync("admin","TestPassword-123");
             Assert.Equal("Unsupported",(await Assert.ThrowsAsync<ManagementException>(()=>client.LocalIdentityAsync())).Code);
-            Assert.Empty((await client.CallAsync<Page<DefinitionSummary>>("definitions","",new{})).Items);
             Assert.Contains("NativeCatalogV1",info.Capabilities);
             Assert.Contains("AuditSearchV1",info.Capabilities);
             Assert.Contains("AuditReadMethodsV1",info.Capabilities);
@@ -65,7 +64,7 @@ public sealed class ManagementServer{
                 service.SaveDraft(actor,new(rebase with{Source=rebase.Source with{
                     Files=[new("query.cs",rebase.Source.Files[0].Text.Replace("row.Value>0","row.Value>2",StringComparison.Ordinal))]
                 }},service.GetDraft(actor,rebase.Id).Revision,1));
-                Assert.Contains("ProtectedSourceV1",info.Capabilities);Assert.Contains("DefinitionInfoV1",info.Capabilities);var safe=await readerClient.CallAsync<PublishedDefinitionInfo>("definitionInfo","Native",new{id="ui-query"});Assert.Null(safe.Method!.QueryTemplate);Assert.Equal("Run",safe.Definition.EntryMember);foreach(var operation in new[]{"definition","version","publishedAnalysis","plans"}){Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>readerClient.CallAsync<System.Text.Json.JsonElement>(operation,"Native",new{id="ui-query",version=1}))).Code);}Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>readerClient.CallAsync<CatalogObjectSource>("catalogSource","Native",new CatalogRequest("db:db",ObjectId:"Rows")))).Code);Assert.False((await readerClient.CallAsync<CatalogObjectDetails>("catalogDetails","Native",new CatalogRequest("db:db",ObjectId:"Rows"))).Source.Available);
+                Assert.Contains("ProtectedSourceV1",info.Capabilities);foreach(var operation in new[]{"definition"}){Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>readerClient.CallAsync<System.Text.Json.JsonElement>(operation,"Native",new{id="ui-query",version=1}))).Code);}
                 if(collectReads){NativeWorkflow.Publish(service,actor,query with{Id="ui-other"});_=service.Execute(actor,new("ui-query",null,ManagementJson.Element(new{})),CancellationToken.None).ToArray();_=service.Execute(actor,new("ui-other",null,ManagementJson.Element(new{})),CancellationToken.None).ToArray();Assert.True(service.ReadAuditStatus(actor).DroppedCount>0);}
                 var auditTime=DateTimeOffset.UtcNow;for(var first=0;first<4303;first+=64){var begin=first;store.Write(()=>{for(var index=begin;index<Math.Min(begin+64,4303);index++){var message="paging fixture";var action=AuditAction.Read;var outcome=AuditOutcome.Succeeded;if(index<103){message="UI監査テスト 注文 失敗";action=AuditAction.DataChange;outcome=AuditOutcome.Failed;}store.AppendAuditInside(new(Guid.NewGuid(),null,auditTime,auditTime,store.InstanceId,"ui-audit","Native","orders",action,outcome,1,"ui-v1",null,"Test",message,"Company.UIAudit","Queries","Execute","Execute(int)","Rows.Where(row=>row.Id==@p0)"));}});}
                 store.ApplyReadSummaryBatch(Guid.NewGuid(),[new(new(auditTime.AddMinutes(-1),auditTime,store.InstanceId,"ui-audit","Native","UI監査集計",service.GetDefinition(actor,"ui-query").ArtifactHash,1),42)]);

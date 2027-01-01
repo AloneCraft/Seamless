@@ -437,36 +437,6 @@ public sealed partial class FLinqIncrementalGenerator {
         return false;
     }
 
-    internal static LinqConvergenceMode LinqConvergenceMode判定(IMethodSymbol method,Compilation compilation){
-        if(TryGetLinqConvergenceMode(method.GetAttributes(),out var methodMode)){
-            return methodMode;
-        }
-        for(var type=method.ContainingType;type is not null;type=type.ContainingType){
-            if(TryGetLinqConvergenceMode(type.GetAttributes(),out var typeMode)){
-                return typeMode;
-            }
-        }
-        return TryGetLinqConvergenceMode(compilation.Assembly.GetAttributes(),out var assemblyMode)
-            ?assemblyMode
-            :LinqConvergenceMode.Legacy;
-    }
-
-    private static bool TryGetLinqConvergenceMode(ImmutableArray<AttributeData> attributes,out LinqConvergenceMode mode){
-        foreach(var attribute in attributes){
-            if(attribute.AttributeClass?.Name!="LinqInterceptAttribute"){
-                continue;
-            }
-            foreach(var named in attribute.NamedArguments){
-                if(named.Key=="ConvergenceMode"&&TryGetInt32(named.Value.Value,out var value)){
-                    mode=(LinqConvergenceMode)value;
-                    return true;
-                }
-            }
-        }
-        mode=LinqConvergenceMode.Legacy;
-        return false;
-    }
-
     internal static bool EmitOptimizationTrace判定(IMethodSymbol method,Compilation compilation){
         if(TryGetEmitOptimizationTrace(method.GetAttributes(),out var methodValue)){
             return methodValue;

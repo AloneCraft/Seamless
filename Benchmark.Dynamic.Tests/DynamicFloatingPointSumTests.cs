@@ -30,7 +30,7 @@ public sealed class Probe{
     [global::Seamless.FLinq.LinqIntercept(true,Optimizations=global::Seamless.FLinq.LinqOptimizations.None)]
     private static global::Benchmark.Dynamic.Core.DynamicQueryValue RunFLinqUnoptimizedCore(object? p,object? s)=>global::Benchmark.Dynamic.Core.DynamicQueryValue.Scalar(new global::Benchmark.Dynamic.Core.DoubleQueryAtom(((double[])p!).Sum()));
     public static global::Benchmark.Dynamic.Core.DynamicQueryValue RunFLinq(object? p,object? s)=>RunFLinqCore(p,s);
-    [global::Seamless.FLinq.LinqIntercept(true,Optimizations=global::Seamless.FLinq.LinqOptimizations.All,ConvergenceMode=global::Seamless.FLinq.LinqConvergenceMode.GlobalFixedPoint,EmitOptimizationTrace=true)]
+    [global::Seamless.FLinq.LinqIntercept(true,Optimizations=global::Seamless.FLinq.LinqOptimizations.All,EmitOptimizationTrace=true)]
     private static global::Benchmark.Dynamic.Core.DynamicQueryValue RunFLinqCore(object? p,object? s)=>global::Benchmark.Dynamic.Core.DynamicQueryValue.Scalar(new global::Benchmark.Dynamic.Core.DoubleQueryAtom(((double[])p!).Sum()));
 
     // ---- 実測用 (System / 最適化なし / 最適化あり) ----

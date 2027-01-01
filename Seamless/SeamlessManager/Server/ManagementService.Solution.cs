@@ -14,7 +14,7 @@ public sealed partial class ManagementService{
     private const string SolutionLinkKind="solutionProject";
     private const string SolutionPublicationKind="solutionPublication";
 
-    internal Draft ImportSolutionDraft(UserAccount user,SourceProjectService.SolutionInput input){
+    internal Draft ImportSolutionDraft(UserAccount user,SolutionSources.SolutionInput input){
         var declarations=SolutionEntries(input.Source);
         if(declarations.Length!=1){
             throw new ManagementException("Validation","DB定義を1つ含むプロジェクトを選択してください。");
@@ -72,11 +72,11 @@ public sealed partial class ManagementService{
     private SolutionProjectLink? LinkedSolution(string id)=>this.store.Read<SolutionProjectLink>(SolutionLinkKind,id);
 
     private static void CheckSolutionInputs(SolutionProjectLink link){
-        if(SourceProjectService.HashSourceFile(link.Project.Path)!=link.ProjectHash){
+        if(SolutionSources.HashSourceFile(link.Project.Path)!=link.ProjectHash){
             throw new ManagementException("Conflict","IDEで定義プロジェクトが更新されました。ソリューションから再読み込みしてください。");
         }
         for(var index=0;index<link.Files.Length;index++){
-            if(SourceProjectService.HashSourceFile(link.Files[index].FullPath)!=link.Hashes[index]){
+            if(SolutionSources.HashSourceFile(link.Files[index].FullPath)!=link.Hashes[index]){
                 throw new ManagementException("Conflict","IDEでソースが更新されました。下書きを保持しています: "+link.Files[index].Path);
             }
         }
@@ -88,7 +88,7 @@ public sealed partial class ManagementService{
             throw new ManagementException("Conflict","前回適用したソースの書き戻しが残っています。");
         }
         CheckSolutionInputs(link);
-        var evaluated=SourceProjectService.ReadSolutionInputAsync(link.Project,CancellationToken.None).GetAwaiter().GetResult();
+        var evaluated=SolutionSources.ReadSolutionInputAsync(link.Project,CancellationToken.None).GetAwaiter().GetResult();
         if(!evaluated.Files.SequenceEqual(link.Files)||SolutionSourceHash(evaluated.Source)!=link.SourceHash||!evaluated.Hashes.SequenceEqual(link.Hashes)){
             throw new ManagementException("Conflict","Compile対象やIDEのソースが更新されました。ソリューションから再読み込みしてください。");
         }
@@ -117,7 +117,7 @@ public sealed partial class ManagementService{
                 continue;
             }
             var path=Path.GetFullPath(file.Path,directory);
-            if(Path.GetRelativePath(directory,path).StartsWith("..",StringComparison.Ordinal)||SourceProjectService.HashSourceFile(path) is not null){
+            if(Path.GetRelativePath(directory,path).StartsWith("..",StringComparison.Ordinal)||SolutionSources.HashSourceFile(path) is not null){
                 throw new ManagementException("Conflict","ソースの追加先を使用できません: "+file.Path);
             }
             files.Add(new(file.Path,path));
@@ -155,8 +155,8 @@ public sealed partial class ManagementService{
         var path=write.Path;
         var backup=path+".seamless-"+operation+".bak";
         var after=Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(write.Text!)));
-        var current=SourceProjectService.HashSourceFile(path);
-        var preserved=SourceProjectService.HashSourceFile(backup);
+        var current=SolutionSources.HashSourceFile(path);
+        var preserved=SolutionSources.HashSourceFile(backup);
         if(current==after){return;}
         if(preserved is not null&&preserved!=write.Before){
             if(current is null){File.Move(backup,path);}
@@ -165,7 +165,7 @@ public sealed partial class ManagementService{
         if(current is not null){
             if(current!=write.Before||preserved is not null){throw new IOException("IDEで保存した内容を保持しました: "+path);}
             File.Move(path,backup);
-            if(SourceProjectService.HashSourceFile(backup)!=write.Before){
+            if(SolutionSources.HashSourceFile(backup)!=write.Before){
                 if(!File.Exists(path)){File.Move(backup,path);}
                 throw new IOException("IDEで保存した内容を保持しました: "+path);
             }
@@ -173,7 +173,7 @@ public sealed partial class ManagementService{
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary=path+".seamless-"+Guid.NewGuid().ToString("N")+".tmp";
         try{
-            SourceWorkspace.Atomic(temporary,write.Text!);
+            ManagedFiles.Atomic(temporary,write.Text!);
             File.Move(temporary,path);
         }finally{File.Delete(temporary);}
     }

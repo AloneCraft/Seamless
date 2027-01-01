@@ -24,7 +24,7 @@ public static class ComparisonRunner{
         var generation=ComparisonGeneration.Read(directory);if(generation.State!="Imported"||generation.ModuleManifest is null){throw new InvalidOperationException("Validation requires all imported tables/views and a deployed query module.");}
         var checks=new List<object>();var copy=CopyData(directory,"direct");
         try{
-            using var direct=new ComparisonHost(copy,false);using var candidate=new ComparisonHost(directory,false);using var gateway=new GatewayServer(candidate.Databases,new(){TdsPort=14343,HttpPort=8098,NativePort=14345});gateway.Native.Load(Path.Combine(directory,generation.ModuleManifest),generation.ProductVersion);gateway.Start();
+            using var direct=new ComparisonHost(copy,false);using var candidate=new ComparisonHost(directory,false);using var gateway=new GatewayServer(candidate.Databases,new(){TdsPort=14343,NativePort=14345});gateway.Native.Load(Path.Combine(directory,generation.ModuleManifest),generation.ProductVersion);gateway.Start();
             var module=LoadModule(directory);var codec=new NativeComparisonCodec(module);await using var native=new NativeQueryClient(port:14345);
             await GeneratedDatabaseAcceptance.ValidateAsync(directory,generation,source,direct);
             await ValidateWireAsync(directory,generation,source,new SqlQueryEngine(candidate.Databases));

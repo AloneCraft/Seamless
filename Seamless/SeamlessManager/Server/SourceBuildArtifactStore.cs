@@ -57,7 +57,7 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
     private void CleanIfUnused(){
         if(this.users!=0||this.retained.Count!=0){return;}
         try{
-            SourceWorkspace.CheckLinks(this.directory);
+            ManagedFiles.CheckLinks(this.directory);
             if(!Directory.Exists(this.directory)){return;}
             var pending=new Queue<string>();
             pending.Enqueue(this.directory);
@@ -127,7 +127,7 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
             cancellationToken.ThrowIfCancellationRequested();
             var destination=this.PathFor(build);
             if(Directory.Exists(destination)){this.VerifyDirectory(build,destination,cancellationToken);return;}
-            SourceWorkspace.CheckLinks(this.directory);
+            ManagedFiles.CheckLinks(this.directory);
             var entries=this.StorageUsage(cancellationToken);
             using var previous=this.budget.ReserveTemporaryStorage(entries.Bytes);
             if(entries.Packages>=maximumPackages){throw new ManagementException("Limit","保管済み成果物の件数上限です。");}
@@ -149,7 +149,7 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
             }finally{
                 if(Directory.Exists(staging)){
                     // stagingはこの呼び出しが生成した直下のGUID名。リンクへの差し替えは削除前に拒否する。
-                    SourceWorkspace.CheckLinks(staging);
+                    ManagedFiles.CheckLinks(staging);
                     if(Path.GetDirectoryName(Path.GetFullPath(staging))!=this.directory){throw new IOException("成果物の一時領域が管理領域外です。");}
                     Directory.Delete(staging,true);
                 }
@@ -164,12 +164,12 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
             throw new ManagementException("BuildMismatch","成果物の識別情報が一致しません。");
         }
         var path=Path.Combine(this.directory,build.BundleHash);
-        SourceWorkspace.CheckLinks(path);return path;
+        ManagedFiles.CheckLinks(path);return path;
     }
     private void VerifyDirectory(SourceProjectBuild build,string path,CancellationToken cancellationToken){
         var manifest=ManifestBytes(build);
         using var reservation=this.budget.ReserveMemory(manifest.Length+65536);
-        var manifestPath=Path.Combine(path,"manifest.json");SourceWorkspace.CheckLinks(manifestPath);
+        var manifestPath=Path.Combine(path,"manifest.json");ManagedFiles.CheckLinks(manifestPath);
         using(var stream=new FileStream(manifestPath,FileMode.Open,FileAccess.Read,FileShare.Read)){
             if(stream.Length!=manifest.Length){throw new ManagementException("BuildMismatch","保管済み成果物のマニフェストが異なります。");}
             var bytes=new byte[manifest.Length];stream.ReadExactly(bytes);
@@ -178,7 +178,7 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
         var buffer=new byte[65536];
         foreach(var file in Files(build)){
             cancellationToken.ThrowIfCancellationRequested();
-            var filePath=FilePath(build,file,path);SourceWorkspace.CheckLinks(filePath);
+            var filePath=FilePath(build,file,path);ManagedFiles.CheckLinks(filePath);
             using var stream=new FileStream(filePath,FileMode.Open,FileAccess.Read,FileShare.Read);
             if(stream.Length is <=0 or >MaximumFileBytes){throw new ManagementException("BuildMismatch","保管済み成果物のサイズが不正です。");}
             using var hash=IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -191,11 +191,11 @@ internal sealed partial class SourceBuildArtifactStore(string root,object gate,l
         long bytes=0;var packages=0;
         if(!Directory.Exists(this.directory)){return(0,0);}
         foreach(var entry in Directory.EnumerateFileSystemEntries(this.directory)){
-            cancellationToken.ThrowIfCancellationRequested();SourceWorkspace.CheckLinks(entry);
+            cancellationToken.ThrowIfCancellationRequested();ManagedFiles.CheckLinks(entry);
             if(!Directory.Exists(entry)||++packages>maximumPackages){throw new ManagementException("Limit","成果物保管領域の件数が上限外です。");}
             var count=0;
             foreach(var file in Directory.EnumerateFileSystemEntries(entry)){
-                SourceWorkspace.CheckLinks(file);
+                ManagedFiles.CheckLinks(file);
                 if(!File.Exists(file)||++count>256){throw new ManagementException("Limit","成果物保管領域の構成が上限外です。");}
                 bytes=checked(bytes+new FileInfo(file).Length);
                 if(bytes>maximumStorageBytes){throw new ManagementException("Limit","成果物保管領域のサイズ上限です。");}

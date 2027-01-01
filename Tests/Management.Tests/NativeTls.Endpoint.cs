@@ -13,7 +13,7 @@ public sealed partial class NativeTls{
     [Fact]public async Task NativeEndpointRequiresAuthenticationBeforeOpeningStorage(){
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
         var storage=Path.Combine(root,"db");var work=Path.Combine(root,"work");var cache=Path.Combine(root,"cache");var configuration=Path.Combine(root,"gateway.json");
-        await File.WriteAllTextAsync(configuration,JsonSerializer.Serialize(new{StorageDirectory=storage,WorkingDirectory=work,CacheDirectory=cache,GeneratorAssemblyPath="not-needed-before-endpoint-validation",Endpoints=new{NativeListenAddress="::1",NativePort=0,TdsPort=0,HttpPort=0}}));
+        await File.WriteAllTextAsync(configuration,JsonSerializer.Serialize(new{StorageDirectory=storage,WorkingDirectory=work,CacheDirectory=cache,GeneratorAssemblyPath="not-needed-before-endpoint-validation",Endpoints=new{NativeListenAddress="::1",NativePort=0,TdsPort=0}}));
         var failure=await Record.ExceptionAsync(()=>Program.ServeGatewayAsync(["--gateway",configuration]));
         Assert.Contains("NativeListenAddress",Assert.IsAssignableFrom<ArgumentException>(failure).Message,StringComparison.Ordinal);
         Assert.False(Directory.Exists(storage));Assert.False(Directory.Exists(work));Assert.False(Directory.Exists(cache));
@@ -39,7 +39,7 @@ public sealed partial class NativeTls{
             default:throw new ArgumentException("Unknown test case.");
         }
         var storage=Path.Combine(root,"db");var work=Path.Combine(root,"work");var cache=Path.Combine(root,"cache");var management=Path.Combine(root,"management");var ready=Path.Combine(root,"ready.json");var pfx=Path.Combine(root,"native.pfx");
-        var protection=new GatewayAuthorizationConfiguration(management,Guid.NewGuid(),Guid.NewGuid(),[]){ProtectHttp=false,Native=native};
+        var protection=new GatewayAuthorizationConfiguration(management,Guid.NewGuid(),Guid.NewGuid(),[]){Native=native};
         if(kind=="zero-identity-verification-capacity"){protection=protection with{MaximumConcurrentIdentityVerifications=0};}
         string? certificatePath="native.pfx";if(kind=="no-certificate"){certificatePath=null;}
         await File.WriteAllBytesAsync(pfx,certificate.Export(X509ContentType.Pfx,Environment.GetEnvironmentVariable("SEAMLESS_GATEWAY_NATIVE_CERT_PASSWORD")));
@@ -54,7 +54,7 @@ public sealed partial class NativeTls{
     [Theory][InlineData("no-auth")][InlineData("no-certificate")][InlineData("no-limits")]
     public Task NativeEndpointHasNoUnprotectedOptionsEscape(string kind)=>ManagementTransport.WithServerCertificate(async certificate=>{
         await using var issuer=await OidcDevelopmentIssuer.StartAsync();using var host=new AuthenticatedFixture(certificate,issuer);
-        var options=new GatewayServerOptions{TdsEnabled=false,HttpEnabled=false,NativePort=0,NativeListenAddress=IPAddress.Any,NativeCertificate=certificate,NativeAuthorization=host.Authorization,NativeAuthenticatedLimits=new()};
+        var options=new GatewayServerOptions{TdsEnabled=false,NativePort=0,NativeListenAddress=IPAddress.Any,NativeCertificate=certificate,NativeAuthorization=host.Authorization,NativeAuthenticatedLimits=new()};
         options.ValidateNativeTransport(true);
         switch(kind){case "no-auth":options.NativeAuthorization=null;break;case "no-certificate":options.NativeCertificate=null;break;case "no-limits":options.NativeAuthenticatedLimits=null;break;default:throw new ArgumentException("Unknown test case.");}
         Assert.ThrowsAny<ArgumentException>(()=>new GatewayServer(host.Fixture.Registry,options));

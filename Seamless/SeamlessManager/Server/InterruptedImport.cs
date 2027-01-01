@@ -25,7 +25,7 @@ internal static class InterruptedImport{
         if(found.Length==0){throw new ManagementException("Conflict","片付けるものはありません。");}
         using var _=Lock(projects);
         foreach(var path in found.Select(item=>Path.Combine(projects.Root,item))){
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             if(Directory.Exists(path)){Directory.Delete(path,true);}
             else{File.Delete(path);}
         }

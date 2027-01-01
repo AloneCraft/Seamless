@@ -1,6 +1,5 @@
 using Seamless.Database.Gateway.Native;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Client;
@@ -20,9 +19,6 @@ public sealed class GatewayServerOptions{
     public TimeSpan? TdsLoginTimeout{get;set;}
     public TimeSpan? TdsPacketWriteTimeout{get;set;}
     public TimeSpan? TdsIncompleteMessageTimeout{get;set;}
-    public int HttpPort{get;set;}=8088;
-    public bool HttpEnabled{get;set;}=true;
-    public HttpServerOptions Http{get;set;}=new();
     public bool NativeEnabled{get;set;}=true;
     public int NativePort{get;set;}=14335;
     public NativeConnectionPolicy? NativeRecommendedConnectionPolicy{get;set;}
@@ -74,7 +70,6 @@ public sealed class GatewayServer:IDisposable{
     private readonly GatewayServerOptions options;
     private readonly SqlExecutionEngine sqlEngine;
     private readonly TdsServer? tdsServer;
-    private readonly HttpServer? httpServer;
     private readonly NativeQueryServer? nativeServer;
     private readonly TdsRequestLog? requestLog;
     private readonly ConnectionQuota? sharedConnections;
@@ -84,8 +79,7 @@ public sealed class GatewayServer:IDisposable{
 
     public GatewayServer(IDatabaseAdapter adapter,GatewayServerOptions? options=null):this(CreateRegistry(adapter),options){}
     private static DatabaseRegistry CreateRegistry(IDatabaseAdapter adapter){var registry=new DatabaseRegistry();registry.Register(adapter.DatabaseName,adapter);return registry;}
-    public GatewayServer(DatabaseRegistry databases,GatewayServerOptions? options=null):this(databases,options,null){}
-    public GatewayServer(DatabaseRegistry databases,GatewayServerOptions? options,HttpGatewayAuthorization? httpAuthorization){
+    public GatewayServer(DatabaseRegistry databases,GatewayServerOptions? options=null){
         var adapter=databases.Resolve(databases.DefaultDatabaseName).Adapter;
         ArgumentNullException.ThrowIfNull(adapter);
         this.options=options??new GatewayServerOptions();
@@ -97,17 +91,13 @@ public sealed class GatewayServer:IDisposable{
             throw new ArgumentException("Authenticated TDS requires an enabled endpoint and prohibits request logging.",nameof(options));
         }
         var unprotectedTds=this.options.TdsEnabled&&tdsAuthorization is null;
-        if(this.options.HttpEnabled&&httpAuthorization is not null&&
-            (unprotectedTds||this.options.NativeEnabled&&nativeAuthorization is null)){
-            throw new ArgumentException("Authenticated HTTP cannot expose an unauthenticated TDS or native endpoint.",nameof(options));
-        }
         NativeServerLimits? nativeLimits=null;
         if(nativeAuthorization is not null){
-            if(unprotectedTds||this.options.HttpEnabled&&httpAuthorization is null){throw new ArgumentException("Authenticated native RPC cannot expose an unauthenticated TDS or HTTP endpoint.",nameof(options));}
+            if(unprotectedTds){throw new ArgumentException("Authenticated native RPC cannot expose an unauthenticated TDS endpoint.",nameof(options));}
             nativeLimits=this.options.NativeAuthenticatedLimits??throw new ArgumentException("Authenticated native RPC requires explicit finite limits.",nameof(options));
         }
-        if(tdsAuthorization is not null&&(this.options.HttpEnabled&&httpAuthorization is null||this.options.NativeEnabled&&nativeAuthorization is null)){
-            throw new ArgumentException("Authenticated TDS cannot expose an unauthenticated HTTP or native endpoint.",nameof(options));
+        if(tdsAuthorization is not null&&this.options.NativeEnabled&&nativeAuthorization is null){
+            throw new ArgumentException("Authenticated TDS cannot expose an unauthenticated native endpoint.",nameof(options));
         }
         FrameBufferQuota? receiveBuffers=null;
         FrameBufferQuota? bufferedRequests=null;
@@ -128,7 +118,6 @@ public sealed class GatewayServer:IDisposable{
         }else if(this.options.TdsEnabled){
             this.tdsServer=new TdsServer(this.options.TdsPort,adapter,this.sqlEngine,this.requestLog,this.options.TdsMaximumConnections,this.options.TdsLoginTimeout,this.options.TdsPacketWriteTimeout,this.options.TdsIncompleteMessageTimeout,receiveBuffers,bufferedRequests,pendingWrites,connections);
         }
-        if(this.options.HttpEnabled){this.httpServer=new HttpServer(this.options.HttpPort,adapter,this.sqlEngine,this.options.Http,httpAuthorization,pendingWrites,connections,bufferedRequests,handshakes);}
         var nativeBuffers=receiveBuffers;
         if(this.options.NativeMaximumReceiveBufferBytes is{} nativeBytes){nativeBuffers=new(nativeBytes);}
         if(!this.options.NativeEnabled){return;}
@@ -144,7 +133,6 @@ public sealed class GatewayServer:IDisposable{
     }
 
     public int TdsPort=>this.tdsServer?.Port??0;
-    public int HttpPort=>this.httpServer?.Port??0;
     public int NativePort=>this.nativeServer?.Port??0;
     public NativeQueryServer Native=>this.nativeServer??throw new InvalidOperationException("The native endpoint is disabled.");
     internal int? SharedConnectionCount=>this.sharedConnections?.Count;
@@ -158,7 +146,7 @@ public sealed class GatewayServer:IDisposable{
         }
 
         this.sqlEngine.Databases.GatewayTransactions?.Recover();this.isStarted=true;
-        try{this.tdsServer?.Start();this.httpServer?.Start();this.nativeServer?.Start();}
+        try{this.tdsServer?.Start();this.nativeServer?.Start();}
         catch{this.StopAsync().GetAwaiter().GetResult();throw;}
     }
 
@@ -170,7 +158,6 @@ public sealed class GatewayServer:IDisposable{
 
         if(this.nativeServer is not null){await this.nativeServer.StopAsync();}
         if(this.tdsServer is not null){await this.tdsServer.StopAsync();}
-        if(this.httpServer is not null){await this.httpServer.StopAsync();}
         this.isStarted=false;
     }
 

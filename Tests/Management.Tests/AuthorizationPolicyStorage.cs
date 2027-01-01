@@ -45,7 +45,7 @@ public sealed class AuthorizationPolicyStorage{
     [Fact]public async Task GatewayPhysicalObservationRequiresServerManagementAndPublishesToItsStore(){
         using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");
         using var policy=Create(store);
-        var api=new ManagementAuthorizationApi(policy,null,null,null,null,false){PhysicalStore=store};
+        var api=new ManagementAuthorizationApi(policy,null){PhysicalStore=store};
         var request=new RpcRequest(Guid.NewGuid(),"readPhysicalHost",null,"system",JsonSerializer.SerializeToElement(new{}));
         using var reader=policy.CreateSession(Identity(User)).BeginOperation();
         await Assert.ThrowsAsync<AuthorizationException>(()=>api.InvokeAuthorizedAsync(request,reader));

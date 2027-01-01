@@ -50,36 +50,6 @@ public sealed class QueryTraceIntegration{
         Assert.Equal(7,(await service.ExecuteObjectAsync(owner,new("TraceDb","Value",[]))).Value!.Value.GetInt32());
     }
 
-    [Fact]public async Task OwnerAndIpcWatchDoNotHoldTheOnlyQueryExecutionSlot(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
-        await using var operations=new ConcurrentManagementOperations(service,capacity:1);
-        await using var server=Server.ForLocalOwner(service);server.ShareExecutionSlots(operations);server.Start();
-        using var ipc=ManagementClient.ForLocalPipe(server.PipeName!);
-        var hub=(QueryTraceNotifications)typeof(Service).GetField("traceNotifications",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(service)!;
-        foreach(var endpoint in new IManagementOperations[]{operations,ipc}){
-            var initial=await endpoint.WatchQueryTraceAsync(new("trace-db","Value"));
-            var waiting=endpoint.WatchQueryTraceAsync(new("trace-db","Value",initial.HubSession,initial.Revision,TimeoutMilliseconds:5000));
-            Assert.True(SpinWait.SpinUntil(()=>{
-                var count=(int)typeof(QueryTraceNotifications).GetField("watches",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(hub)!;
-                return count==1;
-            },TimeSpan.FromSeconds(2)));
-            var info=await operations.InfoAsync().WaitAsync(TimeSpan.FromSeconds(2));Assert.NotNull(info);Assert.False(waiting.IsCompleted);
-            hub.Pulse("trace-db","Value");Assert.True((await waiting.WaitAsync(TimeSpan.FromSeconds(2))).Changed);
-            Assert.Empty((await endpoint.QueryTraceAsync(new("trace-db","Value"))).Frames);
-        }
-    }
-
-    [Fact]public async Task WatchRechecksPermissionsBeforeReturningAnEvent(){
-        using var store=ManagementStore.Initialize(Root(),"admin","TestPassword-123");using var service=new Service(store,null,startAuditWorker:false);
-        var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
-        service.ChangeUser(owner,new("reader","TestPassword-456",[new("*",ManagementPermission.Manage)]));
-        var reader=service.Authenticate(service.Login(new("reader","TestPassword-456")).Token);
-        var initial=await service.WatchQueryTraceAsync(reader,new("trace-db","Value"));
-        var waiting=service.WatchQueryTraceAsync(reader,new("trace-db","Value",initial.HubSession,initial.Revision));
-        Assert.False(waiting.IsCompleted);service.ChangeUser(owner,new("reader",null,[]));
-        var hub=(QueryTraceNotifications)typeof(Service).GetField("traceNotifications",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(service)!;
-        hub.Pulse("trace-db","Value");Assert.Equal("Permission",(await Assert.ThrowsAsync<ManagementException>(()=>waiting)).Code);
-    }
     private static NativeRuntime Runtime(Service service)=>(NativeRuntime)typeof(Service).GetField("runtime",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(service)!;
     private static string Root()=>Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"trace-integration-"+Guid.NewGuid().ToString("N"));
 }

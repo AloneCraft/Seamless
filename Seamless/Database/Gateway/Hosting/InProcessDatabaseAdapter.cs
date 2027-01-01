@@ -204,7 +204,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         }else{
         }
         using var scope=new ExecutionScope();
-        using var targetRows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();
+        using var targetRows=Store(scope,binding.GetRows(this.database).Cast<object>(),predicate,binding.Encode);
 
         var count=0;
         foreach(var encoded in targetRows){
@@ -225,7 +225,7 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         }else{
         }
         using var scope=new ExecutionScope();
-        using var targetRows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();
+        using var targetRows=Store(scope,binding.GetRows(this.database).Cast<object>(),predicate,binding.Encode);
 
         var count=0;
         foreach(var encoded in targetRows){
@@ -246,15 +246,15 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         if(this.GatewayTransactions is not null&&binding.RecordType.IsValueType&&binding.Metadata.Columns.Any(column=>column.IsPrimaryKey&&values.ContainsKey(column.Name))){
             return this.ExecuteAtomicUpdate(table,values,predicate??(static _=>true),session);
         }
-        using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});using var rows=scope.Query(binding.GetRows(this.database).Cast<object>()).Where(row=>predicate is null||predicate(row)).Select(binding.Encode).ToStorage();var count=0;
+        using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});using var rows=Store(scope,binding.GetRows(this.database).Cast<object>(),predicate,binding.Encode);var count=0;
         // 値の式は、同じ表を読むことがある。どの行の値も、1行も書く前に求める。
-        using var changes=scope.Query(rows).Select(encoded=>{
+        using var changes=Store(scope,rows,null,encoded=>{
             session.CancellationToken.ThrowIfCancellationRequested();
             var old=binding.Decode(encoded);
             IReadOnlyDictionary<string,object?> evaluated=values.ToDictionary(p=>p.Key,p=>p.Value(old),StringComparer.OrdinalIgnoreCase);
             if(this.GatewayTransactions is{} manager){evaluated=manager.CompleteUpdate(session,this,binding.Metadata,evaluated);}
             return binding.Encode(binding.UpdateRecord(old,binding.MapValues(evaluated)));
-        }).ToStorage();
+        });
         foreach(var (before,after) in rows.Zip(changes)){
             session.CancellationToken.ThrowIfCancellationRequested();
             var (old,updated)=(binding.Decode(before),binding.Decode(after));
@@ -397,6 +397,20 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
         IEnumerable<object?[]> Read(){using var read=this.GatewayTransactions?.AcquireRead(session,this);foreach(var row in this.Runtime.ReadRows(table.Schema,table.Name,revision)){if(predicate is null||predicate(row)){yield return indices.Select(row.GetValue).ToArray();}}}
         return new(indices.Select(i=>all.Columns[i]).ToArray(),Read(),-1);
     }
+    /// <summary>
+    /// 書き換える前に、対象の行をスコープの一時領域へ写し取る。入力を1行読むたびにスコープの取消と期限を確かめる。
+    /// </summary>
+    private static Seamless.Collections.Persisted.ScopedStoredSequence<TResult> Store<TSource,TResult>(ExecutionScope scope,IEnumerable<TSource> source,Func<TSource,bool>? predicate,Func<TSource,TResult> selector){
+        var stored=new Seamless.Collections.Persisted.ScopedStoredSequence<TResult>(scope);
+        try{
+            foreach(var item in source){
+                scope.ThrowIfUnavailable();
+                if(predicate is null||predicate(item)){stored.Append(selector(item));}
+            }
+            stored.Seal();
+            return stored;
+        }catch{stored.Dispose();throw;}
+    }
     private static int Index(RuntimeSqlTable table,string name){for(var i=0;i<table.Columns.Count;i++){if(table.Columns[i].Name.Equals(name,StringComparison.OrdinalIgnoreCase)){return i;}}throw new SqlQueryException("Unknown column: "+name,207);}
     private static object?[] RuntimeValues(RuntimeSqlTable table,IReadOnlyDictionary<string,object?> values,object?[]? existing=null){
         var output=existing is null?new object?[table.Columns.Count]:(object?[])existing.Clone();foreach(var entry in values){var i=Index(table,entry.Key);output[i]=RuntimeValue(table.Columns[i],entry.Value);}return output;
@@ -410,12 +424,12 @@ public sealed partial class InProcessDatabaseAdapter:IDatabaseAdapter{
     }
     private int UpdateRuntime(RuntimeSqlTable table,IReadOnlyDictionary<string,Func<object,object?>> values,Func<object,bool>? predicate,SessionContext session){
         var runtime=this.Runtime!;var revision=runtime.SchemaRevision;using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});
-        using var ids=scope.Query(runtime.ReadRows(table.Schema,table.Name,revision)).Where(row=>predicate is null||predicate(row)).Select(row=>row.RowId).ToStorage();var count=0;
+        using var ids=Store(scope,runtime.ReadRows(table.Schema,table.Name,revision),predicate,(RuntimeSqlRow row)=>row.RowId);var count=0;
         foreach(var id in ids){session.CancellationToken.ThrowIfCancellationRequested();var row=runtime.ReadRow(table.Schema,table.Name,id,revision);var changes=values.ToDictionary(p=>p.Key,p=>p.Value(row),StringComparer.OrdinalIgnoreCase);runtime.UpdateRow(table.Schema,table.Name,id,RuntimeValues(table,changes,row.Values));count++;}return count;
     }
     private int DeleteRuntime(RuntimeSqlTable table,Func<object,bool>? predicate,SessionContext session){
         var runtime=this.Runtime!;var revision=runtime.SchemaRevision;using var scope=new ExecutionScope(new(){CancellationToken=session.CancellationToken});
-        using var ids=scope.Query(runtime.ReadRows(table.Schema,table.Name,revision)).Where(row=>predicate is null||predicate(row)).Select(row=>row.RowId).ToStorage();var count=0;
+        using var ids=Store(scope,runtime.ReadRows(table.Schema,table.Name,revision),predicate,(RuntimeSqlRow row)=>row.RowId);var count=0;
         foreach(var id in ids){session.CancellationToken.ThrowIfCancellationRequested();runtime.DeleteRow(table.Schema,table.Name,id);count++;}return count;
     }
 

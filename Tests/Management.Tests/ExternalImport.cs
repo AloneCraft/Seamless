@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Gateway.Tests;
@@ -26,15 +26,14 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"adventure-reopening-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
-        using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var observed=new System.Collections.Concurrent.ConcurrentQueue<ExternalTransferStatus>();
-        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials(),observed.Enqueue);
+        var transfer=new ExternalTransferService(service,new MemoryCredentials(),observed.Enqueue);
         long? measured=null;
         for(int i=0;i<2;i++){
             var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"AdventureWorks2016","MeasuredAdventure"+i);
             var preview=await transfer.PreviewAsync(user,request,CancellationToken.None);
-            var result=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){AllowPartialImport=true});
+            var result=await RunAsync(transfer,new(request,preview.Token,false,Guid.NewGuid()){AllowPartialImport=true});
             Assert.True(result.State=="Succeeded",result.Error);
             Assert.Equal(71,result.Report!.Tables.Length);
             Assert.Equal(760838,result.Report.Tables.Sum(table=>table.Rows));
@@ -52,10 +51,9 @@ public sealed class ExternalImport{
     [Fact]
     public void FullImportWorkIncludesDefinitionChecksAndPerTablePhases(){
         const int definitions=71+20+21+17;
-        Assert.Equal(132,ExternalTransferService.PlannedImportWork(definitions,71,true,false,false));
-        Assert.Equal(345,ExternalTransferService.PlannedImportWork(definitions,71,false,false,false));
-        Assert.Equal(416,ExternalTransferService.PlannedImportWork(definitions,71,false,true,false));
-        Assert.Equal(417,ExternalTransferService.PlannedImportWork(definitions,71,false,true,true));
+        Assert.Equal(132,ExternalTransferService.PlannedImportWork(definitions,71,true,false));
+        Assert.Equal(345,ExternalTransferService.PlannedImportWork(definitions,71,false,false));
+        Assert.Equal(416,ExternalTransferService.PlannedImportWork(definitions,71,false,true));
     }
 
     [ExternalSqlServerFact,Trait("Category","LiveSqlServer")]
@@ -69,12 +67,12 @@ public sealed class ExternalImport{
         string definitionId;
         using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123"))
         using(var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false))
-        using(var projects=new SourceProjectService()){
-            var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        {
+            var transfer=new ExternalTransferService(service,new MemoryCredentials());
             var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),sourceDatabase,"ManagedSourceCheck");
             var preview=await transfer.PreviewAsync(owner,request,CancellationToken.None);
             Assert.Contains(preview.Issues,issue=>issue.Name=="sp_creatediagram"&&issue.Code=="ROUTINE_SQL_SERVER_RESTORE");
-            var status=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
+            var status=await RunAsync(transfer,new(request,preview.Token,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
             Assert.True(status.State=="Succeeded",status.Error);
             definitionId=Assert.IsType<ExternalImportReport>(status.Report).DefinitionId;
         }
@@ -134,8 +132,7 @@ public sealed class ExternalImport{
             "adventureworks-preview-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
-        using var projects=new SourceProjectService();
-        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        var transfer=new ExternalTransferService(service,new MemoryCredentials());
         var owner=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"AdventureWorks2016","AdventureWorksPreviewOnly");
         var preview=await transfer.PreviewAsync(owner,request,CancellationToken.None);
@@ -149,7 +146,7 @@ public sealed class ExternalImport{
             &&issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
         Assert.DoesNotContain(preview.Issues,issue=>issue.Schema=="Sales"&&issue.Name=="SalesOrderHeader"&&issue.Column=="SalesOrderNumber"
             &&issue.Code=="COMPUTED_GETTER_NOT_TRANSLATED");
-        var status=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
+        var status=await RunAsync(transfer,new(request,preview.Token,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
         Assert.True(status.State=="Succeeded",status.Error);
         var report=Assert.IsType<ExternalImportReport>(status.Report);
         Assert.Equal(0,report.Version);
@@ -232,7 +229,7 @@ public sealed class ExternalImport{
         Assert.True(position>=0);
         var editorCompiler=new Seamless.Management.Server.RuntimeCompiler();
         Assert.NotNull(new CSharpCodeCompletion().Hover(draft.Definition.Source,file.Path,position+1,editorCompiler.CompileSchemaForCodeAssistance));
-        var duplicate=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
+        var duplicate=await RunAsync(transfer,new(request,preview.Token,false,Guid.NewGuid()){SchemaOnly=true,DraftOnly=true});
         Assert.Equal("Failed",duplicate.State);
         Assert.Equal(draft.Revision,service.GetDraft(owner,report.DefinitionId).Revision);
     }
@@ -454,10 +451,7 @@ public sealed class ExternalImport{
                     verifyInitialData:(_,source,_)=>((Seamless.Database.SqlServer.SqlServerImportSource)source).Complete());
             }
         }
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,_)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation());
-        },name=>databaseIds.TryGetValue(name,out var id)?id:null,TableResource,
+        var authorization=new SqlGatewayAuthorization(verifier,name=>databaseIds.TryGetValue(name,out var id)?id:null,TableResource,
             (adapter,_,schema,name)=>ObjectResource(adapter,schema,name)){
             OwnerRegistry=gateway.Databases,
             SqlLogins=new Dictionary<SecuritySubjectId,string>{
@@ -610,7 +604,7 @@ public sealed class ExternalImport{
         using var manager=new AuthorizationManager(new(1,[new(server,null,SecurityResourceKind.Server,"server")],[role],[new(subject,SecurityPrincipalKind.User,role.Id)]));
         using var session=manager.CreateSession(new(subject,"importer",[],DateTimeOffset.UtcNow.AddHours(1),DateTimeOffset.UtcNow));
         ExternalTransferService transfer=null!;
-        transfer=new(null,null,new MemoryCredentials(),status=>{
+        transfer=new(null,new MemoryCredentials(),status=>{
             if(status is{Phase:"LoadingInterruptible",Rows:>0}&&status.Table!.Contains("Order",StringComparison.Ordinal)){
                 transfer.DecideGateway(subject,new(status.OperationId,ImportDecision.Pause));
             }else if(status.Phase=="Paused"){transfer.DecideGateway(subject,new(status.OperationId,ImportDecision.KeepRows));}
@@ -619,7 +613,7 @@ public sealed class ExternalImport{
         var request=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"Northwind","PartialGateway");
         using var previewLease=session.BeginOperation();
         var preview=await transfer.PreviewGatewayAsync(gateway.Transactions,previewLease,request,CancellationToken.None);
-        var started=transfer.StartGateway(gateway.Transactions,session.BeginTransaction(),new(request,preview.Token,null,false,Guid.NewGuid()){AllowPartialImport=true});
+        var started=transfer.StartGateway(gateway.Transactions,session.BeginTransaction(),new(request,preview.Token,false,Guid.NewGuid()){AllowPartialImport=true});
         await transfer.WaitForGatewayImportsAsync().WaitAsync(TimeSpan.FromMinutes(8));
         var status=transfer.GatewayStatus(started.OperationId,subject);
         Assert.True(status.State=="Succeeded",status.Error);
@@ -688,18 +682,17 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"capture-count-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
-        using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var previewRequest=new ExternalImportPreviewRequest(new("SqlServer",Connection!),"Northwind","CaptureCount");
         var counts=new List<OperationProgressStep>();
         ExternalTransferService transfer=null!;
-        transfer=new(service,projects,new MemoryCredentials(),status=>{
+        transfer=new(service,new MemoryCredentials(),status=>{
             if(status is not{State:"Running",Phase:"Capturing",Timeline.Current:{} step}){return;}
             counts.Add(step);
             if(step.DoneUnits==1){transfer.Cancel(user,status.OperationId);}
         });
         var preview=await transfer.PreviewAsync(user,previewRequest,CancellationToken.None);
-        var result=await RunAsync(transfer,new(previewRequest,preview.Token,null,false,Guid.NewGuid()){AllowPartialImport=true});
+        var result=await RunAsync(transfer,new(previewRequest,preview.Token,false,Guid.NewGuid()){AllowPartialImport=true});
         Assert.Equal("Cancelled",result.State);
         Assert.Contains(counts,step=>step.DoneUnits==0);
         Assert.Contains(counts,step=>step.DoneUnits==1);
@@ -716,7 +709,6 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"partial-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
-        using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var previewRequest=new ExternalImportPreviewRequest(new("SqlServer",Connection!), "Northwind","Interrupted");
         var choice=ImportDecision.DisableViolations;
@@ -729,7 +721,7 @@ public sealed class ExternalImport{
         (Guid Id,string State,string Phase)? lastPhase=null;
         ImportForeignKeyViolation[] violations=[];
         ExternalTransferService transfer=null!;
-        transfer=new(service,projects,new MemoryCredentials(),status=>{
+        transfer=new(service,new MemoryCredentials(),status=>{
             var phase=(status.OperationId,status.State,status.Phase);
             if(lastPhase!=phase){
                 File.AppendAllText(tracePath,$"{DateTimeOffset.UtcNow:O} {status.OperationId:N} {status.State} {status.Phase}{Environment.NewLine}");
@@ -751,11 +743,11 @@ public sealed class ExternalImport{
         });
         var preview=await transfer.PreviewAsync(user,previewRequest,CancellationToken.None);
         cancelDuringBuild=true;
-        var cancelledBuild=await RunAsync(transfer,new(previewRequest,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=true});
+        var cancelledBuild=await RunAsync(transfer,new(previewRequest,preview.Token,false,Guid.NewGuid()){SchemaOnly=true});
         Assert.Equal("Cancelled",cancelledBuild.State);
         Assert.Null(service.FindDatabaseDefinition(user,"Interrupted"));
         cancelDuringBuild=false;
-        Task<ExternalTransferStatus> Run(bool replace)=>RunAsync(transfer,new(previewRequest,preview.Token,null,replace,Guid.NewGuid()){AllowPartialImport=true});
+        Task<ExternalTransferStatus> Run(bool replace)=>RunAsync(transfer,new(previewRequest,preview.Token,replace,Guid.NewGuid()){AllowPartialImport=true});
         discard=true;
         var cancelledNew=await Run(false);
         Assert.True(cancelledNew.State=="Cancelled",cancelledNew.Error);
@@ -1311,11 +1303,8 @@ public sealed class ExternalImport{
             new(functionResource,server,SecurityResourceKind.Database,functionDatabase),new(functionSchema,functionResource,SecurityResourceKind.Schema,"dbo"),
             new(priceResource,functionSchema,SecurityResourceKind.ScalarFunction,"ufnGetProductListPrice")],[role,viewerRole],[
             new(subject,SecurityPrincipalKind.User,role.Id),new(viewer,SecurityPrincipalKind.User,viewerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },database=>database==functionDatabase?functionResource:null,null,(adapter,kind,schema,name)=>
-            kind==SecurityResourceKind.ScalarFunction&&schema=="dbo"&&name=="ufnGetProductListPrice"?new HttpSqlObjectBinding(priceResource,[]):null){
+        var authorization=new SqlGatewayAuthorization(tokens,database=>database==functionDatabase?functionResource:null,null,(adapter,kind,schema,name)=>
+            kind==SecurityResourceKind.ScalarFunction&&schema=="dbo"&&name=="ufnGetProductListPrice"?new SqlObjectBinding(priceResource,[]):null){
             OwnerRegistry=gateway.Databases
         };
         await using var manager=Seamless.Management.Server.ManagementServer.ForAuthorization(policy,tokens,certificate,new(IPAddress.Loopback,0),
@@ -1367,10 +1356,10 @@ public sealed class ExternalImport{
         Assert.Contains(preview.Routines,routine=>routine is{Schema:"dbo",Name:"CustOrdersOrders",HasExecutableCSharp:true});
         Assert.Contains(preview.Routines,routine=>routine is{Schema:"dbo",Name:"Ten Most Expensive Products",HasExecutableCSharp:true});
         Assert.Contains(preview.Routines,routine=>routine is{Schema:"dbo",Name:"SalesByCategory",HasExecutableCSharp:true});
-        var invalid=await pipe.StartExternalImportAsync(new(request,"invalid",null,false,Guid.NewGuid()));
+        var invalid=await pipe.StartExternalImportAsync(new(request,"invalid",false,Guid.NewGuid()));
         Assert.Equal("Failed",(await Complete(invalid)).State);
         Assert.Empty(gateway.Databases.Databases);
-        var started=await pipe.StartExternalImportAsync(new(request,preview.Token,null,false,Guid.NewGuid()));
+        var started=await pipe.StartExternalImportAsync(new(request,preview.Token,false,Guid.NewGuid()));
         Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(()=>reader.ExternalTransferStatusAsync(started.OperationId))).Code);
         var finished=await Complete(started);
         Assert.True(finished.State=="Succeeded",finished.Error);
@@ -1724,7 +1713,7 @@ public sealed class ExternalImport{
             var fullRequest=new ExternalImportPreviewRequest(request.Connection,"AdventureWorks2016",fullName);
             var fullPreview=await pipe.PreviewExternalImportAsync(fullRequest);
             Assert.Equal(71,fullPreview.Tables.Length);
-            var full=await Complete(await pipe.StartExternalImportAsync(new(fullRequest,fullPreview.Token,null,false,Guid.NewGuid())),TimeSpan.FromMinutes(10));
+            var full=await Complete(await pipe.StartExternalImportAsync(new(fullRequest,fullPreview.Token,false,Guid.NewGuid())),TimeSpan.FromMinutes(10));
             Assert.True(full.State=="Succeeded",full.Error);
             var fullReport=full.Report!;
             Assert.Equal(71,fullReport.Tables.Length);
@@ -1798,11 +1787,8 @@ public sealed class ExternalImport{
             new(insertResource,server,SecurityResourceKind.Database,insertDatabase),new(insertSchema,insertResource,SecurityResourceKind.Schema,"dbo"),
             new(insertProcedure,insertSchema,SecurityResourceKind.Procedure,insertRoutine)],[ownerRole,viewerRole],[
             new(subject,SecurityPrincipalKind.User,ownerRole.Id),new(viewer,SecurityPrincipalKind.User,viewerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },database=>database==insertDatabase?insertResource:null,null,(_,kind,schema,name)=>
-            kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name==insertRoutine?new HttpSqlObjectBinding(insertProcedure,[]):null){
+        var authorization=new SqlGatewayAuthorization(tokens,database=>database==insertDatabase?insertResource:null,null,(_,kind,schema,name)=>
+            kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name==insertRoutine?new SqlObjectBinding(insertProcedure,[]):null){
             OwnerRegistry=gateway.Databases
         };
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,
@@ -2018,10 +2004,7 @@ public sealed class ExternalImport{
         var ownerRole=new SecurityRole(Guid.NewGuid(),"importer",[new(server,SecurityPermission.ManageServer|SecurityPermission.CreateDatabase)]);
         using var policy=StoredAuthorization.Initialize(store,new(1,[new(server,null,SecurityResourceKind.Server,"host")],[ownerRole],[
             new(subject,SecurityPrincipalKind.User,ownerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },static _=>null){OwnerRegistry=gateway.Databases};
+        var authorization=new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases};
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         tds.Start();
@@ -2231,10 +2214,9 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"external-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
-        using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
         var progress=new System.Collections.Concurrent.ConcurrentQueue<ExternalTransferStatus>();
-        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials(),progress.Enqueue);
+        var transfer=new ExternalTransferService(service,new MemoryCredentials(),progress.Enqueue);
         // 接続文字列にパスワードを入れると断る(履歴に残さないため)。
         await Assert.ThrowsAsync<ManagementException>(()=>transfer.ConnectAsync(new("SqlServer","Server=localhost;User ID=sa;Password=x"),CancellationToken.None));
         var connection=new ExternalConnectionRequest("SqlServer",Connection);
@@ -2243,7 +2225,7 @@ public sealed class ExternalImport{
         var preview=await transfer.PreviewAsync(user,new(connection,source,"Imported"),CancellationToken.None);
         Assert.False(preview.TargetExists);
         Assert.NotEmpty(preview.Tables);
-        var first=await RunAsync(transfer,new(new(connection,source,"Imported"),preview.Token,null,false,Guid.NewGuid()));
+        var first=await RunAsync(transfer,new(new(connection,source,"Imported"),preview.Token,false,Guid.NewGuid()));
         Assert.True(first.State=="Succeeded",first.Error);
         var report=first.Report!;
         var updates=progress.Where(status=>status.OperationId==first.OperationId).ToArray();
@@ -2262,7 +2244,6 @@ public sealed class ExternalImport{
         Assert.Contains(updates,status=>status.Phase=="Verifying"&&status.WorkCompleted==2+definitions+2*report.Tables.Length);
         Assert.Contains(updates,status=>status.Phase=="Publishing"&&status.WorkCompleted==2+definitions+3*report.Tables.Length);
         Assert.All(updates.Where(status=>status.State=="Running"&&status.WorkTotal.HasValue),status=>Assert.True(status.WorkCompleted<status.WorkTotal));
-        Assert.Null(report.ProjectPath);
         Assert.Null(report.Backup);
         Assert.Equal(3+definitions+3*report.Tables.Length,first.WorkTotal);
         Assert.Equal(first.WorkTotal,first.WorkCompleted);
@@ -2277,9 +2258,6 @@ public sealed class ExternalImport{
             await CompareAdventureWorksPrices(service,user,report);
             await CompareAdventureWorksStock(service,user,report);
         }
-        var project=await projects.CreateSourceProjectAsync(new(Path.Combine(root,"project1"),report.Database,new DefinitionExport(published.Definition,published.Version,0)));
-        Assert.True(File.Exists(project.ProjectPath),project.ProjectPath);
-        Assert.Equal(report.DefinitionId,project.Database?.DefinitionId);
         // 表ごとの件数が SQL Server と同じ。
         await using(var sql=new SqlConnection(new SqlConnectionStringBuilder(Connection){InitialCatalog=source}.ConnectionString)){
             await sql.OpenAsync();
@@ -2298,9 +2276,9 @@ public sealed class ExternalImport{
         // 同じ名前で取り込むと、置き換えを選ばない限り止まる。選べば丸ごと作り直し、古い世代をバックアップに残す。
         var again=await transfer.PreviewAsync(user,new(connection,source,"Imported"),CancellationToken.None);
         Assert.True(again.TargetExists);
-        var refused=await RunAsync(transfer,new(new(connection,source,"Imported"),again.Token,Path.Combine(root,"project2"),false,Guid.NewGuid()));
+        var refused=await RunAsync(transfer,new(new(connection,source,"Imported"),again.Token,false,Guid.NewGuid()));
         Assert.Equal("Failed",refused.State);
-        var replaced=await RunAsync(transfer,new(new(connection,source,"Imported"),again.Token,Path.Combine(root,"project3"),true,Guid.NewGuid()));
+        var replaced=await RunAsync(transfer,new(new(connection,source,"Imported"),again.Token,true,Guid.NewGuid()));
         Assert.True(replaced.State=="Succeeded",replaced.Error);
         Assert.Equal(4+definitions+3*report.Tables.Length,replaced.WorkTotal);
         Assert.Equal(replaced.WorkTotal,replaced.WorkCompleted);
@@ -2315,15 +2293,14 @@ public sealed class ExternalImport{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,"dw2025-"+Guid.NewGuid().ToString("N"));
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false){UseSdkBuilds=true};
-        using var projects=new SourceProjectService();
         var user=new UserAccount("admin","",[new("*",ManagementPermission.All)]);
-        var transfer=new ExternalTransferService(service,projects,new MemoryCredentials());
+        var transfer=new ExternalTransferService(service,new MemoryCredentials());
         var connection=new ExternalConnectionRequest("SqlServer",Connection!);
 
         async Task<ExternalImportReport> Import(string target,bool schemaOnly){
             var request=new ExternalImportPreviewRequest(connection,source,target);
             var preview=await transfer.PreviewAsync(user,request,CancellationToken.None);
-            var status=await RunAsync(transfer,new(request,preview.Token,null,false,Guid.NewGuid()){SchemaOnly=schemaOnly});
+            var status=await RunAsync(transfer,new(request,preview.Token,false,Guid.NewGuid()){SchemaOnly=schemaOnly});
             Assert.True(status.State=="Succeeded",status.Error);
             var report=Assert.IsType<ExternalImportReport>(status.Report);
             Assert.Equal(31,report.Tables.Length);

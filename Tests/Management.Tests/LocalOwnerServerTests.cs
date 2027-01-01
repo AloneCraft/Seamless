@@ -43,8 +43,6 @@ public sealed class LocalOwnerServerTests{
         Assert.True(preview.CanApply);
         var apply=await embedded.ApplyAsync(new(dbDef.Id,draft.Revision,preview.Token,Guid.NewGuid()));
         Assert.Equal(OperationState.Succeeded,apply.State);
-        var plans=await embedded.PlansAsync(dbDef.Id);
-        Assert.NotNull(plans);
         var rows=await embedded.ReadRowsAsync(new(dbDef.Database,"Rows",10));
         Assert.NotNull(rows);
         Assert.Empty(rows.Rows);

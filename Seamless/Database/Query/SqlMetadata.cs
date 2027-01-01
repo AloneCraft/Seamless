@@ -138,6 +138,15 @@ public sealed class SqlQueryResult{
     /// <summary>行を一時領域へ保存する。領域の所有者はスコープ。</summary>
     public static IEnumerable<object?[]> StoreRows(ExecutionScope scope,IEnumerable<object?[]> rows){
         if(!scope.Codecs.CanEncode<object?[]>()){scope.Codecs.Register<object?[]>(new SqlRowCodec());}
-        return scope.Query(rows).ToStorage();
+        using var operation=scope.Enter();
+        var stored=new Seamless.Collections.Persisted.ScopedStoredSequence<object?[]>(scope);
+        try{
+            foreach(var row in rows){
+                scope.ThrowIfUnavailable();
+                stored.Append(row);
+            }
+            stored.Seal();
+            return stored;
+        }catch{stored.Dispose();throw;}
     }
 }

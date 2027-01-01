@@ -62,7 +62,7 @@ public static class RealisticCaseCatalog {
                 core += "Core";
                 builder.AppendLine($"public static global::Benchmark.Dynamic.Core.DynamicQueryValue {method}(object? primary, object? secondary) => {core}(primary, secondary);");
                 var options = method == "RunFLinq" ? flags : 0;
-                builder.AppendLine($"[global::Seamless.FLinq.LinqIntercept(true, Optimizations=(global::Seamless.FLinq.LinqOptimizations){options}, ConvergenceMode=global::Seamless.FLinq.LinqConvergenceMode.GlobalFixedPoint, EmitOptimizationTrace=true)]");
+                builder.AppendLine($"[global::Seamless.FLinq.LinqIntercept(true, Optimizations=(global::Seamless.FLinq.LinqOptimizations){options}, EmitOptimizationTrace=true)]");
             }
             builder.AppendLine($"public static global::Benchmark.Dynamic.Core.DynamicQueryValue {core}(object? primary, object? secondary) {{");
             builder.AppendLine($"    var {primaryCast};");

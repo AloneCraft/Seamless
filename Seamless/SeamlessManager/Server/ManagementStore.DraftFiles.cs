@@ -21,18 +21,18 @@ public sealed partial class ManagementStore{
         OperatingSystem.IsWindows()?StringComparison.OrdinalIgnoreCase:StringComparison.Ordinal);
 
     private IEnumerable<(string Path,StoredDraft File)> DraftFiles(string root){
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         if(!Directory.Exists(root)){yield break;}
         foreach(var directory in Directory.EnumerateDirectories(root)){
-            SourceWorkspace.CheckLinks(directory);
+            ManagedFiles.CheckLinks(directory);
             var name=Path.GetFileName(directory);
             var direct=Path.Combine(directory,name+".cs");
             if(ReadDraftFile(direct) is{Draft:not null} single){yield return(direct,single);}
             var users=Path.Combine(directory,"users");
-            SourceWorkspace.CheckLinks(users);
+            ManagedFiles.CheckLinks(users);
             if(!Directory.Exists(users)){continue;}
             foreach(var user in Directory.EnumerateDirectories(users)){
-                SourceWorkspace.CheckLinks(user);
+                ManagedFiles.CheckLinks(user);
                 var path=Path.Combine(user,name==".queries"?"Draft.cs":name+".cs");
                 if(ReadDraftFile(path) is{Draft:not null} file){yield return(path,file);}
             }
@@ -40,7 +40,7 @@ public sealed partial class ManagementStore{
     }
 
     private StoredDraft? ReadDraftFile(string path){
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(!File.Exists(path)){return null;}
         using var reader=OpenDraft(path);
         var line=reader.ReadLine();
@@ -173,14 +173,14 @@ public sealed partial class ManagementStore{
     internal bool HasDeletionMarker(string name){
         if(!ManagementPlacement.IsEntryName(name)){return false;}
         var path=this.DeletionPath(name);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return File.Exists(path)&&new FileInfo(path).Length==0;
     }
     internal void SetDeletionMarker(string name,bool pending){
         this.RequireWritable();
         if(!ManagementPlacement.IsEntryName(name)){throw new ManagementException("Validation","削除予定を保存できないDB名です。"+name);}
         var path=this.DeletionPath(name);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         var existing=new FileInfo(path);
         if(existing.Exists&&existing.Length!=0){
             if(pending){throw new ManagementException("Conflict","削除予定のファイルは空である必要があります。"+path);}
@@ -188,7 +188,7 @@ public sealed partial class ManagementStore{
         }
         if(pending){
             Directory.CreateDirectory(this.DraftRoot);
-            if(!existing.Exists){SourceWorkspace.Atomic(path,"");}
+            if(!existing.Exists){ManagedFiles.Atomic(path,"");}
         }else{File.Delete(path);}
     }
 
@@ -283,7 +283,7 @@ public sealed partial class ManagementStore{
         var directory=Path.Combine(this.DraftRoot,name);
         if(!local){directory=Path.Combine(directory,"users","u-"+Convert.ToHexString(Encoding.UTF8.GetBytes(Normalize(draft.Owner))));}
         var destination=Path.Combine(directory,name+".cs");
-        SourceWorkspace.CheckLinks(destination);
+        ManagedFiles.CheckLinks(destination);
         if(File.Exists(destination)&&(existing is null||!SameDraftPath(destination,existing.Value.Path))){
             throw new ManagementException("Conflict","下書きの保存先を別のDBまたは所有者が使用中です。"+destination);
         }
@@ -301,7 +301,7 @@ public sealed partial class ManagementStore{
                 ManagedDatabaseFiles.WriteMissing(directory,extras);
             }
             Directory.CreateDirectory(directory);
-            if(!File.Exists(destination)||File.ReadAllText(destination)!=text){SourceWorkspace.Atomic(destination,text);}
+            if(!File.Exists(destination)||File.ReadAllText(destination)!=text){ManagedFiles.Atomic(destination,text);}
         }
         this.plainDrafts[destination]=PlainState(draft,DraftHash(text),isEditing);
         if(existing is{} previous&&!SameDraftPath(destination,previous.Path)){
@@ -411,7 +411,7 @@ public sealed partial class ManagementStore{
             name=Path.GetFileNameWithoutExtension(previousPath);
         }
         var record=Path.GetFullPath(this.DraftPath(draft,name,local));
-        SourceWorkspace.CheckLinks(record);
+        ManagedFiles.CheckLinks(record);
         var before=existing is{} same&&SameDraftPath(record,same.Path)?same.File:ReadDraftFile(record);
         if(before is not null&&(before.Row.DatabaseId!=draft.Definition.Id||Normalize(before.Row.Owner)!=Normalize(draft.Owner))){
             throw new ManagementException("Conflict","下書きの保存先を別のDBまたは所有者が使用中です。"+record);
@@ -435,7 +435,7 @@ public sealed partial class ManagementStore{
         }
         var content=DraftHeader+JsonSerializer.Serialize(new StoredDraft(row,hash,draft.DatabaseChange,payload,isEditing,queryDatabaseId),ManagementJson.Options)
             +"\n"+text;
-        if(!File.Exists(record)||File.ReadAllText(record)!=content){SourceWorkspace.Atomic(record,content);}
+        if(!File.Exists(record)||File.ReadAllText(record)!=content){ManagedFiles.Atomic(record,content);}
         if(previousPath is not null&&!SameDraftPath(record,previousPath)){RemoveDraftFile(previousPath);}
         return record;
     }

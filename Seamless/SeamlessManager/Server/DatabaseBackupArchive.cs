@@ -53,11 +53,11 @@ internal static class DatabaseBackupArchive{
         bool copyEnvelope=false){
         cancellation.ThrowIfCancellationRequested();
         root=Path.GetFullPath(root);
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         var manifestPath=Path.Combine(root,ManifestName);
         var signaturePath=Path.Combine(root,SignatureName);
-        SourceWorkspace.CheckLinks(manifestPath);
-        SourceWorkspace.CheckLinks(signaturePath);
+        ManagedFiles.CheckLinks(manifestPath);
+        ManagedFiles.CheckLinks(signaturePath);
         var signature=ReadBoundedFile(signaturePath,4096);
         var bytes=ReadBoundedFile(manifestPath,64*1024*1024);
         if(!trustedKey.VerifyData(bytes,signature,HashAlgorithmName.SHA256)){
@@ -74,7 +74,7 @@ internal static class DatabaseBackupArchive{
         }
         if(verifiedCopy is not null){
             if(ManagementPlacement.Overlaps(root,verifiedCopy)){throw new IOException("復元検証先はバックアップ元と別の場所を指定してください。");}
-            SourceWorkspace.CheckLinks(verifiedCopy);
+            ManagedFiles.CheckLinks(verifiedCopy);
             if(Path.Exists(verifiedCopy)){throw new IOException("復元検証先には未使用のフォルダーを指定してください。");}
             cancellation.ThrowIfCancellationRequested();
             Directory.CreateDirectory(verifiedCopy);
@@ -84,7 +84,7 @@ internal static class DatabaseBackupArchive{
             cancellation.ThrowIfCancellationRequested();
             var relative=expected.Path.Replace('/',Path.DirectorySeparatorChar);
             var source=Path.Combine(root,relative);
-            SourceWorkspace.CheckLinks(source);
+            ManagedFiles.CheckLinks(source);
             string? target=null;
             if(verifiedCopy is not null){target=Path.Combine(verifiedCopy,relative);}
             if(digests.Digest(source,expected.Path,target,cancellation)!=expected){
@@ -139,10 +139,10 @@ internal static class DatabaseBackupArchive{
 
     private static IEnumerable<string> ListFiles(string directory,CancellationToken cancellation){
         cancellation.ThrowIfCancellationRequested();
-        SourceWorkspace.CheckLinks(directory);
+        ManagedFiles.CheckLinks(directory);
         foreach(var path in Directory.EnumerateFileSystemEntries(directory)){
             cancellation.ThrowIfCancellationRequested();
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             if(Directory.Exists(path)){
                 foreach(var child in ListFiles(path,cancellation)){yield return child;}
             }else{yield return path;}
@@ -199,7 +199,7 @@ internal static class DatabaseBackupArchive{
     }
 
     internal static ECDsa ReadRecoveryKey(string path){
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         var encoding=ReadBoundedFile(path,4096);
         var key=ECDsa.Create();
         try{

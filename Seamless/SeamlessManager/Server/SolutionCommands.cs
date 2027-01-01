@@ -84,7 +84,7 @@ internal static class SolutionCommands{
         }catch{
             // ここまでに作ったものは、この取り込みのものだけ。どちらの DB も残さない。
             foreach(var path in new[]{projects.DevelopmentStore,generations.DirectoryPath}){
-                SourceWorkspace.CheckLinks(path);
+                ManagedFiles.CheckLinks(path);
                 if(Directory.Exists(path)){Directory.Delete(path,true);}
             }
             throw;
@@ -98,7 +98,7 @@ internal static class SolutionCommands{
     /// <summary>開発用 DB を消す。次に開発用 Server を起動すると、空の状態から作られる。</summary>
     internal static void ResetDevelopment(DevelopmentProjects projects){
         var store=projects.DevelopmentStore;
-        SourceWorkspace.CheckLinks(store);
+        ManagedFiles.CheckLinks(store);
         if(!Directory.Exists(store)){return;}
         if(LocalManagerConnection.Read(store) is not null){throw new ManagementException("Busy","開発用の Server を止めてから実行してください。");}
         using(ManagementStore.OpenExclusiveLock(store)){}

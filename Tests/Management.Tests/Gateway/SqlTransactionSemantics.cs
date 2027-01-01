@@ -3,7 +3,7 @@ using SqlClient=Microsoft.Data.SqlClient;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Security;
 using Seamless.Database.Gateway.Sql;
@@ -75,10 +75,7 @@ public sealed class SqlTransactionSemantics{
             ],[new(roleId,"writer",[new(databaseId,SecurityPermission.Discover),new(procedureId,SecurityPermission.Execute),
                 ..tables.Values.Select(table=>new PermissionRule(table.Id,SecurityPermission.Read|SecurityPermission.Update|SecurityPermission.Delete))
             ])],[new(subject,SecurityPrincipalKind.User,roleId)]));
-            var access=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-                using var login=authorization.CreateSession(identity);
-                return ValueTask.FromResult<AuthorizationLease?>(login.BeginOperation(cancellation));
-            },id=>id==database?databaseId:null,
+            var access=new SqlGatewayAuthorization(verifier,id=>id==database?databaseId:null,
                 (target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
                 (target,kind,schema,name)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name=="delivery"?procedureId:null);
             using var tds=TdsServer.CreateAuthenticated(0,engine,certificate,access,
@@ -329,10 +326,7 @@ public sealed class SqlTransactionSemantics{
                         ..procedures.Values.Select(id=>new PermissionRule(id,SecurityPermission.Execute)),
                         ..tables.Values.Select(table=>new PermissionRule(table.Id,SecurityPermission.Read|SecurityPermission.Insert|SecurityPermission.Update|SecurityPermission.Delete))])],
                     [new(subject,SecurityPrincipalKind.User,roleId)]));
-                var access=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-                    using var session=authorization.CreateSession(identity);
-                    return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-                },
+                var access=new SqlGatewayAuthorization(verifier,
                     id=>id==database?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
                     (target,kind,schema,routine)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.Procedure&&schema=="dbo"&&
                         procedures.TryGetValue(routine,out var id)?id:(Guid?)null);

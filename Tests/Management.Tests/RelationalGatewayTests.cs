@@ -4,7 +4,7 @@ using Microsoft.Data.SqlClient;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Rdbms;
@@ -146,10 +146,7 @@ public sealed class RelationalGatewayTests{
                 ..tables.Values.Select(table=>new PermissionRule(table.Id,SecurityPermission.Read|SecurityPermission.Discover))]),
                 new(discoverRole,"discover",[new(databaseId,SecurityPermission.Discover),new(scalarId,SecurityPermission.None,SecurityPermission.Discover|SecurityPermission.Execute)])],
             [new(reader,SecurityPrincipalKind.User,readRole),new(restricted,SecurityPrincipalKind.User,discoverRole)]));
-        var access=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=authorization.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },name=>name==database?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
+        var access=new SqlGatewayAuthorization(verifier,name=>name==database?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
             (target,kind,schema,name)=>{
                 if(!ReferenceEquals(target,adapter)){return null;}
                 if(kind==SecurityResourceKind.View&&schema=="Person"&&name==view){return viewId;}

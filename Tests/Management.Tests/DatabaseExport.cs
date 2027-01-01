@@ -36,7 +36,7 @@ public sealed class DatabaseExport{
         NativeWorkflow.Publish(service,owner,definition);
         var published=service.GetDefinition(owner,definition.Id);
         var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null){Provider=provider};
-        var preview=await new ExternalTransferService(null,null,new WindowsCredentialStore()).PreviewExportAsync(service,owner,request,default);
+        var preview=await new ExternalTransferService(null,new WindowsCredentialStore()).PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));
         // 画面へ渡す形で確かめる。
         Assert.Contains("{\"Kind\":\"View\",\"Name\":\"dbo.Projected\"}",System.Text.Json.JsonSerializer.Serialize(preview),StringComparison.Ordinal);
@@ -83,7 +83,7 @@ public sealed class DatabaseExport{
             new("1",generated.Files.Select(static file=>new SourceFile(file.RelativePath,file.Content)).ToArray(),[]));
         NativeWorkflow.Publish(service,owner,definition);
         var published=service.GetDefinition(owner,definition.Id);
-        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var transfers=new ExternalTransferService(null,new WindowsCredentialStore());
         var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
         var preview=await transfers.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));
@@ -117,7 +117,7 @@ public sealed class DatabaseExport{
         var committed=await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
             new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=17,Value=45}))]));
         Assert.Equal(1,committed.ChangedRows);
-        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var transfers=new ExternalTransferService(null,new WindowsCredentialStore());
         var dbSource=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
         var password=settings.Password;
         var noPassword=new SqlConnectionStringBuilder(settings.ConnectionString){Password=""};
@@ -198,7 +198,7 @@ public sealed class DatabaseExport{
         var published=service.GetDefinition(owner,definition.Id);
         await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
             new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=17,Value=45}))]));
-        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var transfers=new ExternalTransferService(null,new WindowsCredentialStore());
         var schema=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,false,null,null);
         var data=schema with{IncludeRows=true};
         var schemaPreview=await transfers.PreviewExportAsync(service,owner,schema,default);
@@ -256,7 +256,7 @@ public sealed class DatabaseExport{
         await service.CommitRowsAsync(owner,new(definition.Database,published.Version,Guid.NewGuid(),[
             new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=1,Value=Input(first)})),
             new("Rows",TableRowChangeKind.Insert,Values:ManagementJson.Element(new{Id=2,Value=Input(last)}))]));
-        var transfers=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var transfers=new ExternalTransferService(null,new WindowsCredentialStore());
         var request=new DatabaseExportRequest(definition.Database,definition.Id,published.Version,published.ArtifactHash,true,null,null);
         var preview=await transfers.PreviewExportAsync(service,owner,request,default);
         Assert.True(preview.CanExport,string.Join("\n",preview.Notices.Select(item=>item.Reason)));

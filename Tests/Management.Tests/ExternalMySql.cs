@@ -5,7 +5,7 @@ using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.MySql;
@@ -192,7 +192,7 @@ public sealed class ExternalMySql{
             var input=new ExternalImportPreviewRequest(connection,server.Name,target);
             var confirmed=await transfer.PreviewAsync(owner,input,default);
             Assert.Contains(confirmed.Issues,static issue=>issue.Name=="odd");
-            var result=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+            var result=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()));
             var limit=DateTime.UtcNow.AddMinutes(5);
             while(result.State=="Running"){
                 Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+result.Phase);
@@ -203,7 +203,7 @@ public sealed class ExternalMySql{
         }
     }
 
-    private static ExternalTransferService Service(Seamless.Management.Server.ManagementService? service=null)=>new(service,null,new Credentials(),vendors:[vendor]);
+    private static ExternalTransferService Service(Seamless.Management.Server.ManagementService? service=null)=>new(service,new Credentials(),vendors:[vendor]);
     private static async Task<ManagementException> Fails(string connection,string? secret=null){
         var error=await Assert.ThrowsAsync<ManagementException>(()=>Service().ConnectAsync(new("MySql",connection,secret??password),default));
         Assert.Equal("ExternalDatabase",error.Code);
@@ -778,10 +778,7 @@ public sealed class ExternalMySqlDefinitions(ITestOutputHelper output){
                 using var operation=creating.BeginOperation();
                 await gateway.Transactions.CreateDatabaseAsync(catalog,operation,serverId);
             }
-            var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-                using var login=policy.CreateSession(identity);
-                return ValueTask.FromResult<AuthorizationLease?>(login.BeginOperation(cancellation));
-            },static _=>null){OwnerRegistry=gateway.Databases};
+            var authorization=new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases};
             var tds=this.Own(TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,(identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity))));
             tds.Start();
             var pin=Path.Combine(this.root,"gateway.cer");

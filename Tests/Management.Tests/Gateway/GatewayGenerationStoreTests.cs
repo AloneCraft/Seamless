@@ -156,19 +156,10 @@ public sealed class GatewayGenerationStoreTests{
                 Assert.Contains("result contract",mismatch.Message);Assert.True(mismatch.IsRecoverable);
             }
             Assert.Equal(8,await Query());var first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;
-            var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"a","b"};
-            Assert.Empty(host.Transactions.ListNativePublications(new HashSet<string>{"a"},default,null,null,1).Items);
-            var beforeDdl=host.Transactions.ListNativePublications(allowed,default,null,null,1);
-            var oldGeneration=Assert.Single(beforeDdl.Items).GenerationId;
             Execute("ALTER TABLE dbo.Items ADD Extra bigint NULL");Assert.NotEqual(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
-            var stale=host.Transactions.ListNativePublications(allowed,beforeDdl.Version,"registered","n",1);
-            Assert.NotEqual(beforeDdl.Version,stale.Version);
-            Assert.Empty(stale.Items);
-            Assert.NotEqual(oldGeneration,Assert.Single(host.Transactions.ListNativePublications(allowed,default,null,null,1).Items).GenerationId);
             first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;Execute("CREATE TABLE b.dbo.Dependency(Id int PRIMARY KEY)");Assert.NotEqual(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
             first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;Execute("BEGIN TRANSACTION; SAVE TRANSACTION point; ALTER TABLE dbo.Items DROP COLUMN N");Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);Execute("ROLLBACK TRANSACTION point; COMMIT TRANSACTION");Assert.Equal(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
             Execute("BEGIN TRANSACTION; ALTER TABLE dbo.Items DROP COLUMN N; COMMIT TRANSACTION");Assert.Contains("CS1061",Assert.Single(host.Transactions.NativeQueries).Diagnostic);Assert.Contains("disabled",(await Assert.ThrowsAsync<NativeQueryException>(Query)).Message);
-            Assert.Empty(host.Transactions.ListNativePublications(allowed,default,null,null,1).Items);
             Execute("ALTER TABLE dbo.Items ADD N int NOT NULL DEFAULT(9)");Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);Assert.Equal(9,await Query());await server.StopAsync();host.Transactions.Checkpoint();
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){
@@ -368,7 +359,7 @@ public sealed class GatewayGenerationStoreTests{
     [Fact,Trait("Category","Integration")]
     public async Task HeldSqlPlanAndServerReleaseTheReplacedAssembly(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");var cache=Environment.GetEnvironmentVariable("SEAMLESS_TEST_CACHE_ROOT")??throw new InvalidOperationException("Missing isolated cache root.");var root=Path.Combine(data,"typed-plan-unload-"+Guid.NewGuid().ToString("N"));var compiler=GeneratedAssemblyBuilderTests.Compiler(data,cache);var options=new DatabaseContainerOptions{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20};
-        using var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("a",[new SchemaCatalog("dbo",[new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false)],new PrimaryKeyCatalog("PK_Items",[new("Id",false)]))])],"Japanese_CI_AS")]);using var server=new GatewayServer(host.Databases,new(){TdsPort=0,HttpPort=0,NativePort=0});var state=ReplaceAndKeepPlan(host);Assert.Equal(3961,Assert.Throws<SqlQueryException>(()=>state.Plan.Execute().Rows.ToArray()).Number);
+        using var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options,[new("a",[new SchemaCatalog("dbo",[new TableCatalog("Items",[new(0,"Id",new(DatabaseTypeKind.Int32,false,SqlTypeName:"int"),false)],new PrimaryKeyCatalog("PK_Items",[new("Id",false)]))])],"Japanese_CI_AS")]);using var server=new GatewayServer(host.Databases,new(){TdsPort=0,NativePort=0});var state=ReplaceAndKeepPlan(host);Assert.Equal(3961,Assert.Throws<SqlQueryException>(()=>state.Plan.Execute().Rows.ToArray()).Number);
         for(var attempt=0;attempt<50&&state.Assembly.IsAlive;attempt++){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();await Task.Delay(10);}Assert.False(state.Assembly.IsAlive);GC.KeepAlive(state.Plan);GC.KeepAlive(server);
     }
     [global::System.Runtime.CompilerServices.MethodImpl(global::System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]

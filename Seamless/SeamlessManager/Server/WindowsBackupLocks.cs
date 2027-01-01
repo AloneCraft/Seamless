@@ -61,7 +61,7 @@ internal static class WindowsBackupLocks{
 
     internal static bool RequestClose(string path,int pid,long startedUtcTicks){
         path=Path.GetFullPath(path);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(pid<=0||pid==Environment.ProcessId||!IsStagingPath(path)){
             throw new ArgumentException("対象のバックアップ一時パスとプロセスを指定してください。");
         }

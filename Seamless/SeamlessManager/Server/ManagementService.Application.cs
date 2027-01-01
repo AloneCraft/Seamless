@@ -59,14 +59,14 @@ public sealed partial class ManagementService{
         return database;
     }
     /// <summary>運用用の写しを、実行中の Server と同じ DLL の版へ移す。</summary>
-    internal Dictionary<string,long> MigrateApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
+    internal Dictionary<string,long> MigrateApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
         this.runtime.AcceptHostUpdate=true;
         this.runtime.MigrationCode=code;
         var active=this.PublishApplication(input,projects,type,this.FindApplicationVersion(),false,cancellation);
         this.runtime.RemoveSupersededGenerations(active,cancellation);
         return this.runtime.CountRows(active);
     }
-    internal ApplicationChange PlanApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
+    internal ApplicationChange PlanApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,byte[] code,CancellationToken cancellation){
         this.runtime.AcceptHostUpdate=true;
         this.runtime.MigrationCode=code;
         var active=this.FindApplicationVersion();
@@ -77,15 +77,15 @@ public sealed partial class ManagementService{
         var derived=this.runtime.DeriveMigration(active,type,development:false);
         return new(active.Definition.Id+"/"+active.ArtifactHash,build.BundleHash,this.runtime.DescribeApplicationChange(active,type,derived.Definition),derived.Discarded,this.runtime.CountRows(active));
     }
-    internal static Task<SourceProjectService.SolutionInput> ReadApplicationInputAsync(DevelopmentProjects projects,Type type,CancellationToken cancellation)=>
-        SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration=projects.ReadConfiguration(type.Assembly)},cancellation);
-    private static (DevelopmentDatabase Database,Definition Definition) ReadApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active){
+    internal static Task<SolutionSources.SolutionInput> ReadApplicationInputAsync(DevelopmentProjects projects,Type type,CancellationToken cancellation)=>
+        SolutionSources.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration=projects.ReadConfiguration(type.Assembly)},cancellation);
+    private static (DevelopmentDatabase Database,Definition Definition) ReadApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active){
         var original=active?.Definition??new Definition("db-"+Guid.NewGuid().ToString("N"),projects.Name,DefinitionKind.Database,type.FullName!,"",new("project",[],[]));
         original=original with{EntryType=type.FullName!,IsSqlImport=false,Migration=null};
         return (new(input,original,type.Assembly.Location),original);
     }
     /// <summary>実行中の Server と同じ DLL を、この管理領域の新しい版にする。既存の行は新しい形へ移す。</summary>
-    private DefinitionVersion PublishApplication(SourceProjectService.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active,bool development,CancellationToken cancellation){
+    private DefinitionVersion PublishApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active,bool development,CancellationToken cancellation){
         var (database,definition)=ReadApplication(input,projects,type,active);
         this.StartDevelopmentDatabase(database,cancellation,type,development);
         return this.store.Read<DefinitionVersion>("active",definition.Id)!;
@@ -96,7 +96,7 @@ internal sealed partial class NativeRuntime{
     internal bool IsBuiltFrom(DefinitionVersion version,Assembly assembly){
         var (_,manifest)=this.ReadPublishedPlacement(version);
         return manifest.ImportedBuild is{} build&&build.ModuleVersionId==assembly.ManifestModule.ModuleVersionId&&
-            build.AssemblySha256==SourceProjectService.HashSourceFile(assembly.Location)&&
+            build.AssemblySha256==SolutionSources.HashSourceFile(assembly.Location)&&
             SourceBuildArtifactStore.HostCompatibilityError(build,new(StringComparer.OrdinalIgnoreCase)) is null;
     }
     internal string[] DescribeApplicationChange(DefinitionVersion active,Type after,MigrationDefinition? migration)=>
@@ -121,7 +121,7 @@ internal sealed partial class NativeRuntime{
     internal void RemoveSupersededGenerations(DefinitionVersion active,CancellationToken cancellation){
         var current=this.Full(active.StoragePath);
         var parent=Path.GetDirectoryName(current)!;
-        SourceWorkspace.CheckLinks(parent);
+        ManagedFiles.CheckLinks(parent);
         var gate=this.Gate("db:"+active.Definition.Id);
         gate.Wait(cancellation);
         try{
@@ -129,7 +129,7 @@ internal sealed partial class NativeRuntime{
             if(old.Length==0){return;}
             this.DrainDatabaseDeletionAudit(active.Definition.Id,old.Select(path=>Path.GetRelativePath(this.store.Root,path)).ToArray(),cancellation);
             foreach(var path in old){
-                SourceWorkspace.CheckLinks(path);
+                ManagedFiles.CheckLinks(path);
                 Directory.Delete(path,true);
             }
         }finally{gate.Release();}

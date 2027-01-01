@@ -390,24 +390,6 @@ public sealed class ManagerSchemaTransitions{
         }
     }
 
-    [Fact]
-    public void SuggestedColumnTypesCompileInRegularAndKeyColumns(){
-        var definition=Designer.EmptyManagedDatabase("schema-column-types","ColumnTypes");
-        var valueColumns=CSharpTypeCompletion.CommonTypes.Select((type,index)=>new ColumnDesign("Value"+index,type,false)).ToArray();
-        definition=Designer.Apply(definition,new("Values","",[new("Id","int",true),..valueColumns],[]));
-        definition=Designer.Apply(definition,new("OptionalValues","",[new("Id","int",true),..valueColumns.Select(column=>column with{Type=column.Type+"?"})],[]));
-        for(var index=0;index<valueColumns.Length;index++){
-            var type=valueColumns[index].Type;
-            definition=Designer.Apply(definition,new("Key"+index,"",[new("Value",type,true)],[]));
-        }
-        definition=Designer.Apply(definition,new("MixedKey","",[new("Tenant","string",true),new("Id","long",true),new("Value","int?",false)],[]));
-        using var compiled=new RuntimeCompiler().Compile(definition.Source);
-        Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
-        var read=Designer.Read(definition,"MixedKey");
-        Assert.Equal(["Tenant","Id"],read.Columns.Where(column=>column.PrimaryKey).Select(column=>column.Name));
-        Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.Apply(definition,new("MissingKey","",[new("Id","int",false)],[]))).Code);
-        Assert.Equal("Validation",Assert.Throws<ManagementException>(()=>Designer.Apply(definition,new("NullableKey","",[new("Id","int?",true)],[]))).Code);
-    }
 
     [Fact]
     public async Task ApplyPreservesRowsAcrossAddedColumnsAndDeletesOnlyConfirmedObjects(){

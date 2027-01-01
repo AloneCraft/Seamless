@@ -49,7 +49,7 @@ internal static class SourceChanges{
     private static async Task<SourceSnapshot> ReadSourceAsync(DevelopmentProjects projects,SourceSnapshot running,CancellationToken cancellation){
         // 対象のファイルをプロジェクトで選んでいるときだけ、MSBuild に聞く。
         if(File.ReadAllText(projects.SchemaProject).Contains("<Compile",StringComparison.OrdinalIgnoreCase)){
-            return (await SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation).ConfigureAwait(false)).Source;
+            return (await SolutionSources.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation).ConfigureAwait(false)).Source;
         }
         var folder=projects.SchemaDirectory;
         var files=new List<SourceFile>();

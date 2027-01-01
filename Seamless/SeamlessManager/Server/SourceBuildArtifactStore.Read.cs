@@ -84,7 +84,7 @@ internal sealed partial class SourceBuildArtifactStore{
         if(manifest.Definition?.Kind!=DefinitionKind.Query){return false;}
         foreach(var name in names){
             var path=Path.Combine(directory,name);
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             if(!File.Exists(path)){return false;}
         }
         if(manifest.ImportedBuild is not{} build){return names.Count==2;}

@@ -1,13 +1,13 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 namespace Seamless.Management.Server;
-internal sealed record DevelopmentDatabase(SourceProjectService.SolutionInput Input,Definition Original,string AssemblyPath){
+internal sealed record DevelopmentDatabase(SolutionSources.SolutionInput Input,Definition Original,string AssemblyPath){
     internal void VerifyInputs(SourceProjectBuild build,CancellationToken cancellation){
-        var latest=SourceProjectService.ReadSolutionInputAsync(this.Input.Request,cancellation).GetAwaiter().GetResult();
+        var latest=SolutionSources.ReadSolutionInputAsync(this.Input.Request,cancellation).GetAwaiter().GetResult();
         if(latest.ProjectHash!=this.Input.ProjectHash||
             !latest.Files.SequenceEqual(this.Input.Files)||!latest.Hashes.SequenceEqual(this.Input.Hashes)||latest.Source.Hash()!=this.Input.Source.Hash()||
-            SourceProjectService.HashSourceFile(this.AssemblyPath)!=build.AssemblySha256||
-            build.PdbSha256.Length!=0&&SourceProjectService.HashSourceFile(Path.ChangeExtension(this.AssemblyPath,".pdb"))!=build.PdbSha256){
+            SolutionSources.HashSourceFile(this.AssemblyPath)!=build.AssemblySha256||
+            build.PdbSha256.Length!=0&&SolutionSources.HashSourceFile(Path.ChangeExtension(this.AssemblyPath,".pdb"))!=build.PdbSha256){
             throw new ManagementException("Conflict","テスト起動中にソース、構成、または成果物が更新されました。再ビルドしてください。");
         }
         cancellation.ThrowIfCancellationRequested();
@@ -19,7 +19,7 @@ public sealed partial class ManagementService{
         var build=this.GetImportedSourceBuild(user,new(draft.Definition.Id,draft.Revision)).Build;
         if(build.BundleHash!=bundleHash){throw new ManagementException("Conflict","適用準備中に取り込み済み成果物が変わりました。");}
         if(build.DevelopmentProject is not{} project){return;}
-        var input=SourceProjectService.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=project.Configuration},cancellation).GetAwaiter().GetResult();
+        var input=SolutionSources.ReadSolutionInputAsync(new(project.ProjectPath,"net10.0"){Configuration=project.Configuration},cancellation).GetAwaiter().GetResult();
         if(!input.Files.SequenceEqual(project.Files)||SolutionSourceHash(input.Source)!=SolutionSourceHash(draft.Definition.Source)){
             throw new ManagementException("Conflict","Release の検証後にソースまたはビルド条件が変わりました。再検証してください。");
         }
@@ -30,7 +30,7 @@ public sealed partial class ManagementService{
         }
         cancellation.ThrowIfCancellationRequested();
     }
-    private static SourceBuildInspectionContext DevelopmentContext(SourceProjectService.SolutionInput input,Definition definition,long version)=>
+    private static SourceBuildInspectionContext DevelopmentContext(SolutionSources.SolutionInput input,Definition definition,long version)=>
         new(input.Request.Path,new(definition,version,0),new(input.Request.Path,input.Files){
             Configuration=input.Request.Configuration
         },DevelopmentServer:true);

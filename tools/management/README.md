@@ -86,7 +86,7 @@ DBの閲覧権限で、テーブルの列・型・キーや、関数の引数・
 
 編集権限がない利用者が公開済み定義を選ぶと、本文を取得せず、公開メソッドと稼働版の情報を表示する。問い合わせを実行する権限があれば、その画面の「公開問い合わせを実行…」、または公開問い合わせノードの右クリックから実行できる。ソースの閲覧権限は実行の条件にしない。オブジェクトの選択では、ソースの権限不足とソース未登録を区別して案内する。
 
-対応能力は`DefinitionInfoV1`（本文を含まない公開情報）と`ProtectedSourceV1`（本文・ソース由来の情報の制限）。`definitionInfo`は定義のヘッダー・稼働版・DLL識別情報・テンプレートを除いた公開メソッド情報を返す。公開問い合わせの情報は実行権限でも取得できる。TLSとローカルOS認証のIPCで同じ制限を適用する。クライアント側の表示制御だけに依存しない。
+対応能力は`ProtectedSourceV1`（本文・ソース由来の情報の制限）。TLSとローカルOS認証のIPCで同じ制限を適用する。クライアント側の表示制御だけに依存しない。
 
 ## 旧ホストに依存する空DBの復旧
 
@@ -155,8 +155,6 @@ Server.exe serve --config <開発の設定ファイル> --environment 開発
 # サーバーをビルドする。BuildUI／WithUIは既存スクリプト用の互換名
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -BuildUI
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -WithUI
-# ソース同期の試験と、作成したDBプロジェクトの実ビルド
-./tools/management/Test-SourceWorkspace.ps1 -Configuration Debug
 # 共通画面を含むWindows/LinuxサーバーのRelease ZIP
 ./tools/management/Publish.ps1
 ```

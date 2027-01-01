@@ -7,15 +7,12 @@ namespace Management.Tests;
 
 public static class CrashProbe{
     public static int Main(string[] args){
-        if(args.Length is >=1 and <=4&&args[0]=="--native-policy-server"){
+        if(args.Length is >=1 and <=3&&args[0]=="--native-policy-server"){
             var maximum=new Seamless.Database.Gateway.Native.NativeServerLimits().MaximumConnections;
             var identities=1;
             if(args.Length>=2&&(!int.TryParse(args[1],out maximum)||maximum is <1 or >10000)){return 2;}
             if(args.Length>=3&&(!int.TryParse(args[2],out identities)||identities is <1 or >100||identities>maximum)){return 2;}
-            var protectTds=args.Length==4&&args[3]=="https-tds";
-            var mixed=protectTds||args.Length==4&&args[3]=="https";
-            if(args.Length==4&&!mixed){return 2;}
-            return NativeTls.ServePolicyProbeAsync(maximum,identities,mixed,protectTds).GetAwaiter().GetResult();
+            return NativeTls.ServePolicyProbeAsync(maximum,identities).GetAwaiter().GetResult();
         }
         try{
             return Run(args);
@@ -73,7 +70,6 @@ public static class CrashProbe{
         if(args.Length>0&&args[0]=="--gateway-cli"){Seamless.Database.Server.Program.Main(args[1..]).GetAwaiter().GetResult();return Environment.ExitCode;}
         if(args.Length==2&&args[0]=="--native-update-audit-probe"){return NativeUpdateAudit.RunStopProbe(args[1]);}
         if(args.Length==4&&args[0]=="--audit-delivery-probe"){return AuditDeliveryTests.RunStopProbeAsync(args[1],args[2],args[3]).GetAwaiter().GetResult();}
-        if(args.Length==4&&args[0]=="--oidc-session-probe"){return OidcSessionProbe.RunAsync(args[1..]).GetAwaiter().GetResult();}
         if(args is ["--management-wal-probe",var managementRoot,var managementPhase]){return ManagementWalRecovery.Run(managementRoot,Enum.Parse<global::Seamless.Transactions.PreparedTransactionPhase>(managementPhase));}
         if(args is ["--placement-publication-probe",var placementRoot,var placementPhase,var placementMarker]){
             using var placementStore=new ManagementStore(placementRoot);

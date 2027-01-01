@@ -30,18 +30,18 @@ internal static class ManagementPlacement{
             if(!preferShortcut&&(new DirectoryInfo(path).LinkTarget is not null||Path.Exists(path))){
                 throw new IOException("配置が重複しています。"+path+" / "+shortcut);
             }
-            SourceWorkspace.CheckLinks(shortcut);
+            ManagedFiles.CheckLinks(shortcut);
             target=ReadShortcut(shortcut);
         }else{
             target=new DirectoryInfo(path).LinkTarget;
         }
         if(target is null){
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             if(File.Exists(path)){throw new IOException("フォルダーを指定してください。"+path);}
             return path;
         }
         var resolved=Path.TrimEndingDirectorySeparator(Path.GetFullPath(target,Path.GetDirectoryName(path)!));
-        SourceWorkspace.CheckLinks(resolved);
+        ManagedFiles.CheckLinks(resolved);
         if(!Directory.Exists(resolved)){throw new DirectoryNotFoundException("保存先に接続できません。"+path+" → "+resolved);}
         if(Overlaps(path,resolved)){throw new IOException("配置の内側または親を指すリンクは使用できません。"+path+" → "+resolved);}
         return resolved;
@@ -90,7 +90,7 @@ internal static class ManagementPlacement{
             throw new InvalidDataException("世代の保存先が不正です。"+relative);
         }
         var path=Path.Combine(DirectoryPath(Path.Combine(root,"generations",name),allowShortcut:true),version);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return path;
     }
 
@@ -125,12 +125,12 @@ internal static class ManagementPlacement{
         var paths=DataPaths(generation);
         if(!Directory.Exists(paths[0].Path)){throw new DirectoryNotFoundException("公開世代のデータがありません。"+paths[0].Path);}
         var identityPath=Path.Combine(generation,PlacementIdentity);
-        SourceWorkspace.CheckLinks(identityPath);
+        ManagedFiles.CheckLinks(identityPath);
         var identity=File.Exists(identityPath)?File.ReadAllText(identityPath):null;
         foreach(var (role,logical,path) in paths){
             if(identity is null&&logical==path){continue;}
             var marker=Path.Combine(path,PlacementIdentity);
-            SourceWorkspace.CheckLinks(marker);
+            ManagedFiles.CheckLinks(marker);
             if(identity is null||!File.Exists(marker)||File.ReadAllText(marker)!=identity+"/"+role){
                 throw new IOException("公開世代と保存先の識別情報が一致しません。"+logical+" → "+path);
             }
@@ -144,7 +144,7 @@ internal static class ManagementPlacement{
             if(!Directory.EnumerateFiles(wal,"segment-*.wal").Any()){return "取引ログ (WAL) がありません。 "+wal;}
         }catch(DirectoryNotFoundException){return "取引ログ (WAL) の保存先がありません。 "+wal;}
         var metadata=Path.Combine(paths[1].Path,"store.json");
-        SourceWorkspace.CheckLinks(metadata);
+        ManagedFiles.CheckLinks(metadata);
         try{
             using var file=new FileStream(metadata,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete);
             if(file.Length>64L<<20){return "ストアの管理情報が診断の読み取り上限を超えています。 "+metadata;}
@@ -166,9 +166,9 @@ internal static class ManagementPlacement{
         var identity=Guid.NewGuid().ToString("N");
         foreach(var (role,_,path) in paths){
             Directory.CreateDirectory(path);
-            SourceWorkspace.Atomic(Path.Combine(path,PlacementIdentity),identity+"/"+role);
+            ManagedFiles.Atomic(Path.Combine(path,PlacementIdentity),identity+"/"+role);
         }
-        SourceWorkspace.Atomic(Path.Combine(generation,PlacementIdentity),identity);
+        ManagedFiles.Atomic(Path.Combine(generation,PlacementIdentity),identity);
     }
 
     private static (string Role,string Logical,string Path)[] DataPaths(string generation){
@@ -217,7 +217,7 @@ internal static class ManagementPlacement{
     private static void CreateNextLink(string previous,string link,string generation,List<string>? allocated){
         var destination=Path.Combine(Path.GetDirectoryName(previous)!,
             Path.GetFileName(previous)+"-"+Path.GetFileName(generation)+"-"+Guid.NewGuid().ToString("N"));
-        SourceWorkspace.CheckLinks(destination);
+        ManagedFiles.CheckLinks(destination);
         Directory.CreateDirectory(destination);
         allocated?.Add(destination);
         Directory.CreateDirectory(Path.GetDirectoryName(link)!);

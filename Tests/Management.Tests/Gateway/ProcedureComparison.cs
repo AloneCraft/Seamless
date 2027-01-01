@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 using Microsoft.Data.SqlClient;
 using Seamless.Authentication;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Gateway.Tests;
@@ -617,8 +617,8 @@ public sealed class ProcedureComparison(ITestOutputHelper output){
             return ValueTask.FromResult<AuthorizationLease?>(login.BeginOperation(cancellation));
         }
         // 所有者は、所有していることだけで全部を使える。所有しない側は、表と手続きごとの許可を渡す。
-        var authorization=fixture.Owned?new HttpGatewayAuthorization(tokens,Begin,static _=>null){OwnerRegistry=gateway.Databases}
-            :new HttpGatewayAuthorization(tokens,Begin,id=>id==name?databaseId:null,
+        var authorization=fixture.Owned?new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases}
+            :new SqlGatewayAuthorization(tokens,id=>id==name?databaseId:null,
                 (target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var table)?table.Id:null,
                 (target,kind,schema,id)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.Procedure&&procedures.TryGetValue(schema+"."+id,out var procedure)?procedure:null);
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,

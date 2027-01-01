@@ -11,15 +11,6 @@ public sealed partial class ManagementService{
         return reading with{StoreMoveSupported=true,StorePlacementComparisonSupported=true};
     }
 
-    internal bool SavePhysicalPlacementMeasurements(UserAccount user,PhysicalPlacementMeasurements measurements,CancellationToken cancellation){
-        lock(this.store.Gate){
-            cancellation.ThrowIfCancellationRequested();
-            this.AuthorizeQueryTrace(user);
-            this.store.SavePhysicalMeasurements(measurements);
-            return true;
-        }
-    }
-
     private Func<(PhysicalStoreLocation Location,string LogicalPath)[]> PreparePhysicalLocations(UserAccount user,List<string> diagnostics,CancellationToken token){
         DefinitionVersion[] databases;
         string catalog;

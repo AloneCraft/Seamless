@@ -7,7 +7,7 @@ internal static class SourceLocations{
         return Find(documents is null?input:SchemaRelations.WithDocuments(input,documents),objectId,column);
     }
     /// <summary>objectId は C# の経路。手続きはスキーマへ結び付いていないので、最後の名前で探す。</summary>
-    internal static SchemaPosition Find(SourceProjectService.SolutionInput input,string objectId,string? column=null){
+    internal static SchemaPosition Find(SolutionSources.SolutionInput input,string objectId,string? column=null){
         var definition=SchemaRelations.Define(input.Source);
         var compilation=DatabaseDesigner.Compilation(definition);
         var row=SchemaRelations.RowType(compilation.GetTypeByMetadataName(definition.EntryType)!,objectId);

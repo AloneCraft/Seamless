@@ -35,22 +35,22 @@ public sealed record ExternalImportPreview(string Token,string SourceDatabase,st
     public OperationProgress? Timeline{get;init;}
 }
 /// <summary>
-/// 取り込みの要求。<paramref name="PreviewToken"/> は下見の印。<paramref name="ProjectDirectory"/> を指定すると公開後に空のフォルダーへプロジェクトも作る。
+/// 取り込みの要求。<paramref name="PreviewToken"/> は下見の印。
 /// </summary>
-public sealed record ExternalImportRequest(ExternalImportPreviewRequest Preview,string PreviewToken,string? ProjectDirectory,bool ReplaceExisting,Guid OperationId){
+public sealed record ExternalImportRequest(ExternalImportPreviewRequest Preview,string PreviewToken,bool ReplaceExisting,Guid OperationId){
     public bool SchemaOnly{get;init;}
     public bool DraftOnly{get;init;}
     public bool AllowPartialImport{get;init;}
 }
-/// <summary>取り込みの最後の報告。<paramref name="Backup"/> は置き換えたときの古い世代の場所。<paramref name="ProjectPath"/> は書いたプロジェクトの .csproj。</summary>
-public sealed record ExternalImportReport(string Database,string DefinitionId,long Version,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalCompatibilityIssue[] Issues,string? Backup,string? ProjectPath){
+/// <summary>取り込みの最後の報告。<paramref name="Backup"/> は置き換えたときの古い世代の場所。</summary>
+public sealed record ExternalImportReport(string Database,string DefinitionId,long Version,ExternalTableSummary[] Tables,ExternalViewSummary[] Views,ExternalCompatibilityIssue[] Issues,string? Backup){
     public long? DraftRevision{get;init;}
     public ExternalRoutineSummary[] Routines{get;init;}=[];
     public ImportForeignKeyViolation[] DisabledForeignKeys{get;init;}=[];
 }
 /// <summary>
 /// 取り込みの進み具合。<paramref name="State"/> は Running・Succeeded・Failed・Cancelled。<paramref name="Phase"/> は段階
-/// (Reading・Generating・Building・Loading・Publishing・WritingProject・Done)。<paramref name="Table"/> と <paramref name="Rows"/> は入れている表と、その表の入れた行数。
+/// (Reading・Generating・Building・Loading・Publishing・Done)。<paramref name="Table"/> と <paramref name="Rows"/> は入れている表と、その表の入れた行数。
 /// </summary>
 public sealed record ExternalTransferStatus(Guid OperationId,string State,string Phase,string? Table,long Rows,long TotalRows,string? Error,ExternalImportReport? Report){
     /// <summary>同じ取り込みで実際に観測した工程の進捗。</summary>

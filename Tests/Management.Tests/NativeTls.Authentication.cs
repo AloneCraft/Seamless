@@ -25,7 +25,7 @@ public sealed partial class NativeTls{
             NativeConnectionPolicyProfiles=new(){{"bad profile",idle}}
         }.ValidateNativeTransport(false));
         using var gateway=new GatewayServer(host.Fixture.Registry,new(){
-            TdsEnabled=false,HttpEnabled=false,NativePort=0,NativeCertificate=certificate,
+            TdsEnabled=false,NativePort=0,NativeCertificate=certificate,
             NativeAuthorization=host.Authorization,NativeAuthenticatedLimits=new(),
             NativeRecommendedConnectionPolicy=keepAlive,NativeConnectionPolicyProfiles=profiles
         });
@@ -95,7 +95,7 @@ public sealed partial class NativeTls{
         using var host=new AuthenticatedFixture(certificate,issuer);
         var recommendation=new NativeConnectionPolicy(NativeConnectionLifetime.ReleaseAfterOperation);
         using var gateway=new GatewayServer(host.Fixture.Registry,new(){
-            TdsEnabled=false,HttpEnabled=false,NativePort=0,NativeCertificate=certificate,
+            TdsEnabled=false,NativePort=0,NativeCertificate=certificate,
             NativeAuthorization=host.Authorization,NativeAuthenticatedLimits=new(),NativeRecommendedConnectionPolicy=recommendation
         });
         gateway.Native.Register(host.Fixture.Manifest,host.Fixture.Module,host.Fixture.Version);

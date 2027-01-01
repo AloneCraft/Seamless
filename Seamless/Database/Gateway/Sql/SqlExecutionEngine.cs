@@ -1,6 +1,6 @@
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
@@ -224,7 +224,7 @@ public sealed partial class SqlExecutionEngine{
         });
     }
 
-    internal QueryResult ExecuteAuthorizedTemporaryStatement(string sql,TSqlStatement statement,SessionContext session,HttpAuthorizedSqlCatalog catalog,
+    internal QueryResult ExecuteAuthorizedTemporaryStatement(string sql,TSqlStatement statement,SessionContext session,AuthorizedSqlCatalog catalog,
         IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values){
         var budget=this.QueryOptions(session).ParentBudget
             ??throw new SqlQueryException("A resource budget is required for local temporary tables.",40515);
@@ -265,14 +265,14 @@ public sealed partial class SqlExecutionEngine{
                 prepareInsertSource=()=>protectedQueries.PrepareAuthorizedExecCSharp(sourceSql,session.DatabaseName,parameters,this.authorizedExecCode);
             }
             return this.ExecuteMutation(statement,statementSql,session,this.Resolve(session),parameters,values,protectedQueries,demandMutation,
-                triggerProcedureCatalog:catalog as HttpAuthorizedSqlCatalog,prepareInsertSource:prepareInsertSource,insertSourceValues:values,
+                triggerProcedureCatalog:catalog as AuthorizedSqlCatalog,prepareInsertSource:prepareInsertSource,insertSourceValues:values,
                 dmlCompilation:authorizedExec?DmlCompilation.AuthorizedExec:DmlCompilation.Default);
         }
         if(statement is UseStatement use&&use.DatabaseName.Value.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){return QueryResult.Empty;}
-        if(statement is TruncateTableStatement truncate&&catalog is HttpAuthorizedSqlCatalog truncateCatalog){
+        if(statement is TruncateTableStatement truncate&&catalog is AuthorizedSqlCatalog truncateCatalog){
             return this.ExecuteTruncate(truncate,session,(registration,table)=>truncateCatalog.DemandAlterTable(registration.Name,registration.Adapter,table));
         }
-        if(statement is SetIdentityInsertStatement identityInsert&&catalog is HttpAuthorizedSqlCatalog authorized){
+        if(statement is SetIdentityInsertStatement identityInsert&&catalog is AuthorizedSqlCatalog authorized){
             var database=identityInsert.Table.DatabaseIdentifier?.Value;
             if(database is not null&&!database.Equals(session.DatabaseName,StringComparison.OrdinalIgnoreCase)){
                 throw new SqlQueryException("The table must belong to the selected database.",229);
@@ -288,7 +288,7 @@ public sealed partial class SqlExecutionEngine{
             throw new SqlQueryException("The protected SQL endpoint does not support "+predicate.Options+(predicate.IsOn?" ON.":" OFF."),40515);
         }
         if(statement is not SelectStatement){throw new SqlQueryException("The protected SQL endpoint does not support "+statement.GetType().Name+".",40515);}
-        var identity=catalog as HttpAuthorizedSqlCatalog;
+        var identity=catalog as AuthorizedSqlCatalog;
         if(SqlServerSessionSettings.TryRead(statement,session,out var setting,values,metadataOnly,
             identity is null?null:()=>identity.CurrentDatabaseUser(session.DatabaseName,this.Resolve(session).Adapter),
             identity is null?null:role=>identity.CurrentDatabaseRole(session.DatabaseName,this.Resolve(session).Adapter,role))){
@@ -348,7 +348,7 @@ public sealed partial class SqlExecutionEngine{
         }
     }
 
-    internal IReadOnlyList<QueryResult> ExecuteAuthorizedProcedure(SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog catalog,
+    internal IReadOnlyList<QueryResult> ExecuteAuthorizedProcedure(SqlObjectName name,SessionContext session,AuthorizedSqlCatalog catalog,
         Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs=null,Action<int>? publishReturnStatus=null){
         return session.Run<IReadOnlyList<QueryResult>>(()=>{
@@ -582,11 +582,11 @@ public sealed partial class SqlExecutionEngine{
         static SqlQueryException ObsoleteProcedure()=>new("Catalog generation changed while binding the procedure.",3961);
         static string? TraceSql(string? sql)=>sql is {Length:<=4096}?TdsRequestLog.Mask(sql):null;
         static string Outcome(Exception? error)=>error switch{null=>"Succeeded",OperationCanceledException=>"Cancelled",_=>"Failed"};
-        static int? ErrorNumber(Exception? error)=>error switch{null or OperationCanceledException=>null,SqlQueryException query=>query.Number,HttpSessionException=>229,_=>50000};
+        static int? ErrorNumber(Exception? error)=>error switch{null or OperationCanceledException=>null,SqlQueryException query=>query.Number,SqlAccessDeniedException=>229,_=>50000};
     }
 
     private IReadOnlyList<QueryResult> ExecuteAuthorProcedure(SqlObjectName name,AuthorProcedure author,DatabaseRoutineDefinition routine,SessionContext session,
-        HttpAuthorizedSqlCatalog? catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
+        AuthorizedSqlCatalog? catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs,Action<int>? publishReturnStatus){
         if(author.RunsByStatement){
             return this.ExecuteStatementProcedure(name,author,routine,session,catalog,bindArguments,publishOutputs,publishReturnStatus);
@@ -906,7 +906,7 @@ public sealed partial class SqlExecutionEngine{
             },atomicUpdate:true);
     }
 
-    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,HttpAuthorizedSqlCatalog? catalog=null,Action? rowsWritten=null,Action? releaseReads=null){
+    internal int ExecuteProcedureMutation(DatabaseRegistration target,SessionContext session,ProcedureMutation mutation,AuthorizedSqlCatalog? catalog=null,Action? rowsWritten=null,Action? releaseReads=null){
         var kind=mutation.Assignments is null?SqlCommandKind.Delete:SqlCommandKind.Update;
         return this.ExecuteMutation(null,"",session,target,null,null,demandMutation:catalog is null?null:catalog.DemandMutation,
             preparedMutation:(adapter,authorize,markExecuting)=>{
@@ -918,7 +918,7 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private QueryResult ExecuteMutation(TSqlStatement? statement,string sql,SessionContext session,DatabaseRegistration current,IReadOnlyList<SqlParameter>? parameters,IReadOnlyDictionary<string,object?>? values,SqlQueryEngine? protectedQueries=null,Action<string,IDatabaseAdapter,TableMetadata,SqlCommandKind>? demandMutation=null,Action? requireCurrentProcedure=null,
-        Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,HttpAuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
+        Func<IDatabaseAdapter,Action<TableMetadata>?,Action,ParsedCommand>? preparedMutation=null,AuthorizedSqlCatalog? triggerProcedureCatalog=null,bool atomicUpdate=false,
         Func<SqlQueryPlan>? prepareInsertSource=null,IReadOnlyDictionary<string,object?>? insertSourceValues=null,DmlCompilation dmlCompilation=DmlCompilation.Default,
         SqlCommandKind? preparedKind=null,Action? rowsWritten=null,Action? releaseReads=null,ProcedureMerge? merge=null){
             using var statementClock=session.BeginStatement();
@@ -1054,7 +1054,7 @@ public sealed partial class SqlExecutionEngine{
 
                     void RunTriggerErrorProcedures(bool afterRollback){
                         if(!canCallProcedures||error is UnauthorizedAccessException or global::Seamless.Security.AuthorizationException
-                            or HttpSessionException or SqlQueryException{Number:229}){return;}
+                            or SqlAccessDeniedException or SqlQueryException{Number:229}){return;}
                         foreach(var call in triggerStatement.ErrorProcedures.Where(call=>call.AfterRollback==afterRollback)){
                             ranProcedure|=this.ExecuteTriggerErrorProcedure(current.Name,call,session,triggerProcedureCatalog,information);
                         }
@@ -1082,7 +1082,7 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private bool ExecuteTriggerErrorProcedure(string database,SqlServer.SqlServerImportedAfterTriggers.ErrorProcedure call,
-        SessionContext session,HttpAuthorizedSqlCatalog? catalog,List<string> information){
+        SessionContext session,AuthorizedSqlCatalog? catalog,List<string> information){
         var name=new SqlObjectName(database,call.Routine.Schema!,call.Routine.Name);
         var error=call.Error as SqlQueryException??new SqlQueryException(call.Error.Message,call.Error is TableCheckException?547:50000);
         var line=call.Error.Data[SqlServer.SqlServerTriggerProgram.TriggerFailureLine] as int? ?? error.Line;
@@ -1096,7 +1096,7 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private bool ExecuteImportedErrorProcedure(SqlObjectName name,SqlQueryException error,string? source,int line,int state,
-        SessionContext session,HttpAuthorizedSqlCatalog? catalog,List<string> information){
+        SessionContext session,AuthorizedSqlCatalog? catalog,List<string> information){
         var registered=this.registry.Resolve(name.Database).Routines.FirstOrDefault(routine=>routine.Catalog?.Kind==RoutineKind.StoredProcedure
             &&routine.Schema.Equals(name.Schema,StringComparison.OrdinalIgnoreCase)&&routine.Name.Equals(name.Name,StringComparison.OrdinalIgnoreCase));
         if(registered?.Author is not{IsImported:true} procedure||registered.Catalog is not{ResultSetCount:0} definition

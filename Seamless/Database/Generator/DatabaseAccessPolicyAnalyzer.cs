@@ -182,7 +182,6 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
                 ("Seamless.Database.Gateway.Hosting.DatabaseRegistry","Register","adapter") or
                 ("Seamless.Database.Gateway.Sql.SqlExecutionEngine",".ctor","adapter" or "registry") or
                 ("Seamless.Database.Gateway.GatewayServer",".ctor","adapter" or "databases") or
-                ("Seamless.Database.Gateway.Http.HttpServer",".ctor","adapter" or "sqlEngine") or
                 ("Seamless.Database.Gateway.Tds.TdsServer",".ctor","adapter" or "sqlEngine") or
                 ("Seamless.Database.Gateway.Sql.SystemCatalogEmulator","TryCatalog","adapter") or
                 ("Seamless.Database.Gateway.Hosting.GatewayGenerationCandidate","Seal","transaction") or

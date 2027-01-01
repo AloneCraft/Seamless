@@ -222,10 +222,6 @@ public sealed class ManagementAuthorizationTransport(ITestOutputHelper output){
             await using var server=Seamless.Management.Server.ManagementServer.ForAuthorization(policy,tokens,certificate,new(IPAddress.Loopback,0));server.Start();
             var client=new ManagementClient("localhost",server.Port,certificate);
             Assert.Contains("AuthorizationManagementV1",(await client.InfoAsync()).Capabilities);
-            Assert.DoesNotContain("GatewayPublicationIdentityV1",(await client.InfoAsync()).Capabilities);
-            Assert.DoesNotContain("GatewayPublicationListV1",(await client.InfoAsync()).Capabilities);
-            await RejectAsync("Unsupported",()=>client.GatewayPublicationAsync(developerToken,new(database,"module","query")));
-            await RejectAsync("Unsupported",()=>client.GatewayPublicationsAsync(developerToken,new()));
             var info=await client.DatabaseAuthorizationAsync(developerToken,database);
             Assert.Equal(1,info.Version);Assert.Equal(database,Assert.Single(info.Items,item=>item.Resource is not null).Resource!.Id);
             Assert.DoesNotContain(info.Items,item=>item.Role?.Id==rootRole);

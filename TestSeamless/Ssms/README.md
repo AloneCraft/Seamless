@@ -16,6 +16,8 @@ SeamlessのSQL Server互換profileは、`HAS_DBACCESS('msdb')`照会に整数1�
 
 `-Operation Validate -OutputDirectory <stageまたは公開先>` で再検証できます。既定の `Update` は一時stageの生成・検証と公開を順に行う互換入口です。既存の台帳がない初回は、同一内容の生成SQLだけを引き継ぎます。以前のプロジェクトXMLはプロジェクト名が一致するものを引き継ぎ、以後は台帳のハッシュで編集を検出します。台帳外の既存ファイルは削除しません。
 
+公開先にできる生成SQL（`*/Generated/`）、2つの `.ssmssqlproj`、台帳 `managed-ssms-files.json`、所有マーカー `.seamless-ssms-owner`、ロックファイルは Git で追跡しません。クローンした直後はこれらが無く、`TestSeamless.Compare.sln` のプロジェクトは読み込めません。比較環境を作り直して `Publish` してから開いてください。手書きの `SQLQuery*.sql` は追跡したままです。
+
 共通の手書きケースは `../Cases/Common/` にあり、2プロジェクトから同じファイルを参照します。`Read-AggregateJoinView.sql` は集計・JOIN・VIEW、`Fixture-CRUD-CommitRollback.sql` はfixture DBのCRUDとCOMMIT/ROLLBACKを扱います。生成されたSQLは閲覧用で、更新スクリプトはSQLを実行しません。
 
 SSMS 22のSQLファイルの`FullPath`は、ソリューションを置いたディレクトリを基準に解決されます。`Cases`の参照は`..\Cases\...`、生成SQLは`SQLServer\Generated\...`または`SeamlessDB\Generated\...`とします。プロジェクトのサブディレクトリを基準にしません。Stageでは最終公開先を基準に共通SQLの実パスを確認し、生成SQLはstage内の同じ相対パスで管理台帳と照合します。別ドライブにある手書きSQLは絶対パスで参照します。プロジェクト参照の更新後はSSMSのソリューションを読み直してください。

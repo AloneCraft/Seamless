@@ -22,7 +22,7 @@ internal static class DatabaseBackupRehearsal{
         }
         cancellation.ThrowIfCancellationRequested();
         scratchRoot=Path.GetFullPath(scratchRoot);
-        SourceWorkspace.CheckLinks(scratchRoot);
+        ManagedFiles.CheckLinks(scratchRoot);
         Directory.CreateDirectory(scratchRoot);
         var scratch=Path.Combine(scratchRoot,"backup-rehearsal-"+Guid.NewGuid().ToString("N"));
         DatabaseBackupManifest? manifest=null;
@@ -42,7 +42,7 @@ internal static class DatabaseBackupRehearsal{
             result=new("Failed",machine,at,manifest?.Id,manifest?.SavedAt,manifest is not null,opened,tables.ToArray(),error.Message);
         }finally{
             try{
-                SourceWorkspace.CheckLinks(scratch);
+                ManagedFiles.CheckLinks(scratch);
                 if(Directory.Exists(scratch)){Directory.Delete(scratch,recursive:true);}
             }catch(Exception error) when(error is IOException or UnauthorizedAccessException){
                 if(result is not null){result=result with{CleanupError=error.Message};}

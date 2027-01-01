@@ -5,14 +5,11 @@ using System.Text.Json;
 namespace Seamless.Management.Server;
 
 /// <summary>ストアを所有するホストの共通認可を、既存の管理RPCへ接続する。</summary>
-internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,OidcTokenVerifier? tokens,
-    Func<GatewayPublicationRequest,AuthorizationLease,GatewayPublicationIdentity>? gatewayPublication,
-    Func<GatewayPublicationListRequest,AuthorizationLease,GatewayPublicationList>? gatewayPublications,
-    Func<GatewayPublicationApprovalRequest,AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval,bool gatewayApprovalRegistration){
+internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,OidcTokenVerifier? tokens){
     internal GatewayManagementCatalog? Catalog{get;init;}
     internal ManagementStore? PhysicalStore{get;init;}
     internal string? PhysicalStorageDirectory{get;init;}
-    private readonly ExternalTransferService gatewayTransfer=new(null,null,new WindowsCredentialStore());
+    private readonly ExternalTransferService gatewayTransfer=new(null,new WindowsCredentialStore());
     internal bool SupportsOwnerTransfer=>this.Catalog?.Transactions.IsVersioned==true;
     internal async Task<bool> CanUseOwnerTransferAsync(RpcRequest request,CancellationToken cancellation){
         if(!this.SupportsOwnerTransfer||string.IsNullOrEmpty(request.Token)){return false;}
@@ -50,16 +47,12 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     internal ServerInfo Info{
         get{
             var capabilities=new List<string>{ManagementService.DebuggerStatusCapability,"AuthorizationManagementV1","AuthorizationSubjectStatusV1","AuthorizationDatabaseListV1","AuthorizationScopesV1"};
-            if(gatewayPublication is not null){capabilities.Add("GatewayPublicationIdentityV1");}
             if(this.Catalog is not null){
                 capabilities.Add("PublishedDatabaseCatalogV1");
                 capabilities.Add("GatewaySqlProcedureHistoryV1");
                 capabilities.Add("ServerHealthV1");
             }
             if(this.Catalog?.SupportsDrafts==true){capabilities.Add("GatewaySchemaDraftV1");}
-            if(gatewayPublications is not null){capabilities.Add("GatewayPublicationListV1");}
-            if(gatewayApproval is not null){capabilities.Add("GatewayApprovalExportV1");}
-            if(gatewayApprovalRegistration){capabilities.Add("GatewayApprovalRegistrationV1");}
             return new(policy.Policy.ServerId,"1",System.Runtime.InteropServices.RuntimeInformation.OSDescription,capabilities.ToArray());
         }
     }
@@ -69,13 +62,9 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             "gatewaySetSqlHistoryReader" or "readDatabaseCalibrationSettings" or "saveDatabaseCalibrationSettings"=>this.Catalog is not null,
             "debuggerAttached"=>true,
             "serverHealth"=>this.Catalog is not null,
-            "readPhysicalHost" or "savePhysicalPlacementMeasurements"=>this.PhysicalStore is not null,
+            "readPhysicalHost"=>this.PhysicalStore is not null,
             "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
             "authorizationDatabases" or "authorizationDatabase" or "authorizationChange" or "authorizationScope" or "authorizationScopeChange" or "authorizationOperation" or "authorizationSubjectChange" or "authorizationSubjectOperation"=>true,
-            "gatewayPublication"=>gatewayPublication is not null,
-            "gatewayPublications"=>gatewayPublications is not null,
-            "gatewayApprovalExport"=>gatewayApproval is not null,
-            "gatewayApprovalRegister"=>gatewayApproval is not null&&gatewayApprovalRegistration,
             _=>false
         };
         if(!supported){
@@ -91,18 +80,10 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             operation.CancellationToken.ThrowIfCancellationRequested();
             return System.Diagnostics.Debugger.IsAttached;
         }
-        if(request.Operation is "readPhysicalHost" or "savePhysicalPlacementMeasurements" && this.PhysicalStore is{} physicalStore){
+        if(request.Operation=="readPhysicalHost"&&this.PhysicalStore is{} physicalStore){
             void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             Authorize();
-            if(request.Operation=="readPhysicalHost"){
-                return await physicalStore.ObservePhysicalHostAsync(_=>()=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
-            }
-            lock(physicalStore.Gate){
-                operation.CancellationToken.ThrowIfCancellationRequested();
-                Authorize();
-                physicalStore.SavePhysicalMeasurements(ManagementJson.ReadRequest<PhysicalPlacementMeasurements>(request.Payload));
-            }
-            return true;
+            return await physicalStore.ObservePhysicalHostAsync(_=>()=>[],Authorize,operation.CancellationToken,this.PhysicalStorageDirectory).ConfigureAwait(false);
         }
         if(request.Operation=="serverHealth"&&this.Catalog is{} monitored){
             operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
@@ -143,31 +124,6 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             if(result is null||result.AppliedBy.Subject!=operation.Audit.Subject){throw new ManagementException("NotFound","本人の操作結果がありません。");}
             return SubjectResult(result);
         }
-        if(request.Operation is "gatewayApprovalExport" or "gatewayApprovalRegister"){
-            var approval=ManagementJson.ReadRequest<GatewayPublicationApprovalRequest>(request.Payload);
-            var register=request.Operation=="gatewayApprovalRegister";
-            if(register){operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);}
-            if(approval.Publication is not{} publication||publication.ExpectedGenerationId is null||approval.QueryResourceId==Guid.Empty||
-                approval.Access is null||approval.Access.Count>1024||approval.Access.Any(static item=>item is null)){
-                throw new ManagementException("Validation","公開世代・実行資源と、最大1024件のアクセス指定が必要です。");
-            }
-            DemandPublication(publication,operation);
-            return gatewayApproval!(approval,operation,register);
-        }
-        if(request.Operation=="gatewayPublications"){
-            var query=ManagementJson.ReadRequest<GatewayPublicationListRequest>(request.Payload);
-            if(query.PageSize is <1 or >100||query.After is{} cursor&&(cursor.CatalogVersion==Guid.Empty||cursor.PolicyVersion<0||
-                cursor.Scope is not{Length:64}||string.IsNullOrWhiteSpace(cursor.ModuleId)||cursor.ModuleId.Length>1024||
-                string.IsNullOrWhiteSpace(cursor.QueryId)||cursor.QueryId.Length>1024)){
-                throw new ManagementException("Validation","公開一覧のページまたはカーソルが不正です。");
-            }
-            return gatewayPublications!(query,operation);
-        }
-        if(request.Operation=="gatewayPublication"){
-            var publication=ManagementJson.ReadRequest<GatewayPublicationRequest>(request.Payload);
-            DemandPublication(publication,operation);
-            return gatewayPublication!(publication,operation);
-        }
         if(request.Operation=="authorizationDatabase"){
             return ReadDatabase(ManagementJson.ReadRequest<DatabaseAuthorizationQuery>(request.Payload),operation);
         }
@@ -192,14 +148,6 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
             return Result(edit.OperationId,operation.Audit.Subject);
         }
         return Result(ManagementJson.ReadRequest<Guid>(request.Payload),operation.Audit.Subject);
-    }
-    private static void DemandPublication(GatewayPublicationRequest publication,AuthorizationLease operation){
-        if(publication.DatabaseResourceId==Guid.Empty||string.IsNullOrWhiteSpace(publication.ModuleId)||publication.ModuleId.Length>1024||
-            publication.ModuleId.StartsWith('$')||string.IsNullOrWhiteSpace(publication.QueryId)||publication.QueryId.Length>1024||publication.ExpectedGenerationId==Guid.Empty){
-            throw new ManagementException("Validation","DB・公開モジュール・クエリを指定してください。");
-        }
-        operation.Demand(publication.DatabaseResourceId,SecurityPermission.ManagePermissions);
-        if(operation.Snapshot.Resource(publication.DatabaseResourceId)?.Kind!=SecurityResourceKind.Database){throw new ManagementException("Validation","DBの対象IDが必要です。");}
     }
     private DatabaseAuthorizationInfo ReadDatabase(DatabaseAuthorizationQuery query,AuthorizationLease operation){
         var result=this.ReadScope(new(query.DatabaseId,query.Version,query.Cursor),operation,true);

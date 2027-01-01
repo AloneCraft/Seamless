@@ -65,7 +65,7 @@ internal sealed partial class NativeRuntime{
                 var work=Path.Combine(Path.GetDirectoryName(destination)!,"transfer-work");
                 try{
                     report(destination,StoreTransferPhase.Allocated);
-                    SourceWorkspace.CheckLinks(work);
+                    ManagedFiles.CheckLinks(work);
                     var measurement=await table.MoveStoreAsync(work,destination,phase=>report(destination,phase),token).ConfigureAwait(false);
                     onMeasurement?.Invoke(measurement);
                 }

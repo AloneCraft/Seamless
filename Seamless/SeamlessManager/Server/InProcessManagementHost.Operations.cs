@@ -47,8 +47,6 @@ public sealed partial class InProcessManagementHost{
     public ChangePreview Preview(DraftKey key)=>this.Invoke((service,user)=>service.Preview(user,key));
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Preview(user,key,cancellationToken),cancellationToken).AsTask();
-    public Task<bool> CancelConfirmationAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.CancelConfirmation(user,key),cancellationToken).AsTask();
     public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.DiscardUnpublishedDatabase(user,key),cancellationToken).AsTask();
     public OperationInfo Apply(ApplyRequest request)=>this.Invoke((service,user)=>service.Apply(user,request));
@@ -78,12 +76,8 @@ public sealed partial class InProcessManagementHost{
     public Task<TableRowCommit> CommitRowsAsync(TableRowBatch batch,CancellationToken cancellationToken=default){
         var frozen=batch.Freeze();return this.InvokeAsync((service,user)=>service.CommitRowsAsync(user,frozen,cancellationToken).GetAwaiter().GetResult(),cancellationToken).AsTask();
     }
-    public Task<ExecutionPlanDocument[]> PlansAsync(string definitionId,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.Plans(user,definitionId).Plans,cancellationToken).AsTask();
     public Task<QueryPlanResult> QueryPlansAsync(QueryPlanRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.QueryPlans(user,request),cancellationToken).AsTask();
-    public Task<CatalogPage<DefinitionSummary>> QueriesAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.Queries(user,request),cancellationToken).AsTask();
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken).AsTask();
     Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>

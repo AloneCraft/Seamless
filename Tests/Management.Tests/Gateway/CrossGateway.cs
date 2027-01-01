@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Gateway.Tests;
 using Seamless.Database.Rdbms;
@@ -41,10 +41,7 @@ public sealed class CrossGateway(ITestOutputHelper output){
         var now=DateTimeOffset.UtcNow;
         var ownerRole=new SecurityRole(Guid.NewGuid(),"importer",[new(server,SecurityPermission.ManageServer|SecurityPermission.CreateDatabase)]);
         using var policy=StoredAuthorization.Initialize(store,new(1,[new(server,null,SecurityResourceKind.Server,"host")],[ownerRole],[new(subject,SecurityPrincipalKind.User,ownerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },static _=>null){OwnerRegistry=gateway.Databases};
+        var authorization=new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases};
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,(identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         tds.Start();
         var pin=Path.Combine(root,"gateway.cer");

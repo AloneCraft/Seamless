@@ -9,7 +9,7 @@ internal sealed record IdeRestoreInfo(Guid Id,string Database,string DefinitionI
 internal static class IdeRestore{
     private static string Location(string solution,string state,Guid id){
         var path=Path.Combine(solution,".seamless","restore",state,id.ToString("N"));
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return path;
     }
 
@@ -25,7 +25,7 @@ internal static class IdeRestore{
             {guidance}
             元のバックアップは別の場所にあります。この中のファイルを個別に編集・削除しないでください。
             """;
-        SourceWorkspace.Atomic(Path.Combine(folder,"README.txt"),text);
+        ManagedFiles.Atomic(Path.Combine(folder,"README.txt"),text);
     }
 
     internal static IdeRestoreInfo Prepare(string solution,string backup,string trustedKey,CancellationToken cancellation){
@@ -45,7 +45,7 @@ internal static class IdeRestore{
         }
         var saved=manifest??throw new InvalidDataException("復元情報がありません。");
         var info=new IdeRestoreInfo(id,saved.Database,saved.DatabaseId,saved.PublishedVersion,saved.SavedAt,saved.Id);
-        SourceWorkspace.Atomic(Path.Combine(staging,"restore.json"),JsonSerializer.Serialize(info,ManagementJson.Options));
+        ManagedFiles.Atomic(Path.Combine(staging,"restore.json"),JsonSerializer.Serialize(info,ManagementJson.Options));
         Explain(staging,info,"復元準備済み","署名とデータを検証して復元した切替候補です。現在の DB は変更していません。切替待ちの間は削除しないでください。");
         Directory.CreateDirectory(Path.GetDirectoryName(ready)!);
         GenerationFiles.Move(staging,ready);
@@ -54,7 +54,7 @@ internal static class IdeRestore{
 
     private static IdeRestoreInfo ReadInfo(string ready,Guid id){
         var metadata=Path.Combine(ready,"restore.json");
-        SourceWorkspace.CheckLinks(metadata);
+        ManagedFiles.CheckLinks(metadata);
         var info=JsonSerializer.Deserialize<IdeRestoreInfo>(File.ReadAllText(metadata),ManagementJson.Options);
         if(info?.Id!=id){throw new InvalidDataException("復元操作 ID が一致しません。");}
         return info;
@@ -66,7 +66,7 @@ internal static class IdeRestore{
     internal static IdeRestoreInfo[] Pending(string solution,string root){
         var switching=Path.GetDirectoryName(Location(solution,"switching",Guid.Empty))!;
         if(Directory.Exists(switching)&&Directory.EnumerateDirectories(switching).Any()){
-            SourceWorkspace.CheckLinks(root);
+            ManagedFiles.CheckLinks(root);
             using var owner=Program.LockOffline(root);
             using var store=new ManagementStore(root,owner,leaveOwnerOpen:true);
             store.LoadDatabasePlacement();
@@ -97,7 +97,7 @@ internal static class IdeRestore{
         var ready=Location(solution,"ready",id);
         var info=ReadInfo(ready,id);
         var copy=Path.Combine(ready,"store");
-        SourceWorkspace.CheckLinks(copy);
+        ManagedFiles.CheckLinks(copy);
         DefinitionVersion saved;
         AuditOrigin? audit;
         using(var restored=new ManagementStore(copy)){
@@ -108,7 +108,7 @@ internal static class IdeRestore{
                 throw new ManagementException("Conflict","復元版の識別情報または登録クエリを確認してください。");
             }
         }
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         using var owner=Program.LockOffline(root);
         using var store=new ManagementStore(root,owner,leaveOwnerOpen:true);
         var prior=store.DatabaseDefinition(info.Database);
@@ -146,7 +146,7 @@ internal static class IdeRestore{
         try{
             Explain(switching,info,"切替処理中","切替処理の管理記録です。状態の確認が終わるまで削除禁止です。");
             GenerationFiles.Move(ManagementPlacement.GenerationPath(Path.Combine(switching,"store"),saved.StoragePath),temp);
-            SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=version,AuditDestination=audit is null?null:store.InstanceId},ManagementJson.Options));
+            ManagedFiles.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=version,AuditDestination=audit is null?null:store.InstanceId},ManagementJson.Options));
             checkpoint?.Invoke("staged");
             store.WritePublication(candidate,()=>{
                 store.Put("ideRestore",id.ToString("N"),record with{Committed=true});
@@ -172,7 +172,7 @@ internal static class IdeRestore{
             if(Directory.Exists(temp)==Directory.Exists(source)){throw new InvalidDataException("切替前の復元版の位置が不正です。");}
             if(Directory.Exists(temp)){
                 var manifest=ManagementStore.ReadGenerationManifest(temp);
-                SourceWorkspace.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=info.Version,AuditDestination=record.AuditDestination},ManagementJson.Options));
+                ManagedFiles.Atomic(Path.Combine(temp,"manifest.json"),JsonSerializer.Serialize(manifest with{PublishedVersion=info.Version,AuditDestination=record.AuditDestination},ManagementJson.Options));
                 GenerationFiles.Move(temp,source);
             }
             Explain(switching,info,"復元準備済み","切替が確定前に中断したため切替待ちに戻しました。削除しないでください。");
@@ -194,7 +194,7 @@ internal static class IdeRestore{
             writer.WriteLine($"切替日時　{record.Started:O}　復元元　{info.SavedAt:O}");
             writer.WriteLine(reason);
             writer.WriteLine("管理対象の世代です。履歴や稼働データを失うため、フォルダーや中のファイルを手動で削除しないでください。");
-            SourceWorkspace.Atomic(Path.Combine(directory,note),writer.ToString());
+            ManagedFiles.Atomic(Path.Combine(directory,note),writer.ToString());
         }
         Record(old,$"復元直前の状態を保管した旧世代 v{record.PreviousVersion} です。切替先は v{record.Version} です。");
         Record(active,$"バックアップを復元して切替時に稼働を開始した世代 v{record.Version} です。");

@@ -44,7 +44,7 @@ public sealed partial class DatabaseTransactionExpansionTests{
             using Seamless.FLinq;
             using Tx=Seamless.Database.Transactions.Tests.BankDatabase.TypedTransaction;
             namespace ParallelHintCase;
-            [LinqIntercept(true,ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint,EmitOptimizationTrace=true)]
+            [LinqIntercept(true,EmitOptimizationTrace=true)]
             public sealed class Reader{
                 private static int Mark(int slots,List<int> trace){trace.Add(slots);return slots;}
                 public int[] Sequential(Tx tx)=>tx.Accounts.Join(tx.Accounts,

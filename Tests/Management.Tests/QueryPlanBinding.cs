@@ -37,7 +37,6 @@ public sealed partial class QueryPlanBinding{
         using var client=ManagementClient.ForLocalPipe(server.PipeName!);
         Assert.Single((await client.QueryPlansAsync(new(query.Id,query.Id,1))).Selection.Plans);
         Assert.Equal("Available",Assert.Single((await client.QueryPlansAsync(new(query.Id,query.Id,1){IncludeGeneratedCode=true})).Selection.Plans).GeneratedCode!.Status);
-        Assert.Equal(query.Id,Assert.Single((await client.QueriesAsync(new("db:db"))).Items).Definition.Id);
         var changed=query with{Source=source with{Files=[source.Files[0] with{Text=source.Files[0].Text.Replace("value>0","value>1",StringComparison.Ordinal)}]}};
         var saved=await client.SaveDraftAsync(new(changed,0,1));
         var draft=await client.QueryPlansAsync(new(query.Id,query.Id,1,saved.Revision));

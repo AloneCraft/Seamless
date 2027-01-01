@@ -12,10 +12,6 @@ internal enum LinqOptimizations {
     All = Rewrite|PipelineFusion|PredicatePushdown|ProjectionMerge,
 }
 
-internal enum LinqConvergenceMode{
-    Legacy,
-    GlobalFixedPoint,
-}
 public sealed partial class FLinqIncrementalGenerator {
     private static readonly DiagnosticDescriptor 署名生成不能Descriptor = new(
         id: "FLINQ005",
@@ -142,7 +138,6 @@ public sealed partial class FLinqIncrementalGenerator {
         public bool OptimizeLinq { get; } = optimizeLinq;
         public LinqGenerationConfiguration Configuration { get; } = configuration;
         public LinqOptimizations Optimizations => this.Configuration.Optimizations;
-        public LinqConvergenceMode ConvergenceMode=>this.Configuration.ConvergenceMode;
         public bool EmitOptimizationTrace=>this.Configuration.EmitOptimizationTrace;
         public bool CounterInstrumentation { get; } = counterInstrumentation;
         private string SourceElementTypeName {

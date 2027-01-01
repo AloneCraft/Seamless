@@ -25,7 +25,7 @@ public static class FixedCaseCatalog{
                 core+="Core";
                 builder.Append($"public static global::Benchmark.Dynamic.Core.DynamicQueryValue {method}(object? primary,object? secondary)=>{core}(primary,secondary);\n");
                 var options=0;if(method=="RunFLinq"){options=flags;}
-                builder.Append($"[global::Seamless.FLinq.LinqIntercept(true,Optimizations=(global::Seamless.FLinq.LinqOptimizations){options},ConvergenceMode=global::Seamless.FLinq.LinqConvergenceMode.GlobalFixedPoint,EmitOptimizationTrace=true)]\n");
+                builder.Append($"[global::Seamless.FLinq.LinqIntercept(true,Optimizations=(global::Seamless.FLinq.LinqOptimizations){options},EmitOptimizationTrace=true)]\n");
             }
             builder.Append($"public static global::Benchmark.Dynamic.Core.DynamicQueryValue {core}(object? primary,object? secondary){{var source=(int[])primary!;var second=(int[])secondary!;var result={item.Expression};return {materialize};}}\n");
         }

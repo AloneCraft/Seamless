@@ -264,7 +264,7 @@ public sealed partial class ManagementService{
             ManagementPlacement.Overlaps(root,this.store.BuildWorkRoot)||ProfileEnvironment.Storage(drive.Name)!=identity){
             throw new ManagementException("TableStorage","許可済みボリュームの保存先が一致しません。");
         }
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         var parent=Directory.Exists(root)?root:Path.GetDirectoryName(root)!;
         if(!Directory.Exists(parent)){parent=drive.Name;}
         var disks=PhysicalDiskIdentity.Resolve(drive.Name,stable:true);

@@ -7,9 +7,7 @@ using MemoryPack;
 using System.Reflection;
 using System.Net;
 using System.Net.Sockets;
-using System.Net.Http.Json;
 using System.Text.Json;
-using Seamless.Database.Gateway.Http;
 using Seamless.Database.Gateway.Tds;
 using Microsoft.Data.SqlClient;
 using Manager=Seamless.Database.Gateway.Hosting.GatewayTransactionManager;
@@ -136,18 +134,6 @@ public sealed class GatewayTransactionManager{
     }
 
     [Fact]
-    public async Task HttpBatchUsesOneLogicalTransactionAndRollsBackUnfinishedRequests(){
-        using var fixture=new Fixture(NewPath());var reservation=new TcpListener(IPAddress.Loopback,0);reservation.Start();var port=((IPEndPoint)reservation.LocalEndpoint).Port;reservation.Stop();
-        using var server=new HttpServer(port,fixture.Engine.Databases.Resolve("a").Adapter,fixture.Engine);server.Start();using var client=new HttpClient{BaseAddress=new Uri("http://127.0.0.1:"+port),Timeout=TimeSpan.FromSeconds(20)};
-        using(var response=await client.PostAsJsonAsync("/api/sql?database=a",new{query="BEGIN TRANSACTION; INSERT a.dbo.TypedOrders(ObjectId,Name,Version) VALUES(1,N'a',10); SAVE TRANSACTION point; INSERT b.dbo.TypedOrders(ObjectId,Name,Version) VALUES(2,N'b',20); ROLLBACK TRANSACTION point; BEGIN TRANSACTION; INSERT b.dbo.TypedOrders(ObjectId,Name,Version) VALUES(3,N'b',30); COMMIT TRANSACTION; COMMIT TRANSACTION; SELECT ObjectId FROM b.dbo.TypedOrders"})){
-            response.EnsureSuccessStatusCode();using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync());Assert.Equal(3,json.RootElement.GetProperty("results").EnumerateArray().Last().GetProperty("rows")[0].GetProperty("ObjectId").GetInt32());
-        }
-        Assert.Equal(1,Count(fixture.Engine,fixture.Session,"a"));Assert.Equal(1,Count(fixture.Engine,fixture.Session,"b"));
-        using(var response=await client.PostAsJsonAsync("/api/sql?database=a",new{query="BEGIN TRANSACTION; INSERT a.dbo.TypedOrders(ObjectId,Name,Version) VALUES(4,N'cancel-on-request-end',40)"})){response.EnsureSuccessStatusCode();_ =await response.Content.ReadAsStringAsync();}
-        Assert.Equal(1,Count(fixture.Engine,fixture.Session,"a"));
-    }
-
-    [Fact]
     public async Task TdsConnectionPreservesNestedStateAcrossDatabasesAndRollsBackOnDisconnect(){
         using var fixture=new Fixture(NewPath());using var server=new TdsServer(0,fixture.Engine.Databases.Resolve("a").Adapter,fixture.Engine);server.Start();
         var connectionString=new SqlConnectionStringBuilder{DataSource="127.0.0.1,"+server.Port,InitialCatalog="a",UserID="sa",Password="local-test",Encrypt=false,TrustServerCertificate=true,Pooling=false,ConnectTimeout=10}.ConnectionString;
@@ -176,37 +162,6 @@ public sealed class GatewayTransactionManager{
         command.CommandText="SELECT XACT_STATE(),@@TRANCOUNT";using(var reader=await command.ExecuteReaderAsync()){Assert.True(await reader.ReadAsync());Assert.Equal(abort?0:1,Convert.ToInt32(reader.GetValue(0)));Assert.Equal(abort?0:1,reader.GetInt32(1));}
         if(!abort){command.CommandText="ROLLBACK TRANSACTION";await command.ExecuteNonQueryAsync();}
         Execute(fixture.Engine,fixture.Session,"ROLLBACK TRANSACTION");Assert.Equal(0,Count(fixture.Engine,fixture.Session,"b"));Assert.Equal(0,fixture.Manager.PendingLockRequests);
-    }
-
-    [Fact]
-    public async Task HttpSessionOwnsTransactionAcrossRequestsAndRejectsStaleTransactionIds(){
-        using var fixture=new Fixture(NewPath());var reservation=new TcpListener(IPAddress.Loopback,0);reservation.Start();var port=((IPEndPoint)reservation.LocalEndpoint).Port;reservation.Stop();
-        using var server=new HttpServer(port,fixture.Engine.Databases.Resolve("a").Adapter,fixture.Engine,new(){MaximumSessions=1});server.Start();using var client=new HttpClient{BaseAddress=new Uri("http://127.0.0.1:"+port),Timeout=TimeSpan.FromSeconds(20)};
-        using var created=await client.PostAsync("/api/session",null);Assert.Equal(HttpStatusCode.Created,created.StatusCode);using var identity=JsonDocument.Parse(await created.Content.ReadAsStringAsync());var token=identity.RootElement.GetProperty("id").GetString()!;
-        using(var limit=await client.PostAsync("/api/session",null)){Assert.Equal(HttpStatusCode.TooManyRequests,limit.StatusCode);}
-        async Task<HttpResponseMessage> Send(string sql,string? transaction=null){using var request=new HttpRequestMessage(HttpMethod.Post,"/api/sql"){Content=JsonContent.Create(new{query=sql})};request.Headers.Add("X-Seamless-Session",token);if(transaction is not null){request.Headers.Add("X-Seamless-Transaction",transaction);}return await client.SendAsync(request);}
-        using var begun=await Send("BEGIN TRANSACTION; INSERT a.dbo.TypedOrders(ObjectId,Name,Version) VALUES(1,N'a',1); SAVE TRANSACTION point");begun.EnsureSuccessStatusCode();using var beginJson=JsonDocument.Parse(await begun.Content.ReadAsStringAsync());var transaction=beginJson.RootElement.GetProperty("session").GetProperty("transactionId").GetString()!;
-        using(var missing=await Send("COMMIT TRANSACTION")){Assert.Equal(HttpStatusCode.Conflict,missing.StatusCode);}using(var stale=await Send("ROLLBACK TRANSACTION",Guid.NewGuid().ToString())){Assert.Equal(HttpStatusCode.Conflict,stale.StatusCode);}
-        using(var nested=await Send("BEGIN TRANSACTION; INSERT b.dbo.TypedOrders(ObjectId,Name,Version) VALUES(2,N'b',2); COMMIT TRANSACTION; ROLLBACK TRANSACTION point; SELECT ObjectId FROM a.dbo.TypedOrders",transaction)){nested.EnsureSuccessStatusCode();using var result=JsonDocument.Parse(await nested.Content.ReadAsStringAsync());Assert.Equal(1,result.RootElement.GetProperty("session").GetProperty("transactionCount").GetInt32());Assert.Equal(1,result.RootElement.GetProperty("results").EnumerateArray().Last().GetProperty("rows")[0].GetProperty("ObjectId").GetInt32());}
-        Assert.Equal(0,Count(fixture.Engine,fixture.Session,"b"));
-        var waiting=client.PostAsJsonAsync("/api/sql",new{query="SELECT COUNT(*) AS n FROM a.dbo.TypedOrders"});Assert.True(SpinWait.SpinUntil(()=>fixture.Manager.PendingLockRequests==1,TimeSpan.FromSeconds(5)));
-        using(var unrelated=await client.PostAsJsonAsync("/api/sql",new{query="SELECT COUNT(*) AS n FROM c.dbo.TypedOrders"})){unrelated.EnsureSuccessStatusCode();}
-        using(var request=new HttpRequestMessage(HttpMethod.Delete,"/api/session")){request.Headers.Add("X-Seamless-Session",token);request.Headers.Add("X-Seamless-Transaction",transaction);using var closed=await client.SendAsync(request);closed.EnsureSuccessStatusCode();}
-        using(var visible=await waiting.WaitAsync(TimeSpan.FromSeconds(10))){visible.EnsureSuccessStatusCode();using var result=JsonDocument.Parse(await visible.Content.ReadAsStringAsync());Assert.Equal(0,result.RootElement.GetProperty("rows")[0].GetProperty("n").GetInt32());}
-        using(var newSession=await client.PostAsync("/api/session",null)){Assert.Equal(HttpStatusCode.Created,newSession.StatusCode);}
-        using(var failed=await client.PostAsJsonAsync("/api/sql",new{query="SELECT 1 AS first; SELECT Missing FROM dbo.TypedOrders"})){Assert.Equal(HttpStatusCode.InternalServerError,failed.StatusCode);using var error=JsonDocument.Parse(await failed.Content.ReadAsStringAsync());Assert.True(error.RootElement.TryGetProperty("error",out _));}
-        Assert.Null(server.LastSessionCleanupError);
-    }
-
-    [Fact]
-    public async Task ExpiredHttpSessionRollsBackAndReleasesWaitingReaders(){
-        using var fixture=new Fixture(NewPath());var reservation=new TcpListener(IPAddress.Loopback,0);reservation.Start();var port=((IPEndPoint)reservation.LocalEndpoint).Port;reservation.Stop();
-        using var server=new HttpServer(port,fixture.Engine.Databases.Resolve("a").Adapter,fixture.Engine,new(){SessionIdleTimeout=TimeSpan.FromSeconds(1)});server.Start();using var client=new HttpClient{BaseAddress=new Uri("http://127.0.0.1:"+port),Timeout=TimeSpan.FromSeconds(10)};
-        using var created=await client.PostAsync("/api/session",null);created.EnsureSuccessStatusCode();using var identity=JsonDocument.Parse(await created.Content.ReadAsStringAsync());var token=identity.RootElement.GetProperty("id").GetString()!;
-        using(var request=new HttpRequestMessage(HttpMethod.Post,"/api/sql"){Content=JsonContent.Create(new{query="BEGIN TRANSACTION; INSERT dbo.TypedOrders(ObjectId,Name,Version) VALUES(1,N'expire',1)"})}){request.Headers.Add("X-Seamless-Session",token);using var begun=await client.SendAsync(request);begun.EnsureSuccessStatusCode();}
-        var waiting=Task.Run(()=>Count(fixture.Engine,fixture.Session,"a"));Assert.True(SpinWait.SpinUntil(()=>fixture.Manager.PendingLockRequests==1,TimeSpan.FromSeconds(1)));Assert.Equal(0,await waiting.WaitAsync(TimeSpan.FromSeconds(5)));
-        using(var request=new HttpRequestMessage(HttpMethod.Get,"/api/session")){request.Headers.Add("X-Seamless-Session",token);using var expired=await client.SendAsync(request);Assert.Equal(HttpStatusCode.NotFound,expired.StatusCode);}
-        Assert.Null(server.LastSessionCleanupError);
     }
 
     [Fact]
