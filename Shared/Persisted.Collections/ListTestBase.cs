@@ -52,25 +52,6 @@ public abstract class ListTestBase<TStrategy, T>
     }
 
     [BenchFact, Benchmark]
-    public void Remove_DeletesTailOnly() {
-        var path = CreatePath();
-        try {
-            using var h = TStrategy.CreateList(path);
-            h.List.Add(TStrategy.Elem(1));
-            h.List.Add(TStrategy.Elem(2));
-            h.List.Add(TStrategy.Elem(3));
-
-            var removed = h.List.Remove();
-
-            Assert.True(removed);
-            Assert.Equal(2L,h.List.Count);
-            Assert.Equal(new[] { TStrategy.Elem(1),TStrategy.Elem(2) },h.List.ToArray());
-        } finally {
-            TryDeleteDirectory(path);
-        }
-    }
-
-    [BenchFact, Benchmark]
     public void Reopen_PreservesCountAndValues() {
         var path = CreatePath();
         try {
@@ -331,11 +312,9 @@ public abstract class ListTestBase<TStrategy, T>
                     }
                     Assert.True(switched.Contains(TStrategy.Elem(1)));
                     Assert.True(switched.Contains(TStrategy.Elem(48)));
-                    Assert.True(switched.Remove());
-                    Assert.False(switched.Contains(TStrategy.Elem(48)));
                     switched.SetBufferingMode(global::Seamless.Collections.StorageBufferingMode.Buffered);
                     Assert.True(switched.Contains(TStrategy.Elem(47)));
-                    Assert.False(switched.Contains(TStrategy.Elem(48)));
+                    Assert.True(switched.Contains(TStrategy.Elem(48)));
                 } else {
                     var previousTuning = switched.Tuning;
                     Assert.Throws<PlatformNotSupportedException>(() => switched.SetBufferingMode(global::Seamless.Collections.StorageBufferingMode.Unbuffered));
@@ -347,9 +326,9 @@ public abstract class ListTestBase<TStrategy, T>
             Assert.True(reopened.Contains(TStrategy.Elem(1)));
             Assert.True(reopened.Contains(TStrategy.Elem(2)));
             if(OperatingSystem.IsWindows()) {
-                Assert.Equal(47,reopened.Count);
+                Assert.Equal(48,reopened.Count);
                 Assert.True(reopened.Contains(TStrategy.Elem(47)));
-                Assert.False(reopened.Contains(TStrategy.Elem(48)));
+                Assert.True(reopened.Contains(TStrategy.Elem(48)));
             }
         } finally {
             TryDeleteDirectory(path);

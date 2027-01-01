@@ -224,15 +224,6 @@ public abstract class RandomAccessList<T>:IReadOnlyList<T>, IDisposable, IPersis
     //public abstract void Add(scoped ReadOnlySpan<byte> item);
 
 
-    public bool Remove() {
-        this.ThrowIfDisposed();
-        if(this.Count==0)
-            return false;
-        this.Count--;
-        this.OnCountChanged();
-        return true;
-    }
-
     public Enumerator GetEnumerator() {
         this.ThrowIfDisposed();
         return new(this);

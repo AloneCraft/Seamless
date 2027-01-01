@@ -310,6 +310,11 @@
       "parent": "main",
       "forkPoint": "a3fa0cbdf",
       "purpose": "「＋」の後のフォルダー選びで、選んだフォルダーの中に直接ファイルができると分かる文にする"
+    },
+    "Persistedの末尾削除をなくす": {
+      "parent": "main",
+      "forkPoint": "c40dbaa90",
+      "purpose": "Persisted の一覧から、末尾を消す Remove() を削除する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

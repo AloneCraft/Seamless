@@ -136,38 +136,6 @@ public abstract class PersistedListScalable<TStrategy, T>
     [BenchArguments(4194304,1,4096)]
     [BenchArguments(8388608,1,4096)]
 #endif
-    public long Remove(long Count,long Initial,long Data) {
-        var count = checked((int)Count);
-        var values = GetSharedValues<PersistedListScalable<TStrategy,T>,T>(count,static index => TStrategy.Elem(index));
-        var path = ScalablePath.Create<TStrategy,T>(nameof(this.Remove));
-        try {
-            using var handle = TStrategy.CreateList(path,initialCapacity: Initial,initialDataCapacity: Data);
-            foreach(var value in values) {
-                handle.List.Add(value);
-            }
-            for(var i = 0;i<count;i++) {
-                handle.List.Remove();
-            }
-            Assert.Equal(0,handle.List.GetLongCount());
-            return handle.List.GetLongCount();
-        } finally {
-            ScalablePath.DeleteDirectory(path);
-        }
-    }
-
-    [Benchmark, BenchTheory]
-#if BENCH_AS_TEST
-    [BenchArguments(65536,1,4096)]
-#else
-    [BenchArguments(65536,1,4096)]
-    [BenchArguments(131072,1,4096)]
-    [BenchArguments(262144,1,4096)]
-    [BenchArguments(524288,1,4096)]
-    [BenchArguments(1048576,1,4096)]
-    [BenchArguments(2097152,1,4096)]
-    [BenchArguments(4194304,1,4096)]
-    [BenchArguments(8388608,1,4096)]
-#endif
     public long Indexer(long Count,long Initial,long Data) {
         var count = checked((int)Count);
         var values = GetSharedValues<PersistedListScalable<TStrategy,T>,T>(count,static index => TStrategy.Elem(index));
