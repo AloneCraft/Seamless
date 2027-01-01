@@ -317,6 +317,9 @@ test('ツリーに関数の引数と型を宣言順に表示する', async () =>
     assert.equal(ツリー名({ kind: 'TableFunction', name: '注文', parameters }), '注文(int id, decimal? max)');
     assert.equal(ツリー名({ kind: 'ScalarFunction', name: '合計', parameters: [] }), '合計()');
     assert.equal(ツリー名({ kind: 'View', name: '一覧' }), '一覧');
+    assert.equal(ツリー名({ kind: 'ScalarFunction', name: '合計', parameters: [], returnType: 'System.Decimal?' }), '合計(): decimal?');
+    assert.equal(ツリー名({ kind: 'TableFunction', name: '注文', parameters: [], returnType: 'global::System.Collections.Generic.IEnumerable<global::Model.Row>' }), '注文(): IEnumerable<Row>');
+    assert.equal(ツリー名({ kind: 'Function', name: '登録', parameters: [], returnType: 'System.Int32' }), '登録(): int');
 });
 test('一覧の手続きは、引数と戻り値の型を表示する', async () => {
     const { ツリー名 } = await import('./ui/catalog.js');

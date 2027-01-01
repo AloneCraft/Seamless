@@ -37,7 +37,7 @@ public sealed record CatalogSchema(string Name);
 public sealed record CatalogObject(string Id,string Name,string Schema,string Kind,string RecordType,string? KeyType=null){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalogField[]? Parameters{get;init;}
-    /// <summary>手続きの戻り値の型。一覧に引数と並べて出す。戻り値のない手続きと、手続き以外は null。</summary>
+    /// <summary>関数と手続きの戻り値の型。一覧に引数と並べて出す。戻り値がないか、型が分からなければ null。</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? ReturnType{get;init;}
     internal (string Path,int Start,int Length)? SourceDeclaration{get;init;}

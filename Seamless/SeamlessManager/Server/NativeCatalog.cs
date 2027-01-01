@@ -87,6 +87,7 @@ internal static class NativeCatalog{
                     relational=type.GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic).Any(nested=>nested.GetProperty(memberName,BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static|BindingFlags.DeclaredOnly)?.IsDefined(typeof(RelationalDefinitionAttribute),false)==true);
                 }
                 var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null){UsesRelation=relational};
+                if(kind is "ScalarFunction" or "TableFunction"){descriptor=descriptor with{ReturnType=Signature(method.ReturnParameter,new NullabilityInfoContext().Create(method.ReturnParameter))};}
                 yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method,rows?.AllowsDuplicates==true);
             }
         }
@@ -165,7 +166,7 @@ internal static class NativeCatalog{
         };
     }
     private static string Display(Type type)=>type.FullName??type.ToString();
-    // 手続きの引数と戻り値は一覧にそのまま出すので、C# の書き方にする。名前空間は画面の側で落とす。
+    // 一覧にそのまま出す型は、C# の書き方にする。名前空間は画面の側で落とす。
     private static string Signature(ParameterInfo parameter,System.Reflection.NullabilityInfo nullability){
         var type=parameter.ParameterType;
         if(!type.IsByRef){return Written(type,nullability);}

@@ -94,6 +94,10 @@ public sealed class NativeCatalog{
         Assert.Null(listed["AddRow"].ReturnType);
         Assert.True(Assert.Single(listed["Sales.CountOrders"].Parameters!).IsNullable);
         Assert.Equal("System.Collections.Generic.List<System.String?>?",listed["Sales.Pick"].ReturnType);
+        // 関数も戻り値の型を載せる。C# のソースから読む一覧も同じ。
+        var total=Assert.Single(service.Objects(user,request with{Kind="ScalarFunction"}).Items);
+        Assert.Equal("System.Int32",total.ReturnType);
+        Assert.Equal("int",Seamless.Management.DatabaseDesigner.Objects(new("db","Native",DefinitionKind.Database,"Model.Db","",new("1",[new("schema.cs",text)],[]))).Single(static item=>item.Name=="Total").ReturnType);
         Assert.Equal([("System.Int32[]",false),("System.Int32?",true)],listed["Sales.Pick"].Parameters!.Select(static item=>(item.Type,item.IsNullable)));
         Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.ExecuteObjectAsync(user,new("Native","CountRows",[ManagementJson.Element(5)],100,1)))).Code);
         // 見るだけの利用者と、公開情報だけを読む入口には、本文を渡さない。
