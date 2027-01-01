@@ -67,10 +67,6 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 ProjectionMerge=8,
                 All=Rewrite|PipelineFusion|PredicatePushdown|ProjectionMerge,
             }
-            internal enum LinqConvergenceMode {
-                Legacy=0,
-                GlobalFixedPoint=1,
-            }
             [global::System.Flags]
             internal enum LinqInstrumentation {
                 None = 0,
@@ -92,7 +88,6 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                 public bool Hoist { get; set; } = true;
                 public LinqInstrumentation Instrumentation { get; set; }
                 public LinqOptimizations Optimizations { get; set; } = LinqOptimizations.All;
-                public LinqConvergenceMode ConvergenceMode { get; set; } = LinqConvergenceMode.Legacy;
                 public bool EmitOptimizationTrace { get; set; }
                 public bool EmitOptimizationStages { get; set; }
             }

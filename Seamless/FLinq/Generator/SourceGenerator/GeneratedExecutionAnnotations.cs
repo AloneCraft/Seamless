@@ -26,7 +26,7 @@ internal static class GeneratedExecutionAnnotations{
             builder.AppendLine("    // [入力識別] "+text.ChecksumAlgorithm+"="+BitConverter.ToString(text.GetChecksum().ToArray()).Replace("-",string.Empty)+"; generator-mvid="+ToolBuild);
             if(sourceTree.Options is CSharpParseOptions parse){builder.AppendLine("    // [構文設定] language="+parse.LanguageVersion+"; symbols="+Clean(string.Join(",",parse.PreprocessorSymbolNames)));}
         }
-        builder.AppendLine("    // [最適化設定] rules="+target.Configuration.Optimizations+"; convergence="+target.Configuration.ConvergenceMode);
+        builder.AppendLine("    // [最適化設定] rules="+target.Configuration.Optimizations);
         if(target.SemanticModel.Compilation.Options is CSharpCompilationOptions options){
             builder.AppendLine("    // [コンパイル設定] overflow="+options.CheckOverflow+"; nullable="+options.NullableContextOptions+"; optimization="+options.OptimizationLevel+"。局所的なchecked/uncheckedの範囲も維持。");
         }

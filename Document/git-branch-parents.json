@@ -325,6 +325,11 @@
       "parent": "main",
       "forkPoint": "4d32b5367",
       "purpose": "参照のないファイル、呼ばれていない関数、常に空の記録を削除する"
+    },
+    "削除を決めた機能を消す": {
+      "parent": "main",
+      "forkPoint": "c555dbebc",
+      "purpose": "2026-11-12 に削除を決めたまま残っている機能を削除する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

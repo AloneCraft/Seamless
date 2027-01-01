@@ -13,11 +13,11 @@ public sealed class AggregateBoundaryRegression {
             namespace Sample;
             public sealed class Probe {
                 private static readonly decimal[] Values = [-1m, 2m, 3m];
-                [LinqIntercept(true, Optimizations=LinqOptimizations.All, ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint)]
+                [LinqIntercept(true, Optimizations=LinqOptimizations.All)]
                 public static long Append() => Values.Append(-60m).Aggregate(0L,(a,v)=>a+(long)v.GetHashCode());
-                [LinqIntercept(true, Optimizations=LinqOptimizations.All, ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint)]
+                [LinqIntercept(true, Optimizations=LinqOptimizations.All)]
                 public static long Prepend() => Values.Prepend(-60m).Aggregate(0L,(a,v)=>a*3+(long)v.GetHashCode());
-                [LinqIntercept(true, Optimizations=LinqOptimizations.All, ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint)]
+                [LinqIntercept(true, Optimizations=LinqOptimizations.All)]
                 public static long Reverse() => Values.Reverse().Aggregate(0L,(a,v)=>a*3+(long)v.GetHashCode());
                 public static long[] Actual() => [Append(), Prepend(), Reverse()];
                 [LinqIntercept(false)]

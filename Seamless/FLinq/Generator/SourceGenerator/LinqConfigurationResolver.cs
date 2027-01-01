@@ -8,7 +8,6 @@ internal static class LinqConfigurationResolver {
         var optimizeEvaluationByDefault=optimizations!=LinqOptimizations.None;
         return new LinqGenerationConfiguration(
             optimizations,
-            FLinqIncrementalGenerator.LinqConvergenceMode判定(method,compilation),
             FLinqIncrementalGenerator.EmitOptimizationTrace判定(method,compilation),
             FLinqIncrementalGenerator.ResolveEvaluationOption(method,compilation,"Reuse",optimizeEvaluationByDefault),
             FLinqIncrementalGenerator.ResolveEvaluationOption(method,compilation,"Hoist",optimizeEvaluationByDefault),

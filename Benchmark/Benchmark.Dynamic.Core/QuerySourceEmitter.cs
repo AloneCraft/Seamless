@@ -69,7 +69,7 @@ public sealed partial class QuerySourceEmitter{
             document,
             element,
             ExecutionPath.FLinqOptimized,
-            $"[global::Seamless.FLinq.LinqIntercept(true,Optimizations={(options.OptimizationFlags==15?"global::Seamless.FLinq.LinqOptimizations.All":"(global::Seamless.FLinq.LinqOptimizations)"+options.OptimizationFlags)},ConvergenceMode=global::Seamless.FLinq.LinqConvergenceMode.GlobalFixedPoint,EmitOptimizationTrace=true)]");
+            $"[global::Seamless.FLinq.LinqIntercept(true,Optimizations={(options.OptimizationFlags==15?"global::Seamless.FLinq.LinqOptimizations.All":"(global::Seamless.FLinq.LinqOptimizations)"+options.OptimizationFlags)},EmitOptimizationTrace=true)]");
         var zLinqSupported=options.IncludeZLinq&&QueryZLinqSupport.IsSupported(document);
         if(zLinqSupported){
             this.EmitMethod(builder,document,element,ExecutionPath.ZLinq,null);

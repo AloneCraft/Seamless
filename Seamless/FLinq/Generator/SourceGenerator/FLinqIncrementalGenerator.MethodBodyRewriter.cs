@@ -1262,13 +1262,7 @@ public sealed partial class FLinqIncrementalGenerator {
             containingType=loweredContainingType;
             builder.AppendLine(クエリLowering確認コメント生成(originalStatementForQueryLowering,loweredStatement));
         }
-        if(this.state.Configuration.ConvergenceMode==LinqConvergenceMode.GlobalFixedPoint){
-            if(TryOptimizeGlobalFixedPoint(statement,semanticModel,containingType,out var optimizedStatement,out var optimizedSemanticModel,out var optimizedContainingType)){
-                statement=optimizedStatement;
-                semanticModel=optimizedSemanticModel;
-                containingType=optimizedContainingType;
-            }
-        }else if(TryOptimizeLegacy(statement,semanticModel,containingType,out var optimizedStatement,out var optimizedSemanticModel,out var optimizedContainingType)){
+        if(TryOptimizeGlobalFixedPoint(statement,semanticModel,containingType,out var optimizedStatement,out var optimizedSemanticModel,out var optimizedContainingType)){
             statement=optimizedStatement;
             semanticModel=optimizedSemanticModel;
             containingType=optimizedContainingType;
@@ -1717,13 +1711,7 @@ public sealed partial class FLinqIncrementalGenerator {
             containingType=loweredContainingType;
             builder.AppendLine(クエリLowering確認コメント生成(originalExpressionForQueryLowering,loweredExpression));
         }
-        if(this.state.Configuration.ConvergenceMode==LinqConvergenceMode.GlobalFixedPoint){
-            if(TryOptimizeGlobalFixedPoint(expression,semanticModel,containingType,out var optimizedExpression,out var optimizedSemanticModel,out var optimizedContainingType)){
-                expression=optimizedExpression;
-                semanticModel=optimizedSemanticModel;
-                containingType=optimizedContainingType;
-            }
-        }else if(TryOptimizeLegacy(expression,semanticModel,containingType,out var optimizedExpression,out var optimizedSemanticModel,out var optimizedContainingType)){
+        if(TryOptimizeGlobalFixedPoint(expression,semanticModel,containingType,out var optimizedExpression,out var optimizedSemanticModel,out var optimizedContainingType)){
             expression=optimizedExpression;
             semanticModel=optimizedSemanticModel;
             containingType=optimizedContainingType;
@@ -1859,57 +1847,16 @@ public sealed partial class FLinqIncrementalGenerator {
             out loweredNode,out loweredSemanticModel,out loweredContainingType);
     }
 
-    /// <summary>
-    /// <see cref="AlgebraicRewriter"/> で §1 代数的書換（Where(p).Op()→Op(p)、OrderBy(k).First()→MinBy(k)、
-    /// Count()&gt;0→Any()、恒等 Select / 冗長 AsEnumerable 除去、連続 Where の選択率順入替）を適用する。
-    /// 合成書換（Count()&gt;0→Any() の後の Where(p).Any()→Any(p) 等）を取りこぼさないよう、変化が無くなるまで
-    /// 「書換→再束縛」を繰り返す（拡張メソッド形の Enumerable 呼び出しのみが対象なので静的 SystemEnumerable 参照は不変）。
-    /// </summary>
-    private bool TryOptimizeLegacy<TSyntax>(
-        TSyntax node,
-        SemanticModel semanticModel,
-        INamedTypeSymbol containingType,
-        out TSyntax optimizedNode,
-        out SemanticModel optimizedSemanticModel,
-        out INamedTypeSymbol optimizedContainingType)
-        where TSyntax:SyntaxNode{
-        optimizedNode=node;
-        optimizedSemanticModel=semanticModel;
-        optimizedContainingType=containingType;
-        var changed=false;
-        var trace=this.state.Trace;
-        var runId=trace?.BeginRun(OptimizationLayer.Syntax)??0;
-        if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var algebraNode,out var algebraModel,out var algebraType,runId,1)){
-            optimizedNode=algebraNode;
-            optimizedSemanticModel=algebraModel;
-            optimizedContainingType=algebraType;
-            changed=true;
-        }
-        if(TryPushDownPredicates(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var pushedNode,out var pushedModel,out var pushedType,runId)){
-            optimizedNode=pushedNode;
-            optimizedSemanticModel=pushedModel;
-            optimizedContainingType=pushedType;
-            changed=true;
-        }
-        if(TryMergeProjections(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var mergedNode,out var mergedModel,out var mergedType,runId)){
-            optimizedNode=mergedNode;
-            optimizedSemanticModel=mergedModel;
-            optimizedContainingType=mergedType;
-            changed=true;
-            if(TryRewriteScalarAlgebra(optimizedNode,optimizedSemanticModel,optimizedContainingType,out var tidiedNode,out var tidiedModel,out var tidiedType,runId,4)){
-                optimizedNode=tidiedNode;
-                optimizedSemanticModel=tidiedModel;
-                optimizedContainingType=tidiedType;
-            }
-        }
-        return changed;
-    }
     private readonly record struct SyntaxOptimizationState<TSyntax>(
         TSyntax Node,
         SemanticModel SemanticModel,
         INamedTypeSymbol ContainingType)
         where TSyntax:SyntaxNode;
 
+    /// <summary>
+    /// 代数的な書換(Where(p).Op()→Op(p)、Count()&gt;0→Any() など)、述語の押し下げ、射影の融合を、
+    /// どれも変化が無くなるまで「書換→再束縛」で繰り返す。述語を押し下げた後でないと射影を融合できない形があるので、この順で回す。
+    /// </summary>
     private bool TryOptimizeGlobalFixedPoint<TSyntax>(
         TSyntax node,
         SemanticModel semanticModel,
@@ -1996,129 +1943,6 @@ public sealed partial class FLinqIncrementalGenerator {
         }
         return FixedPointRoundResult<SyntaxOptimizationState<TSyntax>>.Unchanged(current);
     }
-    private bool TryRewriteScalarAlgebra<TSyntax>(
-        TSyntax node,
-        SemanticModel semanticModel,
-        INamedTypeSymbol containingType,
-        out TSyntax rewrittenNode,
-        out SemanticModel rewrittenSemanticModel,
-        out INamedTypeSymbol rewrittenContainingType,
-        int runId,
-        int pass)
-        where TSyntax : SyntaxNode {
-        rewrittenNode=node;
-        rewrittenSemanticModel=semanticModel;
-        rewrittenContainingType=containingType;
-        var changed = false;
-        for(var iteration = 0;iteration<8;iteration++) {
-            if((this.state.Configuration.Optimizations&LinqOptimizations.Rewrite)==0) {
-                break;
-            }
-            var trace=this.state.Trace;
-            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
-            var rewritten = AlgebraicRewriter.Rewrite(rewrittenNode,rewrittenSemanticModel,edits);
-            if(!TryRebindRewritten(rewrittenNode,rewritten,rewrittenSemanticModel,rewrittenContainingType,"FLinqAlgebraicRewrite",
-                out var nextNode,out var nextModel,out var nextType)) {
-                break;
-            }
-            if(edits is not null){
-                trace!.RecordSyntaxChanges(runId,nameof(AlgebraicRewriter),"Algebraic.Rewrite",iteration+1,pass,rewrittenNode,edits);
-                trace.MarkPass();
-            }
-            rewrittenNode=nextNode;
-            rewrittenSemanticModel=nextModel;
-            rewrittenContainingType=nextType;
-            changed=true;
-        }
-        return changed;
-    }
-
-    /// <summary>
-    /// <see cref="OptimizeVisitor"/> で Where を葉へ押し下げる（Select/SelectMany の carrier 逆解析、
-    /// Join/LeftJoin の片側依存 predicate 移動と AND 連言分割、Distinct/OrderBy/Concat 等の前段挿入）。
-    /// <see cref="OptimizeVisitor"/> は合成ノードに意味論ゲートを掛けられないため 1 パスにつき経路ごと 1 書換しか行わない。
-    /// 取りこぼしを無くすよう、変化が無くなるまで「書換→再束縛」を繰り返す。
-    /// </summary>
-    private bool TryPushDownPredicates<TSyntax>(
-        TSyntax node,
-        SemanticModel semanticModel,
-        INamedTypeSymbol containingType,
-        out TSyntax pushedNode,
-        out SemanticModel pushedSemanticModel,
-        out INamedTypeSymbol pushedContainingType,
-        int runId)
-        where TSyntax : SyntaxNode {
-        pushedNode=node;
-        pushedSemanticModel=semanticModel;
-        pushedContainingType=containingType;
-        var changed = false;
-        for(var iteration = 0;iteration<8;iteration++) {
-            if((this.state.Configuration.Optimizations&LinqOptimizations.PredicatePushdown)==0) {
-                break;
-            }
-            var trace=this.state.Trace;
-            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
-            var rewritten = OptimizeVisitor.Optimize(pushedNode,pushedSemanticModel,edits);
-            if(!TryRebindRewritten(pushedNode,rewritten,pushedSemanticModel,pushedContainingType,"FLinqPredicatePushdown",
-                out var nextNode,out var nextModel,out var nextType)) {
-                break;
-            }
-            if(edits is not null){
-                trace!.RecordSyntaxChanges(runId,nameof(OptimizeVisitor),"Optimize.PredicatePushdown",iteration+1,2,pushedNode,edits);
-                trace.MarkPass();
-            }
-            pushedNode=nextNode;
-            pushedSemanticModel=nextModel;
-            pushedContainingType=nextType;
-            changed=true;
-        }
-        return changed;
-    }
-
-    /// <summary>
-    /// <see cref="ProjectionMergeVisitor"/> で射影を直下の selector / result selector へ吸収する
-    /// （Select(f).Select(g)→Select(g∘f)、Join/SelectMany の result selector と後続 Select の融合）。
-    /// 述語プッシュダウンより後に走らせること。Join(..).Where(..).Select(..) は Join と Select が
-    /// 隣接していないため、Where を葉へ退けた後でないと透過 carrier が消えない。
-    /// <see cref="ProjectionMergeVisitor"/> も 1 パスにつき経路ごと 1 書換しか行わないので、
-    /// 変化が無くなるまで「書換→再束縛」を繰り返す。1 書換ごとに Select 呼び出しが 1 個減るので必ず止まる。
-    /// </summary>
-    private bool TryMergeProjections<TSyntax>(
-        TSyntax node,
-        SemanticModel semanticModel,
-        INamedTypeSymbol containingType,
-        out TSyntax mergedNode,
-        out SemanticModel mergedSemanticModel,
-        out INamedTypeSymbol mergedContainingType,
-        int runId)
-        where TSyntax : SyntaxNode {
-        mergedNode=node;
-        mergedSemanticModel=semanticModel;
-        mergedContainingType=containingType;
-        var changed = false;
-        for(var iteration = 0;iteration<8;iteration++) {
-            if((this.state.Configuration.Optimizations&LinqOptimizations.ProjectionMerge)==0) {
-                break;
-            }
-            var trace=this.state.Trace;
-            var edits=trace is null?null:new List<(SyntaxNode Before,SyntaxNode After)>();
-            var rewritten = ProjectionMergeVisitor.Merge(mergedNode,mergedSemanticModel,edits);
-            if(!TryRebindRewritten(mergedNode,rewritten,mergedSemanticModel,mergedContainingType,"FLinqProjectionMerge",
-                out var nextNode,out var nextModel,out var nextType)) {
-                break;
-            }
-            if(edits is not null){
-                trace!.RecordSyntaxChanges(runId,nameof(ProjectionMergeVisitor),"Projection.Merge",iteration+1,3,mergedNode,edits);
-                trace.MarkPass();
-            }
-            mergedNode=nextNode;
-            mergedSemanticModel=nextModel;
-            mergedContainingType=nextType;
-            changed=true;
-        }
-        return changed;
-    }
-
     /// <summary>
     /// 書き換え済みノード <paramref name="rewritten"/> を元ツリーへ差し込み、新 <see cref="Compilation"/> を作って
     /// セマンティックモデルと包含型を取り直す共通処理。<paramref name="node"/> と等価なら false を返し、out は元の値のまま。

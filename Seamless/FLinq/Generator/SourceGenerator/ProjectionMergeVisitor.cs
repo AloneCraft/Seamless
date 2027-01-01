@@ -19,7 +19,7 @@ namespace Seamless.FLinq.Generator;
 // LiftPolicy.ProjectionMerge(Tier 規則 + NoHoist 契約)が受け持つ。
 //
 // OptimizeVisitor と同じく 1 パスにつき経路ごと 1 書換だけ行う。合成ノードには意味論ゲートを掛けられないため、
-// 収束は呼び出し側の再束縛ループ(FLinqIncrementalGenerator.TryMergeProjections)へ委ねる。
+// 収束は呼び出し側の再束縛ループ(FLinqIncrementalGenerator.TryOptimizeGlobalFixedPoint)へ委ねる。
 // 1 回の書換で構文木中の Select 呼び出しがちょうど 1 個減るので、再訪は有限回で止まる。
 internal sealed class ProjectionMergeVisitor:CSharpSyntaxRewriter {
     // result selector が carrier を作る二項演算子。いずれも result selector は 4 番目の引数。

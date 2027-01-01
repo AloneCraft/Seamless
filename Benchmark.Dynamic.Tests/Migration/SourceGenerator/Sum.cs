@@ -231,7 +231,7 @@ public sealed class Sum{
             }else if(mode=="None"){
                 attribute="[LinqIntercept(true,Optimizations=LinqOptimizations.None)]";
             }else{
-                attribute="[LinqIntercept(true,Optimizations=LinqOptimizations.All,ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint)]";
+                attribute="[LinqIntercept(true,Optimizations=LinqOptimizations.All)]";
             }
             builder.AppendLine();
             builder.AppendLine("public sealed class "+mode+"Queries{");

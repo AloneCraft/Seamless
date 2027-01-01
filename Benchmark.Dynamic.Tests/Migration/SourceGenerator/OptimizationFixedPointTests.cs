@@ -28,7 +28,6 @@ public sealed partial class OptimizationFixedPointTests{
             [LinqIntercept(
                 true,
                 Optimizations=LinqOptimizations.All,
-                ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint,
                 EmitOptimizationTrace=true)]
             private static bool Query(int[] source)=>source
                 .Select(static value=>value)
@@ -55,7 +54,6 @@ public sealed partial class OptimizationFixedPointTests{
             [LinqIntercept(
                 true,
                 Optimizations=LinqOptimizations.PipelineFusion|LinqOptimizations.PredicatePushdown|LinqOptimizations.ProjectionMerge,
-                ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint,
                 EmitOptimizationTrace=true)]
             private static int[] Query(int[] source)=>source
                 .Distinct()
@@ -75,7 +73,6 @@ public sealed partial class OptimizationFixedPointTests{
             [LinqIntercept(
                 true,
                 Optimizations=LinqOptimizations.All,
-                ConvergenceMode=LinqConvergenceMode.GlobalFixedPoint,
                 EmitOptimizationTrace=true)]
             private static int[] Query(int[] source)=>source
                 .Where(static value=>value>0)
@@ -84,7 +81,7 @@ public sealed partial class OptimizationFixedPointTests{
         }
         """;
 
-    private const string LegacySource="""
+    private const string NoTraceSource="""
         using System.Linq;
         using Seamless.FLinq;
         namespace Sample;
@@ -215,23 +212,21 @@ public sealed partial class OptimizationFixedPointTests{
     }
 
     [Fact]
-    public void LegacyModeDoesNotEmitOptimizationTrace(){
-        var result=Generate(LegacySource);
+    public void TraceIsNotEmittedWithoutTheOption(){
+        var result=Generate(NoTraceSource);
 
         Assert.Empty(result.Errors);
         Assert.Empty(result.Traces);
     }
 
-    [Theory]
-    [InlineData("Legacy")]
-    [InlineData("GlobalFixedPoint")]
-    public void OptimizationStagesCanBeInvokedIndependently(string convergenceMode){
+    [Fact]
+    public void OptimizationStagesCanBeInvokedIndependently(){
         var source=$$"""
             using System.Linq;
             using Seamless.FLinq;
             namespace Sample;
             public sealed class Container{
-                [LinqIntercept(true, Optimizations=LinqOptimizations.All, ConvergenceMode=LinqConvergenceMode.{{convergenceMode}}, EmitOptimizationStages=true)]
+                [LinqIntercept(true, Optimizations=LinqOptimizations.All, EmitOptimizationStages=true)]
                 private static int[] Query(int[] source)=>source
                     .Select(static value=>value)
                     .Where(static value=>value>0)
@@ -284,7 +279,7 @@ public sealed partial class OptimizationFixedPointTests{
             }
         }
         pe.Position=0;
-        var context=new global::System.Runtime.Loader.AssemblyLoadContext(convergenceMode+"OptimizationStages",isCollectible:true);
+        var context=new global::System.Runtime.Loader.AssemblyLoadContext("OptimizationStages",isCollectible:true);
         try{
             var assembly=context.LoadFromStream(pe);
             var stages=Assert.Single(assembly.GetTypes(),type=>type.Name.EndsWith("_Steps",StringComparison.Ordinal));

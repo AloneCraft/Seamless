@@ -4,7 +4,6 @@ namespace Seamless.FLinq.Generator;
 
 internal sealed record LinqGenerationConfiguration(
     LinqOptimizations Optimizations,
-    LinqConvergenceMode ConvergenceMode,
     bool EmitOptimizationTrace,
     bool Reuse,
     bool Hoist,

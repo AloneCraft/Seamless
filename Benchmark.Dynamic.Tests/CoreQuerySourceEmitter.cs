@@ -28,7 +28,6 @@ public sealed class QuerySourceEmitterTests{
             Assert.Contains("RunFLinqUnoptimized(object? primary,object? secondary)",first.SourceText,StringComparison.Ordinal);
             Assert.Contains("LinqOptimizations.None",first.SourceText,StringComparison.Ordinal);
             Assert.Contains("RunFLinq(object? primary,object? secondary)",first.SourceText,StringComparison.Ordinal);
-            Assert.Contains("LinqConvergenceMode.GlobalFixedPoint",first.SourceText,StringComparison.Ordinal);
             Assert.Contains("EmitOptimizationTrace=true",first.SourceText,StringComparison.Ordinal);
             Assert.Contains("RunZLinq(object? primary,object? secondary)",first.SourceText,StringComparison.Ordinal);
             Assert.Contains("global::ZLinq.ValueEnumerable.AsValueEnumerable",first.SourceText,StringComparison.Ordinal);

@@ -5,24 +5,15 @@ namespace Seamless.FLinq.Generator;
 // 隣接する段の併合と打ち消し。
 internal static partial class PipelineBuilder {
     internal static List<PipelineStage> NormalizeStages(List<PipelineStage> stages,Func<string,string,string> joinStaticMethods,LinqGenerationConfiguration configuration,OptimizationTraceCollector? trace){
-        if(configuration.ConvergenceMode!=LinqConvergenceMode.GlobalFixedPoint
-            ||(configuration.Optimizations&LinqOptimizations.PipelineFusion)==0){
-            if(trace is not null){
-                var legacyStages=RemoveTransparentAsEnumerableStages(stages);
-                if(legacyStages.Count>1){
-                    var legacyRunId=trace.BeginRun(OptimizationLayer.Pipeline);
-                    return RunPipelineNormalizationRound(legacyStages,joinStaticMethods,1,legacyRunId,trace).State;
-                }
-                return legacyStages;
-            }
-            return NormalizeStagesLegacy(stages,joinStaticMethods);
-        }
         stages=RemoveTransparentAsEnumerableStages(stages);
         if(stages.Count<=1){
             return stages;
         }
-
-
+        // 段の融合を止めた指定では、併合と打ち消しを1周だけ行う。
+        if((configuration.Optimizations&LinqOptimizations.PipelineFusion)==0){
+            var singleRunId=trace?.BeginRun(OptimizationLayer.Pipeline)??0;
+            return RunPipelineNormalizationRound(stages,joinStaticMethods,1,singleRunId,trace).State;
+        }
         var runId=trace?.BeginRun(OptimizationLayer.Pipeline)??0;
         var result=FixedPointRunner.Run(
             stages,
@@ -94,20 +85,6 @@ internal static partial class PipelineBuilder {
             snapshotText=afterText;
         }
     }
-    internal static List<PipelineStage> NormalizeStagesLegacy(List<PipelineStage> stages,Func<string,string,string> joinStaticMethods) {
-        stages=RemoveTransparentAsEnumerableStages(stages);
-        if(stages.Count<=1) {
-            return stages;
-        }
-        stages=MergeDistinctStages(stages);
-        stages=MergeDistinctByStages(stages);
-        stages=MergeTakeStages(stages);
-        stages=MergeSkipStages(stages);
-        stages=CancelReverseStages(stages);
-        stages=MergeWhereStages(stages,joinStaticMethods);
-        return stages;
-    }
-
     private static List<PipelineStage> RemoveTransparentAsEnumerableStages(List<PipelineStage> stages) {
         // Enumerable.AsEnumerable は参照・列挙・Dispose の意味を変えない透過演算子である。
         // stage として残すと空 PipelineEnumerable が生成され、既知sourceの能力情報も失われる。
