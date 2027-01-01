@@ -325,6 +325,11 @@
       "parent": "main",
       "forkPoint": "4d32b5367",
       "purpose": "参照のないファイル、呼ばれていない関数、常に空の記録を削除する"
+    },
+    "ウィンドウ集計を直して展開する": {
+      "parent": "main",
+      "forkPoint": "c555dbebc",
+      "purpose": "C# の SelectWindow の累計を行数に比例する手間にし、順位の関数を足し、FLinq でループに展開する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
