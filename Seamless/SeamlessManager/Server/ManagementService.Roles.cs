@@ -16,7 +16,7 @@ public sealed partial class ManagementService{
         var prefix="management-user:";if(actor.PasswordHash.Length==0){prefix="os-owner:";}
         var subject=new SecuritySubjectId(this.store.InstanceId,prefix+actor.Name);subject.Validate();
         using var lease=policy.ManagementOperation(subject,cancellation);
-        var api=new ManagementAuthorizationApi(policy,null,null,null,null,false);
+        var api=new ManagementAuthorizationApi(policy,null);
         try{return(T)await api.InvokeAuthorizedAsync(new(Guid.NewGuid(),operation,null,"system",ManagementJson.Element(payload)),lease).ConfigureAwait(false);}
         catch(AuthorizationException error){throw new ManagementException(error.Code,error.Message);}
         catch(ArgumentException error){throw new ManagementException("Validation",error.Message);}

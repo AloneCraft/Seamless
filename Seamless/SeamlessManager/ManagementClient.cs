@@ -76,14 +76,6 @@ public sealed partial class ManagementClient(string host,int port,X509Certificat
     public Task<AuthorizationChangeResult> AuthorizationChangeResultAsync(string accessToken,Guid operationId,CancellationToken cancellationToken=default)=>this.CallCoreAsync<AuthorizationChangeResult>("authorizationOperation","system",operationId,cancellationToken,accessToken);
     public Task<AuthorizationSubjectChangeResult> ChangeAuthorizationSubjectAsync(string accessToken,AuthorizationSubjectChange change,CancellationToken cancellationToken=default)=>this.CallCoreAsync<AuthorizationSubjectChangeResult>("authorizationSubjectChange","system",change,cancellationToken,accessToken);
     public Task<AuthorizationSubjectChangeResult> AuthorizationSubjectChangeResultAsync(string accessToken,Guid operationId,CancellationToken cancellationToken=default)=>this.CallCoreAsync<AuthorizationSubjectChangeResult>("authorizationSubjectOperation","system",operationId,cancellationToken,accessToken);
-    public Task<GatewayPublicationIdentity> GatewayPublicationAsync(string accessToken,GatewayPublicationRequest request,CancellationToken cancellationToken=default)=>
-        this.CallCoreAsync<GatewayPublicationIdentity>("gatewayPublication","system",request,cancellationToken,accessToken);
-    public Task<GatewayPublicationList> GatewayPublicationsAsync(string accessToken,GatewayPublicationListRequest request,CancellationToken cancellationToken=default)=>
-        this.CallCoreAsync<GatewayPublicationList>("gatewayPublications","system",request,cancellationToken,accessToken);
-    public Task<GatewayPublicationApprovalResult> ExportGatewayApprovalAsync(string accessToken,GatewayPublicationApprovalRequest request,CancellationToken cancellationToken=default)=>
-        this.CallCoreAsync<GatewayPublicationApprovalResult>("gatewayApprovalExport","system",request,cancellationToken,accessToken);
-    public Task<GatewayPublicationApprovalResult> RegisterGatewayApprovalAsync(string accessToken,GatewayPublicationApprovalRequest request,CancellationToken cancellationToken=default)=>
-        this.CallCoreAsync<GatewayPublicationApprovalResult>("gatewayApprovalRegister","system",request,cancellationToken,accessToken);
     private async Task<T> CallCoreAsync<T>(string operation,string database,object payload,CancellationToken cancellationToken,string? accessToken=null){
         var request=new RpcRequest(Guid.NewGuid(),operation,accessToken??this.Token,database,ManagementJson.Element(payload));
         var connection=await this.OpenForRequestAsync(cancellationToken);

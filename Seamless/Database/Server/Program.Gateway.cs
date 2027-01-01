@@ -50,7 +50,7 @@ public static partial class Program{
             var project=JsonSerializer.Deserialize<NativeQuerySourceProject>(await File.ReadAllTextAsync(path),json)??throw new InvalidDataException("Missing initial Native project: "+path);
             if(!host.Transactions.NativeQueries.Any(query=>query.ModuleId==project.ModuleId)){await host.Transactions.InstallNativeQueryAsync(project);}
         }
-        configuration.Endpoints.NativeAuthorization=protection?.BindNative(host,configurationDirectory);
+        configuration.Endpoints.NativeAuthorization=protection?.BindNative(host);
         if(protection is not null){
             if(!protectTds){configuration.Endpoints.TdsEnabled=false;}
             if(configuration.Endpoints.NativeAuthorization is null){configuration.Endpoints.NativeEnabled=false;}
@@ -73,13 +73,10 @@ public static partial class Program{
         var endpoints=new List<string>();if(configuration.Endpoints.TdsEnabled){endpoints.Add($"{tdsProtocol} localhost,{gateway.TdsPort}");}if(nativeAddress is not null){endpoints.Add($"{nativeProtocol} {new IPEndPoint(nativeAddress,gateway.NativePort)}");}
         Console.WriteLine("Gateway: "+string.Join("; ",endpoints));
         var completion=new TaskCompletionSource();ConsoleCancelEventHandler cancel=(_,arguments)=>{arguments.Cancel=true;completion.TrySetResult();};Console.CancelKeyPress+=cancel;
-        using var approvalCancellation=new CancellationTokenSource();
-        var approvalUpdates=protection?.WatchNativeApprovalsAsync(approvalCancellation.Token)??Task.CompletedTask;
         try{if(stop is null){await completion.Task;}else{while(!File.Exists(stop)&&!completion.Task.IsCompleted){await Task.WhenAny(completion.Task,Task.Delay(250));}}}
         finally{
             Console.CancelKeyPress-=cancel;
-            approvalCancellation.Cancel();
-            try{await approvalUpdates;}finally{await gateway.StopAsync();}
+            await gateway.StopAsync();
         }
     }
 

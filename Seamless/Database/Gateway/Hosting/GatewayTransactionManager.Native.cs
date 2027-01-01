@@ -6,50 +6,13 @@ using Seamless.Database.Gateway.Native;
 namespace Seamless.Database.Gateway.Hosting;
 
 public sealed record GatewayNativeQueryStatus(string ModuleId,NativeModuleManifest Manifest,string? Diagnostic);
-public sealed record GatewayNativePublicationSummary(string Database,string ModuleId,string QueryId,Guid GenerationId,bool IsReadOnly);
-public sealed record GatewayNativePublicationPage(Guid Version,IReadOnlyList<GatewayNativePublicationSummary> Items,bool HasMore);
 
 public sealed partial class GatewayTransactionManager{
     private GatewayNativeQueryStore? nativeStore;
     private readonly Dictionary<string,NativePublished> nativePublished=new(StringComparer.Ordinal);
-    private Guid nativeCatalogVersion=Guid.NewGuid();
     private long nextNativeSessionId;
     internal void ConfigureNativeQueries(GatewayNativeQueryStore store)=>this.nativeStore=store;
     public IReadOnlyList<GatewayNativeQueryStatus> NativeQueries{get{lock(this.gate){this.EnsureReady();return this.nativePublished.Select(static pair=>new GatewayNativeQueryStatus(pair.Key,pair.Value.Version.Manifest,pair.Value.Version.Diagnostic)).ToArray();}}}
-    /// <summary>許可対象DBだけに依存する現在の公開クエリを、名前順に上限付きで取得する。</summary>
-    public GatewayNativePublicationPage ListNativePublications(IReadOnlySet<string> databases,Guid version,string? afterModule,string? afterQuery,int pageSize,CancellationToken cancellationToken=default){
-        if(pageSize is <1 or >100){throw new ArgumentOutOfRangeException(nameof(pageSize));}
-        lock(this.gate){
-            this.EnsureReady();
-            cancellationToken.ThrowIfCancellationRequested();
-            var current=this.nativeCatalogVersion;
-            if(version!=Guid.Empty&&version!=current||databases.Count==0){return new(current,[],false);}
-            var items=new SortedSet<GatewayNativePublicationSummary>(Comparer<GatewayNativePublicationSummary>.Create(static (left,right)=>{
-                var order=string.CompareOrdinal(left.ModuleId,right.ModuleId);
-                if(order!=0){return order;}
-                return string.CompareOrdinal(left.QueryId,right.QueryId);
-            }));
-            foreach(var (module,published) in this.nativePublished){
-                cancellationToken.ThrowIfCancellationRequested();
-                var order=string.CompareOrdinal(module,afterModule);
-                if(order<0||string.IsNullOrWhiteSpace(module)||module.Length>1024||module.StartsWith('$')||published.Version.Artifact is not{} artifact||
-                    artifact.Dependencies.Count>1024||!artifact.Dependencies.All(dependency=>databases.Contains(dependency.Database))){continue;}
-                var generation=Guid.ParseExact(published.Version.Reference.Id,"N");
-                foreach(var query in published.Version.Manifest.Queries){
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if(string.IsNullOrWhiteSpace(query.Id)||query.Id.Length>1024||query.Database.Length>1024||
-                        order==0&&string.CompareOrdinal(query.Id,afterQuery)<=0||!databases.Contains(query.Database)){continue;}
-                    if(items.Count>pageSize&&items.Max is{} last){
-                        var compared=string.CompareOrdinal(module,last.ModuleId);
-                        if(compared>0||compared==0&&string.CompareOrdinal(query.Id,last.QueryId)>=0){continue;}
-                        items.Remove(last);
-                    }
-                    items.Add(new(query.Database,module,query.Id,generation,query.IsReadOnly));
-                }
-            }
-            return new(current,items.Take(pageSize).ToArray(),items.Count>pageSize);
-        }
-    }
     public Task InstallNativeQueryAsync(NativeQuerySourceProject source,CancellationToken cancellationToken=default)=>
         this.InstallNativeVersionAsync(source.ModuleId,source.Dependencies,session=>this.PrepareNativeVersionAsync(session,source,false),cancellationToken);
     /// <summary>共通ビルド済みのNative成果物を、依存DBと同じ取引で公開する。</summary>
@@ -113,8 +76,8 @@ public sealed partial class GatewayTransactionManager{
     }
     private void PublishNativeVersions(LogicalTransaction transaction){
         if(transaction.NativeChanges.Count==0){return;}
-        if(this.versioned is not null){lock(this.gate){foreach(var pair in transaction.NativeChanges){this.nativePublished.TryGetValue(pair.Key,out var previous);this.versioned.NativeVersions[pair.Value.Reference.Id]=pair.Value;this.nativePublished[pair.Key]=new(new(pair.Key,pair.Value.Reference,previous?.State.Current),pair.Value);}this.nativeCatalogVersion=Guid.NewGuid();}return;}
-        var retired=new List<GatewayNativeQueryVersion>();lock(this.gate){foreach(var pair in transaction.NativeChanges){this.nativePublished.TryGetValue(pair.Key,out var previous);if(previous is not null){retired.Add(previous.Version);}this.nativePublished[pair.Key]=new(new(pair.Key,pair.Value.Reference,previous?.State.Current),pair.Value);}this.nativeCatalogVersion=Guid.NewGuid();}
+        if(this.versioned is not null){lock(this.gate){foreach(var pair in transaction.NativeChanges){this.nativePublished.TryGetValue(pair.Key,out var previous);this.versioned.NativeVersions[pair.Value.Reference.Id]=pair.Value;this.nativePublished[pair.Key]=new(new(pair.Key,pair.Value.Reference,previous?.State.Current),pair.Value);}}return;}
+        var retired=new List<GatewayNativeQueryVersion>();lock(this.gate){foreach(var pair in transaction.NativeChanges){this.nativePublished.TryGetValue(pair.Key,out var previous);if(previous is not null){retired.Add(previous.Version);}this.nativePublished[pair.Key]=new(new(pair.Key,pair.Value.Reference,previous?.State.Current),pair.Value);}}
         foreach(var version in retired){version.Dispose();}
     }
     private void CloseNativeVersions(LogicalTransaction transaction,List<Exception> errors){

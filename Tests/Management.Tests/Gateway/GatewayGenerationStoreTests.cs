@@ -156,19 +156,10 @@ public sealed class GatewayGenerationStoreTests{
                 Assert.Contains("result contract",mismatch.Message);Assert.True(mismatch.IsRecoverable);
             }
             Assert.Equal(8,await Query());var first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;
-            var allowed=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"a","b"};
-            Assert.Empty(host.Transactions.ListNativePublications(new HashSet<string>{"a"},default,null,null,1).Items);
-            var beforeDdl=host.Transactions.ListNativePublications(allowed,default,null,null,1);
-            var oldGeneration=Assert.Single(beforeDdl.Items).GenerationId;
             Execute("ALTER TABLE dbo.Items ADD Extra bigint NULL");Assert.NotEqual(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
-            var stale=host.Transactions.ListNativePublications(allowed,beforeDdl.Version,"registered","n",1);
-            Assert.NotEqual(beforeDdl.Version,stale.Version);
-            Assert.Empty(stale.Items);
-            Assert.NotEqual(oldGeneration,Assert.Single(host.Transactions.ListNativePublications(allowed,default,null,null,1).Items).GenerationId);
             first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;Execute("CREATE TABLE b.dbo.Dependency(Id int PRIMARY KEY)");Assert.NotEqual(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
             first=Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256;Execute("BEGIN TRANSACTION; SAVE TRANSACTION point; ALTER TABLE dbo.Items DROP COLUMN N");Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);Execute("ROLLBACK TRANSACTION point; COMMIT TRANSACTION");Assert.Equal(first,Assert.Single(host.Transactions.NativeQueries).Manifest.AssemblySha256);Assert.Equal(8,await Query());
             Execute("BEGIN TRANSACTION; ALTER TABLE dbo.Items DROP COLUMN N; COMMIT TRANSACTION");Assert.Contains("CS1061",Assert.Single(host.Transactions.NativeQueries).Diagnostic);Assert.Contains("disabled",(await Assert.ThrowsAsync<NativeQueryException>(Query)).Message);
-            Assert.Empty(host.Transactions.ListNativePublications(allowed,default,null,null,1).Items);
             Execute("ALTER TABLE dbo.Items ADD N int NOT NULL DEFAULT(9)");Assert.Null(Assert.Single(host.Transactions.NativeQueries).Diagnostic);Assert.Equal(9,await Query());await server.StopAsync();host.Transactions.Checkpoint();
         }
         using(var host=await GatewayDatabaseHost.OpenAsync(root,compiler,options)){

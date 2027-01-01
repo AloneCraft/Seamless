@@ -53,11 +53,9 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     public ManagementServer(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,string? localUser,long? maximumBufferedRequestBytes):this(service,certificate,endpoint,localUser,maximumBufferedRequestBytes,null,null){}
     public ManagementServer(ManagementService service,X509Certificate2 certificate,IPEndPoint endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout):this(service,null,certificate,endpoint,localUser,maximumBufferedRequestBytes,maximumPendingWriteBytes,responseWriteTimeout){}
     internal static ManagementServer ForAuthorization(StoredAuthorization policy,Seamless.Authentication.OidcTokenVerifier tokens,X509Certificate2 certificate,IPEndPoint endpoint,
-        Func<GatewayPublicationRequest,Seamless.Security.AuthorizationLease,GatewayPublicationIdentity>? gatewayPublication=null,
-        Func<GatewayPublicationListRequest,Seamless.Security.AuthorizationLease,GatewayPublicationList>? gatewayPublications=null,
-        Func<GatewayPublicationApprovalRequest,Seamless.Security.AuthorizationLease,bool,GatewayPublicationApprovalResult>? gatewayApproval=null,bool gatewayApprovalRegistration=false,GatewayManagementCatalog? catalog=null,
+        GatewayManagementCatalog? catalog=null,
         Func<global::Seamless.Execution.ExecutionScope>? ownerPipeResources=null,ManagementStore? physicalStore=null,string? storageDirectory=null)=>
-        new(null,new ManagementAuthorizationApi(policy,tokens,gatewayPublication,gatewayPublications,gatewayApproval,gatewayApprovalRegistration){Catalog=catalog,PhysicalStore=physicalStore,PhysicalStorageDirectory=storageDirectory},
+        new(null,new ManagementAuthorizationApi(policy,tokens){Catalog=catalog,PhysicalStore=physicalStore,PhysicalStorageDirectory=storageDirectory},
             certificate,endpoint,null,4*1024*1024,4*1024*1024,TimeSpan.FromSeconds(15),
             ownerPipeResources is null?null:LocalOwnerIdentity.Capture(),ownerPipeResources:ownerPipeResources);
     private ManagementServer(ManagementService? service,ManagementAuthorizationApi? authorization,X509Certificate2? certificate,IPEndPoint? endpoint,string? localUser,long? maximumBufferedRequestBytes,long? maximumPendingWriteBytes,TimeSpan? responseWriteTimeout,LocalOwnerIdentity? localOwner=null,

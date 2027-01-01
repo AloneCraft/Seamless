@@ -164,7 +164,7 @@ internal sealed partial class GatewayProtection(ManagementStore store,StoredAuth
                 TemporaryDirectory=Path.Combine(store.Root,"temporary","ipc")
             });
         }
-        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),this.nativePublication,this.nativePublications,this.nativeApproval,settings.Native?.ManageApprovalFile==true,catalog,ownerResources,store,storageDirectory);
+        return ManagementServer.ForAuthorization(policy,tokens,certificate,new(address,endpoint.Port),catalog,ownerResources,store,storageDirectory);
     }
 
     public void Dispose(){
