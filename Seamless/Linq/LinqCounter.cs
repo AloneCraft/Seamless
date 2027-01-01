@@ -88,7 +88,6 @@ public sealed class LinqCounter {
     public IReadOnlyDictionary<string,long> EnumerableFallbackDetails => this.enumerableFallbackDetails;
 
     public void IncrementPhysicalMoveNext() => Interlocked.Increment(ref this.physicalMoveNext);
-    public void IncrementLogicalOperations() => Interlocked.Increment(ref this.logicalOperations);
     public void IncrementLogicalWhere() {
         Interlocked.Increment(ref this.logicalWhere);
         Interlocked.Increment(ref this.logicalOperations);
@@ -186,15 +185,6 @@ public sealed class LinqCounter {
             this.IncrementPhysicalDelegate();
         }
         return callback!.Invoke(arg1,arg2,arg3);
-    }
-    public T RecordLogicalDelegate<T>(T value) {
-        this.IncrementLogicalDelegate();
-        return value;
-    }
-    public T RecordPhysicalDelegate<T>(T value) {
-        this.IncrementLogicalDelegate();
-        this.IncrementPhysicalDelegate();
-        return value;
     }
 
     public void Reset() {

@@ -136,7 +136,6 @@ public sealed class MigrationTimingProbe{
             marks["BeforeConstraints"]=clock.ElapsedTicks;marks["AfterConstraints"]=clock.ElapsedTicks;
         }else{TypedMigration.Copy(before,after,CancellationToken.None,null,checkpoint:(phase,_)=>{if(phase is "BeforeCopy" or "BeforeConstraints" or "AfterConstraints"&&!marks.ContainsKey(phase)){marks[phase]=clock.ElapsedTicks;}});}
         clock.Stop();
-        var growth=Growth(after.Database);
         stage="verify";using(var read=after.Database.BeginReadSession()){
             var copied=((System.Collections.IEnumerable)CompiledFixtureCall.GetValue(after.Database.GetType().GetProperty("Rows")!,after.Database)!).Cast<object>().LongCount();
             if(variant is not ("scan" or "scanmem")){Assert.Equal(rows,copied);}
@@ -152,17 +151,9 @@ public sealed class MigrationTimingProbe{
         double Ms(long ticks)=>ticks*1000.0/Stopwatch.Frequency;
         var prepare=Ms(marks["BeforeCopy"]);var copy=Ms(marks["BeforeConstraints"]-marks["BeforeCopy"]);
         var complete=Ms(marks["AfterConstraints"]-marks["BeforeConstraints"]);var tail=Ms(clock.ElapsedTicks-marks["AfterConstraints"]);
-        var line=string.Join(",",variant,rows,seed.ElapsedMilliseconds,cold.ElapsedMilliseconds,warm.ElapsedMilliseconds,prepare.ToString("F1"),copy.ToString("F1"),complete.ToString("F1"),tail.ToString("F1"),clock.ElapsedMilliseconds,reopenMs,files.ElapsedMilliseconds,bytes,growth);
+        var line=string.Join(",",variant,rows,seed.ElapsedMilliseconds,cold.ElapsedMilliseconds,warm.ElapsedMilliseconds,prepare.ToString("F1"),copy.ToString("F1"),complete.ToString("F1"),tail.ToString("F1"),clock.ElapsedMilliseconds,reopenMs,files.ElapsedMilliseconds,bytes);
         report?.AppendLine(line);
         return line;
-    }
-
-    // 新しい側の共通ストアが記録した、索引などを広げる判断(部品ごとの最後の1件)。記録が無ければ「判断していない」。
-    private static string Growth(DatabaseContainer database){
-        var field=typeof(DatabaseContainer).GetField("sharedStore",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!;
-        if(CompiledFixtureCall.GetValue(field,database) is not Seamless.Execution.Store store){return "no-store";}
-        var events=store.GrowthDecisions.Values.Select(item=>item.Component+":"+item.Context.Resource+":"+item.Decision.Status+":"+item.Context.CurrentBytes+"->"+item.Decision.TargetBytes+":safe="+item.Context.IsSafePoint+":"+item.Decision.Reason).ToArray();
-        return events.Length==0?"none":string.Join(" | ",events).Replace(",",";");
     }
 
     private static long CopyDirectory(string source,string destination){

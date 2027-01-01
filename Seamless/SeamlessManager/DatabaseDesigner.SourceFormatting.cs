@@ -80,22 +80,8 @@ public static partial class DatabaseDesigner{
         return ReadSchemaSourceParts(definition,Compilation(definition),schemas,compile);
     }
 
-    internal static ObjectDefinitionPart[] ReadSchemaEditingParts(Definition definition,string schema)=>
-        ReadSchemaSourceParts(definition,Compilation(definition),[schema],null,originalParts:true).Parts;
-
-    internal static string? ReadSchemaAtSourcePosition(Definition definition,SourceFile file,int position){
-        var original=SourceNewLine.SourceOffset(file.Text,position);
-        if(original<0||original>=file.Text.Length){return null;}
-        var inspection=Compilation(definition);
-        foreach(var schema in Schemas(definition,Container(inspection,definition)).OrderByDescending(name=>name.Length)){
-            var (parts,_)=ReadSchemaSourceParts(definition,inspection,[schema],null,originalParts:true);
-            if(parts.Any(part=>part.Path==file.Path&&part.Start<=original&&original-part.Start<part.Length)){return schema;}
-        }
-        return null;
-    }
-
     private static (ObjectDefinitionPart[] Parts,string[] Missing) ReadSchemaSourceParts(Definition definition,CSharpCompilation inspection,string[] schemas,
-        Func<SourceSnapshot,CSharpCompilation>? compile,bool originalParts=false){
+        Func<SourceSnapshot,CSharpCompilation>? compile){
         var source=definition.Source;
         var container=Container(inspection,definition);
         var references=new List<SyntaxReference>();
@@ -118,12 +104,11 @@ public static partial class DatabaseDesigner{
             addedTables.TryAdd((classes[0].SyntaxTree.FilePath,classes[0].Span),owner.GetMembers().OfType<IPropertySymbol>().Where(IsGeneratedTable)
                 .Select(PropertyForDisplay).Select(text=>SyntaxFactory.ParseMemberDeclaration(text)).OfType<PropertyDeclarationSyntax>().ToArray());
         }
-        if((compile is not null||originalParts)&&references.Count>0){
+        if(compile is not null&&references.Count>0){
             references.AddRange(QueryMembers(inspection,container,schemas)
                 .Where(member=>schemas.Contains(member.Schema,StringComparer.Ordinal)&&paths.Contains(member.Syntax.SyntaxTree.FilePath))
                 .Select(member=>member.Syntax.SyntaxTree.GetReference(member.Syntax)));
         }
-        if(originalParts){return (ToDisplayParts(references),missing.ToArray());}
         if(compile is not null&&references.Count>0){
             var tablePaths=TableProperties(container,includeKeyless:true).Keys.Where(path=>
                 schemas.Any(schema=>path.StartsWith(schema+".",StringComparison.Ordinal))).ToArray();
@@ -451,15 +436,6 @@ public static partial class DatabaseDesigner{
                 tables.SelectMany(table=>table.ForeignKeys.Select(key=>key.ReferencedTable).Prepend(table.Path)).Distinct(StringComparer.Ordinal).ToArray());
     }
 
-    internal static (int Start,int Length)? ReadRelationshipPosition(string source,ForeignKeyDesign relationship){
-        var root=SyntaxFactory.ParseCompilationUnit(source);
-        var name=root.DescendantTokens().FirstOrDefault(token=>token.IsKind(SyntaxKind.StringLiteralToken)&&token.ValueText==relationship.Name);
-        if(name.RawKind!=0){return (name.SpanStart,name.Span.Length);}
-        var column=root.DescendantNodes().OfType<PropertyDeclarationSyntax>().FirstOrDefault(declaration=>
-            relationship.Columns.Contains(declaration.Identifier.ValueText,StringComparer.Ordinal)&&declaration.AttributeLists.Count>0);
-        return column is null?null:(column.SpanStart,column.Span.Length);
-    }
-
     private static ObjectDefinitionPart[] ToDisplayParts(IEnumerable<SyntaxReference> references)=>
         references.DistinctBy(reference=>(reference.SyntaxTree.FilePath,reference.Span)).Select(reference=>{
             var node=reference.GetSyntax();
@@ -498,75 +474,6 @@ public static partial class DatabaseDesigner{
         }
     }
 
-    internal sealed record QueryEditingFrame(string Prefix,string Body,string Suffix,string Opening,string Closing,int OpenEnd,int ClosingOffset){
-        internal bool PreservesFrame(string input,bool allowIncomplete=false){
-            var declaration=SyntaxFactory.ParseMemberDeclaration(this.Prefix+input+this.Suffix);
-            return declaration is not null&&(allowIncomplete||!declaration.ContainsDiagnostics)&&
-                QueryBodyTokens(declaration) is{} tokens&&!tokens.Open.IsMissing&&!tokens.Close.IsMissing
-                &&tokens.Open.Span.End==this.OpenEnd&&tokens.Close.SpanStart==this.Prefix.Length+input.Length+this.ClosingOffset;
-        }
-    }
-
-    internal static QueryEditingFrame? ReadQueryEditingFrame(SourceSnapshot source,ObjectDefinitionPart part,string display){
-        if(SourceEditor.IsRelationalPath(part.Path)){
-            var file=source.Files.Single(候補=>候補.Path==part.Path);
-            var parsed=global::Shared.Database.Generation.RelationalParser.Parse(file.Text);
-            var declaration=parsed.File.Declarations.FirstOrDefault(候補=>候補.Span.Start==part.Start&&候補.Span.Length==part.Length);
-            if(declaration is null){return null;}
-            var bodyStart=declaration.Body.Span.Start-part.Start;
-            var bodyEnd=bodyStart+declaration.Body.Span.Length;
-            if(bodyStart<0||bodyEnd>part.Text.Length){return null;}
-            return new(part.Text[..bodyStart],part.Text[bodyStart..bodyEnd],part.Text[bodyEnd..],part.Text[..bodyStart],part.Text[bodyEnd..],bodyStart,0);
-        }
-        if(QueryBodyTokens(SyntaxFactory.ParseMemberDeclaration(part.Text)) is not{} original
-            ||QueryBodyTokens(SyntaxFactory.ParseMemberDeclaration(display)) is not{} formatted){return null;}
-        var (start,end)=BodyTextBounds(part.Text,original.Open.Span.End,original.Close.SpanStart);
-        var (displayStart,displayEnd)=BodyTextBounds(display,formatted.Open.Span.End,formatted.Close.SpanStart);
-        var outer=ReadExtensionFrame(source,part);
-        var opening=display[..displayStart].TrimEnd();
-        var closing=display[displayEnd..].TrimStart('\r','\n').TrimEnd();
-        if(outer is{} extension){opening=extension.Opening+"\n"+opening;closing+="\n"+extension.Closing;}
-        return new(part.Text[..start],display[displayStart..displayEnd],part.Text[end..],opening,closing,
-            original.Open.Span.End,original.Close.SpanStart-end);
-    }
-
-    private static (int Start,int End) BodyTextBounds(string text,int start,int end){
-        var inner=text.AsSpan(start,end-start);
-        var firstBreak=inner.IndexOf('\n');
-        if(firstBreak>=0&&inner[..firstBreak].Trim().IsEmpty){start+=firstBreak+1;}
-        var remaining=text.AsSpan(start,end-start);
-        var lastBreak=remaining.LastIndexOf('\n');
-        if(lastBreak>=0&&remaining[(lastBreak+1)..].Trim().IsEmpty){
-            end=start+lastBreak;
-            if(end>start&&text[end-1]=='\r'){end--;}
-        }else if(remaining.Trim().IsEmpty){end=start;}
-        return(start,end);
-    }
-
-    private static (SyntaxToken Open,SyntaxToken Close)? QueryBodyTokens(MemberDeclarationSyntax? member){
-        var getter=(member as PropertyDeclarationSyntax)?.AccessorList?.Accessors.FirstOrDefault(accessor=>accessor.IsKind(SyntaxKind.GetAccessorDeclaration));
-        var block=(member as MethodDeclarationSyntax)?.Body??getter?.Body;
-        if(block is not null&&!block.OpenBraceToken.IsMissing&&!block.CloseBraceToken.IsMissing){return(block.OpenBraceToken,block.CloseBraceToken);}
-        var (expression,semicolon)=member switch{
-            MethodDeclarationSyntax method=>(method.ExpressionBody,method.SemicolonToken),
-            PropertyDeclarationSyntax{ExpressionBody:{} body,SemicolonToken:var end}=>(body,end),
-            _=>(getter?.ExpressionBody,getter?.SemicolonToken??default)
-        };
-        if(expression is null||semicolon.RawKind==0||semicolon.IsMissing){return null;}
-        return(expression.ArrowToken,semicolon);
-    }
-
-    internal static (string Opening,string Closing)? ReadExtensionFrame(SourceSnapshot source,ObjectDefinitionPart part){
-        var text=source.Files.Single(file=>file.Path==part.Path).Text;
-        var span=new TextSpan(part.Start,part.Length);
-        var root=SyntaxFactory.ParseCompilationUnit(text);
-        var declaration=root.FindNode(span,getInnermostNodeForTie:true);
-        if(declaration.FullSpan!=span||declaration.Parent is not ExtensionBlockDeclarationSyntax extension
-            ||extension.OpenBraceToken.IsMissing||extension.CloseBraceToken.IsMissing){return null;}
-        var indent=new string(' ',4*extension.Ancestors().Count(node=>node is NamespaceDeclarationSyntax or TypeDeclarationSyntax));
-        return(indent+text[extension.SpanStart..extension.OpenBraceToken.SpanStart].TrimEnd()+"{",indent+extension.CloseBraceToken.Text);
-    }
-
     internal static int ObjectPartFirstLine(SourceSnapshot source,ObjectDefinitionPart part,bool includeExtension){
         var text=source.Files.Single(file=>file.Path==part.Path).Text;
         var span=new TextSpan(part.Start,part.Length);
@@ -577,28 +484,6 @@ public static partial class DatabaseDesigner{
             if(includeExtension&&node.Parent is ExtensionBlockDeclarationSyntax extension){start=extension.SpanStart;}
         }
         return SourceText.From(text).Lines.GetLineFromPosition(start).LineNumber+1;
-    }
-
-    // ファイルの構造を使い、部分宣言だけを切り出しても名前空間やextensionの字下げを保つ。
-    internal static string FormatObjectPart(SourceSnapshot source,ObjectDefinitionPart part){
-        var text=source.Files.Single(file=>file.Path==part.Path).Text;
-        var formatted=FormatCompactSource(text);
-        return LocateFormattedPart(text,formatted,part).Text;
-    }
-
-    internal static ObjectDefinitionPart LocateFormattedPart(string text,string formatted,ObjectDefinitionPart part){
-        if(formatted==text){return part;}
-        var span=new TextSpan(part.Start,part.Length);
-        var root=SyntaxFactory.ParseCompilationUnit(text);
-        var declaration=root.FindNode(span,getInnermostNodeForTie:true);
-        if(declaration is not MemberDeclarationSyntax||declaration.FullSpan!=span){return part;}
-        var positions=new Stack<int>();
-        for(var node=declaration;node.Parent is{} parent;node=parent){
-            positions.Push(parent.ChildNodes().TakeWhile(child=>child.FullSpan!=node.FullSpan||child.RawKind!=node.RawKind).Count());
-        }
-        SyntaxNode result=SyntaxFactory.ParseCompilationUnit(formatted);
-        foreach(var position in positions){result=result.ChildNodes().ElementAt(position);}
-        return part with{Start=result.FullSpan.Start,Length=result.FullSpan.Length,Text=result.ToFullString()};
     }
 
     internal static int[] FormattedPositions(string original,string formatted,int[] positions){

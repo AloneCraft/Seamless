@@ -62,8 +62,7 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
                         samples.Add(sample);
                     }
                 }finally{
-                    try{if(sampleIndex>=0){transitions+=this.RecordGrowth(store,id,sampleIndex);}}
-                    finally{store.Dispose();}
+                    store.Dispose();
                 }
             }
             var parameters=new ProfileParameters(request.ExplicitSettings,effective!,resolution!.ProfileID??resolution.Applied.ToString(),resolution.Reason,resolution.ProfileVersion,resolution.EvidenceRunIDs,request.Profile.ToString(),resolution.Settings,ProfileEvidence.Current);
@@ -84,7 +83,7 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
         diskBytes=0;
         var before=current.Current;
         var after=before with{InitialCapacity=before.InitialCapacity!.Value*2};
-        var timer=Stopwatch.StartNew();var source=Digest(current.Data);var applied=false;var reason="Measured boundary rebuild";var targetDigest="";ScalableStore? replacement=null;double growthElapsed=0;
+        var timer=Stopwatch.StartNew();var source=Digest(current.Data);var applied=false;var reason="Measured boundary rebuild";var targetDigest="";ScalableStore? replacement=null;
         try{
             SystemResources.Check(true);
             replacement=new(request,environment,after,current.Owner.Budget.Parent);
@@ -97,24 +96,14 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
             diskBytes=checked(current.Owner.Budget.PeakTemporaryStorageBytes+replacement.Owner.Budget.PeakTemporaryStorageBytes);
             if(source!=targetDigest){throw new InvalidDataException("Reconfiguration lost or duplicated data.");}
             var previous=current;current=replacement;replacement=null;applied=true;
-            try{growthElapsed=this.RecordGrowth(previous,run,interval);}finally{previous.Dispose();}
+            previous.Dispose();
         }catch(OperationCanceledException){throw;}
         catch(Exception exception){reason=exception.GetType().Name+": "+exception.Message;}
         finally{
             replacement?.Dispose();timer.Stop();
             repository.SaveChange(new(Guid.NewGuid().ToString("N"),run,interval,JsonSerializer.Serialize(before),JsonSerializer.Serialize(after),reason,applied,timer.Elapsed.TotalNanoseconds,source,targetDigest,DateTimeOffset.UtcNow));
         }
-        return timer.Elapsed.TotalNanoseconds+growthElapsed;
-    }
-    private double RecordGrowth(ScalableStore store,string run,int interval){
-        double elapsed=0;
-        foreach(var change in store.Owner.GrowthEvents){
-            var before=JsonSerializer.Serialize(new{change.Component,change.Context.Resource,Bytes=change.Context.CurrentBytes});
-            var after=JsonSerializer.Serialize(new{change.Component,change.Context.Resource,Bytes=change.Decision.TargetBytes});
-            repository.SaveChange(new(Guid.NewGuid().ToString("N"),run,interval,before,after,change.Decision.Reason,true,change.ElapsedNanoseconds,"","",change.RecordedAt));
-            elapsed+=change.ElapsedNanoseconds??0;
-        }
-        return elapsed;
+        return timer.Elapsed.TotalNanoseconds;
     }
     private static string Execute(ScalableData data,ScalableRequest request,CancellationToken cancellationToken,global::Seamless.Execution.Store owner,out long diskBytes,ContentDigest content){
         if(request.ActualImplementation!=ScalableImplementation.Native){return ScalableLinq.Execute(data,request,owner,cancellationToken,out diskBytes,content);}

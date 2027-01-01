@@ -43,8 +43,6 @@ public sealed class Store:IDisposable{
     private bool disposed;
     private ExecutionScope? parentOwner;
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string,ProfileResolution> profiles=new(StringComparer.Ordinal);
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string,Growth.Event> growthDecisions=new(StringComparer.Ordinal);
-    private readonly System.Collections.Concurrent.ConcurrentQueue<Growth.Event> growthEvents=new();
     private Store(StoreKind kind,string? directoryPath,StoreLimits? limits,FileStream? lockStream,Manifest? manifest,StoreOptions? options=null,ResourceBudget? parentBudget=null,string? readingFrom=null){
         this.Kind=kind;
         this.directoryPath=directoryPath;
@@ -253,8 +251,6 @@ public sealed class Store:IDisposable{
     }
     public StoreOptions Options{get;}
     public IReadOnlyDictionary<string,ProfileResolution> ResolvedProfiles=>new Dictionary<string,ProfileResolution>(this.profiles,StringComparer.Ordinal);
-    public IReadOnlyList<Growth.Event> GrowthEvents=>this.growthEvents.ToArray();
-    public IReadOnlyDictionary<string,Growth.Event> GrowthDecisions=>new Dictionary<string,Growth.Event>(this.growthDecisions,StringComparer.Ordinal);
     public ProfileResolution ResolveProfile(string component,string backend,string elementType,long expectedCount=0,ProfileSettings? explicitSettings=null,Growth.Policy? explicitGrowth=null,string io="BackendDefault"){
         ArgumentException.ThrowIfNullOrWhiteSpace(component);
         var resolution=ProfileResolver.Resolve(this.Options.Profile,
@@ -270,19 +266,7 @@ public sealed class Store:IDisposable{
         }
         return this.Options.Growth;
     }
-    public ProfileSettings GetCurrentSettings(string component){
-        var settings=this.profiles[component].Settings;
-        foreach(var entry in this.growthEvents.Where(entry=>entry.Component==component||entry.Component==component+".log")){
-            if(entry.Context.Resource==Growth.Resource.Index){settings=settings with{IndexBytes=entry.Decision.TargetBytes};}
-            if(entry.Context.Resource==Growth.Resource.LogMemory){settings=settings with{LogMemoryBytes=entry.Decision.TargetBytes};}
-        }
-        return settings;
-    }
-    public void RecordGrowthDecision(string component,Growth.Context context,Growth.Decision decision,double? elapsedNanoseconds=null){
-        var entry=new Growth.Event(component,DateTimeOffset.UtcNow,context,decision,elapsedNanoseconds);
-        this.growthDecisions[component]=entry;
-        if(decision.Status==Growth.Status.Grow){this.growthEvents.Enqueue(entry);}
-    }
+    public ProfileSettings GetCurrentSettings(string component)=>this.profiles[component].Settings;
     public StoreKind Kind{get;}
     /// <summary>ストアのフォルダ。メモリストアでは null。</summary>
     public string? DirectoryPath=>this.directoryPath;

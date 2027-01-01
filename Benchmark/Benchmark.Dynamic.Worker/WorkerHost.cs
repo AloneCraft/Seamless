@@ -137,7 +137,7 @@ public sealed class DynamicWorkerExecutionRunner:IWorkerExecutionRunner{
             }else{
                 パラメーターJSON="{}";拡張JSON="{}";
             }
-            設定変更JSON=JsonSerializer.Serialize(WorkerStorage.Changes(Fixture,要求.RunId,QueryIndex));
+            設定変更JSON="[]";
             var 検証=DynamicQueryValidator.Validate(Loaded,Fixture.Primary,Fixture.Secondary,検証対象,Query.ExpectExceptions,キャンセルToken);
             var 結果一覧=検証.Results;
             var 例外一覧=検証.Exceptions;

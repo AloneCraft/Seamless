@@ -22,8 +22,6 @@ public static class OptimizationTraceReader{
     };
     private static readonly HashSet<string> KnownPhases=new(StringComparer.Ordinal){"AlgebraicRewriter","OptimizeVisitor","ProjectionMergeVisitor","NormalizeStages","SemanticPlan"};
 
-    internal static bool IsExpressionChange(PlanOptimizationEvent item)=>item.Changed==true&&item.Phase!="SemanticPlan";
-
     internal static ExecutionPlanDocument? StageProfile(JsonElement trace,QueryOptimizationStage stage){
         if(trace.ValueKind!=JsonValueKind.Object||!trace.TryGetProperty("StageProfiles",out var profiles)||profiles.ValueKind!=JsonValueKind.Object
             ||!profiles.TryGetProperty(stage.ToString(),out var plan)||plan.ValueKind!=JsonValueKind.Object){return null;}
