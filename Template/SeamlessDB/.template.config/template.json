@@ -34,7 +34,9 @@
   "sources": [
     {
       "modifiers": [
-        { "condition": "(sample)", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] }
+        { "condition": "(sample != \"none\")", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] },
+        { "condition": "(sample != \"edgecase\")", "exclude": ["SeamlessDbApp.Schema/EdgeCase.cs", "SeamlessDbApp.Schema/EdgeCase.Seed.cs"] },
+        { "condition": "(sample != \"enterprise\")", "exclude": ["SeamlessDbApp.Schema/Enterprise.cs", "SeamlessDbApp.Schema/Enterprise.Seed.cs"] }
       ],
       "exclude": [
         "**/[Bb]in/**",
@@ -49,10 +51,16 @@
   "symbols": {
     "sample": {
       "type": "parameter",
-      "datatype": "bool",
-      "defaultValue": "false",
-      "displayName": "【見本】商品の表と操作の例を入れる",
-      "description": "まず試すときの見本です。入れなければ、表のない空の構成を作ります (SQL Server、PostgreSQL、MySQL、Oracle からの取り込みもできます)。"
+      "datatype": "choice",
+      "defaultValue": "none",
+      "displayName": "【見本】表と操作の例を入れる",
+      "description": "まず試すときの見本です。なしにすると、表のない空の構成を作ります (SQL Server、PostgreSQL、MySQL、Oracle からの取り込みもできます)。",
+      "choices": [
+        { "choice": "none", "displayName": "なし", "description": "表のない空の構成" },
+        { "choice": "item", "displayName": "商品の表", "description": "表1つと、読み書きの操作" },
+        { "choice": "edgecase", "displayName": "限界を試す見本", "description": "複合キーや外部キーの端の形を含む表。各表6行入り" },
+        { "choice": "enterprise", "displayName": "実用を模した見本", "description": "製造、受注、会計などの表。各表6行入り" }
+      ]
     },
     "projectIdentifier": {
       "type": "derived",

@@ -67,13 +67,14 @@ public sealed class NativeCatalog{
             public static partial class Sales{
             [Procedure][SqlName("count orders")]public static int CountOrders(this Db.Readers.Sales.IReader q,IProcedureExecution sql,string? name)=>q.Orders.Count;
             [Procedure]public static int AddOrder(this Db.ISalesTransaction t,int id)=>throw new System.InvalidOperationException();
+            [Procedure]public static System.Collections.Generic.List<string?>? Pick(this Db.Readers.Sales.IReader q,IProcedureExecution sql,int[] ids,int? max)=>throw new System.InvalidOperationException();
             }}}
             """;
         NativeWorkflow.Publish(service,user,new("db","Native",DefinitionKind.Database,"Model.Db","",new("1",[new("schema.cs",text)],[])));
         var request=new CatalogRequest("db:db");
-        Assert.Equal([("","AddRow","AddRow"),("","CountRows","CountRows"),("Sales","AddOrder","Sales.AddOrder"),("Sales","count orders","Sales.CountOrders")],
+        Assert.Equal([("","AddRow","AddRow"),("","CountRows","CountRows"),("Sales","AddOrder","Sales.AddOrder"),("Sales","count orders","Sales.CountOrders"),("Sales","Pick","Sales.Pick")],
             service.Objects(user,request with{Kind="StoredProcedure"}).Items.Select(static item=>(item.Schema,item.Name,item.Id)).Order());
-        Assert.Equal(["Sales.AddOrder","Sales.CountOrders"],service.Objects(user,request with{Schema="Sales"}).Items.Where(static item=>item.Kind=="StoredProcedure").Select(static item=>item.Id).Order(StringComparer.Ordinal));
+        Assert.Equal(["Sales.AddOrder","Sales.CountOrders","Sales.Pick"],service.Objects(user,request with{Schema="Sales"}).Items.Where(static item=>item.Kind=="StoredProcedure").Select(static item=>item.Id).Order(StringComparer.Ordinal));
         var read=service.ObjectDetails(user,request with{ObjectId="CountRows"});
         Assert.Equal([("minimum","System.Int32")],read.Parameters.Select(static item=>(item.Name,item.Type)));
         Assert.Equal("System.Int32",read.ReturnType);
@@ -86,6 +87,18 @@ public sealed class NativeCatalog{
         Assert.Contains("q.Orders.Count",imported.ViewSource!.OriginalCSharp,StringComparison.Ordinal);
         // 関数の一覧と、クエリから呼べる物には混ぜない。
         Assert.Equal(["Total"],service.Functions(user,request).Items.Select(static item=>item.Name));
+        // 一覧にも、引数と戻り値の型を載せる。戻り値がなければ載せない。
+        var listed=service.Objects(user,request with{Kind="StoredProcedure"}).Items.ToDictionary(static item=>item.Id);
+        Assert.Equal(("minimum","System.Int32"),listed["CountRows"].Parameters!.Select(static item=>(item.Name,item.Type)).Single());
+        Assert.Equal("System.Int32",listed["CountRows"].ReturnType);
+        Assert.Null(listed["AddRow"].ReturnType);
+        Assert.True(Assert.Single(listed["Sales.CountOrders"].Parameters!).IsNullable);
+        Assert.Equal("System.Collections.Generic.List<System.String?>?",listed["Sales.Pick"].ReturnType);
+        // 関数も戻り値の型を載せる。C# のソースから読む一覧も同じ。
+        var total=Assert.Single(service.Objects(user,request with{Kind="ScalarFunction"}).Items);
+        Assert.Equal("System.Int32",total.ReturnType);
+        Assert.Equal("int",Seamless.Management.DatabaseDesigner.Objects(new("db","Native",DefinitionKind.Database,"Model.Db","",new("1",[new("schema.cs",text)],[]))).Single(static item=>item.Name=="Total").ReturnType);
+        Assert.Equal([("System.Int32[]",false),("System.Int32?",true)],listed["Sales.Pick"].Parameters!.Select(static item=>(item.Type,item.IsNullable)));
         Assert.Equal("NotFound",(await Assert.ThrowsAsync<ManagementException>(async()=>await service.ExecuteObjectAsync(user,new("Native","CountRows",[ManagementJson.Element(5)],100,1)))).Code);
         // 見るだけの利用者と、公開情報だけを読む入口には、本文を渡さない。
         Assert.Null(service.PublishedObjectDetails(user,request with{ObjectId="CountRows"}).ViewSource);

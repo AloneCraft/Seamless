@@ -83,31 +83,6 @@
       {
         "command": "seamless.exportDatabase",
         "title": "SeamlessDB: 外部 DB へ書き出す"
-      },
-      {
-        "command": "seamless.open",
-        "title": "SeamlessDB: 開く"
-      },
-      {
-        "command": "seamless.openSource",
-        "title": "SeamlessDB: ソースを開く"
-      },
-      {
-        "command": "seamless.openDefinition",
-        "title": "定義を開く",
-        "icon": "$(go-to-file)"
-      }
-    ],
-    "keybindings": [
-      {
-        "key": "enter",
-        "command": "seamless.openSelectedDefinition",
-        "when": "focusedView == seamlessDbExplorer && listFocus && !inputFocus && seamless.schemaSelected"
-      },
-      {
-        "key": "f2",
-        "command": "seamless.renameSelectedDefinition",
-        "when": "focusedView == seamlessDbExplorer && listFocus && !inputFocus && seamless.schemaSelected"
       }
     ],
     "viewsContainers": {
@@ -124,7 +99,8 @@
         {
           "id": "seamlessDbExplorer",
           "name": "SeamlessDB エクスプローラー",
-          "when": "!seamless.isRemoteWorkspace"
+          "when": "!seamless.isRemoteWorkspace",
+          "type": "webview"
         }
       ]
     },
@@ -139,48 +115,6 @@
           "command": "seamless.refreshExplorer",
           "when": "view == seamlessDbExplorer",
           "group": "navigation"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "seamless.openApp",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
-          "group": "inline"
-        },
-        {
-          "command": "seamless.importSchema",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
-          "group": "transfer@1"
-        },
-        {
-          "command": "seamless.restoreBackup",
-          "when": "view == seamlessDbExplorer && viewItem == seamlessSolution",
-          "group": "transfer@2"
-        },
-        {
-          "command": "seamless.newQuery",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
-          "group": "inline"
-        },
-        {
-          "command": "seamless.showBackups",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
-          "group": "backup"
-        },
-        {
-          "command": "seamless.exportDatabase",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamlessTarget-/",
-          "group": "transfer"
-        },
-        {
-          "command": "seamless.openDefinition",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object|Column)$/",
-          "group": "inline"
-        },
-        {
-          "command": "seamless.openDefinition",
-          "when": "view == seamlessDbExplorer && viewItem =~ /^seamless(Table|Object|Column)$/",
-          "group": "source"
         }
       ],
       "editor/context": [
@@ -198,18 +132,6 @@
         {
           "command": "seamless.runSelectionQuery",
           "when": "!seamless.isRemoteWorkspace && editorIsOpen"
-        },
-        {
-          "command": "seamless.open",
-          "when": "false"
-        },
-        {
-          "command": "seamless.openSource",
-          "when": "false"
-        },
-        {
-          "command": "seamless.openDefinition",
-          "when": "false"
         },
         {
           "command": "seamless.openSolutionFolder",
@@ -253,13 +175,6 @@
         "editor.tabSize": 4,
         "editor.detectIndentation": false
       }
-    },
-    "viewsWelcome": [
-      {
-        "view": "seamlessDbExplorer",
-        "when": "seamless.hasNoDatabaseProject",
-        "contents": "SeamlessDB のソリューションが開かれていません。\n[新しく作る](command:seamless.newSolution)\n[フォルダーを開く](command:seamless.browseSolution)\nソリューション (.slnx) のあるフォルダーを開くと、ここに DB が出ます。"
-      }
-    ]
+    }
   }
 }

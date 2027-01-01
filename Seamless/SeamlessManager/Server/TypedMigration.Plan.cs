@@ -135,7 +135,7 @@ internal static partial class TypedMigration{
         Nullable.GetUnderlyingType(property.PropertyType) is not null
         ||!property.PropertyType.IsValueType&&context.Create(property).ReadState!=NullabilityState.NotNull;
     // 生成した行の Key(キーの型そのもの)は列ではない。
-    private static Dictionary<string,PropertyInfo> Fields(DatabaseTableDeclaration table){
+    internal static Dictionary<string,PropertyInfo> Fields(DatabaseTableDeclaration table){
         var rowType=table.Property.PropertyType.GenericTypeArguments[^1];
         return rowType.GetProperties(BindingFlags.Public|BindingFlags.Instance).Where(field=>field.GetIndexParameters().Length==0&&!(field.Name=="Key"&&GeneratedRecordShape.IsDeclaredRecord(rowType))).ToDictionary(field=>field.Name,StringComparer.Ordinal);
     }

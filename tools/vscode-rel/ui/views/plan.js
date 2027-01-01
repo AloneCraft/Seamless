@@ -5,6 +5,7 @@ import { までの件数, ミリ秒 } from '../layout.js';
 import { 種類, 方式, 状態, 理由, 校正項目, 根拠, 単位, 段階名, 段階キー, 層名, 結果名, 資源の範囲, 欠測の状態, 値の根拠, 記録の保存, 診断を文に, 文にする } from '../words.js';
 import { IDE } from '../host.js';
 import { 実行結果 } from './data.js';
+import { 覚えた値, 覚える } from '../settings.js';
 
 export const 小数 = 値 => typeof 値 === 'number' ? 値.toLocaleString('ja-JP', { maximumFractionDigits: 3 }) : '';
 const 短い型 = 文 => 文?.replaceAll('global::', '') ?? '';
@@ -95,8 +96,13 @@ function 段階を比べる(段々) {
         const 一つ = (題, 図, 注目) => 要素('div', {}, 要素('h3', {}, 題), 探せる図(段階図(図, {}, 注目)));
         入れ替え(下, 比べる ? 要素('div.横並び', {}, 一つ(前.題, 前.値.図), 一つ(段々[番号].題, 絵, 増えた節(前.値.図, 絵))) : 絵 && 探せる図(段階図(絵)), 折り('この段階の C#', C, !絵));
     };
-    選択.onchange = 並べる.onchange = 出す;
+    選択.onchange = 出す;
+    並べる.onchange = () => { 覚える('前の段階と並べる', 並べる.checked); 出す(); };
     出す();
+    覚えた値('前の段階と並べる', false).then(値 => {
+        並べる.checked = 値;
+        出す();
+    });
     return 要素('div', {}, 要素('div.道具', {}, 要素('label', {}, '最適化の段階 ', 選択), 欄), 下);
 }
 /** 前の段階に同じ種類と名前の処理が残っていない節。段階ごとに id が変わるので、id では比べない。 */

@@ -37,6 +37,9 @@ public sealed record CatalogSchema(string Name);
 public sealed record CatalogObject(string Id,string Name,string Schema,string Kind,string RecordType,string? KeyType=null){
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalogField[]? Parameters{get;init;}
+    /// <summary>関数と手続きの戻り値の型。一覧に引数と並べて出す。戻り値がないか、型が分からなければ null。</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReturnType{get;init;}
     internal (string Path,int Start,int Length)? SourceDeclaration{get;init;}
     /// <summary>
     /// 関係の世界の物かを表す。表(Kind が Table)では宣言が Relation(集合代入)か、ビュー・関数では関係代数言語(.rel)から訳した物か(目印 RelationalDefinitionAttribute)。

@@ -87,6 +87,7 @@ internal static class NativeCatalog{
                     relational=type.GetNestedTypes(BindingFlags.Public|BindingFlags.NonPublic).Any(nested=>nested.GetProperty(memberName,BindingFlags.Public|BindingFlags.NonPublic|BindingFlags.Instance|BindingFlags.Static|BindingFlags.DeclaredOnly)?.IsDefined(typeof(RelationalDefinitionAttribute),false)==true);
                 }
                 var descriptor=new CatalogObject(id,memberName,schema,kind,Display(record),null){UsesRelation=relational};
+                if(kind is "ScalarFunction" or "TableFunction"){descriptor=descriptor with{ReturnType=Signature(method.ReturnParameter,new NullabilityInfoContext().Create(method.ReturnParameter))};}
                 yield return new(new(descriptor,kind=="ScalarFunction"?[]:Fields(record),[],parameters.Skip(1).Select(parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray(),kind=="View"?null:Display(record),catalogSource,[]),method,rows?.AllowsDuplicates==true);
             }
         }
@@ -100,12 +101,15 @@ internal static class NativeCatalog{
             var location=declaration?.Locations.FirstOrDefault(static item=>item.IsInSource);
             var catalogSource=new CatalogSource(version?.Definition.Id??"",version?.Version??0,version?.ArtifactHash??"",location?.SourceTree?.FilePath,location?.SourceSpan.Start??0,location?.SourceSpan.Length??0,location is not null);
             string? returned=null;
-            if(method.ReturnType!=typeof(void)){returned=Display(method.ReturnType);}
+            var nullability=new NullabilityInfoContext();
+            if(method.ReturnType!=typeof(void)){returned=Signature(method.ReturnParameter,nullability.Create(method.ReturnParameter));}
             CatalogViewSource? text=null;
             if(declaration?.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is{} syntax){text=new(syntax.ToString(),null,null);}
             // 結果や取引を受け渡すための引数は、呼び出す側が渡す値ではない。
             var arguments=parameters.Skip(1).Where(static parameter=>!typeof(IProcedureOutput).IsAssignableFrom(parameter.ParameterType)&&!typeof(ISqlProcedureOutput).IsAssignableFrom(parameter.ParameterType))
-                .Select(static parameter=>new CatalogField(parameter.Name??"",Display(parameter.ParameterType))).ToArray();
+                .Select(parameter=>new CatalogField(parameter.Name??"",Signature(parameter,nullability.Create(parameter))){
+                    IsNullable=Nullable.GetUnderlyingType(parameter.ParameterType) is not null||!parameter.ParameterType.IsValueType&&nullability.Create(parameter).ReadState==NullabilityState.Nullable
+                }).ToArray();
             return new(new(new CatalogObject(prefix+method.Name,DatabaseNames.Of(method),prefix.TrimEnd('.'),"StoredProcedure",""),[],[],arguments,returned,catalogSource,[]){ViewSource=text});
         }
     }
@@ -162,4 +166,19 @@ internal static class NativeCatalog{
         };
     }
     private static string Display(Type type)=>type.FullName??type.ToString();
+    // 一覧にそのまま出す型は、C# の書き方にする。名前空間は画面の側で落とす。
+    private static string Signature(ParameterInfo parameter,System.Reflection.NullabilityInfo nullability){
+        var type=parameter.ParameterType;
+        if(!type.IsByRef){return Written(type,nullability);}
+        return (parameter.IsOut?"out ":"ref ")+Written(type.GetElementType()!,nullability);
+        static string Written(Type type,System.Reflection.NullabilityInfo? nullability){
+            if(Nullable.GetUnderlyingType(type) is{} value){return Written(value,null)+"?";}
+            var mark=!type.IsValueType&&nullability?.ReadState==NullabilityState.Nullable?"?":"";
+            if(type.IsArray){return Written(type.GetElementType()!,nullability?.ElementType)+"[]"+mark;}
+            if(!type.IsGenericType){return Display(type).Replace('+','.')+mark;}
+            var name=Display(type.GetGenericTypeDefinition()).Replace('+','.');
+            var arguments=type.GetGenericArguments().Select((argument,index)=>Written(argument,nullability?.GenericTypeArguments.ElementAtOrDefault(index)));
+            return name[..name.IndexOf('`')]+"<"+string.Join(", ",arguments)+">"+mark;
+        }
+    }
 }

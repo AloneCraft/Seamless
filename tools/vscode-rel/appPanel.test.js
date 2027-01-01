@@ -71,7 +71,8 @@ test('復旧用の確認ファイルは、同じ名前のファイルを上書�
 test('画面の読み込み先と CSP を Webview 用に書き換える', () => {
     const webview = { cspSource: 'https://webview', asWebviewUri: uri => 'https://webview/' + uri };
     const html = renderHtml(webview, 'ui', fs.readFileSync(path.join(__dirname, 'ui', 'index.html'), 'utf8'), (root, name) => root + '/' + name);
-    assert.match(html, /default-src 'none'; style-src https:\/\/webview; script-src https:\/\/webview;/);
+    assert.match(html, /default-src 'none'; style-src https:\/\/webview 'unsafe-inline'; script-src https:\/\/webview;/);
+    assert.match(html, /font-src https:\/\/webview/);
     assert.match(html, /href="https:\/\/webview\/ui\/app\.css"/);
     assert.match(html, /src="https:\/\/webview\/ui\/app\.js"/);
     assert.doesNotMatch(html, /'self'/);
@@ -156,6 +157,38 @@ test('未保存のソースを送り、C# と .rel を一つの履歴で変更�
     documents[1].getText = () => 'changed';
     await assert.rejects(bridge.schemaBuffers(send, { revision: '1' }), /ソースが変わりました/);
     assert.equal(calls.length, 1);
+});
+test('記録ファイルを新しく作り、Server の参照も一つの履歴で直す。ソリューションの外は直さない', async t => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-rename-'));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    for (const role of ['Schema', 'Server', 'Other']) {
+        fs.mkdirSync(path.join(root, 'Test.' + role));
+        fs.writeFileSync(path.join(root, 'Test.' + role, 'Test.' + role + '.csproj'), '');
+        fs.writeFileSync(path.join(root, 'Test.' + role, 'Program.cs'), 'a Old b');
+    }
+    const document = (role, dirty) => ({ uri: { scheme: 'file', fsPath: path.join(root, 'Test.' + role, 'Program.cs') }, isDirty: dirty, positionAt: n => n, getText: () => 'a Old b' });
+    const documents = [document('Server', true)];
+    const applied = [];
+    const { bridge } = create(() => {}, {}, root);
+    Object.assign(bridge.vscode, {
+        Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+        Position: class { },
+        WorkspaceEdit: class {
+            changes = [];
+            replace(uri, range, value) { this.changes.push(['直す', path.relative(root, uri.fsPath), value]); }
+            createFile(uri) { this.changes.push(['作る', path.relative(root, uri.fsPath)]); }
+            insert(uri, position, value) { this.changes.push(['書く', path.relative(root, uri.fsPath), value]); }
+        },
+        workspace: { textDocuments: documents, openTextDocument: uri => documents.find(doc => doc.uri.fsPath === uri.fsPath), applyEdit: edit => { applied.push(...edit.changes); return true; } }
+    });
+    const record = { path: '名前の変更の記録.cs', before: null, after: 'x' };
+    const answer = changes => async (method, params) => {
+        assert.equal(params.documents['../Test.Server/Program.cs'], 'a Old b');
+        return { diagram: { revision: '2' }, changes };
+    };
+    await bridge.schemaBuffers(answer([record, { path: '../Test.Server/Program.cs', before: 'a Old b', after: 'a New b' }]), { revision: '1' });
+    assert.deepEqual(applied, [['作る', path.join('Test.Schema', record.path)], ['書く', path.join('Test.Schema', record.path), 'x'], ['直す', path.join('Test.Server', 'Program.cs'), 'New']]);
+    await assert.rejects(bridge.schemaBuffers(answer([{ path: '../Test.Other/Program.cs', before: 'a Old b', after: 'a New b' }]), { revision: '1' }), /外は編集できません/);
 });
 test('クエリを言語に合わせた未保存のエディターへ開き、既存ファイルを変更しない', async () => {
     const shown = [];
@@ -369,4 +402,12 @@ test('同一 .rel 内の改名では入力済みの宣言に触れず、参照�
     };
     const proposal = await bridge.proposeRename(send, original, doc, 'List.rel', { 'List.rel': after });
     assert.deepEqual(proposal.preview.changes, [{ path: 'List.rel', before: after, after: after.replace('商品', '製品') }]);
+});
+test('画面の切り替えは利用者の保存領域に残し、次に開いた画面へ返す', async () => {
+    const { 画面の設定 } = require('./appPanel');
+    const stored = {};
+    const state = { get: key => stored[key], update: async (key, value) => { stored[key] = value; } };
+    await 画面の設定(state).remember({ name: '関係のある表だけ', value: true });
+    await 画面の設定(state).remember({ name: '自動整列の対象', value: 2 });
+    assert.deepEqual(画面の設定(state).recall(), { 関係のある表だけ: true, 自動整列の対象: 2 });
 });

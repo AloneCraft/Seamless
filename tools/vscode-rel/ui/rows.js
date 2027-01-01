@@ -1,3 +1,4 @@
+import { 画面の履歴 } from './history.js';
 // 表の値の読み書き。画面を使わないので、単体で試験できる。
 const 文字の型 = /^(string|char|SqlString|.*(VarChar|NVarChar|FixedString|Char|Text)\b.*)$/i;
 /** NULL を許す印と名前空間を外した型の名前。 */
@@ -289,31 +290,24 @@ export class 行の変更 {
     }
 }
 export class 行の履歴 {
-    #前 = [];
-    #後 = [];
-    constructor(変更) {
+    /** 全体は画面で共有する履歴。画面は、この表の操作を戻すときの { 見せる, 後で, 可能 }。 */
+    constructor(変更, 全体 = new 画面の履歴(), 画面 = {}) {
         this.変更 = 変更;
+        this.全体 = 全体;
+        this.画面 = 画面;
     }
     #記録(戻す, 進む, 単位) {
-        this.#後.length = 0;
-        const 前回 = this.#前.at(-1);
-        if (単位 && 前回?.単位 === 単位) {
+        const 前回 = this.全体.最後();
+        if (単位 && 前回?.持ち主 === this && 前回.単位 === 単位) {
             if (!前回.追加) 前回.進む = 進む;
+            this.全体.打ち直し();
         } else {
-            this.#前.push({ 戻す, 進む, 単位 });
+            this.全体.記録({ ...this.画面, 持ち主: this, 戻す, 進む, 単位 });
         }
         進む();
     }
-    反映(やり直し) {
-        const 元 = やり直し ? this.#後 : this.#前;
-        const 先 = やり直し ? this.#前 : this.#後;
-        const 操作 = 元.pop();
-        if (!操作) return false;
-        if (やり直し) 操作.進む();
-        else 操作.戻す();
-        先.push(操作);
-        return true;
-    }
+    反映(やり直し) { return this.全体.反映(やり直し); }
+    捨てる() { this.全体.捨てる(this); }
     セル(行, 列, 値, 位置, 単位) {
         const 元 = 行[列];
         const 書く = 値 => {
@@ -331,8 +325,8 @@ export class 行の履歴 {
         const 変更 = this.変更;
         this.#記録(() => 変更.足す.pop(), () => 変更.足す.push(行));
         行[列] = 値;
-        this.#前.at(-1).単位 = 単位;
-        this.#前.at(-1).追加 = true;
+        this.全体.最後().単位 = 単位;
+        this.全体.最後().追加 = true;
     }
     削除(対象) {
         const 変更 = this.変更;

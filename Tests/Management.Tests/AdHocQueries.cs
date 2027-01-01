@@ -68,6 +68,20 @@ public sealed class AdHocQueries{
             Assert.Empty(separate.Diagnostics.Where(static item=>item.Severity=="Error").Select(static item=>item.Message));
             Assert.Equal(expected,separate.Result!.Value!.Value.GetInt32());
         }
+        // 入力欄の補完と引数の案内。位置はクエリ欄の文の中で数える。
+        async Task<AdHocQueryAssistResult> Assist(string code,bool relational=false)=>
+            await service.AssistAdHocQueryAsync(owner,new(definition.Database,1,code.Replace("|",""),code.IndexOf('|')){IsRelational=relational});
+        var members=await Assist("q.|");
+        Assert.Contains(members.Items,item=>item.InsertText=="Rows");
+        Assert.Contains(members.Items,item=>item.InsertText=="Bigs");
+        var columns=await Assist("q.Rows.Where(row=>row.Am|)");
+        Assert.Equal((22,2),(columns.Start,columns.Length));
+        Assert.Contains(columns.Items,item=>item.InsertText=="Amount");
+        var call=await Assist("q.Above(|");
+        Assert.Equal("int Above(int minimum)",Assert.Single(call.Signatures).Label);
+        Assert.Equal(0,call.ActiveParameter);
+        Assert.Contains((await Assist("var x=1;\nreturn q.Ro|;")).Items,item=>item.InsertText=="Rows");
+        Assert.Contains((await Assist("At|",true)).Items,item=>item.InsertText=="AtLeast");
         var request=new AdHocQueryRequest(definition.Database,1,"q.AtLeast(20).Where(row=>row.Amount>=20).Count()"){IncludePlan=true};
         var normal=await service.ExecuteAdHocQueryAsync(owner,request);
         var inspected=await service.ExecuteAdHocQueryAsync(owner,request with{ValidateOnly=true});

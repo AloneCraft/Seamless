@@ -23,8 +23,8 @@ internal static partial class SolutionScaffold{
                 :null;
         return new(folder,solutionName,null,reason);
     }
-    /// <summary>作った DB の名前を返す。同じ名前のファイルがあるときは何も変えない。途中で失敗したときは、足した分だけを戻す。</summary>
-    internal static async Task<string> CreateAsync(string folder,string name,bool sample,CancellationToken cancellation){
+    /// <summary>sample はテンプレートの見本の指定(none・item・edgecase・enterprise)。作った DB の名前を返す。同じ名前のファイルがあるときは何も変えない。途中で失敗したときは、足した分だけを戻す。</summary>
+    internal static async Task<string> CreateAsync(string folder,string name,string sample,CancellationToken cancellation){
         var state=Inspect(folder);
         if(state.Database is not null){throw new ManagementException("Conflict","このソリューションには SeamlessDB があります。");}
         if(state.Reason is not null){throw new ManagementException("Conflict",state.Reason);}
@@ -34,7 +34,7 @@ internal static partial class SolutionScaffold{
         var createdWork=!Directory.Exists(work);
         try{
             await using var staging=new WorkFolder(folder,"new");
-            await SolutionCommands.DotnetAsync(["new","seamlessdb","-n",name,"-o",staging.DirectoryPath,..sample?new[]{"--sample"}:[]],folder,
+            await SolutionCommands.DotnetAsync(["new","seamlessdb","-n",name,"-o",staging.DirectoryPath,"--sample",sample],folder,
                 "作れませんでした。SeamlessDB のテンプレートが入っているか確認してください。",cancellation).ConfigureAwait(false);
             Place(staging.DirectoryPath,folder,state.SolutionName,name);
             return name;

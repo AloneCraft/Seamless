@@ -95,6 +95,8 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<ObjectExecutionResult> ExecuteFunctionAsync(FunctionExecutionRequest request,CancellationToken cancellationToken=default){var frozen=request.Freeze();return this.InvokeTaskAsync(()=>this.service.ExecuteFunctionAsync(this.owner,frozen,cancellationToken),cancellationToken,isQuery:true);}
     public Task<AdHocQueryResult> ExecuteAdHocQueryAsync(AdHocQueryRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeTaskAsync(()=>this.service.ExecuteAdHocQueryAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
+    public Task<AdHocQueryAssistResult> AssistAdHocQueryAsync(AdHocQueryAssistRequest request,CancellationToken cancellationToken=default)=>
+        this.InvokeTaskAsync(()=>this.service.AssistAdHocQueryAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
     public Task<ObjectExecutionResult> ExecuteObjectAsync(ObjectExecutionRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeTaskAsync(()=>this.service.ExecuteObjectAsync(this.owner,request,cancellationToken),cancellationToken,isQuery:true);
     public Task<TableRows> ReadRowsAsync(TableRowsRequest request,CancellationToken cancellationToken=default)=>

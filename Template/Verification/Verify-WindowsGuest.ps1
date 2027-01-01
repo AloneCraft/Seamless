@@ -70,7 +70,7 @@ try {
     $registered=@(Invoke-Dotnet new uninstall)
     if($registered | Where-Object {$_.Trim() -eq 'SeamlessDB.Templates'}){throw 'テンプレートの削除失敗'}
     Invoke-Dotnet new install (Get-Item .\feed\SeamlessDB.Templates*.nupkg).FullName
-    Invoke-Dotnet new seamlessdb -n Shop -o Shop --sample
+    Invoke-Dotnet new seamlessdb -n Shop -o Shop --sample item
     'PASS template reinstall'
     Set-Location Shop
     Invoke-Dotnet --version

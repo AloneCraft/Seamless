@@ -1,4 +1,4 @@
-import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー } from '../dom.js';
+import { 要素, ボタン, 入れ替え, 作業欄, 確認, エラー, 右クリック } from '../dom.js';
 import { 表, 一覧 } from '../grid.js';
 import { 行の変更, 入力値, 表示値 } from '../rows.js';
 import { IDE, VSCodeである } from '../host.js';
@@ -6,6 +6,22 @@ import { アイコン } from '../icons.js';
 import { 種類, 物の種類, 値だけ, 完全名, 開く先, 短い型, 制約々, 全部読む, 中身を読む, ツリー名, 変更を引く, 変更の印, 反映の仕方 } from '../catalog.js';
 
 /** スキーマごとの表・ビュー・関数。システム が真なら System スキーマだけ、偽ならそれ以外を返す。 */
+/** 変更の前と後で違う行。行の数が変わるファイルは、違う範囲をまとめて1つにする。 */
+export function 直る場所(changes) {
+    // 名前の変更の記録は、使っている場所ではない。
+    return changes.filter(({ path }) => path !== '名前の変更の記録.cs').flatMap(({ path, before, after }) => {
+        const 前 = before.split(/\r?\n/);
+        const 後 = after.split(/\r?\n/);
+        if (前.length === 後.length) {
+            return 前.flatMap((行, i) => 行 === 後[i] ? [] : [{ path, line: i + 1, before: 行.trim(), after: 後[i].trim() }]);
+        }
+        let 頭 = 0;
+        let 尾 = 0;
+        while (頭 < 前.length && 前[頭] === 後[頭]) 頭++;
+        while (尾 < Math.min(前.length, 後.length) - 頭 && 前[前.length - 1 - 尾] === 後[後.length - 1 - 尾]) 尾++;
+        return [{ path, line: 頭 + 1, before: 前.slice(頭, 前.length - 尾).join('\n'), after: 後.slice(頭, 後.length - 尾).join('\n') }];
+    });
+}
 export async function ツリー(文脈, システム = false, 受信) {
     const DB = await 文脈.DB();
     const items = (await 全部読む(条件 => 文脈.要求('schemas', 条件), { databaseId: DB.id })).filter(スキーマ => (スキーマ.name === 'System') === システム);
@@ -36,6 +52,8 @@ export async function ツリー(文脈, システム = false, 受信) {
             事象.dataTransfer.setData('application/x-seamless-column', JSON.stringify([ソース名(物), 行.dataset.column]));
         }
     };
+    // 列の名前を変えられる物。型を変えられるのは表の列だけ。
+    const 列に名前がある = ['Table', 'View', 'TableFunction'];
     const 編集 = (物, 表示, 型か) => {
         if (!表示 || 表示.hidden || 文脈.対象 !== 'development') return;
         const 行 = 表示.closest('.枝,button');
@@ -52,14 +70,18 @@ export async function ツリー(文脈, システム = false, 受信) {
         表示.hidden = true;
         表示.after(欄);
         let 完了 = false;
+        let 閉じた = false;
         const 終了 = () => {
+            // 入力欄を外すと blur が出て、もう一度呼ばれる。
+            if (閉じた) return;
+            閉じた = true;
             完了 = true;
             欄.dispatchEvent(new Event('編集終了'));
             欄.remove();
             if (候補) 候補.remove();
             表示.hidden = false;
         };
-        const 確定 = async (離れた, 続き) => {
+        const 確定 = async 続き => {
             if (完了) return;
             const 値 = 欄.value.trim();
             if (!値 || 元 === 値) {
@@ -68,18 +90,12 @@ export async function ツリー(文脈, システム = false, 受信) {
                 return;
             }
             if (!型か && !/^[_\p{L}][\p{L}\p{N}_\p{M}]*$/u.test(値)) {
-                if (離れた) {
-                    終了();
-                    エラー('有効な名前を入力してください。');
-                } else {
-                    欄.setCustomValidity('有効な名前を入力してください。');
-                    欄.reportValidity();
-                }
+                欄.setCustomValidity('有効な名前を入力してください。');
+                欄.reportValidity();
                 return;
             }
             完了 = true;
-            if (離れた) 終了();
-            else 欄.readOnly = true;
+            欄.readOnly = true;
             try {
                 const { 図, 誤り } = await 読み;
                 if (誤り) throw 誤り;
@@ -90,7 +106,23 @@ export async function ツリー(文脈, システム = false, 受信) {
                         return;
                     }
                 }
-                await 文脈.要求('editSchemaDiagram', { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } });
+                const 変更 = { revision: 図.revision, table: 経路, member: { column: 列, value: 値, changeType: 型か } };
+                if (!型か) {
+                    const { changes, unresolved = [] } = await 文脈.要求('previewSchemaEdit', 変更);
+                    // ほかの所へ移って入力を取り消したときは、何もしない。
+                    if (!欄.isConnected) return;
+                    const 場所 = 直る場所(changes);
+                    // 宣言の1行だけなら、使っている場所はない。
+                    const 本文 = 要素('div.直る場所', {},
+                        場所.map(({ path, line, before, after }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span.前', {}, before), 要素('span', {}, after))),
+                        unresolved.length > 0 && 要素('h2', {}, '直せたか分からない場所（自分で確かめてください）'),
+                        unresolved.map(({ path, line, text }) => 要素('p', {}, 要素('strong', {}, path + ' ' + line + '行'), 要素('span', {}, text))));
+                    if ((場所.length > 1 || unresolved.length > 0) && !await 確認('使っている場所も直します', 本文, [{ 文: 場所.length + 'か所を直す', 値: true }])) {
+                        終了();
+                        return;
+                    }
+                }
+                await 文脈.要求('editSchemaDiagram', 変更);
                 if (!列) {
                     物.現在の経路 = 経路.slice(0, 経路.lastIndexOf('.') + 1) + 値;
                     物.現在名 = 値;
@@ -102,7 +134,7 @@ export async function ツリー(文脈, システム = false, 受信) {
                 終了();
                 続き?.();
             } catch (失敗) {
-                if (!離れた && 欄.isConnected && document.activeElement === 欄) {
+                if (欄.isConnected && document.activeElement === 欄) {
                     完了 = false;
                     欄.readOnly = false;
                     欄.setCustomValidity(失敗.message);
@@ -114,10 +146,8 @@ export async function ツリー(文脈, システム = false, 受信) {
             }
         };
         欄.addEventListener('input', () => 欄.setCustomValidity(''));
-        欄.addEventListener('blur', () => {
-            if (完了) 終了();
-            else 確定(true);
-        });
+        // 確定するのは Enter と Tab だけ。ほかの所へ移ったら、入力は取り消す。
+        欄.addEventListener('blur', 終了);
         for (const 種 of ['click', 'dblclick', 'pointerdown']) 欄.addEventListener(種, 事象 => 事象.stopPropagation());
         欄.addEventListener('keydown', 事象 => {
             事象.stopPropagation();
@@ -128,10 +158,10 @@ export async function ツリー(文脈, システム = false, 受信) {
                 行.focus();
             } else if (事象.key === 'Enter') {
                 事象.preventDefault();
-                確定(false, () => 行.focus());
+                確定(() => 行.focus());
             } else if (事象.key === 'Tab' && 列 && 事象.shiftKey === 型か) {
                 事象.preventDefault();
-                確定(false, () => 編集(物, 行.querySelector(型か ? '.列名' : '.列型'), !型か));
+                確定(() => 編集(物, 行.querySelector(型か ? '.列名' : '.列型'), !型か));
             } else if (型か && ((事象.altKey && 事象.key === 'ArrowDown') || (事象.ctrlKey && 事象.code === 'Space'))) {
                 事象.preventDefault();
                 欄.showPicker?.();
@@ -142,12 +172,28 @@ export async function ツリー(文脈, システム = false, 受信) {
     };
     const 移動 = (物, 列) => {
         if (物.schema === 'System') return {};
+        const 右の操作 = 出来事 => {
+            出来事.preventDefault();
+            出来事.stopPropagation();
+            const 行 = 出来事.currentTarget;
+            const 名前欄 = 行.querySelector('.列名');
+            const 型欄 = 行.querySelector('.列型');
+            const 編集できる = 文脈.対象 === 'development';
+            const 列の行 = 行.dataset.column !== undefined || 行.classList.contains('列');
+            右クリック(出来事, [
+                !列の行 && !物.未反映 && { 文: '開く', 処理: () => { const { 画面, 引数 } = 開く先(物); 文脈.開く(画面, 引数); } },
+                { 文: '定義を開く', 鍵: 'Enter', 処理: () => 定義へ(文脈, ソース名(物), 物.kind === 'Table' ? 行.dataset.column ?? 列 : 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message)) },
+                編集できる && 名前欄 && { 文: '名前を変更', 鍵: 'F2', 処理: () => 編集(物, 名前欄, false) },
+                編集できる && 型欄 && { 文: '型を変更', 処理: () => 編集(物, 型欄, true) }
+            ]);
+        };
         const 開く = 出来事 => {
             出来事.preventDefault();
             出来事.stopPropagation();
-            定義へ(文脈, ソース名(物), 出来事.currentTarget.dataset.column ?? 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
+            定義へ(文脈, ソース名(物), 物.kind === 'Table' ? 出来事.currentTarget.dataset.column ?? 列 : 列).catch(誤り => エラー('定義を開けません。\n' + 誤り.message));
         };
         return {
+            oncontextmenu: 右の操作,
             ondblclick: 出来事 => {
                 const 表示 = 出来事.target.closest('.列名,.列型');
                 if (表示 && !出来事.ctrlKey && 文脈.対象 === 'development') {
@@ -179,7 +225,7 @@ export async function ツリー(文脈, システム = false, 受信) {
         }
         const 変更 = 変更の印[状態(物)];
         const { 画面, 引数 } = 開く先(物);
-        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), 'data-object': 物.id, type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2 && !物.未反映) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
+        const 釦 = 要素('button' + (変更 ? '.' + 変更.組 : ''), { ...移動(物), 'data-object': 物.id, type: 'button', 'data-key': 文脈.鍵?.(画面, 引数), title: `${名} ${完全名(物)}` + (変更 ? `\n${変更.文}\n${反映の仕方[文脈.対象]}` : ''), onclick: 事象 => { if (事象.ctrlKey && 物.schema !== 'System') 移動(物).ondblclick(事象); else if (事象.detail < 2 && !物.未反映) 文脈.開く(画面, 引数); } }, アイコン(印), 要素('span' + (['Table', 'View', 'ScalarFunction', 'TableFunction', 'StoredProcedure'].includes(物.kind) ? '.列名' : ''), {}, ツリー名(物)), 変更 && 要素('span.変更印', { 'aria-label': 変更.文 }, 変更.印));
         if (値だけ(物)) {
             return 要素('div.行', {}, 釦, 定義の釦(物));
         }
@@ -197,7 +243,7 @@ export async function ツリー(文脈, システム = false, 受信) {
                     return;
                 }
                 const 詳細 = 物.ソース表 ? { ...保存, columns: 物.ソース表.columns, keyMembers: 物.ソース表.columns.filter(列 => 列.primaryKey), foreignKeys: 物.ソース表.relations } : 保存;
-                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), 'data-object': 物.id, tabIndex: 0, 'data-column': 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(物.kind === 'Table' ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
+                入れ替え(列々, 列の説明(詳細).map(({ 列, 主キー, 参照 }) => 要素('p.枝.列', { ...列を引く(物), 'data-object': 物.id, tabIndex: 0, 'data-column': 列に名前がある.includes(物.kind) ? 列.clrMemberName ?? 列.name : undefined, ...移動(物, 物.kind === 'Table' ? 列.clrMemberName ?? 列.name : undefined), title: [`${列.displayName ?? 列.name}: ${短い型(列)}`, 主キー && '主キー', ...参照.map(関係 => `${関係.referencedTable} を参照（${関係.name}）`)].filter(Boolean).join('\n') }, 要素('span.印', {}, 主キー ? アイコン('主キー') : 参照.length > 0 ? アイコン('右') : ''), 要素(列に名前がある.includes(物.kind) ? 'span.列名' : 'span', {}, 列.displayName ?? 列.name), 要素(物.kind === 'Table' ? 'span.列型.薄い' : 'span.結果型.薄い', {}, 短い型(列)))),
                     制約々(詳細).map(({ 名, 文 }) => 要素('p.枝.列', { title: `${名}: ${文}` }, 要素('span.印', {}, アイコン('確認')), 名, 要素('span.薄い', {}, ' ' + 文))));
             } catch (誤り) {
                 列々.読んだ = false;
@@ -264,7 +310,7 @@ async function 表を描く(場所, { 名, id = 名 }, 文脈) {
     const 絞り = 要素('span.道具の組');
     const 変えた数 = 要素('span.注意');
     const 続きを読むボタン = ボタン('続きの行を読み込む', 続きを読む, '控えめ');
-    const 案内 = 要素('p.薄い', { hidden: true }, '末尾の ＊ の行に書くと追加。矢印・Enter・Tab で移動、F2 で文字の編集、Alt+Enter で改行、Esc で取り消し、Alt+Delete で行の削除、Ctrl+S で保存。Shift+↑↓ と Shift+Space で行を選び、Delete で選んだ行を削除。左端の列で ← を押すと行番号へ移り、Ctrl+C でコピー、＊ の行に Ctrl+V で複数行を追加。');
+    const 案内 = 要素('p.薄い', { hidden: true }, '末尾の ＊ の行に書くと追加。矢印・Enter・Tab で移動、F2 で文字の編集、Alt+Enter で改行、Esc で取り消し、Alt+Delete で行の削除、Ctrl+Z で元に戻し、Ctrl+Y でやり直し、Ctrl+S で保存。Shift+↑↓ と Shift+Space で行を選び、Delete で選んだ行を削除。左端の列で ← を押すと行番号へ移り、Ctrl+C でコピー、＊ の行に Ctrl+V で複数行を追加。');
     const 注意 = 要素('p.注意', { hidden: true }, '取引を通さない表です。保存の途中で失敗しても、それまでの書き込みは取り消せません。同時に行われた他の変更も、見つけられないことがあります。');
     入れ替え(場所, 要素('div.道具', {}, 保存, 元に戻す, ボタン('読み直す', 読み直す, '控えめ'), ボタン('使い方', () => { 案内.hidden = !案内.hidden; }, '控えめ'), 絞り, 変えた数), 案内, 注意, 作業.場所, 競合欄, 枠, 続きを読むボタン);
 
@@ -292,11 +338,13 @@ async function 表を描く(場所, { 名, id = 名 }, 文脈) {
         return 受けた;
     }
     function 出す(受けた, 新しい変更) {
+        // 読み直した後の表では、前の操作は戻せない。
+        格子?.捨てる();
         結果 = 受けた;
         変更 = 新しい変更;
         結果不明 = false;
         注意.hidden = !結果.valueComparisonOnly;
-        格子 = 表(結果.columns, 変更.値, { 変更, 変わった: 数える, 保存: () => { if (!保存.disabled) { 保存する(); } }, 主キー: new Set((結果.keyMembers ?? []).map(({ name }) => name)), 補足: 結果.hasMore ? '（続きあり）' : '' });
+        格子 = 表(結果.columns, 変更.値, { 変更, 全体: 文脈.履歴, 見せる: 文脈.見せる, 可能: () => !枠.inert, 変わった: 数える, 保存: () => { if (!保存.disabled) { 保存する(); } }, 主キー: new Set((結果.keyMembers ?? []).map(({ name }) => name)), 補足: 結果.hasMore ? '（続きあり）' : '' });
         入れ替え(枠, 格子.場所);
         入れ替え(絞り, 格子.道具);
         続きを読むボタン.hidden = !結果.hasMore;
@@ -423,7 +471,7 @@ async function 表を描く(場所, { 名, id = 名 }, 文脈) {
             await 読む();
         }
     }
-    return { 状態が変わった, 閉じてよいか: () => {
+    return { 状態が変わった, 片付ける: () => 格子?.捨てる(), 閉じてよいか: () => {
         if (!変更 || 変更.件数 === 0 || 変更.捨てる) {
             return true;
         }

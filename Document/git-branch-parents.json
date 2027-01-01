@@ -285,6 +285,11 @@
       "parent": "main",
       "forkPoint": "4c6444632c5fd1fe85e9ab5c7cbfaa197cdfb10d",
       "purpose": "Tsavorite を削除して新しい保存先だけにする(2026-12-31、作業途中)"
+    },
+    "管理画面の要望を聞き取る": {
+      "parent": "main",
+      "forkPoint": "25abec9d76c9540dea07e99b1f937e185b5998c6",
+      "purpose": "管理画面への要望メモを整理して仕様を聞き取る"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

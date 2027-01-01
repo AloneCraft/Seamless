@@ -32,10 +32,13 @@ internal static class SeamlessDbAppTests{
         public void ShowInFolder(string path)=>this.Opened=path;
         public void OpenDocument(string path,int start,int length,string find,int line,int column)=>this.Opened=path+"|"+start+"|"+length;
         public void ShowUnsaved(int count){}
+        internal readonly JObject Settings=new JObject();
+        public JObject Recall()=>(JObject)this.Settings.DeepClone();
+        public void Remember(string name,JToken value)=>this.Settings[name]=value.DeepClone();
         public void StartDevelopment(){}
         public void NewSolution(){}
         internal string Created;
-        public void CreateHere(string name,bool sample,bool rename,JObject then)=>this.Created=name+"|"+sample+"|"+rename+"|"+then.Value<string>("view");
+        public void CreateHere(string name,string sample,bool rename,JObject then)=>this.Created=name+"|"+sample+"|"+rename+"|"+then.Value<string>("view");
     }
     internal static void Run(){
         var root=Path.Combine(Path.GetTempPath(),"seamless-app-"+Guid.NewGuid().ToString("N"));
@@ -86,7 +89,7 @@ internal static class SeamlessDbAppTests{
                 var changes=new JArray();
                 if(mode!="read"){
                     changes.Add(new JObject{["path"]="Views.cs",["before"]="編集中",["after"]="更新"});
-                    changes.Add(new JObject{["path"]=mode=="outside"?"../Shop.slnx":"Data.rel",["before"]="注文",["after"]="受注"});
+                    changes.Add(new JObject{["path"]=mode=="outside"?"../Shop.slnx":mode=="server"?"../Shop.Server/Program.cs":"Data.rel",["before"]="注文",["after"]="受注"});
                 }
                 if(mode=="stale"){host.Documents["Views.cs"]="新しい文";}
                 return new JObject{["diagram"]=new JObject{["revision"]="1"},["objects"]=new JArray("受注"),["changes"]=changes};
@@ -127,12 +130,17 @@ internal static class SeamlessDbAppTests{
         await Host("{type:'request',id:22,method:'sourceLocation',params:{objectId:'受注'},target:'development'}");
         Check((string)sent.Last().Parameters["documents"]["Views.cs"]=="編集中","未保存の宣言へ移動できません。");
         mode="edit";
+        var proposed=await Host("{type:'request',id:23,method:'previewSchemaEdit',params:{revision:'1'},target:'development'}");
+        Check(proposed.Value<bool>("ok")&&((JArray)proposed["result"]["changes"]).Count==2&&host.Applied==0,"確認の前に書き換えました。");
         Check(!(await Host(read)).Value<bool>("ok")&&host.Applied==0,"読み取りで書き込みました。");
         Check((await Host(edit)).Value<bool>("ok")&&host.Applied==1&&(string)sent.Last().Parameters["edit"]["revision"]=="1","複数ファイルを一括で渡せません。");
+        File.WriteAllText(Path.Combine(root,"Shop.Server","Program.cs"),"注文");
+        mode="server";
+        Check((await Host(edit)).Value<bool>("ok")&&host.Applied==2,"Server の参照を直せません。");
         mode="outside";
-        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"範囲外を含む編集を受け付けました。");
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==2,"範囲外を含む編集を受け付けました。");
         mode="stale";
-        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==1,"競合した編集を適用しました。");
+        Check(!(await Host(edit)).Value<bool>("ok")&&host.Applied==2,"競合した編集を適用しました。");
         posted.Clear();
         bridge.SchemaChanged();
         Check((string)posted.Single()["type"]=="schemaChanged","編集中の変更を通知できません。");
@@ -150,8 +158,10 @@ internal static class SeamlessDbAppTests{
         Check(!(await Host("{type:'host',id:6,action:'openSource',params:{file:'../Shop.slnx'}}")).Value<bool>("ok"),"Schema プロジェクトの外を開きました。");
         Check(!(await Host("{type:'host',id:8,action:'openSource',params:{file:'Program.cs',project:'Server'}}")).Value<bool>("ok"),"許していないプロジェクトを開きました。");
         Check(!(await Host("{type:'host',id:7,action:'openEverything'}")).Value<bool>("ok"),"知らない操作を受け入れました。");
-        var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:false,rename:true,then:{view:'取り込み'}}}");
-        Check(made.Value<string>("result")=="reopening"&&host.Created=="A|False|True|取り込み","作る操作を渡せません。");
+        await Host("{type:'host',id:12,action:'remember',params:{name:'関係のある表だけ',value:true}}");
+        Check((await Host("{type:'host',id:13,action:'recall'}"))["result"].Value<bool>("関係のある表だけ"),"画面の切り替えを覚えていません。");
+        var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:'edgecase',rename:true,then:{view:'取り込み'}}}");
+        Check(made.Value<string>("result")=="reopening"&&host.Created=="A|edgecase|True|取り込み","作る操作を渡せません。");
         Console.WriteLine("PASS: page protocol, cancellation, registered connections and files");
     }
     // エラーの窓を画面の外に出し、文・ボタン・押した結果を確かめる。

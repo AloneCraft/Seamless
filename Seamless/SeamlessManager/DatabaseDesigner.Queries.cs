@@ -63,7 +63,8 @@ public static partial class DatabaseDesigner{
         }
         foreach(var query in QueryMembers(compilation,container,schemas)){
             if(objects.TryAdd(query.Path,new(query.Path,query.Member.Name,query.Schema,query.Kind,TypeName(query.Result)){
-                Parameters=query.Member is IMethodSymbol method?method.Parameters.Select(parameter=>new CatalogField(parameter.Name,TypeName(parameter.Type))).ToArray():null
+                Parameters=query.Member is IMethodSymbol method?method.Parameters.Select(parameter=>new CatalogField(parameter.Name,TypeName(parameter.Type))).ToArray():null,
+                ReturnType=query.Kind is "ScalarFunction" or "TableFunction"&&query.Member is IMethodSymbol function?TypeName(function.ReturnType):null
             })){
                 Remember(query.Path,query.Syntax.SyntaxTree.FilePath,query.Syntax.SpanStart);
             }

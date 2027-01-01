@@ -26,9 +26,11 @@ internal static partial class TypedMigration{
             var classes=code is null?new Dictionary<string,(string Source,Type Type)>(StringComparer.Ordinal):ReadClasses(context,code,previous,next,problems);
             var pairs=new List<(DatabaseTableDeclaration Before,DatabaseTableDeclaration After,Type? Class)>();
             var consumed=classes.Values.Select(item=>item.Source).ToHashSet(StringComparer.Ordinal);
+            var names=RenameRecords.Read(before.Assembly,after.Assembly,previous);
             foreach(var table in next.Values){
-                if(classes.TryGetValue(table.Path,out var mapped)){pairs.Add((previous[mapped.Source],table,mapped.Type));}
-                else if(!consumed.Contains(table.Path)&&previous.TryGetValue(table.Path,out var same)){pairs.Add((same,table,null));consumed.Add(table.Path);}
+                if(classes.TryGetValue(table.Path,out var mapped)){pairs.Add((previous[mapped.Source],table,mapped.Type));continue;}
+                var same=previous.Values.SingleOrDefault(item=>names.Tables[item.Path]==table.Path);
+                if(same is not null&&consumed.Add(same.Path)){pairs.Add((same,table,null));}
             }
             using var read=source.BeginReadSession();
             var discarded=new List<DiscardedData>();
@@ -40,7 +42,8 @@ internal static partial class TypedMigration{
                     else{consumed.Remove(pair.Before.Path);}
                     continue;
                 }
-                tables.Add(DerivePair(source,pair.Before,pair.After,pair.Class,development,before.Assembly,after.Assembly,discarded,problems,drafts));
+                var renamed=Fields(pair.Before).Keys.ToDictionary(column=>names.Columns[(pair.Before.Path,column)],StringComparer.Ordinal);
+                tables.Add(DerivePair(source,pair.Before,pair.After,pair.Class,renamed,development,before.Assembly,after.Assembly,discarded,problems,drafts));
             }
             var dropped=previous.Values.Where(table=>!consumed.Contains(table.Path)).ToArray();
             foreach(var table in dropped){
@@ -59,23 +62,31 @@ internal static partial class TypedMigration{
             return new(new(1,needed,dropped.Select(table=>table.Path).ToArray()){EmptyTables=changed.Length==0?null:changed},discarded.ToArray());
         }finally{context.Unload();}
     }
-    private static TableMigration DerivePair(DatabaseContainer source,DatabaseTableDeclaration before,DatabaseTableDeclaration after,Type? type,bool development,
+    private static TableMigration DerivePair(DatabaseContainer source,DatabaseTableDeclaration before,DatabaseTableDeclaration after,Type? type,
+        Dictionary<string,string> sourceNames,bool development,
         Assembly beforeAssembly,Assembly afterAssembly,List<DiscardedData> discarded,List<string> problems,List<MigrationDraft> drafts){
-        var oldFields=Fields(before);
+        // 古い列は、名前の変更の記録を当てた後の名前で引く。
+        var declared=Fields(before);
+        var oldFields=sourceNames.ToDictionary(item=>item.Key,item=>declared[item.Value],StringComparer.Ordinal);
         var newFields=Fields(after);
         var rows=CountRows(source,before);
         var method=type is null?null:FindMethod(type,before,after,newFields,problems);
         var outputs=method?.GetParameters().Skip(1).Select(item=>item.Name!).ToHashSet(StringComparer.Ordinal)??[];
-        var removed=oldFields.Keys.Where(name=>!newFields.ContainsKey(name)).ToArray();
+        var missingNames=oldFields.Keys.Where(name=>!newFields.ContainsKey(name)).ToArray();
+        var removed=missingNames.Select(name=>sourceNames[name]).ToArray();
+        string? RenamedFrom(string name)=>sourceNames.TryGetValue(name,out var old)&&old!=name?old:null;
         var columns=new List<ColumnMigration>();
         var missing=new List<MigrationDraftColumn>();
         var nullability=new NullabilityInfoContext();
         foreach(var field in newFields){
-            if(outputs.Contains(field.Key)){columns.Add(new(field.Key,null,OutputName(field.Key)));continue;}
+            if(outputs.Contains(field.Key)){columns.Add(new(field.Key,RenamedFrom(field.Key),OutputName(field.Key)));continue;}
             if(oldFields.TryGetValue(field.Key,out var old)){
                 var oldType=Nullable.GetUnderlyingType(old.PropertyType)??old.PropertyType;
                 var newType=Nullable.GetUnderlyingType(field.Value.PropertyType)??field.Value.PropertyType;
-                if(MigrationValueConverter.SameTypeName(oldType,newType,beforeAssembly,afterAssembly)){continue;}
+                if(MigrationValueConverter.SameTypeName(oldType,newType,beforeAssembly,afterAssembly)){
+                    if(RenamedFrom(field.Key) is{} from){columns.Add(new(field.Key,from));}
+                    continue;
+                }
                 problems.Add("列 "+after.Path+"."+field.Key+" の型が "+DisplayName(old.PropertyType)+" から "+DisplayName(field.Value.PropertyType)+" に変わっています。"+Advice(field.Value,development));
                 AddMissing(field.Value);
                 continue;

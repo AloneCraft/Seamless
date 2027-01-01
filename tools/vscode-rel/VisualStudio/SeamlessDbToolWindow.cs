@@ -379,12 +379,12 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         var file=Path.Combine(ExtensionFolder,"server-path.txt");
         return File.Exists(file)?File.ReadAllText(file).Trim():"";
     }
-    void ISeamlessDbHost.CreateHere(string name,bool sample,bool rename,JObject then){
+    void ISeamlessDbHost.CreateHere(string name,string sample,bool rename,JObject then){
         var folder=this.root;
         ThreadHelper.JoinableTaskFactory.RunAsync(()=>this.CreateHereAsync(folder,name,sample,rename,then)).FileAndForget("seamlessdb/create");
     }
     // 開いたままでは名前もソリューションの中身も変えられないので、閉じてから作り、開き直す。
-    private async Task CreateHereAsync(string folder,string name,bool sample,bool rename,JObject then){
+    private async Task CreateHereAsync(string folder,string name,string sample,bool rename,JObject then){
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         // 画面への返事を送り終えてから、画面を片付ける。
         await Task.Yield();
@@ -434,6 +434,14 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         const int yes=6;
         return VsShellUtilities.ShowMessageBox(ServiceProvider.GlobalProvider,text,"SeamlessDB",
             OLEMSGICON.OLEMSGICON_QUERY,OLEMSGBUTTON.OLEMSGBUTTON_YESNO,OLEMSGDEFBUTTON.OLEMSGDEFBUTTON_SECOND)==yes;
+    }
+    private static string SettingsPath=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"SeamlessDB","VisualStudio","screen-settings.json");
+    JObject ISeamlessDbHost.Recall()=>File.Exists(SettingsPath)?JObject.Parse(File.ReadAllText(SettingsPath)):new JObject();
+    void ISeamlessDbHost.Remember(string name,JToken value){
+        var settings=((ISeamlessDbHost)this).Recall();
+        settings[name]=value;
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath));
+        File.WriteAllText(SettingsPath,settings.ToString());
     }
     void ISeamlessDbHost.ShowUnsaved(int count)=>this.Caption=(count>0?"● ":"")+"SeamlessDB";
     private static EnvDTE.DTE Automation(){

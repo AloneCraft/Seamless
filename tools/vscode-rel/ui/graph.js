@@ -38,6 +38,8 @@ export function 動く枠(中身, 変える) {
         倍率を示す();
         操作.知らせる?.();
     };
+    枠.setAttribute('data-zoom', '');
+    枠.addEventListener('zoomreset', () => 合わせる(1));
     // 枠は中身に合わせて縮むので、今の高さではなく、枠が取れる高さに合わせる。収まればスクロールバーは消えるので、その幅は引かない。
     const 全体 = () => 合わせる(Math.min((枠.offsetWidth - 6) / 幅, ((parseFloat(getComputedStyle(枠).maxHeight) || 枠.clientHeight) - 4) / 高さ, 1));
     枠.addEventListener('wheel', 出来事 => {

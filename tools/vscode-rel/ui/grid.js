@@ -130,14 +130,10 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く,
                 番号へ(体.rows[Math.min(行, 体.rows.length - 1)]);
             }
         };
+        const 欄 = td && 欄を探す(td);
         if (履歴操作 && Ctrl && !altKey && /^[zy]$/i.test(key) && (!欄 || (文字編集 !== 欄 && 欄.selectionStart === 0 && 欄.selectionEnd === 欄.value.length))) {
             止める();
-            const 位置 = 今のセル();
-            const 番 = tr.sectionRowIndex;
-            if (履歴操作(shiftKey || key.toLowerCase() === 'y')) {
-                if (位置) セルへ(位置);
-                else 番号へ(体.rows[Math.min(番, 体.rows.length - 1)]);
-            }
+            履歴操作(shiftKey || key.toLowerCase() === 'y');
             return;
         }
         if (Ctrl && !altKey && key.toLowerCase() === 's' && 保存) {
@@ -181,7 +177,6 @@ function セル移動(体, { 取り消す, 行を消す, 保存, 選ぶ, 解く,
             }
             return;
         }
-        const 欄 = 欄を探す(td);
         const 動く = 次 => {
             止める();
             解く();
@@ -253,7 +248,7 @@ const 列名 = 列 => 列.displayName ?? 列.name;
  * 結果の表。変更(rows.js の 行の変更)を渡すと編集できる。主キー は列の名前の組。
  * 返り値の 描く() は、変更をためた後の描き直しに使う。
  */
-export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = new Set(), 補足 = '' } = {}) {
+export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = new Set(), 補足 = '', 全体, 見せる, 可能 } = {}) {
     let 言葉 = '';
     let 並び = null;
     let 上限 = 一度に描く行数;
@@ -268,7 +263,16 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
     const 取り消し方 = new WeakMap();
     const 消し方 = new WeakMap();
     const trの行 = new WeakMap();
-    const 履歴 = 変更 && new 行の履歴(変更);
+    // 戻した後は描き直し、元のセル(別のタブから来たときは先頭の行)へ移る。
+    const 履歴 = 変更 && new 行の履歴(変更, 全体, { 見せる, 可能, 後で: () => {
+        const 中 = 体.contains(document.activeElement);
+        const 番 = 中 ? document.activeElement.closest('tr').sectionRowIndex : 0;
+        const 位置 = 中 ? 移動.今のセル() : null;
+        変わった?.();
+        描く();
+        if (位置) 移動.セルへ(位置);
+        else 体.rows[Math.min(番, 体.rows.length - 1)]?.querySelector('.行番号')?.focus();
+    } });
     const 移動 = セル移動(体, {
         取り消す: 欄 => 取り消し方.get(欄)?.(),
         行を消す: 変更 && (tr々 => {
@@ -277,12 +281,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
             変わった?.();
             描く();
         }),
-        履歴操作: 履歴 && (再実行 => {
-            if (!履歴.反映(再実行)) return false;
-            変わった?.();
-            描く();
-            return true;
-        }),
+        履歴操作: 履歴 && (再実行 => 履歴.反映(再実行)),
         保存, 選ぶ, 解く: () => { if (選択.size > 0) { 選択.clear(); 選択を見せる(); } }, 選んだ行: () => [...体.rows].filter(tr => 選択.has(trの行.get(tr)))
     });
     const 件数 = 要素('span.薄い');
@@ -534,7 +533,7 @@ export function 表(列々, 行々, { 変更, 変わった, 保存, 主キー = 
     描く();
     const 外枠 = 要素('div.表枠', {}, 枠の表);
     文字倍率(外枠, 枠の表);
-    return { 場所: 要素('div', {}, 道具, 外枠, 続き), 道具, 描く, 誤りへ: () => { const 欄 = 体.querySelector('[aria-invalid="true"]'); 欄?.focus(); 欄?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return Boolean(欄); }, 補足を変える: 文 => { 続きの印 = 文; 上限 = Math.max(上限, 変更?.値.length ?? 0); }, ...移動 };
+    return { 場所: 要素('div', {}, 道具, 外枠, 続き), 道具, 描く, 捨てる: () => 履歴?.捨てる(), 誤りへ: () => { const 欄 = 体.querySelector('[aria-invalid="true"]'); 欄?.focus(); 欄?.scrollIntoView({ block: 'nearest', inline: 'nearest' }); return Boolean(欄); }, 補足を変える: 文 => { 続きの印 = 文; 上限 = Math.max(上限, 変更?.値.length ?? 0); }, ...移動 };
 }
 /** 編集しない一覧。列は { 名, 値(行), 組 } で指定する。 */
 export function 一覧(列々, 行々, { 選ぶ, 空 = 'ありません。' } = {}) {

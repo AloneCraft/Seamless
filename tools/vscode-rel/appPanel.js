@@ -10,7 +10,7 @@ const panels = new Map();
 function renderHtml(webview, uiUri, html, joinPath) {
     const source = webview.cspSource;
     return html
-        .replace("style-src 'self'; script-src 'self'; img-src 'self' data:", `style-src ${source}; script-src ${source}; img-src ${source} data:`)
+        .replace("style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; font-src 'self'", `style-src ${source} 'unsafe-inline'; script-src ${source}; img-src ${source} data:; font-src ${source}`)
         .replace('href="app.css"', `href="${webview.asWebviewUri(joinPath(uiUri, 'app.css'))}"`)
         .replace('src="app.js"', `src="${webview.asWebviewUri(joinPath(uiUri, 'app.js'))}"`);
 }
@@ -106,7 +106,8 @@ function changedMappings(previous, diagram) {
     return result;
 }
 class AppBridge {
-    constructor(vscode, solutionRoot, post, createClient, onChanged = () => { }, onUnsaved = () => { }) {
+    constructor(vscode, solutionRoot, post, createClient, onChanged = () => { }, onUnsaved = () => { }, extra = {}) {
+        this.extra = extra;
         this.vscode = vscode;
         this.solutionRoot = solutionRoot;
         this.post = post;
@@ -158,9 +159,14 @@ class AppBridge {
     schemaDocuments() {
         const { workspace } = this.vscode;
         const root = findProjectFile(this.solutionRoot, 'Schema', '.');
+        // 名前の変更は Server・Client・Migration の参照も直す。パスはどれも Schema から見た形にする。
+        const siblings = ['Server', 'Client', 'Migration'].map(role => path.basename(root).replace(/\.Schema$/, '.' + role));
         function relative(file) {
             const name = path.relative(root, file);
-            return !path.isAbsolute(name) && !name.startsWith('..') && /\.(cs|rel)$/i.test(name) ? name.split(path.sep).join('/') : null;
+            if (path.isAbsolute(name)) return null;
+            const parts = name.split(path.sep);
+            if (parts[0] !== '..') return !name.startsWith('..') && /\.(cs|rel)$/i.test(name) ? parts.join('/') : null;
+            return siblings.includes(parts[1]) && /\.cs$/i.test(name) && !parts.some(part => part === 'bin' || part === 'obj') ? parts.join('/') : null;
         }
         const documents = Object.create(null);
         for (const doc of workspace.textDocuments) {
@@ -245,12 +251,20 @@ class AppBridge {
         const updates = new WorkspaceEdit();
         const loaded = await Promise.all(changes.map(change => {
             const file = path.resolve(root, change.path);
-            if (relative(file) !== change.path || !relative(fs.realpathSync(file))) throw new Error('Schema の外は編集できません。');
-            return workspace.openTextDocument(Uri.file(file));
+            // これから作るファイルは、まだたどれない。
+            if (relative(file) !== change.path || change.before !== null && !relative(fs.realpathSync(file))) throw new Error('このソリューションの外は編集できません。');
+            // before がないのは、名前の変更の記録を新しく作るとき。
+            return change.before === null ? null : workspace.openTextDocument(Uri.file(file));
         }));
         if (proposal && (proposal.doc.isClosed || proposal.doc.getText() !== proposal.after)) throw new Error('確認中にソースが変わりました。読み直してください。');
         loaded.forEach((doc, i) => {
             const { before, after } = changes[i];
+            if (!doc) {
+                const uri = Uri.file(path.resolve(root, changes[i].path));
+                updates.createFile(uri);
+                updates.insert(uri, new this.vscode.Position(0, 0), after);
+                return;
+            }
             if (doc.isClosed || doc.getText() !== before) throw new Error('編集中にソースが変わりました。読み直してください。');
             let start = 0, end = 0;
             while (start < before.length && before[start] === after[start]) start++;
@@ -259,7 +273,7 @@ class AppBridge {
         });
         if (!await workspace.applyEdit(updates)) throw new Error('エディターに変更を適用できませんでした。');
         this.lastDiagram = diagram;
-        loaded.forEach((doc, i) => this.schemaTexts.set(doc, changes[i].after));
+        loaded.forEach((doc, i) => { if (doc) this.schemaTexts.set(doc, changes[i].after); });
         if (proposal) this.schemaTexts.set(proposal.doc, proposal.after);
         return diagram;
     }
@@ -270,6 +284,11 @@ class AppBridge {
             const send = (name, body) => (long ? this.long : this.short).request(name, body, target, {
                 token: source.token, progress: text => this.post({ type: 'progress', id, text })
             });
+            // 直る場所を先に見せるため、書き換えずに変更内容だけを返す。
+            if (method === 'previewSchemaEdit') {
+                const { changes, unresolved } = await send('previewSchemaBuffers', { documents: this.schemaDocuments().documents, edit: params });
+                return { changes, unresolved };
+            }
             if (method === 'schemaDiagram' || method === 'editSchemaDiagram') {
                 return await this.schemaBuffers(send, method === 'editSchemaDiagram' ? params : undefined);
             }
@@ -300,6 +319,8 @@ class AppBridge {
             defaultUri: Uri.file(path.join(path.dirname(this.solutionRoot), params.name)), filters: { [params.filter]: [params.extension] }
         });
         const edit = async file => window.showTextDocument(await workspace.openTextDocument(Uri.file(file)));
+        // 左の一覧だけが使う操作。
+        if (Object.hasOwn(this.extra, action)) return this.extra[action](params);
         switch (action) {
             case 'openQueryEditor': {
                 const language = new Map([['cs', 'csharp'], ['rel', 'seamless-rel'], ['sql', 'sql']]).get(params.language);
@@ -392,54 +413,79 @@ class AppBridge {
     }
 }
 
+/** Schema の文書の開閉と編集を画面へ伝える。返す関数で止める。 */
+function watchSchema(vscode, solutionRoot, bridge, post, ownsRename) {
+    let pending;
+    function isSchemaFile(doc) {
+        if (doc.uri.scheme !== 'file' || !/\.(cs|rel)$/i.test(doc.uri.fsPath)) return false;
+        const file = path.relative(solutionRoot, doc.uri.fsPath);
+        return !path.isAbsolute(file) && !file.startsWith('..') && file.split(path.sep)[0].endsWith('.Schema');
+    }
+    function refreshDocument(doc, reason) {
+        if (!isSchemaFile(doc)) return;
+        bridge.changedSchema = reason || doc.isClosed || !ownsRename() ? undefined : doc;
+        clearTimeout(pending);
+        pending = setTimeout(() => post({ type: 'schemaChanged' }), 350);
+    }
+    const watchers = [
+        vscode.workspace.onDidOpenTextDocument(doc => { if (isSchemaFile(doc)) bridge.rememberSchemaDocument(doc); }),
+        vscode.workspace.onDidChangeTextDocument(event => {
+            if (!event.contentChanges.length) return;
+            bridge.queryChanged(event.document);
+            refreshDocument(event.document, event.reason);
+        }),
+        vscode.workspace.onDidCloseTextDocument(doc => {
+            bridge.queryChanged(doc, true);
+            refreshDocument(doc);
+        })
+    ];
+    return () => {
+        clearTimeout(pending);
+        watchers.forEach(listener => listener.dispose());
+    };
+}
+// 左の一覧を出しているソリューション。
+const listing = new Set();
+
+/** 次に開いたときも同じにする画面の切り替え。ソリューションに関係なく、利用者ごとに保存する。 */
+function 画面の設定(state) {
+    const key = 'seamless.screenSettings';
+    return {
+        recall: () => state.get(key) ?? {},
+        remember: async ({ name, value }) => {
+            await state.update(key, { ...state.get(key), [name]: value });
+            return true;
+        }
+    };
+}
+
 /** ソリューションごとに画面を1枚だけ開き、指定した所を表示する。 */
 function openApp(vscode, context, serverDll, solutionRoot, { view, args, target } = {}, options = {}) {
     let entry = panels.get(solutionRoot);
     if (!entry) {
         const uiUri = vscode.Uri.joinPath(context.extensionUri, 'ui');
-        const panel = vscode.window.createWebviewPanel('seamlessDb', 'SeamlessDB - ' + path.basename(solutionRoot), vscode.ViewColumn.Active, {
+        // 一覧から開くときは、焦点を一覧に残す。名前の編集を打ち切らないため。
+        const column = options.preserveFocus ? { viewColumn: vscode.ViewColumn.Active, preserveFocus: true } : vscode.ViewColumn.Active;
+        const panel = vscode.window.createWebviewPanel('seamlessDb', 'SeamlessDB - ' + path.basename(solutionRoot), column, {
             enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [uiUri]
         });
         const bridge = new AppBridge(vscode, solutionRoot, message => panel.webview.postMessage(message),
             options.createClient ?? (() => new ManagementBridgeClient(serverDll, solutionRoot)), options.onChanged,
-            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); });
+            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); }, 画面の設定(context.globalState));
         entry = { panel, bridge };
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
-        let pending;
-        function isSchemaFile(doc) {
-            if (doc.uri.scheme !== 'file' || !/\.(cs|rel)$/i.test(doc.uri.fsPath)) return false;
-            const file = path.relative(solutionRoot, doc.uri.fsPath);
-            return !path.isAbsolute(file) && !file.startsWith('..') && file.split(path.sep)[0].endsWith('.Schema');
-        }
-        function refreshDocument(doc, reason) {
-            if (!isSchemaFile(doc)) return;
-            bridge.changedSchema = reason || doc.isClosed ? undefined : doc;
-            clearTimeout(pending);
-            pending = setTimeout(() => panel.webview.postMessage({ type: 'schemaChanged' }), 350);
-        }
-        const watchers = [
-            vscode.workspace.onDidOpenTextDocument(doc => { if (isSchemaFile(doc)) bridge.rememberSchemaDocument(doc); }),
-            vscode.workspace.onDidChangeTextDocument(event => {
-                if (!event.contentChanges.length) return;
-                bridge.queryChanged(event.document);
-                refreshDocument(event.document, event.reason);
-            }),
-            vscode.workspace.onDidCloseTextDocument(doc => {
-                bridge.queryChanged(doc, true);
-                refreshDocument(doc);
-            })
-        ];
+        // 左の一覧が出ている間は、名前の変更の確認は一覧の側だけで出す。
+        const stop = watchSchema(vscode, solutionRoot, bridge, message => panel.webview.postMessage(message), () => !listing.has(solutionRoot));
         panel.onDidDispose(() => {
-            clearTimeout(pending);
-            watchers.forEach(listener => listener.dispose());
+            stop();
             panels.delete(solutionRoot);
             bridge.dispose();
         });
         const html = fs.readFileSync(path.join(uiUri.fsPath, 'index.html'), 'utf8');
         panel.webview.html = renderHtml(panel.webview, uiUri, html, vscode.Uri.joinPath);
     } else {
-        entry.panel.reveal();
+        entry.panel.reveal(undefined, options.preserveFocus);
     }
     if (view) {
         entry.bridge.open(view, args, target);
@@ -454,4 +500,4 @@ function refreshApps() {
     }
 }
 
-module.exports = { AppBridge, openApp, openSource, refreshApps, renderHtml };
+module.exports = { AppBridge, listing, openApp, openSource, refreshApps, renderHtml, 画面の設定, watchSchema };

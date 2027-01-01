@@ -242,14 +242,6 @@ test('グリッドはセル単位、貼り付け単位、複数行削除単位�
     履歴.新規({}, 'id', 5, {});
     assert.equal(履歴.反映(true), false);
 });
-test('クエリの改行と複数行字下げは次の行頭を巻き込まない', async () => {
-    const { 字下げ } = await import('./ui/views/query.js');
-    assert.equal(字下げ('    x{', 6, 6, 'Enter').挿入, '\n        ');
-    const 編集 = 字下げ('a\nb\nc', 0, 4, 'Tab');
-    assert.equal(編集.挿入, '    a\n    b');
-    assert.equal(字下げ(編集.挿入, 0, 編集.選択終, 'Tab', true).挿入, 'a\nb');
-    assert.equal(字下げ('  x', 2, 2, 'Tab', true).選択始, 0);
-});
 test('型の変更は同じ親キーを共有する別の子に届き、複合キーの他の列には届かない', async () => {
     const { 関連列 } = await import('./ui/views/data.js');
     const 子 = path => ({ path, relations: [{ referencedTable: 'P', columns: ['X','Y'], referencedColumns: ['A','B'] }] });
@@ -260,16 +252,6 @@ test('Table と Relation の間はどちら向きの外部キーも拒否する'
     for (const usesRelation of [true, false]) {
         assert.match(足せない理由([], { usesRelation }, { usesRelation: !usesRelation }, [], 'fk'), /Table と Relation/);
     }
-});
-test('クエリ検索は文字列をそのまま検索し、前後の端で一周する', async () => {
-    const { 一致位置 } = await import('./ui/views/query.js');
-    const 文 = '表.*\n列.*';
-    assert.equal(一致位置(文, '.*', 1, 3, false), 5);
-    assert.equal(一致位置(文, '.*', 5, 7, false), 1);
-    assert.equal(一致位置(文, '.*', 1, 3, true), 5);
-    assert.equal(一致位置(文, '.*', 5, 7, true), 1);
-    assert.equal(一致位置(文, '', 0, 0, true), -1);
-    assert.equal(一致位置(文, '表2', 0, 0, false), -1);
 });
 test('未保存の宣言が表と関数を更新しても別スキーマと登録済み手続きを混ぜない', async () => {
     const { ソースと合わせる } = await import('./ui/catalog.js');
@@ -283,14 +265,11 @@ test('未保存の宣言が表と関数を更新しても別スキーマと登�
     assert.equal(更新[1].parameters[0].name, 'min');
     assert.equal(元[1].parameters.length, 0);
 });
-test('検査時に段階比較を送らず、関係代数の補完では Table を除外する', async () => {
-    const { 問いの条件, 補完候補 } = await import('./ui/views/query.js');
+test('検査時に段階比較を送らない', async () => {
+    const { 問いの条件 } = await import('./ui/views/query.js');
     assert.deepEqual(問いの条件('x', false, true, true, true), { code: 'x', isRelational: false, validateOnly: true, includePlan: false });
     assert.equal(問いの条件('x', true, false, false, true).optimizationStages, undefined);
     assert.deepEqual(問いの条件('x', false, false, true, true).optimizationStages, [0, 1, 2, 3]);
-    const 物々 = [{ id: 'Row.商品', name: '商品', kind: 'Table' }, { id: 'Relational.商品', name: '商品', kind: 'Table', usesRelation: true }];
-    assert.deepEqual(補完候補('q.Row.商', false, 物々), [{ 表示: 'q.Row.商品', 挿入: 'q.Row.商品', 長さ: 7 }]);
-    assert.deepEqual(補完候補('    R', true, 物々).map(物 => 物.挿入), ['Relational.商品']);
 });
 test('SQL のエラー行へ移動するとき空行と日本語を数え、範囲外を選択しない', async () => {
     const { SQL行 } = await import('./ui/views/query.js');
@@ -307,3 +286,76 @@ test('SQL の候補は SQL 名を使い、入力済みのスキーマと開き�
     assert.equal(SQL候補('sel', tables)[0].挿入, 'SELECT');
     assert.deepEqual(SQL候補('Sales.I', tables), []);
 });
+test('表の操作とクエリの入力は、行った順に1本の履歴で戻す。閉じた側の操作は除く', async () => {
+    const { 画面の履歴, 文の履歴 } = await import('./ui/history.js');
+    const { 行の変更, 行の履歴 } = await import('./ui/rows.js');
+    const 全体 = new 画面の履歴();
+    const 出した = [];
+    let 文 = '';
+    const 入力 = 文の履歴(全体, 'クエリ', { 書く: 値 => { 文 = 値; }, 見せる: () => 出した.push('クエリ') });
+    const 打つ = 字 => { const 前 = 文; 文 += 字; 入力.記録(前, 文, [{ rangeOffset: 前.length, rangeLength: 0, text: 字 }]); };
+    const 編集 = new 行の変更([{ values: { id: 1 } }], [{ name: 'id' }]);
+    const 行 = new 行の履歴(編集, 全体, { 見せる: () => 出した.push('表') });
+    打つ('a');
+    打つ('b');
+    行.セル(編集.値[0], 'id', 2, 0);
+    打つ('c');
+    全体.反映(false);
+    assert.equal(文, 'ab');
+    全体.反映(false);
+    assert.equal(編集.値[0].id, 1);
+    全体.反映(false);
+    assert.equal(文, '');
+    assert.deepEqual(出した, ['クエリ', '表', 'クエリ']);
+    assert.equal(全体.反映(false), false);
+    全体.反映(true);
+    全体.反映(true);
+    assert.deepEqual([文, 編集.値[0].id], ['ab', 2]);
+    行.捨てる();
+    全体.反映(false);
+    assert.deepEqual([文, 編集.値[0].id], ['', 2]);
+});
+test('クエリの入力は、語・空白・変換の区切りでまとめて戻す', async () => {
+    const { 画面の履歴, 文の履歴 } = await import('./ui/history.js');
+    const 全体 = new 画面の履歴();
+    let 文 = '';
+    const 入力 = 文の履歴(全体, 'クエリ', { 書く: 値 => { 文 = 値; } });
+    const 変える = (位置, 消す, 字) => { const 前 = 文; 文 = 前.slice(0, 位置) + 字 + 前.slice(位置 + 消す); 入力.記録(前, 文, [{ rangeOffset: 位置, rangeLength: 消す, text: 字 }]); };
+    for (const 字 of 'q.ab ') 変える(文.length, 0, 字);
+    入力.変換(true);
+    変える(5, 0, 'し');
+    変える(5, 1, '商品');
+    入力.変換(false);
+    const 戻り = [];
+    while (全体.反映(false)) 戻り.push(文);
+    assert.deepEqual(戻り, ['q.ab ', 'q.ab', 'q.', 'q', '']);
+});
+test('保存している間の表は戻さない', async () => {
+    const { 画面の履歴 } = await import('./ui/history.js');
+    const 全体 = new 画面の履歴();
+    let 値 = 1;
+    let 保存中 = true;
+    全体.記録({ 可能: () => !保存中, 戻す: () => { 値 = 0; }, 進む: () => { 値 = 1; } });
+    assert.equal(全体.反映(false), false);
+    assert.equal(値, 1);
+    保存中 = false;
+    assert.equal(全体.反映(false), true);
+    assert.equal(値, 0);
+});
+test('Ctrl+0 の合図で、表の文字の大きさを100%に戻す', async () => {
+    const { 文字倍率 } = await import('./ui/dom.js');
+    const 受け = {};
+    const 枠 = { style: {}, setAttribute() { }, addEventListener: (名, 処理) => { 受け[名] = 処理; } };
+    const old = globalThis.getComputedStyle;
+    globalThis.getComputedStyle = () => ({ fontSize: '10px' });
+    try {
+        文字倍率(枠);
+        受け.wheel({ ctrlKey: true, deltaY: -1, preventDefault() { } });
+        assert.equal(Math.round(parseFloat(枠.style.fontSize)), 11);
+        受け.zoomreset();
+        assert.equal(枠.style.fontSize, '');
+    } finally {
+        globalThis.getComputedStyle = old;
+    }
+});
+

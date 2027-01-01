@@ -26,9 +26,9 @@ $version=([xml](Get-Content -Raw -Encoding UTF8 (Join-Path $PSScriptRoot 'Seamle
 $package=Join-Path $Feed "SeamlessDB.Templates.$version.nupkg"
 Invoke-Dotnet @('new','install',$package)
 $app=Join-Path $root 'Shop'
-Invoke-Dotnet @('new','seamlessdb','-n','Shop','-o',$app,'--sample')
+Invoke-Dotnet @('new','seamlessdb','-n','Shop','-o',$app,'--sample','item')
 $hyphenated=Join-Path $root 'Blue-Shop'
-Invoke-Dotnet @('new','seamlessdb','-n','Blue-Shop','-o',$hyphenated,'--sample')
+Invoke-Dotnet @('new','seamlessdb','-n','Blue-Shop','-o',$hyphenated,'--sample','item')
 function Assert-SeamlessTemplateProjects($directory,$name){
     $projects=@(([xml](Get-Content (Join-Path $directory "$name.slnx") -Raw -Encoding UTF8)).Solution.Project)
     $roles=@('Schema','Server','Client','Migration')

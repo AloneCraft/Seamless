@@ -24,7 +24,7 @@ public static partial class Program{
             return new SqlSyntaxError(offset,offset==text.Length?0:char.IsSurrogatePair(text,offset)?2:1,error.Line,error.Column,error.Message);
         }).ToArray();
     }
-    private sealed record IdeCreateRequest(string Name,bool Sample);
+    private sealed record IdeCreateRequest(string Name,string Sample);
     private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null,Dictionary<string,string>? Documents=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){
@@ -176,7 +176,7 @@ public static partial class Program{
             }
             return new(request.Id,true,new IdeBridgeStatusResult(solutionRoot,serverRoot,true,hasStore,endpoint.Pid,endpoint.InstanceId,endpoint.PipeName));
         }
-        if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
+        if(request.Method is "info" or "databases" or "definition" or "schemas" or "objects" or "functions" or "objectDetails" or "readRows" or "commitRows" or "backups" or "createBackup" or "backupRecoveryKey" or "executeAdHocQuery" or "assistAdHocQuery" or "executeObject" or "executeFunction" or "apply" or "operation" or "operationProgress" or "serverHealth" or "previewExport" or "export"){
             return await WithIdeOperationsAsync(serverRoot,request.Target,async operations=>{
                 if(request.Method=="info"){
                     return new IdeBridgeResponse(request.Id,true,await operations.InfoAsync(cancellation).ConfigureAwait(false));
@@ -227,6 +227,13 @@ public static partial class Program{
                         throw new ManagementException("InvalidRequest","executeAdHocQuery には params.database と params.code が必要です。");
                     }
                     return new IdeBridgeResponse(request.Id,true,await operations.ExecuteAdHocQueryAsync(queryRequest,cancellation).ConfigureAwait(false));
+                }
+                if(request.Method=="assistAdHocQuery"){
+                    var assistRequest=request.Read<AdHocQueryAssistRequest>();
+                    if(assistRequest is null||string.IsNullOrWhiteSpace(assistRequest.Database)||assistRequest.Code is null){
+                        throw new ManagementException("InvalidRequest","assistAdHocQuery には params.database と params.code が必要です。");
+                    }
+                    return new IdeBridgeResponse(request.Id,true,await operations.AssistAdHocQueryAsync(assistRequest,cancellation).ConfigureAwait(false));
                 }
                 if(request.Method=="executeObject"){
                     var objectRequest=request.Read<ObjectExecutionRequest>();

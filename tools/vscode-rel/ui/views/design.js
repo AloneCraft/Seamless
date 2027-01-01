@@ -5,6 +5,7 @@ import { 動く枠 } from '../graph.js';
 import { 表を置く, 線を通す, 道の文字 } from '../layout.js';
 import { 開く先 } from '../catalog.js';
 import { IDE } from '../host.js';
+import { 覚えた値, 覚える } from '../settings.js';
 
 const [表の幅, 列の文字, 頭の文字] = [210, 13, 14];
 const 素の型 = 型 => 型.replace(/\?$/, '');
@@ -123,7 +124,10 @@ async function 関係を描く(場所, 引数, 文脈) {
         const 再 = 事象.shiftKey || 事象.key.toLowerCase() === 'y';
         履歴へ(再 ? やり直す : 戻す, 再 ? 戻す : やり直す);
     });
-    const 関係だけ = 要素('input', { type: 'checkbox', onchange: () => { 描く(); } });
+    const 関係だけ = 要素('input', { type: 'checkbox', onchange: () => { 覚える('関係のある表だけ', 関係だけ.checked); 描く(); } });
+    関係だけ.checked = await 覚えた値('関係のある表だけ', false);
+    整列範囲.selectedIndex = await 覚えた値('自動整列の対象', 0);
+    整列範囲.addEventListener('change', () => 覚える('自動整列の対象', 整列範囲.selectedIndex));
     const 件数 = 要素('span.薄い');
     const 探す欄 = 要素('input', { type: 'search', placeholder: '表を探す', 'aria-label': '表を探す', oninput: 探した印, onkeydown: 出来事 => { if (出来事.key === 'Enter') { 次を探す(出来事.shiftKey ? -1 : 1); } } });
     枠.枠.setAttribute('aria-label', 'リレーションシップの図');

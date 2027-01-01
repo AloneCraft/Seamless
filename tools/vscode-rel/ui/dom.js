@@ -84,6 +84,37 @@ export function 誤りの行(文) {
         return { 文: `${file}(${line},${column}): ${内容}`, 場所: { project, file: file.replaceAll('\\', '/'), line: Number(line), column: Number(column) } };
     });
 }
+/** 指した所に、操作の一覧を出す。項目は { 文, 鍵, 処理 } で、偽の項目は飛ばす。 */
+export function 右クリック(出来事, 項目々) {
+    閉じる操作の一覧?.();
+    const 戻る先 = 出来事.currentTarget;
+    const 閉じる = 戻す => {
+        閉じる操作の一覧 = null;
+        removeEventListener('pointerdown', 外を押した, true);
+        一覧.remove();
+        if (戻す) 戻る先.focus?.();
+    };
+    const 釦々 = 項目々.filter(Boolean).map(({ 文, 鍵, 処理 }) => 要素('button', { type: 'button', role: 'menuitem', onclick: 事象 => { 事象.stopPropagation(); 閉じる(true); 処理(); } }, 要素('span', {}, 文), 鍵 && 要素('span.薄い', {}, 鍵)));
+    const 一覧 = 要素('div.操作の一覧', {
+        role: 'menu',
+        onkeydown: 事象 => {
+            事象.stopPropagation();
+            const 今 = 釦々.indexOf(事象.target);
+            if (事象.key === 'Escape') 閉じる(true);
+            else if (事象.key === 'ArrowDown' || 事象.key === 'ArrowUp') 釦々[(今 + (事象.key === 'ArrowDown' ? 1 : -1) + 釦々.length) % 釦々.length].focus();
+            else return;
+            事象.preventDefault();
+        }
+    }, 釦々);
+    const 外を押した = 事象 => { if (!一覧.contains(事象.target)) 閉じる(false); };
+    addEventListener('pointerdown', 外を押した, true);
+    閉じる操作の一覧 = () => 閉じる(false);
+    document.body.append(一覧);
+    一覧.style.left = Math.max(0, Math.min(出来事.clientX, innerWidth - 一覧.offsetWidth)) + 'px';
+    一覧.style.top = Math.max(0, Math.min(出来事.clientY, innerHeight - 一覧.offsetHeight)) + 'px';
+    釦々[0]?.focus();
+}
+let 閉じる操作の一覧 = null;
 // ソースを開く方法は IDE によって違うので、画面の入口(app.js)が渡す。
 let ソースを開く;
 export const ソースの開き方 = 処理 => { ソースを開く = 処理; };
@@ -219,6 +250,11 @@ export function 作業欄() {
 export function 文字倍率(枠, 対象 = 枠) {
     let 元;
     let 段 = 0;
+    枠.setAttribute('data-zoom', '');
+    枠.addEventListener('zoomreset', () => {
+        段 = 0;
+        対象.style.fontSize = '';
+    });
     枠.addEventListener('wheel', 事象 => {
         if (!事象.ctrlKey || 事象.defaultPrevented || !事象.deltaY) return;
         事象.preventDefault();

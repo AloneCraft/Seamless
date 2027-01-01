@@ -29,7 +29,7 @@ public sealed record CompiledSource(byte[] AssemblyBytes,BuildResult Result):IDi
     }
 }
 
-public sealed class RuntimeCompiler{
+public sealed partial class RuntimeCompiler{
     private static readonly ActivitySource Activity=new("Seamless.Management.RuntimeCompiler");
 
     public CompiledSource Compile(SourceSnapshot source,IReadOnlyList<byte[]>? dependencies=null,string? entryType=null,string? entryMember=null)=>this.CompileCore(source,dependencies,entryType,entryMember,null);
@@ -40,6 +40,9 @@ public sealed class RuntimeCompiler{
         activity?.SetTag("seamless.source_hash",compiled.Result.SourceHash);
         return compiled;
     }
+    /// <summary>一時クエリの補完用に、公開済みのDBを参照して意味解析だけを行う。</summary>
+    internal CSharpCompilation AnalyzeAdHoc(SourceSnapshot source,IReadOnlyList<byte[]> dependencies)=>
+        this.Prepare(source,dependencies,null,checkPolicy:false).Compilation;
     internal CompiledSource CompileForGeneration(SourceSnapshot source,Guid generation){if(generation==Guid.Empty){throw new ArgumentException("A generation identity is required.",nameof(generation));}return this.CompileCore(source,null,null,null,generation.ToString("N"));}
     /// <summary>コンパイルと同じ準備でDB生成器とFLinq生成器を走らせ、利用者ファイルと生成ファイルを返す。ユーザーコードの実行とEmitは行わない。</summary>
     /// <remarks>方針違反や生成器の診断があっても、得られた生成ファイルはそのまま返す。区分は利用者・DB生成器・FLinq生成器。</remarks>

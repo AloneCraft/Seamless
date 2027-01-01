@@ -73,7 +73,7 @@ $manifest=@"
 </PackageManifest>
 "@
 [IO.File]::WriteAllText("$work/extension.vsixmanifest",$manifest)
-[IO.File]::WriteAllText("$work/[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="vsixmanifest" ContentType="text/xml"/><Default Extension="json" ContentType="application/json"/><Default Extension="js" ContentType="application/javascript"/><Default Extension="html" ContentType="text/html"/><Default Extension="css" ContentType="text/css"/></Types>')
+[IO.File]::WriteAllText("$work/[Content_Types].xml",'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="vsixmanifest" ContentType="text/xml"/><Default Extension="json" ContentType="application/json"/><Default Extension="js" ContentType="application/javascript"/><Default Extension="html" ContentType="text/html"/><Default Extension="css" ContentType="text/css"/><Default Extension="ttf" ContentType="font/ttf"/><Default Extension="txt" ContentType="text/plain"/></Types>')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $vsix=Join-Path $work "$id.vsix"
 $archive=[IO.Compression.ZipFile]::Open($vsix,'Create')

@@ -73,6 +73,16 @@ nav .対象 button { flex: 1; text-align: center; padding: 4px; margin: 0 0 1px 
 nav .対象 button:first-child { margin-left: 0; }
 nav .対象 button[aria-pressed=true] { background: var(--側面); color: var(--対象色); font-weight: 600; margin-bottom: 0; padding-bottom: 5px; }
 body.一覧なし { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+body.一覧だけ, body.一覧だけ:has(nav) { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+body.一覧だけ > main { display: none; }
+body.一覧だけ > nav { max-height: none; border: 0; }
+.操作の一覧 { position: fixed; z-index: 10; min-width: 160px; padding: 4px 0; background: var(--側面); border: 1px solid var(--枠); box-shadow: 0 2px 8px #0004; }
+.操作の一覧 button { display: flex; justify-content: space-between; gap: 24px; width: 100%; padding: 3px 14px; border: 0; border-radius: 0; background: none; color: inherit; text-align: left; }
+.操作の一覧 button:hover, .操作の一覧 button:focus-visible { background: var(--選択); color: var(--選択文字); }
+.直る場所 { max-height: 50vh; overflow: auto; }
+.直る場所 p { margin: 0 0 8px; }
+.直る場所 span, .直る場所 strong { display: block; white-space: pre-wrap; overflow-wrap: anywhere; }
+.直る場所 span.前 { opacity: .6; text-decoration: line-through; }
 .状態 { padding: 0 10px 8px; color: var(--薄い); font-size: 13px; }
 h1 { font-size: 17px; margin: 0 0 10px; }
 h2 { font-size: 15px; margin: 18px 0 6px; }
@@ -315,9 +325,7 @@ svg text.副 { fill: var(--薄い); font-size: 12px; }
 .浮動倍率 input[type=range]{writing-mode:vertical-lr;direction:rtl;height:100px;min-width:0;width:18px}
 nav .枝.列{display:flex;align-items:baseline;gap:4px}
 nav .枝.列 .列型{margin-inline-start:auto;text-align:right;white-space:nowrap}
-.クエリ入力{display:grid;grid-template-columns:auto minmax(0,1fr)}
-.クエリ入力 textarea.コード,.クエリ入力 .クエリ行{line-height:1.5;margin:0}
-.クエリ入力 .クエリ行{height:0;min-height:100%;padding:4px 8px;overflow:hidden;text-align:right;color:var(--薄い);background:var(--側面);user-select:none}
+.クエリ入力{height:220px;min-height:100px;resize:vertical;overflow:hidden;border:1px solid var(--境界,#8884)}
 .関係表.隣接{border-color:var(--強調);outline:1px dashed var(--強調);outline-offset:3px}
 nav .枝.列:focus-visible{outline:1px solid var(--強調);outline-offset:-1px}
 nav .枝.列 .結果型{margin-inline-start:auto;text-align:right}

@@ -14,7 +14,8 @@ class 仮の要素 {
         const 組 = this.組;
         this.classList = {
             add: (...名々) => 名々.forEach(名 => 組.add(名)),
-            toggle: (名, 付ける) => 付ける ? 組.add(名) : 組.delete(名)
+            toggle: (名, 付ける) => 付ける ? 組.add(名) : 組.delete(名),
+            contains: 名 => 組.has(名)
         };
         this.textContent = undefined;
         this.checked = false;
@@ -186,7 +187,11 @@ test('SQL の検査は更新文でも実行要求を送らず、誤りの場所�
     const 場所 = new 仮の要素('main');
     const 履歴 = [];
     const code = 'DELETE FROM 商品';
+    // 編集部品は画面の描画が必要なので、値を持つだけの欄に置き換える。
+    const 欄 = { 値: '', 編集() { }, 取り消しキー() { }, 戻す() { }, 反映() { }, 選ぶ() { }, 言語() { }, 例() { }, 焦点() { }, 入力() { }, 位置() { }, 変換() { }, 実行キー() { }, 片付ける() { } };
     await 画面.クエリ.描く(場所, { code, sql: true }, {
+        編集欄を作る: async () => 欄,
+        履歴: { 捨てる() { } },
         要求: async (method, params) => {
             履歴.push([method, params]);
             return 履歴.length === 1 ? [] : [{ start: 7, length: 1, line: 1, column: 8, message: '構文エラー' }];
@@ -194,7 +199,7 @@ test('SQL の検査は更新文でも実行要求を送らず、誤りの場所�
     });
     await 押す(場所, '検査');
     assert.match(場所.文, /構文に誤りはありません/);
-    場所.全部.find(子 => 子.種類 === 'textarea').value = 'SELECT FROM';
+    欄.値 = 'SELECT FROM';
     await 押す(場所, '検査');
     assert.deepEqual(履歴, [['checkSqlSyntax', { text: code }], ['checkSqlSyntax', { text: 'SELECT FROM' }]]);
     assert.match(場所.文, /1 行 8 桁/);
