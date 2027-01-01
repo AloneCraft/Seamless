@@ -109,8 +109,8 @@ $managementTests=@(
     'Management.Tests.LocalOwnerServerTests.EmbeddedHostExecutesReadRowsCommitRowsAndPlans',
     'Management.Tests.LocalOwnerServerTests.CoLocatedServerSharesTheStoreWithCSharpClientsAndOwnerLaunch',
     'Management.Tests.ManagerWebRemoteTests.UserOperationsRecheckGrantsAndDisabledAccounts',
-    'Management.Tests.GatewaySubjectStatus.OneManagementDisableRollsBackHttpAndNativeWritesBeforeTheirClientsClose',
-    'Management.Tests.GatewayHttpAuthorization.StrictTdsValidatesOidcAndChecksEachSqlOperation',
+    'Management.Tests.GatewaySubjectStatus.OneManagementDisableRollsBackTdsAndNativeWritesBeforeTheirClientsClose',
+    'Management.Tests.GatewaySqlAuthorization.StrictTdsValidatesOidcAndChecksEachSqlOperation',
     'Management.Tests.GatewayTdsTransactionAuthorization.TransactionUsesStartPolicyAndReleasesWritesOnRollbackDisconnectAndDisable'
 )
 

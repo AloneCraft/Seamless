@@ -16,7 +16,7 @@ internal static partial class TransportProbe{
     private const string Fingerprint="transport-probe-v1";
     private sealed record Snapshot(long PrivateBytes,long WorkingSet,long Allocated,long HeapBytes,int Gen0,int Gen1,int Gen2,double CpuMs,int Threads,
         int? AuthenticatedSessions=null,int? DeniedPrivateQueries=null,int? ActiveAuthenticatedSessions=null,
-        int? MembershipRefreshes=null,int? IssuerMembershipChecks=null,int? SharedConnections=null,int? SessionsRefreshedTwice=null);
+        int? MembershipRefreshes=null,int? IssuerMembershipChecks=null,int? SessionsRefreshedTwice=null);
     private sealed record ConnectFailure(int Attempt,int Established,DateTime Utc,double ElapsedMilliseconds,string Stage,string ExceptionType,int? NativeErrorCode,string? SocketError,string Message);
     private sealed class Module:INativeQueryModule{
         private readonly byte[] large=MemoryPackSerializer.Serialize(new byte[32768]);
@@ -28,36 +28,27 @@ internal static partial class TransportProbe{
         }
     }
     internal static async Task<int> RunAsync(string[] args){
-        if(args.Length>1&&args[1]=="server"){return await ServeAsync(null);}
-        if(args.Length==3&&args[1]=="server-mixed"&&int.TryParse(args[2],out var mixedLimit)&&mixedLimit is >=1 and <=10000){
-            return await ServeAsync(mixedLimit);
-        }
+        if(args.Length>1&&args[1]=="server"){return await ServeAsync();}
         var results=new List<object>();var incomplete=false;
         try{
             var parallelism=64;
-            var legacyMixed=args.Length==4&&args[2]=="mixed-legacy";
-            var legacyTarget=0;
             var explicitBind=args.Length==3&&args[2]=="idle-bind";
             var idleOnly=args.Length==3&&(args[2]=="idle"||explicitBind);
             var churnInterval=args.Length==6?args[2] switch{"auth-churn"=>0,"auth-churn-long"=>20,_=>(int?)null}:null;
             var churn=churnInterval.HasValue;
             var refreshCycles=args.Length==6?args[2] switch{"auth-refresh"=>1,"auth-refresh-twice"=>2,_=>0}:0;
             var refresh=refreshCycles>0;
-            var mixedLong=args.Length==6&&args[2]=="auth-https-tds-long";
-            var mixedTds=mixedLong||args.Length==6&&args[2]=="auth-https-tds";
-            var mixed=mixedTds||args.Length==6&&args[2]=="auth-https";
-            var multiIdentity=churn||refresh||mixed||args.Length==6&&args[2]=="auth-identities";
+            var multiIdentity=churn||refresh||args.Length==6&&args[2]=="auth-identities";
             var sustained=args.Length==6&&args[2]=="auth-identities"||args.Length==5&&args[2]=="auth-rate";
-            var capacity=churn||refresh||mixed||sustained||args.Length==5&&args[2]=="auth-capacity";
+            var capacity=churn||refresh||sustained||args.Length==5&&args[2]=="auth-capacity";
             var authenticated=capacity||args.Length==4&&args[2]=="policy-auth";
             var policyOnly=authenticated||args.Length==3&&args[2]=="policy";
             var capacityTarget=0;
             var identityCount=1;
-            if((args.Length>3&&!authenticated&&!legacyMixed)||(args.Length==3&&!idleOnly&&!policyOnly)||(args.Length>=2&&(!int.TryParse(args[1],out parallelism)||parallelism is<1 or>64))||
-                legacyMixed&&(parallelism>16||!int.TryParse(args[3],out legacyTarget)||legacyTarget is <1 or >10000)||
+            if((args.Length>3&&!authenticated)||(args.Length==3&&!idleOnly&&!policyOnly)||(args.Length>=2&&(!int.TryParse(args[1],out parallelism)||parallelism is<1 or>64))||
                 policyOnly&&!capacity&&parallelism>8||capacity&&(parallelism>16||!int.TryParse(args[4],out capacityTarget)||capacityTarget is <1 or >10000)||
                 multiIdentity&&(!int.TryParse(args[5],out identityCount)||identityCount is <2 or >100||identityCount>capacityTarget)){
-                throw new ArgumentException("Usage: --transport-probe <1..16> mixed-legacy <1..10000 connections>, auth-identities|auth-churn|auth-churn-long|auth-refresh|auth-refresh-twice|auth-https|auth-https-tds|auth-https-tds-long <Management.Tests.dll> <1..10000 connections> <2..100 identities>, or an existing transport probe mode.");
+                throw new ArgumentException("Usage: --transport-probe <1..16> auth-identities|auth-churn|auth-churn-long|auth-refresh|auth-refresh-twice <Management.Tests.dll> <1..10000 connections> <2..100 identities>, or an existing transport probe mode.");
             }
             var executable=Environment.ProcessPath!;
             using var process=new Process{StartInfo=new(executable){UseShellExecute=false,CreateNoWindow=true,RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true}};
@@ -67,23 +58,18 @@ internal static partial class TransportProbe{
                 process.StartInfo.ArgumentList.Add(args[3]);process.StartInfo.ArgumentList.Add("--native-policy-server");
                 if(capacity){process.StartInfo.ArgumentList.Add(args[4]);}
                 if(multiIdentity){process.StartInfo.ArgumentList.Add(args[5]);}
-                if(mixed){process.StartInfo.ArgumentList.Add(mixedTds?"https-tds":"https");}
             }else{
                 if(dotnet){process.StartInfo.ArgumentList.Add(typeof(TransportProbe).Assembly.Location);}
                 process.StartInfo.ArgumentList.Add("--transport-probe");
-                process.StartInfo.ArgumentList.Add(legacyMixed?"server-mixed":"server");
-                if(legacyMixed){process.StartInfo.ArgumentList.Add(args[3]);}
+                process.StartInfo.ArgumentList.Add("server");
             }
             process.Start();var errors=process.StandardError.ReadToEndAsync();
             try{
-                using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4+refreshCycles*5+(churnInterval>0?10:0)+(mixedLong?6:0)));var token=timeout.Token;
+                using var timeout=new CancellationTokenSource(TimeSpan.FromMinutes(4+refreshCycles*5+(churnInterval>0?10:0)));var token=timeout.Token;
                 var ready=JsonSerializer.Deserialize<JsonElement>(await process.StandardOutput.ReadLineAsync(token)??throw new IOException("Probe server did not start."));var port=ready.GetProperty("Port").GetInt32();
                 async Task<Snapshot> Capture(){await process.StandardInput.WriteLineAsync("snapshot");await process.StandardInput.FlushAsync(token);return JsonSerializer.Deserialize<Snapshot>(await process.StandardOutput.ReadLineAsync(token)??throw new IOException("Probe server exited."))!;}
 
-                if(legacyMixed){
-                    incomplete=!await MeasureLegacyMixedAsync(port,ready.GetProperty("TdsPort").GetInt32(),ready.GetProperty("HttpPort").GetInt32(),
-                        legacyTarget,parallelism,Capture,results,token);
-                }else if(policyOnly){
+                if(policyOnly){
                     if(authenticated){
                         using var certificate=X509CertificateLoader.LoadCertificate(ready.GetProperty("Certificate").GetBytesFromBase64());
                         var authority=ready.GetProperty("AuthorityId").GetGuid();
@@ -99,15 +85,7 @@ internal static partial class TransportProbe{
                         var auth=new PolicyProbeAuth(certificate,ready.GetProperty("Fingerprint").GetString()!,identities);
                         if(capacity){
                             if(ready.GetProperty("MaximumConnections").GetInt32()!=capacityTarget){throw new InvalidDataException("The server connection limit does not match the probe target.");}
-                            var httpsPort=0;
-                            if(mixed&&(!ready.TryGetProperty("HttpsPort",out var https)||!https.TryGetInt32(out httpsPort)||httpsPort<=0||httpsPort==port)){
-                                throw new InvalidDataException("The protected HTTPS listener did not start.");
-                            }
-                            var tdsPort=0;
-                            if(mixedTds&&(!ready.TryGetProperty("TdsPort",out var tds)||!tds.TryGetInt32(out tdsPort)||tdsPort<=0||tdsPort==port||tdsPort==httpsPort)){
-                                throw new InvalidDataException("The protected TDS listener did not start.");
-                            }
-                            incomplete=!await MeasureAuthenticatedCapacityAsync(port,parallelism,capacityTarget,Capture,results,auth,sustained,churnInterval,refreshCycles,httpsPort,tdsPort,mixedLong,token);
+                            incomplete=!await MeasureAuthenticatedCapacityAsync(port,parallelism,capacityTarget,Capture,results,auth,sustained,churnInterval,refreshCycles,token);
                         }else{await MeasurePoliciesAsync(port,parallelism,Capture,results,token,auth);}
                     }else{await MeasurePoliciesAsync(port,parallelism,Capture,results,token);}
                 }else{
@@ -156,20 +134,14 @@ internal static partial class TransportProbe{
             }finally{if(!process.HasExited){await process.StandardInput.WriteLineAsync("stop");await process.StandardInput.FlushAsync();await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));}}
         }catch(Exception error){Console.Error.WriteLine(error);Console.WriteLine(JsonSerializer.Serialize(new{AllConnectionsEstablished=false,Error=error.ToString(),Results=results}));return 1;}
     }
-    private static async Task<int> ServeAsync(int? mixedLimit){
+    private static async Task<int> ServeAsync(){
         using var database=new RuntimeSqlGeneratedRoot(new(){IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20});var databases=new DatabaseRegistry();databases.Register("fixture",new InProcessDatabaseAdapter(database),schemaFingerprint:Fingerprint);
-        using var gateway=mixedLimit is{} maximum?new GatewayServer(databases,new(){
-            NativePort=0,TdsPort=0,HttpPort=0,MaximumConnections=maximum+2,Http=new(){ListenAddress=IPAddress.Loopback}
-        }):null;
-        using var standalone=gateway is null?new NativeQueryServer(databases,0):null;
-        var server=gateway?.Native??standalone!;
+        using var server=new NativeQueryServer(databases,0);
         var version=typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];server.Register(new("probe","","","",version,[new("small","fixture",Fingerprint,"int","int"),new("large","fixture",Fingerprint,"int","byte[]")]),new Module(),version);
-        if(gateway is null){server.Start();}
-        else{gateway.Start();}
-        Console.WriteLine(JsonSerializer.Serialize(new{server.Port,TdsPort=gateway?.TdsPort??0,HttpPort=gateway?.HttpPort??0}));
-        while(await Console.In.ReadLineAsync() is{} command){if(command=="stop"){break;}if(command!="snapshot"){continue;}using var process=Process.GetCurrentProcess();Console.WriteLine(JsonSerializer.Serialize(new Snapshot(process.PrivateMemorySize64,process.WorkingSet64,GC.GetTotalAllocatedBytes(),GC.GetTotalMemory(false),GC.CollectionCount(0),GC.CollectionCount(1),GC.CollectionCount(2),process.TotalProcessorTime.TotalMilliseconds,process.Threads.Count,SharedConnections:gateway?.SharedConnectionCount)));}
-        if(gateway is null){await server.StopAsync();}
-        else{await gateway.StopAsync();}
+        server.Start();
+        Console.WriteLine(JsonSerializer.Serialize(new{server.Port}));
+        while(await Console.In.ReadLineAsync() is{} command){if(command=="stop"){break;}if(command!="snapshot"){continue;}using var process=Process.GetCurrentProcess();Console.WriteLine(JsonSerializer.Serialize(new Snapshot(process.PrivateMemorySize64,process.WorkingSet64,GC.GetTotalAllocatedBytes(),GC.GetTotalMemory(false),GC.CollectionCount(0),GC.CollectionCount(1),GC.CollectionCount(2),process.TotalProcessorTime.TotalMilliseconds,process.Threads.Count)));}
+        await server.StopAsync();
         return 0;
     }
 }

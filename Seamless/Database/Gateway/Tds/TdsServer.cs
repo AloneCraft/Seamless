@@ -4,14 +4,14 @@ using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Connections;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Security;
 using Seamless.Transport.Kestrel;
 
 namespace Seamless.Database.Gateway.Tds;
 
-public sealed record TdsGatewayAuthorization(X509Certificate2 Certificate,HttpGatewayAuthorization Policy,
+public sealed record TdsGatewayAuthorization(X509Certificate2 Certificate,SqlGatewayAuthorization Policy,
     Func<AuthenticatedIdentity,CancellationToken,ValueTask<IAuthorizationSession>> SessionFactory);
 
 public sealed class TdsServer:IDisposable{
@@ -57,7 +57,7 @@ public sealed class TdsServer:IDisposable{
     public int Port=>this.listener?.Port??this.port;
 
     /// <summary>明示アクセストークンを使うループバックTDS 8.0。ホストが証明書と共通認可の寿命を管理する。</summary>
-    public static TdsServer CreateAuthenticated(int port,SqlExecutionEngine sqlEngine,X509Certificate2 certificate,HttpGatewayAuthorization authorization,
+    public static TdsServer CreateAuthenticated(int port,SqlExecutionEngine sqlEngine,X509Certificate2 certificate,SqlGatewayAuthorization authorization,
         Func<AuthenticatedIdentity,CancellationToken,ValueTask<IAuthorizationSession>> sessionFactory)
         =>CreateAuthenticated(new(){TdsPort=port},sqlEngine,new(certificate,authorization,sessionFactory),null,null,null,null,null);
 

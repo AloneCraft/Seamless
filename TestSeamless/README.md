@@ -67,7 +67,6 @@ pwsh -File ./TestSeamless/Invoke-Comparison.ps1 -Operation All -Configuration Re
 | SeamlessDB SQL | 既定は TDS `127.0.0.1,14333`、SQL Server 認証 `sa`、空以外のテスト用パスワード、暗号化なし |
 | 型付き直接 | 同一世代の検証用データコピーと同じビルド済みクエリモジュール |
 | 型付きリモート | `NativeQueryClient`、`localhost:14335`、MemoryPack の長さ付きフレーム |
-| HTTP | `http://localhost:8088/api/databases`、`/api/sql?database=<DB名>` |
 
 比較環境では、このマシンの既定 SqlClient で `localhost` が接続前にタイムアウトしたため、SeamlessDB SQL の既定接続先を `127.0.0.1,14333` にしています。テスト EXE の接続文字列は `ConnectionStrings__Seamless` で上書きできます。これは比較環境の設定であり、製品のネットワークや認証の既定値を変更するものではありません。
 

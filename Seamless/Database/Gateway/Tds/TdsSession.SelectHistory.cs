@@ -2,7 +2,7 @@ using System.Globalization;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Authentication;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Query;
 using Seamless.Management;
@@ -106,7 +106,7 @@ public sealed partial class TdsSession{
             (int? Number,int? Line,string? Message) sentError=error switch{
                 null or OperationCanceledException or TdsPacketWriter.WriteAborted=>(null,null,null),
                 AuthorizationException or OidcAuthenticationException=>(229,1,"Operation authorization is unavailable."),
-                HttpSessionException=>(229,1,"The identity is not permitted to use this SQL target."),
+                SqlAccessDeniedException=>(229,1,"The identity is not permitted to use this SQL target."),
                 SqlQueryException sqlError=>(sqlError.Number,Math.Max(1,sqlError.Line),sqlError.Message),
                 _=>(50000,1,error.Message)
             };

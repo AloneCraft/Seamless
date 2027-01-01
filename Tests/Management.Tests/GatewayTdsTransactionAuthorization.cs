@@ -9,7 +9,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Rdbms;
@@ -74,7 +74,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         using(var operation=ownerSession.BeginOperation()){
             await host.Transactions.CreateDatabaseAsync(definition,operation,server);
         }
-        var authorization=new HttpGatewayAuthorization(verifier,policy,_=>null){OwnerRegistry=host.Databases};
+        var authorization=new SqlGatewayAuthorization(verifier,_=>null){OwnerRegistry=host.Databases};
         using var tds=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         tds.Start();
@@ -203,10 +203,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         using(var operation=ownerSession.BeginOperation()){
             await host.Transactions.CreateDatabaseAsync(secured with{Name="owned"},operation,server);
         }
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },Resource,TableResource){
+        var authorization=new SqlGatewayAuthorization(verifier,Resource,TableResource){
             OwnerRegistry=host.Databases,
             PublishedDatabaseResource=PublishedResource
         };
@@ -445,10 +442,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         ],roles,roles.Select(role=>new RoleBinding(new(issuer.Id,role.Name),SecurityPrincipalKind.User,role.Id))));
         var adapter=host.Databases.Resolve(databaseName).Adapter;
         var items=Assert.Single(adapter.GetTables(),item=>item.TableName=="Items");
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },name=>name==databaseName?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&id==items.StableObjectId?tableId:null,
+        var authorization=new SqlGatewayAuthorization(verifier,name=>name==databaseName?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&id==items.StableObjectId?tableId:null,
             (target,kind,schema,name)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.View&&schema=="dbo"&&name=="VisibleIds"?new(viewId,[]):null){
             PublishedDatabaseResource=target=>ReferenceEquals(target,adapter)?databaseId:null
         };
@@ -631,7 +625,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         }
 
         TdsServer Start(GatewayDatabaseHost host){
-            var authorization=new HttpGatewayAuthorization(verifier,policy,_=>null){
+            var authorization=new SqlGatewayAuthorization(verifier,_=>null){
                 OwnerRegistry=host.Databases,SqlLogins=new Dictionary<SecuritySubjectId,string>{{analyst,"Website"},{other,"OtherLogin"}}
             };
             var tds=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
@@ -670,7 +664,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         var creator=new SecurityRole(Guid.NewGuid(),"creator",[new(server,SecurityPermission.CreateDatabase)]);
         using var policy=new AuthorizationManager(new(1,[new(server,null,SecurityResourceKind.Server,"host")],[creator],[
             new(owner,SecurityPrincipalKind.User,creator.Id),new(other,SecurityPrincipalKind.User,creator.Id)]));
-        var authorization=new HttpGatewayAuthorization(verifier,policy,_=>null){OwnerRegistry=host.Databases};
+        var authorization=new SqlGatewayAuthorization(verifier,_=>null){OwnerRegistry=host.Databases};
         using var tds=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         tds.Start();
@@ -782,10 +776,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             new(executorRole,"executor",[new(database,SecurityPermission.Discover),new(schema,SecurityPermission.Execute)])],[
             new(owner,SecurityPrincipalKind.User,ownerRole),new(reader,SecurityPrincipalKind.User,readerRole),new(executor,SecurityPrincipalKind.User,executorRole)]),
             new(owner,"owner",[],now.AddMinutes(5),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancel)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancel));
-        },Resource,(_,_)=>null){PublishedDatabaseResource=adapter=>
+        var authorization=new SqlGatewayAuthorization(verifier,Resource,(_,_)=>null){PublishedDatabaseResource=adapter=>
             adapter is InProcessDatabaseAdapter{GatewayProfile:{} profile}&&profile.WalId==host.Transactions.WalId
                 ?profile.DatabaseId switch{1=>database,2=>otherDatabase,_=>null}:null};
         var engine=new SqlExecutionEngine(host.Databases);
@@ -1212,10 +1203,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             new(schemaId,databaseId,SecurityResourceKind.Schema,"dbo")],
             [new(roleId,"owner",[new(store.InstanceId,SecurityPermission.All)])],[new(owner,SecurityPrincipalKind.User,roleId)]),
             new(owner,"owner",[],now.Add(authorizationLifetime),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancel)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancel));
-        },name=>name==databaseName?databaseId:null,(_,_)=>null){PublishedDatabaseResource=adapter=>
+        var authorization=new SqlGatewayAuthorization(verifier,name=>name==databaseName?databaseId:null,(_,_)=>null){PublishedDatabaseResource=adapter=>
             adapter is InProcessDatabaseAdapter native&&native.GatewayProfile?.WalId==host.Transactions.WalId?databaseId:null};
         using var tds=TdsServer.CreateAuthenticated(0,new(host.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
@@ -1507,10 +1495,7 @@ public sealed class GatewayTdsTransactionAuthorization{
             [new(role,"owner",[new(store.InstanceId,SecurityPermission.All)]),new(viewerRole,"reader",[new(schema,SecurityPermission.Read),new(database,SecurityPermission.Discover)])],
             [new(subject,SecurityPrincipalKind.User,role),new(viewer,SecurityPrincipalKind.User,viewerRole)]),
             new(subject,"manager",[],now.AddMinutes(5),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancel)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancel));
-        },name=>name=="sales"?database:null,(_,_)=>null){PublishedDatabaseResource=adapter=>
+        var authorization=new SqlGatewayAuthorization(verifier,name=>name=="sales"?database:null,(_,_)=>null){PublishedDatabaseResource=adapter=>
             adapter is InProcessDatabaseAdapter native&&native.GatewayProfile?.WalId==host.Transactions.WalId?database:null};
         await using var server=Seamless.Management.Server.ManagementServer.ForAuthorization(policy,verifier,certificate,new(IPAddress.Loopback,0),
             catalog:new GatewayManagementCatalog(host.Transactions,authorization,root));
@@ -2050,10 +2035,7 @@ public sealed class GatewayTdsTransactionAuthorization{
                 ..denied.Select(id=>new PermissionRule(id,SecurityPermission.None,SecurityPermission.Discover))])],
             [new(subject,SecurityPrincipalKind.User,roleId)]));
         var inspected=0;
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },name=>name=="sales"?databaseId:null,(target,id)=>{
+        var authorization=new SqlGatewayAuthorization(verifier,name=>name=="sales"?databaseId:null,(target,id)=>{
             if(!ReferenceEquals(target,adapter)||!tableIds.TryGetValue(id,out var resource)){return null;}
             Interlocked.Increment(ref inspected);
             return resource;
@@ -2315,10 +2297,7 @@ public sealed class GatewayTdsTransactionAuthorization{
         var writer=new SecuritySubjectId(issuer.Id,"writer");var observer=new SecuritySubjectId(issuer.Id,"observer");
         var clock=new AuthorizationClock();
         using var policy=new AuthorizationManager(Policy(1,true),time:clock,limits:new(){MaximumTransactionDuration=TimeSpan.FromSeconds(10)});
-        var access=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },name=>name=="sales"?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&id==table.StableObjectId?tableId:null,
+        var access=new SqlGatewayAuthorization(verifier,name=>name=="sales"?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&id==table.StableObjectId?tableId:null,
             (target,kind,schema,name)=>ReferenceEquals(target,adapter)&&kind==SecurityResourceKind.Procedure&&schema=="dbo"&&procedures.TryGetValue(name,out var id)?id:(Guid?)null);
         var pendingWrites=new FrameBufferQuota(32L<<20);
         using var server=TdsServer.CreateAuthenticated(new(){TdsPort=0,TdsPacketWriteTimeout=TimeSpan.FromSeconds(3)},new(host.Databases),

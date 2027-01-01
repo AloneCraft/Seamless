@@ -4,7 +4,7 @@ using System.Security.Cryptography.X509Certificates;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Gateway.Tests;
@@ -454,10 +454,7 @@ public sealed class ExternalImport{
                     verifyInitialData:(_,source,_)=>((Seamless.Database.SqlServer.SqlServerImportSource)source).Complete());
             }
         }
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,_)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation());
-        },name=>databaseIds.TryGetValue(name,out var id)?id:null,TableResource,
+        var authorization=new SqlGatewayAuthorization(verifier,name=>databaseIds.TryGetValue(name,out var id)?id:null,TableResource,
             (adapter,_,schema,name)=>ObjectResource(adapter,schema,name)){
             OwnerRegistry=gateway.Databases,
             SqlLogins=new Dictionary<SecuritySubjectId,string>{
@@ -1311,11 +1308,8 @@ public sealed class ExternalImport{
             new(functionResource,server,SecurityResourceKind.Database,functionDatabase),new(functionSchema,functionResource,SecurityResourceKind.Schema,"dbo"),
             new(priceResource,functionSchema,SecurityResourceKind.ScalarFunction,"ufnGetProductListPrice")],[role,viewerRole],[
             new(subject,SecurityPrincipalKind.User,role.Id),new(viewer,SecurityPrincipalKind.User,viewerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },database=>database==functionDatabase?functionResource:null,null,(adapter,kind,schema,name)=>
-            kind==SecurityResourceKind.ScalarFunction&&schema=="dbo"&&name=="ufnGetProductListPrice"?new HttpSqlObjectBinding(priceResource,[]):null){
+        var authorization=new SqlGatewayAuthorization(tokens,database=>database==functionDatabase?functionResource:null,null,(adapter,kind,schema,name)=>
+            kind==SecurityResourceKind.ScalarFunction&&schema=="dbo"&&name=="ufnGetProductListPrice"?new SqlObjectBinding(priceResource,[]):null){
             OwnerRegistry=gateway.Databases
         };
         await using var manager=Seamless.Management.Server.ManagementServer.ForAuthorization(policy,tokens,certificate,new(IPAddress.Loopback,0),
@@ -1798,11 +1792,8 @@ public sealed class ExternalImport{
             new(insertResource,server,SecurityResourceKind.Database,insertDatabase),new(insertSchema,insertResource,SecurityResourceKind.Schema,"dbo"),
             new(insertProcedure,insertSchema,SecurityResourceKind.Procedure,insertRoutine)],[ownerRole,viewerRole],[
             new(subject,SecurityPrincipalKind.User,ownerRole.Id),new(viewer,SecurityPrincipalKind.User,viewerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },database=>database==insertDatabase?insertResource:null,null,(_,kind,schema,name)=>
-            kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name==insertRoutine?new HttpSqlObjectBinding(insertProcedure,[]):null){
+        var authorization=new SqlGatewayAuthorization(tokens,database=>database==insertDatabase?insertResource:null,null,(_,kind,schema,name)=>
+            kind==SecurityResourceKind.Procedure&&schema=="dbo"&&name==insertRoutine?new SqlObjectBinding(insertProcedure,[]):null){
             OwnerRegistry=gateway.Databases
         };
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,
@@ -2018,10 +2009,7 @@ public sealed class ExternalImport{
         var ownerRole=new SecurityRole(Guid.NewGuid(),"importer",[new(server,SecurityPermission.ManageServer|SecurityPermission.CreateDatabase)]);
         using var policy=StoredAuthorization.Initialize(store,new(1,[new(server,null,SecurityResourceKind.Server,"host")],[ownerRole],[
             new(subject,SecurityPrincipalKind.User,ownerRole.Id)]),new(subject,"importer",[],now.AddHours(1),now),issuer.Settings);
-        var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },static _=>null){OwnerRegistry=gateway.Databases};
+        var authorization=new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases};
         using var tds=TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,
             (identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity)));
         tds.Start();

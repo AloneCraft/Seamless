@@ -7,15 +7,12 @@ namespace Management.Tests;
 
 public static class CrashProbe{
     public static int Main(string[] args){
-        if(args.Length is >=1 and <=4&&args[0]=="--native-policy-server"){
+        if(args.Length is >=1 and <=3&&args[0]=="--native-policy-server"){
             var maximum=new Seamless.Database.Gateway.Native.NativeServerLimits().MaximumConnections;
             var identities=1;
             if(args.Length>=2&&(!int.TryParse(args[1],out maximum)||maximum is <1 or >10000)){return 2;}
             if(args.Length>=3&&(!int.TryParse(args[2],out identities)||identities is <1 or >100||identities>maximum)){return 2;}
-            var protectTds=args.Length==4&&args[3]=="https-tds";
-            var mixed=protectTds||args.Length==4&&args[3]=="https";
-            if(args.Length==4&&!mixed){return 2;}
-            return NativeTls.ServePolicyProbeAsync(maximum,identities,mixed,protectTds).GetAwaiter().GetResult();
+            return NativeTls.ServePolicyProbeAsync(maximum,identities).GetAwaiter().GetResult();
         }
         try{
             return Run(args);

@@ -5,7 +5,7 @@ using Microsoft.SqlServer.TransactSql.ScriptDom;
 using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Rdbms;
@@ -93,10 +93,7 @@ public sealed class AdventureWorksSchemaExportTests{
         var subject=new SecuritySubjectId(issuer.Id,"schema-exporter");
         var role=new SecurityRole(Guid.NewGuid(),"schema-exporter",[new(databaseId,SecurityPermission.Discover|SecurityPermission.ReadSource)]);
         using var policy=new AuthorizationManager(new(1,resources,[role],[new(subject,SecurityPrincipalKind.User,role.Id)]));
-        var authorization=new HttpGatewayAuthorization(verifier,(identity,cancellation)=>{
-            using var session=policy.CreateSession(identity);
-            return ValueTask.FromResult<AuthorizationLease?>(session.BeginOperation(cancellation));
-        },name=>name==DatabaseName?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var resource)?resource:null,
+        var authorization=new SqlGatewayAuthorization(verifier,name=>name==DatabaseName?databaseId:null,(target,id)=>ReferenceEquals(target,adapter)&&tables.TryGetValue(id,out var resource)?resource:null,
             (target,kind,schema,name)=>ReferenceEquals(target,adapter)&&objects.TryGetValue((kind,schema,name),out var resource)?resource:(Guid?)null){
             PublishedDatabaseResource=target=>ReferenceEquals(target,adapter)?databaseId:null
         };

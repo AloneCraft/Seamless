@@ -7,14 +7,13 @@ using MemoryPack;
 using Seamless.Authentication;
 using Seamless.Database.Client;
 using Seamless.Database.Gateway;
-using Seamless.Database.Gateway.Http;
 using Seamless.Database.Gateway.Native;
 using Seamless.Security;
 
 namespace Management.Tests;
 
 public sealed partial class NativeTls{
-    internal static async Task<int> ServePolicyProbeAsync(int maximumConnections,int identityCount,bool mixed,bool protectTds){
+    internal static async Task<int> ServePolicyProbeAsync(int maximumConnections,int identityCount){
         if(!Console.IsInputRedirected||!Console.IsOutputRedirected){return 2;}
         try{
             await ManagementTransport.WithServerCertificate(async certificate=>{
@@ -67,23 +66,13 @@ public sealed partial class NativeTls{
                         throw;
                     }
                 },static(_,bytes)=>NativeWireValidation.Validate<int>(bytes.Span));
-                var sqlAuthorization=new HttpGatewayAuthorization(verifier,manager,name=>name=="fixture"?databaseId:null);
-                var mixedLimit=maximumConnections+(protectTds?2:1);
-                using var gateway=mixed?new GatewayServer(database.Registry,new(){
-                    TdsEnabled=protectTds,TdsPort=0,NativePort=0,HttpPort=0,MaximumConnections=mixedLimit,MaximumConcurrentTlsHandshakes=32,
-                    TdsAuthorization=protectTds?new(certificate,sqlAuthorization,(identity,_)=>ValueTask.FromResult<IAuthorizationSession>(manager.CreateSession(identity))):null,
-                    NativeCertificate=certificate,NativeAuthorization=authorization,NativeAuthenticatedLimits=new(){MaximumConnections=maximumConnections+1},
-                    Http=new(){Certificate=certificate,ListenAddress=IPAddress.Loopback}
-                },sqlAuthorization):null;
-                using var standalone=gateway is null?NativeQueryServer.CreateAuthenticated(database.Registry,certificate,authorization,new(){MaximumConnections=maximumConnections},0):null;
-                var server=gateway?.Native??standalone!;
+                using var server=NativeQueryServer.CreateAuthenticated(database.Registry,certificate,authorization,new(){MaximumConnections=maximumConnections},0);
                 var version=typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
                 server.Register(new("probe","","","",version,queries),module,version);
-                if(gateway is null){server.Start();}
-                else{gateway.Start();}
+                server.Start();
                 // 子プロセス専用のリダイレクトへ一度だけ渡す。呼び出し元は記録しない。
                 await Console.Out.WriteLineAsync(JsonSerializer.Serialize(new{
-                    server.Port,MaximumConnections=maximumConnections,HttpsPort=gateway?.HttpPort??0,TdsPort=gateway?.TdsPort??0,
+                    server.Port,MaximumConnections=maximumConnections,
                     Certificate=certificate.Export(X509ContentType.Cert),AuthorityId=issuer.Id,Credentials=credentials,Fingerprint
                 }));
                 while(await Console.In.ReadLineAsync() is{} command){
@@ -95,12 +84,10 @@ public sealed partial class NativeTls{
                         Gen0=GC.CollectionCount(0),Gen1=GC.CollectionCount(1),Gen2=GC.CollectionCount(2),CpuMs=process.TotalProcessorTime.TotalMilliseconds,
                         Threads=process.Threads.Count,AuthenticatedSessions=Volatile.Read(ref sessions),DeniedPrivateQueries=Volatile.Read(ref deniedQueries),
                         ActiveAuthenticatedSessions=Volatile.Read(ref activeSessions),MembershipRefreshes=Volatile.Read(ref membershipRefreshes),
-                        SessionsRefreshedTwice=Volatile.Read(ref sessionsRefreshedTwice),IssuerMembershipChecks=issuer.MembershipChecks,
-                        SharedConnections=gateway?.SharedConnectionCount
+                        SessionsRefreshedTwice=Volatile.Read(ref sessionsRefreshedTwice),IssuerMembershipChecks=issuer.MembershipChecks
                     }));
                 }
-                if(gateway is null){await server.StopAsync();}
-                else{await gateway.StopAsync();}
+                await server.StopAsync();
             },includeLoopbackAddress:true);
             return 0;
         }catch(Exception error){

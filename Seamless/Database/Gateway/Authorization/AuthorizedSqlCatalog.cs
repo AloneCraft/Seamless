@@ -4,9 +4,9 @@ using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Security;
 
-namespace Seamless.Database.Gateway.Http;
+namespace Seamless.Database.Gateway.Authorization;
 
-internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGatewayAuthorization authorization,AuthorizationLease operation,
+internal sealed class AuthorizedSqlCatalog(DatabaseRegistry registry,SqlGatewayAuthorization authorization,AuthorizationLease operation,
     Func<SqlObjectName,SqlTable?>? metadata=null,string? definitionDatabase=null):ISqlCatalog{
     private readonly Dictionary<(SqlObjectName Name,SqlDefinitionKind Kind),IReadOnlyList<Guid>> definitions=[];
     private (string Database,IReadOnlyList<Guid> Resources)? delegatedRead;
@@ -17,7 +17,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     internal string CurrentDatabaseUser(string database,IDatabaseAdapter adapter)=>authorization.CurrentDatabaseUser(operation,database,adapter);
     internal int? CurrentDatabaseRole(string database,IDatabaseAdapter adapter,string? role)=>authorization.CurrentDatabaseRole(operation,database,adapter,role);
 
-    internal HttpAuthorizedSqlCatalog ForDynamicSql(string database)=>new(registry,authorization,operation,definitionDatabase:database);
+    internal AuthorizedSqlCatalog ForDynamicSql(string database)=>new(registry,authorization,operation,definitionDatabase:database);
 
     public long GetGeneration(string database){
         this.DemandDatabase(database);
@@ -69,7 +69,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     public SqlRoutine FindRoutine(SqlObjectName name){
         this.DemandDatabase(name.Database);
         IDatabaseAdapter? boundAdapter=null;
-        HttpSqlObjectBinding? access=null;
+        SqlObjectBinding? access=null;
         var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.ScalarFunction,(adapter,target,routine)=>{
             boundAdapter=adapter;
             if(!routine.IsPublishedReadFunction){
@@ -85,7 +85,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
     SqlNativeTableRoutine? ISqlCatalog.FindTableRoutine(SqlObjectName name){
         this.DemandDatabase(name.Database);
         InProcessDatabaseAdapter? native=null;
-        HttpSqlObjectBinding? access=null;
+        SqlObjectBinding? access=null;
         var entry=registry.FindAuthorizedSqlRoutine(name,RoutineKind.TableFunction,(adapter,target,routine)=>{
             native=adapter as InProcessDatabaseAdapter;
             if(!routine.IsPublishedReadFunction){
@@ -113,7 +113,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         }
     }
 
-    private object? ExecuteReaderScalar(SqlObjectName name,InProcessDatabaseAdapter adapter,NativeScalarReader scalar,HttpSqlObjectBinding? access,
+    private object? ExecuteReaderScalar(SqlObjectName name,InProcessDatabaseAdapter adapter,NativeScalarReader scalar,SqlObjectBinding? access,
         IReadOnlyList<object?> arguments){
         operation.ThrowIfCancellationRequested();
         var session=DatabaseRegistry.CurrentSqlSession??throw new SqlQueryException("The function requires an active SQL session.",40515);
@@ -138,7 +138,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
 
     internal IDisposable EnterProcedure(SqlObjectName name,out DatabaseRoutineDefinition procedure){
         this.DemandDatabase(name.Database);
-        HttpSqlObjectBinding? binding=null;
+        SqlObjectBinding? binding=null;
         procedure=registry.FindAuthorizedSqlRoutine(name,RoutineKind.StoredProcedure,(adapter,target,_)=>{
             binding=authorization.AccessSqlObject(operation,adapter,target,SecurityResourceKind.Procedure,SecurityPermission.Execute)??throw Denied();
         })?.Definition??throw Denied();
@@ -151,7 +151,7 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         return new DefinitionScope(this,previous);
     }
 
-    private sealed class DefinitionScope(HttpAuthorizedSqlCatalog owner,(string Database,IReadOnlyList<Guid> Resources)? previous):IDisposable{
+    private sealed class DefinitionScope(AuthorizedSqlCatalog owner,(string Database,IReadOnlyList<Guid> Resources)? previous):IDisposable{
         public void Dispose()=>owner.delegatedRead=previous;
     }
 
@@ -206,5 +206,5 @@ internal sealed class HttpAuthorizedSqlCatalog(DatabaseRegistry registry,HttpGat
         this.definitions[(name,SqlDefinitionKind.View)]=binding.DelegatedReadResources;
     }
 
-    private static HttpSessionException Denied()=>new(403,"The identity is not permitted to use this SQL target.");
+    private static SqlAccessDeniedException Denied()=>new("The identity is not permitted to use this SQL target.");
 }

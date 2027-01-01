@@ -3,7 +3,7 @@ using System.Text;
 using System.Reflection;
 using Seamless.Database;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Rdbms;
 using Seamless.Security;
@@ -12,7 +12,7 @@ namespace Seamless.Management.Server;
 
 
 /// <summary>SQL が使用中の公開世代から管理カタログを読む。DB や DLL を開き直さない。</summary>
-internal sealed class GatewayManagementCatalog(GatewayTransactionManager transactions,HttpGatewayAuthorization authorization,string? storageDirectory=null,string? workingDirectory=null,string? cacheDirectory=null){
+internal sealed class GatewayManagementCatalog(GatewayTransactionManager transactions,SqlGatewayAuthorization authorization,string? storageDirectory=null,string? workingDirectory=null,string? cacheDirectory=null){
     private readonly ServerHealthMonitor serverHealth=new();
     internal ServerHealthSnapshot ServerHealth(CancellationToken cancellation)=>
         this.serverHealth.Read(()=>new[]{storageDirectory,workingDirectory,cacheDirectory}.OfType<string>().Select(path=>(Path.GetFullPath(path),false)),cancellation);

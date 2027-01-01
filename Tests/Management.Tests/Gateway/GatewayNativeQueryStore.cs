@@ -1,5 +1,4 @@
 using System.Reflection;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -38,7 +37,7 @@ public sealed class GatewayNativeQueryStore{
         using var host=await GatewayDatabaseHost.OpenAsync(Path.Combine(root,"store"),compiler,
             new(){IndexSize=128,PageSize=4096,SegmentSize=65536,MemorySize=65536},[new("fixture",[new SchemaCatalog("dbo",[])],"Japanese_CI_AS")]);
         await host.Transactions.InstallPrebuiltNativeQueryAsync(Artifact(root,host));
-        using var gateway=new GatewayServer(host.Databases,new(){TdsPort=0,HttpPort=0,NativePort=0});
+        using var gateway=new GatewayServer(host.Databases,new(){TdsPort=0,NativePort=0});
         gateway.Start();
         var queryActivity=host.Transactions.前景クエリの活動状態;
 
@@ -48,13 +47,6 @@ public sealed class GatewayNativeQueryStore{
             using var command=sql.CreateCommand();
             command.CommandText="SELECT 37 AS n";
             Assert.Equal(37,await command.ExecuteScalarAsync());
-        });
-        await CheckInterruption(async()=>{
-            using var client=new HttpClient();
-            using var response=await client.PostAsJsonAsync($"http://127.0.0.1:{gateway.HttpPort}/api/sql?database=fixture",new{query="SELECT 41 AS n"});
-            response.EnsureSuccessStatusCode();
-            using var result=JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-            Assert.Equal(41,Assert.Single(result.RootElement.GetProperty("rows").EnumerateArray()).GetProperty("n").GetInt32());
         });
         await CheckInterruption(()=>Check(gateway.NativePort,host));
         await gateway.StopAsync();

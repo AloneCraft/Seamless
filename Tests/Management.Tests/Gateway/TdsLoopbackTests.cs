@@ -124,43 +124,42 @@ public sealed class TdsLoopbackTests{
     }
 
     [Fact,Trait("Category","Integration")]
-    public async Task GatewayConnectionLimitIsSharedAcrossTdsHttpAndNative(){
+    public async Task GatewayConnectionLimitIsSharedAcrossTdsAndNative(){
         Assert.Throws<ArgumentOutOfRangeException>(()=>new GatewayServerOptions{MaximumConnections=0}.ValidateNativeTransport(false));
         using var server=new GatewayServer(new EmptyAdapter(),new(){
-            TdsPort=0,NativePort=0,HttpPort=0,MaximumConnections=1,Http=new(){ListenAddress=IPAddress.Loopback}
+            TdsPort=0,NativePort=0,MaximumConnections=1
         });
         server.Start();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var address=new Uri($"http://127.0.0.1:{server.HttpPort}");
-        using(var http=new HttpClient(new SocketsHttpHandler{UseProxy=false}){BaseAddress=address}){
-            await using(var tds=new SqlConnection(Options("127.0.0.1",server.TdsPort).ConnectionString)){
-                await tds.OpenAsync(timeout.Token);
-                await RejectAsync(server.HttpPort);
-                await RejectAsync(server.NativePort);
-                using var command=tds.CreateCommand();
-                command.CommandText="SELECT DB_NAME()";
-                Assert.Equal("fixture",await command.ExecuteScalarAsync(timeout.Token));
-            }
-            while(true){
-                try{
-                    using var response=await http.GetAsync("/api/databases",timeout.Token);
-                    Assert.Equal(HttpStatusCode.OK,response.StatusCode);
-                    Assert.NotEqual(true,response.Headers.ConnectionClose);
-                    break;
-                }catch(HttpRequestException){
-                    await Task.Delay(25,timeout.Token);
-                }
-            }
+        await using(var tds=new SqlConnection(Options("127.0.0.1",server.TdsPort).ConnectionString)){
+            await tds.OpenAsync(timeout.Token);
+            await RejectAsync(server.NativePort);
+            using var command=tds.CreateCommand();
+            command.CommandText="SELECT DB_NAME()";
+            Assert.Equal("fixture",await command.ExecuteScalarAsync(timeout.Token));
+        }
+        using(var held=await HoldNativeAsync()){
             await RejectAsync(server.TdsPort);
             await RejectAsync(server.NativePort);
-            using var reused=await http.GetAsync("/api/databases",timeout.Token);
-            Assert.Equal(HttpStatusCode.OK,reused.StatusCode);
         }
         await server.StopAsync();
         server.Start();
         await using var recovered=new SqlConnection(Options("127.0.0.1",server.TdsPort).ConnectionString);
         await recovered.OpenAsync(timeout.Token);
 
+        // TDS の接続が枠を返すまでは、受け付けてすぐ閉じられる。開いたままになる接続ができるまで繰り返す。
+        async Task<TcpClient> HoldNativeAsync(){
+            while(true){
+                var socket=new TcpClient();
+                try{
+                    await socket.ConnectAsync(IPAddress.Loopback,server.NativePort,timeout.Token);
+                    await Task.Delay(200,timeout.Token);
+                    if(!socket.Client.Poll(0,SelectMode.SelectRead)){return socket;}
+                }catch(SocketException){}
+                socket.Dispose();
+                await Task.Delay(25,timeout.Token);
+            }
+        }
         async Task RejectAsync(int port){
             using var socket=new TcpClient();
             try{
@@ -175,8 +174,7 @@ public sealed class TdsLoopbackTests{
     [Fact,Trait("Category","Integration")]
     public async Task BufferedTdsRequestLimitClosesOnlyTheExcessConnection(){
         const int limit=4096;
-        using var server=new GatewayServer(new EmptyAdapter(),new(){TdsPort=0,NativePort=0,HttpPort=0,
-            Http=new(){ListenAddress=IPAddress.Loopback},MaximumBufferedRequestBytes=limit});
+        using var server=new GatewayServer(new EmptyAdapter(),new(){TdsPort=0,NativePort=0,MaximumBufferedRequestBytes=limit});
         server.Start();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(10));
         await using var idle=new SqlConnection(Options("127.0.0.1",server.TdsPort).ConnectionString);

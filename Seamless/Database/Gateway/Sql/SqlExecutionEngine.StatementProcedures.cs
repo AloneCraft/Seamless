@@ -1,5 +1,5 @@
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Query;
 using Seamless.Database.Rdbms;
 using Seamless.Database.SqlServer.Functions;
@@ -13,7 +13,7 @@ public sealed partial class SqlExecutionEngine{
     private const int MaximumProcedureNotices=4096;
 
     private IReadOnlyList<QueryResult> ExecuteStatementProcedure(SqlObjectName name,AuthorProcedure author,DatabaseRoutineDefinition routine,SessionContext session,
-        HttpAuthorizedSqlCatalog? catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
+        AuthorizedSqlCatalog? catalog,Func<IReadOnlyList<SqlParameter>,IReadOnlySet<string>?,IReadOnlyDictionary<string,object?>> bindArguments,
         Action<IReadOnlyList<SqlParameter>,IReadOnlyDictionary<string,object?>>? publishOutputs,Action<int>? publishReturnStatus){
         var definition=routine.Catalog!;
         var manager=this.registry.GatewayTransactions??throw new SqlQueryException("A published Gateway database is required.",40515);
@@ -73,7 +73,7 @@ public sealed partial class SqlExecutionEngine{
         }
     }
 
-    private IDisposable? EnterProcedure(SqlObjectName target,HttpAuthorizedSqlCatalog? catalog,out DatabaseRoutineDefinition active){
+    private IDisposable? EnterProcedure(SqlObjectName target,AuthorizedSqlCatalog? catalog,out DatabaseRoutineDefinition active){
         if(catalog is not null){return catalog.EnterProcedure(target,out active);}
         active=this.registry.Resolve(target.Database).Routines.SingleOrDefault(candidate=>candidate.Catalog?.Kind==RoutineKind.StoredProcedure
             &&candidate.Schema.Equals(target.Schema,StringComparison.OrdinalIgnoreCase)&&candidate.Name.Equals(target.Name,StringComparison.OrdinalIgnoreCase))
@@ -152,7 +152,7 @@ public sealed partial class SqlExecutionEngine{
     }
 
     private sealed class StatementProcedure(SqlExecutionEngine engine,GatewayTransactionManager manager,DatabaseRegistration registration,InProcessDatabaseAdapter adapter,
-        SqlObjectName name,SessionContext session,HttpAuthorizedSqlCatalog? catalog):IProcedureExecution,IMergeExecutor,IDisposable{
+        SqlObjectName name,SessionContext session,AuthorizedSqlCatalog? catalog):IProcedureExecution,IMergeExecutor,IDisposable{
         private readonly Dictionary<int,(string Procedure,SqlType Type,object? Value)> outputs=[];
         private IDisposable? read;
         private bool suppressRowCountNotification;

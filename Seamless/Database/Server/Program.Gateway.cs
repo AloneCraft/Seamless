@@ -13,10 +13,10 @@ public sealed record GatewayStorageConfiguration(string StorageDirectory,string 
     public IReadOnlyList<DatabaseCatalog>? InitialCatalogs{get;init;}
     public DatabaseContainerOptions DatabaseOptions{get;init;}=new();
     public GatewayServerOptions Endpoints{get;init;}=new();
-    public string? HttpCertificatePath{get;init;}
     public string? NativeCertificatePath{get;init;}
     public string? TdsCertificatePath{get;init;}
-    public GatewayHttpAuthorizationConfiguration? HttpAuthorization{get;init;}
+    /// <summary>廃止した別名。指定されたら起動を止める。</summary>
+    public JsonElement? HttpAuthorization{get;init;}
     public GatewayAuthorizationConfiguration? Authorization{get;init;}
     public IReadOnlyList<string> NativeAnalyzerPaths{get;init;}=[];
     public IReadOnlyList<string> InitialNativeProjects{get;init;}=[];
@@ -30,12 +30,10 @@ public static partial class Program{
         var configuration=JsonSerializer.Deserialize<GatewayStorageConfiguration>(await File.ReadAllTextAsync(configurationPath),json)??throw new InvalidDataException("Missing Gateway storage configuration.");
         string? stop=null,ready=null;for(var index=2;index<args.Length;index+=2){if(index+1>=args.Length){throw new ArgumentException("Missing option value.");}if(args[index]=="--stop-file"){stop=Path.GetFullPath(args[index+1]);}else if(args[index]=="--ready-file"){ready=Path.GetFullPath(args[index+1]);}else{throw new ArgumentException("Unknown Gateway server option: "+args[index]);}}
         var configurationDirectory=Path.GetDirectoryName(configurationPath)!;
-        var authorization=configuration.Authorization??configuration.HttpAuthorization;
+        var authorization=configuration.Authorization;
         var protectTds=authorization?.ProtectTds==true;
-        using var httpCertificate=LoadHttpCertificate(configuration,configurationDirectory);
         using var nativeCertificate=LoadNativeCertificate(configuration,configurationDirectory);
         using var tdsCertificate=LoadTdsCertificate(configuration,configurationDirectory,protectTds);
-        if(httpCertificate is not null){configuration.Endpoints.Http=configuration.Endpoints.Http with{Certificate=httpCertificate};}
         if(nativeCertificate is not null){configuration.Endpoints.NativeCertificate=nativeCertificate;}
         configuration.Endpoints.NativeAuthenticatedLimits=authorization?.Native?.Limits;
         configuration.Endpoints.ValidateNativeTransport(authorization?.Native is not null);
@@ -46,38 +44,33 @@ public static partial class Program{
         if(protection is not null&&authorization!.Databases.Count==0&&configuration.DatabaseOptions.TransactionHistory is not null){initialCatalogs=[];}
         using var host=await GatewayDatabaseHost.OpenAsync(configuration.StorageDirectory,compiler,configuration.DatabaseOptions,initialCatalogs);
         protection?.AttachQueryPlacement(host.Transactions);
-        var protectHttp=authorization?.ProtectHttp==true;
-        var sqlAuthorization=protectHttp||protectTds?protection!.Bind(host):null;
-        var httpAuthorization=protectHttp?sqlAuthorization:null;
+        var sqlAuthorization=protection?.Bind(host);
         if(protectTds){configuration.Endpoints.TdsAuthorization=protection!.BindTds(tdsCertificate!,sqlAuthorization!);}
         foreach(var path in configuration.InitialNativeProjects){
             var project=JsonSerializer.Deserialize<NativeQuerySourceProject>(await File.ReadAllTextAsync(path),json)??throw new InvalidDataException("Missing initial Native project: "+path);
             if(!host.Transactions.NativeQueries.Any(query=>query.ModuleId==project.ModuleId)){await host.Transactions.InstallNativeQueryAsync(project);}
         }
         configuration.Endpoints.NativeAuthorization=protection?.BindNative(host,configurationDirectory);
-        if(httpAuthorization is not null||configuration.Endpoints.NativeAuthorization is not null||protectTds){
+        if(protection is not null){
             if(!protectTds){configuration.Endpoints.TdsEnabled=false;}
             if(configuration.Endpoints.NativeAuthorization is null){configuration.Endpoints.NativeEnabled=false;}
-            if(httpAuthorization is null){configuration.Endpoints.HttpEnabled=false;}
         }
-        using var gateway=new GatewayServer(host.Databases,configuration.Endpoints,httpAuthorization);
+        using var gateway=new GatewayServer(host.Databases,configuration.Endpoints);
         gateway.Start();
-        await using var authorizationServer=protection?.CreateManagementServer(httpCertificate??nativeCertificate??tdsCertificate,
+        await using var authorizationServer=protection?.CreateManagementServer(nativeCertificate??tdsCertificate,
             sqlAuthorization is null?null:new Seamless.Management.Server.GatewayManagementCatalog(host.Transactions,sqlAuthorization,configuration.StorageDirectory,configuration.WorkingDirectory,configuration.CacheDirectory),configuration.StorageDirectory);authorizationServer?.Start();
         var nativeAddress=configuration.Endpoints.NativeEnabled?gateway.Native.ListenAddress:null;
         if(ready is not null){
             using var process=global::System.Diagnostics.Process.GetCurrentProcess();
             var databases=host.Databases.Databases.Select(static entry=>(entry.Name,Profile:(entry.Adapter as InProcessDatabaseAdapter)?.Database.Options.GatewayProfile))
                 .Where(static entry=>entry.Profile is not null).Select(static entry=>new{entry.Name,entry.Profile!.DatabaseId,entry.Profile.GenerationId}).ToArray();
-            var info=new{Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime(),Storage=configuration.StorageDirectory,GatewayWalId=host.Transactions.WalId,Databases=databases,TdsPort=configuration.Endpoints.TdsEnabled?(int?)gateway.TdsPort:null,TdsAuthenticated=protectTds,HttpPort=configuration.Endpoints.HttpEnabled?(int?)gateway.HttpPort:null,NativeListenAddress=nativeAddress?.ToString(),NativePort=configuration.Endpoints.NativeEnabled?(int?)gateway.NativePort:null,NativeTls=nativeAddress is not null&&configuration.Endpoints.NativeCertificate is not null,NativeAuthenticated=configuration.Endpoints.NativeAuthorization is not null,AuthorizationManagementPort=authorizationServer?.Port};
+            var info=new{Pid=process.Id,CreatedUtc=process.StartTime.ToUniversalTime(),Storage=configuration.StorageDirectory,GatewayWalId=host.Transactions.WalId,Databases=databases,TdsPort=configuration.Endpoints.TdsEnabled?(int?)gateway.TdsPort:null,TdsAuthenticated=protectTds,NativeListenAddress=nativeAddress?.ToString(),NativePort=configuration.Endpoints.NativeEnabled?(int?)gateway.NativePort:null,NativeTls=nativeAddress is not null&&configuration.Endpoints.NativeCertificate is not null,NativeAuthenticated=configuration.Endpoints.NativeAuthorization is not null,AuthorizationManagementPort=authorizationServer?.Port};
             Seamless.Management.StartupFile.Publish(ready,JsonSerializer.Serialize(info),overwrite:true);
         }
-        var httpProtocol="HTTP";
-        if(configuration.Endpoints.Http.Certificate is not null){httpProtocol="HTTPS";}
         var nativeProtocol=configuration.Endpoints.NativeCertificate is null?"Native":"Native TLS";
         if(configuration.Endpoints.NativeAuthorization is not null){nativeProtocol="Authenticated Native TLS";}
         var tdsProtocol=protectTds?"Authenticated TDS 8.0 TLS":"TDS";
-        var endpoints=new List<string>();if(configuration.Endpoints.TdsEnabled){endpoints.Add($"{tdsProtocol} localhost,{gateway.TdsPort}");}if(configuration.Endpoints.HttpEnabled){endpoints.Add($"{httpProtocol} localhost:{gateway.HttpPort}");}if(nativeAddress is not null){endpoints.Add($"{nativeProtocol} {new IPEndPoint(nativeAddress,gateway.NativePort)}");}
+        var endpoints=new List<string>();if(configuration.Endpoints.TdsEnabled){endpoints.Add($"{tdsProtocol} localhost,{gateway.TdsPort}");}if(nativeAddress is not null){endpoints.Add($"{nativeProtocol} {new IPEndPoint(nativeAddress,gateway.NativePort)}");}
         Console.WriteLine("Gateway: "+string.Join("; ",endpoints));
         var completion=new TaskCompletionSource();ConsoleCancelEventHandler cancel=(_,arguments)=>{arguments.Cancel=true;completion.TrySetResult();};Console.CancelKeyPress+=cancel;
         using var approvalCancellation=new CancellationTokenSource();
@@ -88,16 +81,6 @@ public static partial class Program{
             approvalCancellation.Cancel();
             try{await approvalUpdates;}finally{await gateway.StopAsync();}
         }
-    }
-
-    private static X509Certificate2? LoadHttpCertificate(GatewayStorageConfiguration configuration,string configurationDirectory){
-        if(configuration.HttpCertificatePath is not{} path){return null;}
-        if(string.IsNullOrWhiteSpace(path)){throw new InvalidDataException("HttpCertificatePath must name a PFX file.");}
-        if(configuration.Endpoints.Http.Certificate is not null){throw new InvalidDataException("Specify the HTTP certificate only once.");}
-        var certificate=X509CertificateLoader.LoadPkcs12FromFile(Path.GetFullPath(path,configurationDirectory),Environment.GetEnvironmentVariable("SEAMLESS_GATEWAY_HTTP_CERT_PASSWORD"));
-        if(certificate.HasPrivateKey){return certificate;}
-        certificate.Dispose();
-        throw new InvalidDataException("HttpCertificatePath must name a PFX with a private key.");
     }
 
     private static X509Certificate2? LoadNativeCertificate(GatewayStorageConfiguration configuration,string configurationDirectory){

@@ -1,7 +1,5 @@
 using System.Diagnostics;
 using System.Net;
-using System.Net.Http.Headers;
-using System.Net.Security;
 using System.Text.Json;
 using System.Security.Cryptography.X509Certificates;
 using System.Security.Cryptography;
@@ -63,7 +61,7 @@ public sealed class NativeGatewayCommandAuthorization{
         }
         Assert.NotNull(captured);var binding=Assert.Single(captured.Databases);
         var approval=new GatewayNativeQueryResource(binding.DatabaseId,"secured","value",captured.QueryGenerationId,captured.ManifestSha256,captured.AssemblySha256,queryId,[new(binding.DatabaseId,binding.GenerationId,binding.SchemaFingerprint,binding.AssemblySha256)],[new(tableId,SecurityPermission.Read,Delegated:true)]);
-        var settings=new GatewayAuthorizationConfiguration("m",instance,captured.WalId,[new(binding.DatabaseId,databaseId),new(outsideProfileId,outsideDatabaseId)]){ProtectHttp=false,Native=new([approval]),ManagementEndpoint=new("127.0.0.1",0)};
+        var settings=new GatewayAuthorizationConfiguration("m",instance,captured.WalId,[new(binding.DatabaseId,databaseId),new(outsideProfileId,outsideDatabaseId)]){Native=new([approval]),ManagementEndpoint=new("127.0.0.1",0)};
         var outcomeKey=RandomNumberGenerator.GetBytes(32);
         var outcomeKeyText=Convert.ToBase64String(outcomeKey);
         var outcomeSettings=settings with{Native=settings.Native! with{TransactionOutcomeKeySha256=Convert.ToHexString(SHA256.HashData(outcomeKey))}};
@@ -182,7 +180,7 @@ public sealed class NativeGatewayCommandAuthorization{
             Guid outcomeId=default;
             await Run(outcomeSettings,true,true,async record=>{
                 Assert.Equal("127.0.0.1",record.GetProperty("NativeListenAddress").GetString());
-                Assert.True(record.GetProperty("NativeAuthenticated").GetBoolean());Assert.Equal(JsonValueKind.Null,record.GetProperty("HttpPort").ValueKind);Assert.Equal(JsonValueKind.Null,record.GetProperty("TdsPort").ValueKind);
+                Assert.True(record.GetProperty("NativeAuthenticated").GetBoolean());Assert.Equal(JsonValueKind.Null,record.GetProperty("TdsPort").ValueKind);
                 await using(var unauthenticated=NativeQueryClient.ForTls(port:record.GetProperty("NativePort").GetInt32(),trustedRoot:certificate)){await Assert.ThrowsAnyAsync<Exception>(()=>unauthenticated.ExecuteScalarAsync<int,int>("secured","value","lab",binding.SchemaFingerprint,7));}
                 await using var client=Client(record);Assert.Equal(8,await Query(client));Assert.Equal(8,await client.ExecuteScalarAsync<int,int>("secured","value","LAB",binding.SchemaFingerprint,7));
                 await using(var reader=Client(record,"other-user")){
@@ -249,14 +247,9 @@ public sealed class NativeGatewayCommandAuthorization{
                 Assert.NotEqual(Guid.Empty,outcomeId);
                 Assert.Equal(NativeTransactionOutcomeKind.Committed,(await client.GetTransactionOutcomeAsync("lab",outcomeId)).Kind);
             },address:"::1",outcomeKey:outcomeKeyText);
-            await Run(settings with{ProtectHttp=true,ProtectTds=true,MaximumConcurrentIdentityVerifications=1},true,true,async record=>{
+            await Run(settings with{ProtectTds=true,MaximumConcurrentIdentityVerifications=1},true,true,async record=>{
                 Assert.True(record.GetProperty("TdsAuthenticated").GetBoolean());
-                var trust=new X509ChainPolicy{TrustMode=X509ChainTrustMode.CustomRootTrust,RevocationMode=X509RevocationMode.NoCheck};trust.CustomTrustStore.Add(certificate);
-                using var http=new HttpClient(new SocketsHttpHandler{UseProxy=false,SslOptions=new SslClientAuthenticationOptions{CertificateChainPolicy=trust}}){
-                    BaseAddress=new($"https://127.0.0.1:{record.GetProperty("HttpPort").GetInt32()}")
-                };
                 var token=issuer.CreateToken(OidcDevelopmentIssuer.Audience,"admin",scope:"seamless.database");
-                http.DefaultRequestHeaders.Authorization=new AuthenticationHeaderValue("Bearer",token);
                 using var management=new ManagementClient("127.0.0.1",record.GetProperty("AuthorizationManagementPort").GetInt32(),certificate);
                 using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(25));await using var client=Client(record,hostnameOverride:"127.0.0.1");
                 var pin=Path.Combine(directory,"identity-tds.cer");
@@ -268,14 +261,14 @@ public sealed class NativeGatewayCommandAuthorization{
                 connection["Server Certificate"]=pin;
                 try{
                     await WhileMembershipCheckIsPendingAsync("Native",()=>client.ConnectAsync(timeout.Token),async()=>{
-                        await AssertHttpAndManagementBusyAsync();
+                        await AssertManagementBusyAsync();
                         await using var tds=new SqlConnection(connection.ConnectionString){AccessToken=token};
                         var error=await Assert.ThrowsAsync<SqlException>(()=>tds.OpenAsync(timeout.Token));
                         Assert.Equal(18456,error.Number);
                     });
                     await using var accepted=new SqlConnection(connection.ConnectionString){AccessToken=token};
                     await WhileMembershipCheckIsPendingAsync("TDS",()=>accepted.OpenAsync(timeout.Token),async()=>{
-                        await AssertHttpAndManagementBusyAsync();
+                        await AssertManagementBusyAsync();
                         await using var newcomer=Client(record,hostnameOverride:"127.0.0.1");
                         var error=await Assert.ThrowsAsync<NativeAuthenticationException>(()=>newcomer.ConnectAsync(timeout.Token));
                         Assert.Equal(NativeAuthenticationError.Busy,error.Error);
@@ -283,14 +276,12 @@ public sealed class NativeGatewayCommandAuthorization{
                     });
                     using var sql=new SqlCommand("SELECT 1",accepted);
                     Assert.Equal(1,(int)(await sql.ExecuteScalarAsync(timeout.Token))!);
-                    using var allowed=await http.GetAsync("/api/databases",timeout.Token);Assert.Equal(HttpStatusCode.OK,allowed.StatusCode);
                     Assert.True((await management.DatabaseAuthorizationAsync(token,databaseId,cancellationToken:timeout.Token)).Version>=1);
                     await client.ReauthenticateAsync(timeout.Token);
                     Assert.Equal(8,await Query(client));
                 }finally{File.Delete(pin);}
 
-                async Task AssertHttpAndManagementBusyAsync(){
-                    using var busy=await http.GetAsync("/api/databases",timeout.Token);Assert.Equal(HttpStatusCode.ServiceUnavailable,busy.StatusCode);
+                async Task AssertManagementBusyAsync(){
                     var rejected=await Assert.ThrowsAsync<ManagementException>(()=>management.DatabaseAuthorizationAsync(token,databaseId,cancellationToken:timeout.Token));
                     Assert.Equal("AuthenticationBusy",rejected.Code);
                 }
@@ -342,8 +333,8 @@ public sealed class NativeGatewayCommandAuthorization{
         async Task Run(GatewayAuthorizationConfiguration configuration,bool certificateEnabled,bool readyExpected,Func<JsonElement,Task>? inspect=null,string address="127.0.0.1",string? outcomeKey=null,string[]? diagnostics=null){
             var id=Guid.NewGuid().ToString("N");var path=Path.Combine(directory,id+".json");var ready=Path.Combine(directory,id+".ready");var stop=Path.Combine(directory,id+".stop");
             await File.WriteAllTextAsync(path,JsonSerializer.Serialize(new{StorageDirectory=storage,WorkingDirectory=Path.Combine(directory,"w"),CacheDirectory=Path.Combine(directory,"c"),DotNetExecutable=dotnet,GeneratorAssemblyPath=typeof(Seamless.Database.Generator.DatabaseSchemaGenerator).Assembly.Location,
-                Authorization=configuration,NativeCertificatePath=certificateEnabled?"native.pfx":null,HttpCertificatePath=configuration.ProtectHttp?"native.pfx":null,TdsCertificatePath=configuration.ProtectTds?"native.pfx":null,DatabaseOptions=new{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20},Endpoints=new{TdsPort=0,HttpPort=0,NativePort=0,NativeListenAddress=address,Http=new{ListenAddress="127.0.0.1"}}}));
-            var start=new ProcessStartInfo(dotnet){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};start.Environment["SEAMLESS_GATEWAY_NATIVE_CERT_PASSWORD"]=password;start.Environment["SEAMLESS_GATEWAY_HTTP_CERT_PASSWORD"]=password;start.Environment["SEAMLESS_GATEWAY_TDS_CERT_PASSWORD"]=password;
+                Authorization=configuration,NativeCertificatePath=certificateEnabled?"native.pfx":null,TdsCertificatePath=configuration.ProtectTds?"native.pfx":null,DatabaseOptions=new{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20},Endpoints=new{TdsPort=0,NativePort=0,NativeListenAddress=address}}));
+            var start=new ProcessStartInfo(dotnet){UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true};start.Environment["SEAMLESS_GATEWAY_NATIVE_CERT_PASSWORD"]=password;start.Environment["SEAMLESS_GATEWAY_TDS_CERT_PASSWORD"]=password;
             if(outcomeKey is null){start.Environment.Remove("SEAMLESS_GATEWAY_NATIVE_OUTCOME_KEY");}else{start.Environment["SEAMLESS_GATEWAY_NATIVE_OUTCOME_KEY"]=outcomeKey;}
             if(Environment.GetEnvironmentVariable("SEAMLESS_TEST_PACKAGED_GATEWAY") is{} packaged){Assert.True(Path.IsPathFullyQualified(packaged)&&File.Exists(packaged));start.ArgumentList.Add(packaged);}else{start.ArgumentList.Add(typeof(CrashProbe).Assembly.Location);start.ArgumentList.Add("--gateway-cli");}
             foreach(var argument in new[]{"--gateway",path,"--ready-file",ready,"--stop-file",stop}){start.ArgumentList.Add(argument);}

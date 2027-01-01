@@ -54,8 +54,7 @@ public static partial class Program{
         // 2. インプロセスアダプターとゲートウェイサーバーを構築
         var adapter=new InProcessDatabaseAdapter(db);
         var gatewayOptions=new GatewayServerOptions{
-            TdsPort=14333,
-            HttpPort=8088
+            TdsPort=14333
         };
         using var gateway=new GatewayServer(adapter,gatewayOptions);
 
@@ -67,10 +66,6 @@ public static partial class Program{
         Console.WriteLine($"   ポート: localhost,{gateway.TdsPort}");
         Console.WriteLine("   認証  : SQL Server 認証 (ユーザー名: sa / パスワード: 任意)");
         Console.WriteLine("   接続先: SSMS / DataGrip / LINQPad / Excel / Access");
-        Console.WriteLine("-------------------------------------------------");
-        Console.WriteLine(" [HTTP サービス] 起動完了 (REST / Web UI)");
-        Console.WriteLine($"   URL   : http://localhost:{gateway.HttpPort}/");
-        Console.WriteLine("   API   : http://localhost:{gateway.HttpPort}/api/tables");
         Console.WriteLine("-------------------------------------------------");
         Console.WriteLine();
         Console.WriteLine("サーバーが稼働中です。(Ctrl+C またはプロセス終了で停止)");

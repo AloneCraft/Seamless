@@ -10,7 +10,7 @@ namespace Seamless.Database.Gateway.Tests;
 
 internal static partial class TransportProbe{
     private static async Task<bool> MeasureAuthenticatedCapacityAsync(int port,int parallelism,int maximum,Func<Task<Snapshot>> capture,
-        List<object> results,PolicyProbeAuth auth,bool sustained,int? churnInterval,int refreshCycles,int httpsPort,int tdsPort,bool mixedLong,CancellationToken token){
+        List<object> results,PolicyProbeAuth auth,bool sustained,int? churnInterval,int refreshCycles,CancellationToken token){
         var clients=new NativeQueryClient?[maximum];
         var policy=new NativeConnectionPolicy(NativeConnectionLifetime.KeepAlive);
         var limits=new ParallelOptions{MaxDegreeOfParallelism=parallelism,CancellationToken=token};
@@ -79,14 +79,6 @@ internal static partial class TransportProbe{
             }
 
             if(complete){
-                using var https=httpsPort==0?null:CreateMixedHttpsClient(httpsPort,auth.Certificate);
-                if(https is not null){await VerifyMixedHttpsAsync(https,await Identity(0).TokenProvider(token),token);}
-                if(tdsPort>0){
-                    await VerifyMixedTdsRejectsInvalidCredentialAsync(tdsPort,auth.Certificate,token);
-                    await WaitMixedSharedConnectionsAsync(capture,maximum+1,token);
-                }
-                await using var tds=tdsPort==0?null:await OpenMixedTdsAsync(tdsPort,auth.Certificate,await Identity(0).TokenProvider(token),token);
-                if(tds is not null){await VerifyMixedTdsAsync(tds,0,token);}
                 var rejected=false;
                 string? rejectionType=null;
                 using(var deadline=CancellationTokenSource.CreateLinkedTokenSource(token)){
@@ -144,9 +136,6 @@ internal static partial class TransportProbe{
                 if(refreshCycles>0&&complete){
                     complete=await MeasureAuthenticatedRateAsync(2000,30+300*refreshCycles,maximum,parallelism,SmallAt,capture,results,token,expectedRefreshCycles:refreshCycles);
                 }
-                if(https is not null&&complete){
-                    complete=await MeasureMixedHttpsAsync(https,httpsPort,tds,tdsPort,auth,maximum,limits,SmallAt,CreateClient,Small,capture,results,token,mixedLong);
-                }
             }
         }finally{
             foreach(var client in clients){if(client is not null){await client.DisposeAsync();}}
@@ -156,13 +145,13 @@ internal static partial class TransportProbe{
         cleanup.CancelAfter(TimeSpan.FromSeconds(15));
         var openAfterClose=CountEstablished();
         var afterClose=await capture();
-        while((openAfterClose!=0||afterClose.ActiveAuthenticatedSessions!=0||afterClose.SharedConnections is >0)&&!cleanup.IsCancellationRequested){
+        while((openAfterClose!=0||afterClose.ActiveAuthenticatedSessions!=0)&&!cleanup.IsCancellationRequested){
             await Task.Delay(TimeSpan.FromMilliseconds(200),token);
             openAfterClose=CountEstablished();
             afterClose=await capture();
         }
         var clientAfterClose=MeasureClient();
-        var cleanupVerified=openAfterClose==0&&afterClose.ActiveAuthenticatedSessions==0&&afterClose.SharedConnections is null or 0;
+        var cleanupVerified=openAfterClose==0&&afterClose.ActiveAuthenticatedSessions==0;
         var replacementVerified=false;
         if(cleanupVerified&&established==maximum){
             await using var replacement=CreateClient(0);

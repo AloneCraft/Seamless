@@ -3,13 +3,12 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
-using System.Text;
 using MemoryPack;
 using Microsoft.Data.SqlClient;
 using Seamless.Authentication;
 using Seamless.Database.Client;
 using Seamless.Database.Gateway;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Native;
 using Seamless.Security;
 using Seamless.Transport.Kestrel;
@@ -19,7 +18,7 @@ namespace Management.Tests;
 
 public sealed partial class NativeTls{
     [Fact]
-    public Task AuthenticatedGatewaySharesTlsHandshakeBudgetAcrossNativeHttpsAndTds()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    public Task AuthenticatedGatewaySharesTlsHandshakeBudgetAcrossNativeAndTds()=>ManagementTransport.WithServerCertificate(async certificate=>{
         await using var issuer=await OidcDevelopmentIssuer.StartAsync();
         using var database=new Fixture(null,start:false);
         var serverId=Guid.NewGuid();
@@ -37,13 +36,12 @@ public sealed partial class NativeTls{
             (lease,_)=>lease.Demand(databaseId,SecurityPermission.Discover),
             static(_,_,_,_)=>throw new InvalidOperationException("The probe has no published query."),
             static(_,_)=>throw new InvalidOperationException("The probe has no arguments."));
-        var sqlAuthorization=new HttpGatewayAuthorization(verifier,manager,name=>name=="fixture"?databaseId:null);
+        var sqlAuthorization=new SqlGatewayAuthorization(verifier,name=>name=="fixture"?databaseId:null);
         using var gateway=new GatewayServer(database.Registry,new(){
-            TdsPort=0,NativePort=0,HttpPort=0,MaximumConcurrentTlsHandshakes=1,
+            TdsPort=0,NativePort=0,MaximumConcurrentTlsHandshakes=1,
             TdsAuthorization=new(certificate,sqlAuthorization,CreateSession),
-            NativeCertificate=certificate,NativeAuthorization=nativeAuthorization,NativeAuthenticatedLimits=new(),
-            Http=new(){Certificate=certificate,ListenAddress=IPAddress.Loopback}
-        },sqlAuthorization);
+            NativeCertificate=certificate,NativeAuthorization=nativeAuthorization,NativeAuthenticatedLimits=new()
+        });
         gateway.Start();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var token=timeout.Token;
@@ -52,7 +50,7 @@ public sealed partial class NativeTls{
         await native.ConnectAsync(token);
         Assert.Equal(0,gateway.SharedTlsHandshakeCount);
 
-        int[] ports=[gateway.TdsPort,gateway.NativePort,gateway.HttpPort];
+        int[] ports=[gateway.TdsPort,gateway.NativePort];
         foreach(var occupiedPort in ports){
             using(var occupied=new TcpClient(AddressFamily.InterNetwork)){
                 await occupied.ConnectAsync(IPAddress.Loopback,occupiedPort,token);
@@ -72,12 +70,6 @@ public sealed partial class NativeTls{
             await WaitForHandshakesAsync(0);
         }
 
-        var trust=new X509ChainPolicy{TrustMode=X509ChainTrustMode.CustomRootTrust,RevocationMode=X509RevocationMode.NoCheck};
-        trust.CustomTrustStore.Add(certificate);
-        using var http=new HttpClient(new SocketsHttpHandler{UseProxy=false,SslOptions=new(){CertificateChainPolicy=trust}});
-        http.DefaultRequestHeaders.Authorization=new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer",credential);
-        using var response=await http.GetAsync($"https://localhost:{gateway.HttpPort}/api/databases",token);
-        Assert.Equal(HttpStatusCode.OK,response.StatusCode);
         var pin=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N")+".cer");
         await File.WriteAllBytesAsync(pin,certificate.Export(X509ContentType.Cert),token);
         try{
@@ -101,7 +93,7 @@ public sealed partial class NativeTls{
     },includeLoopbackAddress:true);
 
     [Fact]
-    public Task AuthenticatedGatewaySharesPendingWriteBudgetAcrossNativeHttpsAndTds()=>ManagementTransport.WithServerCertificate(async certificate=>{
+    public Task AuthenticatedGatewaySharesPendingWriteBudgetAcrossNativeAndTds()=>ManagementTransport.WithServerCertificate(async certificate=>{
         await using var issuer=await OidcDevelopmentIssuer.StartAsync();
         using var database=new Fixture(null,start:false);
         var serverId=Guid.NewGuid();
@@ -127,16 +119,15 @@ public sealed partial class NativeTls{
                 Assert.Same(module,implementation);
                 lease.Demand(queryIds[request.QueryId],SecurityPermission.Execute);
             },static(_,bytes)=>NativeWireValidation.Validate<int>(bytes.Span));
-        var sqlAuthorization=new HttpGatewayAuthorization(verifier,manager,name=>name=="fixture"?databaseId:null);
+        var sqlAuthorization=new SqlGatewayAuthorization(verifier,name=>name=="fixture"?databaseId:null);
         var limit=module.LargeFrameBytes;
         using var gateway=new GatewayServer(database.Registry,new(){
-            TdsEnabled=true,TdsPort=0,NativePort=0,HttpPort=0,
+            TdsEnabled=true,TdsPort=0,NativePort=0,
             MaximumPendingWriteBytes=limit,
             TdsAuthorization=new(certificate,sqlAuthorization,CreateSession),
             NativeCertificate=certificate,NativeAuthorization=authorization,
-            NativeAuthenticatedLimits=new(){FrameWriteTimeout=TimeSpan.FromSeconds(8)},
-            Http=new(){Certificate=certificate,ListenAddress=IPAddress.Loopback}
-        },sqlAuthorization);
+            NativeAuthenticatedLimits=new(){FrameWriteTimeout=TimeSpan.FromSeconds(8)}
+        });
         var version=typeof(INativeQueryModule).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
         gateway.Native.Register(new("write-budget","","","",version,[Definition<byte[]>("large"),Definition<int>("small")]),module,version);
         gateway.Start();
@@ -150,7 +141,6 @@ public sealed partial class NativeTls{
             await using var tds=CreateTdsConnection();
             await tds.OpenAsync(token);
             Assert.Equal(7,await ReadTdsAsync(tds));
-            await VerifyHttpsAsync(expectResponse:true);
 
             using var slowSocket=new TcpClient(AddressFamily.InterNetwork){ReceiveBufferSize=4096};
             await slowSocket.ConnectAsync(IPAddress.Loopback,gateway.NativePort,token);
@@ -165,13 +155,12 @@ public sealed partial class NativeTls{
                 await Task.Delay(50,token);
                 if(started>0&&started==module.LargeRowsStarted&&gateway.SharedPendingWriteBytes==limit){break;}
             }
-            await Task.WhenAll(VerifyHttpsAsync(expectResponse:false),VerifyRejectedTdsAsync(tds));
+            await VerifyRejectedTdsAsync(tds);
             Assert.Equal(limit,gateway.SharedPendingWriteBytes);
 
             await module.Released.Task.WaitAsync(token);
             Assert.Equal(0,gateway.SharedPendingWriteBytes);
             Assert.InRange(module.LargeRowsStarted,1,WriteBudgetModule.MaximumRows-1);
-            await VerifyHttpsAsync(expectResponse:true);
             await using var newTds=CreateTdsConnection();
             await newTds.OpenAsync(token);
             Assert.Equal(7,await ReadTdsAsync(newTds));
@@ -196,22 +185,6 @@ public sealed partial class NativeTls{
             // Gateway が返すエラーの通知は常に重大度16なので、20以上は通知ではなく接続が切られたことを表す。
             // 切断後に SqlConnection.State が Closed へ変わる時機は SqlClient 内部の進み方次第で、全件実行の負荷下では Open のまま返ることがあった。
             Assert.True(error.Class>=20,$"接続が切られず通知で返った: number={error.Number} class={error.Class} message={error.Message}");
-        }
-        async Task VerifyHttpsAsync(bool expectResponse){
-            using var socket=new TcpClient(AddressFamily.InterNetwork);
-            await socket.ConnectAsync(IPAddress.Loopback,gateway.HttpPort,token);
-            using var stream=await OpenReauthenticationTlsAsync(socket,certificate,token);
-            var bytes=Encoding.ASCII.GetBytes($"GET /api/databases HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {credential}\r\nConnection: close\r\n\r\n");
-            await stream.WriteAsync(bytes,token);
-            if(expectResponse){
-                var prefix=new byte[12];
-                await stream.ReadExactlyAsync(prefix,token);
-                Assert.Equal("HTTP/1.1 200"u8.ToArray(),prefix);
-                await stream.CopyToAsync(Stream.Null,token);
-            }else{
-                try{Assert.Equal(0,await stream.ReadAsync(new byte[1],token));}
-                catch(IOException error)when(error.InnerException is SocketException socketError&&socketError.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted){}
-            }
         }
     },includeLoopbackAddress:true);
 

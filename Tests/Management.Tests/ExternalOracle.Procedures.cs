@@ -5,7 +5,7 @@ using Seamless.Authentication;
 using Seamless.Database;
 using Seamless.Database.Compilation;
 using Seamless.Database.Gateway.Hosting;
-using Seamless.Database.Gateway.Http;
+using Seamless.Database.Gateway.Authorization;
 using Seamless.Database.Gateway.Sql;
 using Seamless.Database.Gateway.Tds;
 using Seamless.Database.Oracle;
@@ -313,10 +313,7 @@ public sealed partial class ExternalOracle{
                 await gateway.Transactions.CreateDatabaseAsync(catalog,operation,serverId);
             }
             this.type=((InProcessDatabaseAdapter)gateway.Databases.Resolve(name).Adapter).Database.GetType();
-            var authorization=new HttpGatewayAuthorization(tokens,(identity,cancellation)=>{
-                using var login=policy.CreateSession(identity);
-                return ValueTask.FromResult<AuthorizationLease?>(login.BeginOperation(cancellation));
-            },static _=>null){OwnerRegistry=gateway.Databases};
+            var authorization=new SqlGatewayAuthorization(tokens,static _=>null){OwnerRegistry=gateway.Databases};
             var tds=this.Own(TdsServer.CreateAuthenticated(0,new(gateway.Databases),certificate,authorization,(identity,_)=>ValueTask.FromResult<IAuthorizationSession>(policy.CreateSession(identity))));
             tds.Start();
             var pin=Path.Combine(this.root,"gateway.cer");

@@ -123,7 +123,7 @@ public sealed partial class NativeTls{
     [Fact]
     public Task GatewayOptionsWireTheNativeTlsCertificate()=>ManagementTransport.WithServerCertificate(async certificate=>{
         using var fixture=new Fixture(null,start:false);
-        using var gateway=new GatewayServer(fixture.Registry,new(){TdsPort=0,HttpPort=0,NativePort=0,NativeCertificate=certificate});
+        using var gateway=new GatewayServer(fixture.Registry,new(){TdsPort=0,NativePort=0,NativeCertificate=certificate});
         gateway.Native.Register(fixture.Manifest,fixture.Module,fixture.Version);gateway.Start();
         using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(15));
         await using var client=NativeQueryClient.ForTls("localhost",gateway.NativePort,certificate);
@@ -170,7 +170,7 @@ public sealed partial class NativeTls{
                 DatabaseOptions=new{IndexSize=128,PageSize=4096,SegmentSize=1<<20,MemorySize=1<<20},
                 FutureMetadata=new{Preserve="unknown-setting",Data=new[]{2,4,8}},
                 Endpoints=new{
-                    TdsPort=0,HttpPort=0,NativePort=0,Http=new{ListenAddress="127.0.0.1"},
+                    TdsPort=0,NativePort=0,
                     NativeRecommendedConnectionPolicy=new{Lifetime="ReleaseWhenIdle",IdleTimeout=(string?)"00:00:05"},
                     NativeConnectionPolicyProfiles=new{batch=new{Lifetime="ReleaseAfterOperation",IdleTimeout=(string?)null}},
                     FutureEndpointSetting=true

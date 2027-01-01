@@ -1,7 +1,5 @@
 using System.Buffers.Binary;
-using System.Net.Http;
 using System.Net.Sockets;
-using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Sample.NetShop.Core;
 using Sample.NetShop.Core.Shop;
@@ -20,12 +18,12 @@ public sealed class GatewayServerTests{
     [Fact,Trait("Category","Integration")]
     public async Task EphemeralPortsExposeTheActualListenersAndCanBeStoppedTwice(){
         var data=Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")??throw new InvalidOperationException("Missing isolated data root.");
-        using var database=商店DB.開く(Path.Combine(data,"gateway-ports-"+Guid.NewGuid().ToString("N")),資源設定.標準);using var gateway=new GatewayServer(new InProcessDatabaseAdapter(database),new(){TdsPort=0,HttpPort=0,NativePort=0});gateway.Start();
-        Assert.True(gateway.TdsPort>0);Assert.True(gateway.HttpPort>0);Assert.True(gateway.NativePort>0);using var http=new HttpClient();using var response=await http.GetAsync("http://127.0.0.1:"+gateway.HttpPort+"/api/tables");response.EnsureSuccessStatusCode();await gateway.StopAsync();await gateway.StopAsync();
+        using var database=商店DB.開く(Path.Combine(data,"gateway-ports-"+Guid.NewGuid().ToString("N")),資源設定.標準);using var gateway=new GatewayServer(new InProcessDatabaseAdapter(database),new(){TdsPort=0,NativePort=0});gateway.Start();
+        Assert.True(gateway.TdsPort>0);Assert.True(gateway.NativePort>0);await gateway.StopAsync();await gateway.StopAsync();
     }
 
     [Fact,Trait("Category","Integration")]
-    public async Task HttpAndTdsIntegration(){
+    public async Task TdsIntegration(){
         var tempRoot=Environment.GetEnvironmentVariable("SEAMLESS_COMPARISON_TEMP_ROOT");
         if(string.IsNullOrWhiteSpace(tempRoot)){
             if(Directory.Exists(@"D:\")){tempRoot=@"D:\Seamless\Comparison\Temp";}else{tempRoot=Path.GetTempPath();}
@@ -37,10 +35,8 @@ public sealed class GatewayServerTests{
             var adapter=new InProcessDatabaseAdapter(db);
 
             var tdsPort=14334;
-            var httpPort=8089;
             var gatewayOptions=new GatewayServerOptions{
                 TdsPort=tdsPort,
-                HttpPort=httpPort,
                 NativePort=0
             };
 
@@ -48,31 +44,7 @@ public sealed class GatewayServerTests{
             server.Start();
 
             try{
-                // 1. HTTP API の検証
-                using var http=new HttpClient();
-
-                {
-                    // GET /api/tables
-                    var res=await http.GetAsync($"http://localhost:{httpPort}/api/tables");
-                    res.EnsureSuccessStatusCode();
-                    var json=await res.Content.ReadAsStringAsync();
-                    using var document=JsonDocument.Parse(json);var names=document.RootElement.EnumerateArray().Select(table=>table.GetProperty("name").GetString()).ToArray();Assert.Contains("商品",names);Assert.Contains("顧客",names);
-                }
-
-                {
-                    // POST /api/sql (SELECT)
-                    var jsonBody=JsonSerializer.Serialize(new{query="SELECT * FROM 商品;"});
-                    var content=new StringContent(jsonBody,global::System.Text.Encoding.UTF8,"application/json");
-                    var res=await http.PostAsync($"http://localhost:{httpPort}/api/sql",content);
-                    res.EnsureSuccessStatusCode();
-                    var json=await res.Content.ReadAsStringAsync();
-                    using var document=JsonDocument.Parse(json);
-                    var columns=document.RootElement.GetProperty("columns").EnumerateArray().Select(column=>column.GetString()).ToArray();
-                    Assert.Contains("商品ID",columns);
-                    Assert.Contains("単価",columns);
-                }
-
-                // 2. TDS PreLogin ハンドシェイクの検証 (生Socket通信)
+                // 1. TDS PreLogin ハンドシェイクの検証 (生Socket通信)
                 {
                     using var tcp=new TcpClient();
                     await tcp.ConnectAsync("127.0.0.1",tdsPort);
@@ -116,7 +88,7 @@ public sealed class GatewayServerTests{
                     Assert.Equal(0x00,respPayload[0]);
                 }
 
-                // 3. Microsoft.Data.SqlClient (SqlConnection) を使った接続とクエリ実行 (SELECT, INSERT, UPDATE, DELETE) の検証
+                // 2. Microsoft.Data.SqlClient (SqlConnection) を使った接続とクエリ実行 (SELECT, INSERT, UPDATE, DELETE) の検証
                 {
                     var connStr=$"Data Source=127.0.0.1,{tdsPort};Initial Catalog=商店DB;User Id=sa;Password=dummy;Encrypt=False;TrustServerCertificate=True;Connect Timeout=5;";
                     using var conn=new SqlConnection(connStr);
