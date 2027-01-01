@@ -181,7 +181,7 @@ public sealed partial class ManagementStore{
                     var index=Array.FindIndex(sources,source=>names.Equals(source,published));
                     if(index<0){throw new InvalidDataException("退避したDB世代が削除記録にありません。"+staged);}
                     var generation=StagedGenerationPath(staged,index);
-                    SourceWorkspace.CheckLinks(generation);
+                    ManagedFiles.CheckLinks(generation);
                     this.RetirePublishedDatabaseAssembly(deleted.Database.StoragePath,null,generation);
                     this.Write(()=>this.Put("databaseGenerationRemoval",key,removal with{AssemblyRetired=true}));
                 }
@@ -241,7 +241,7 @@ public sealed partial class ManagementStore{
         var backupRoot=ManagementPlacement.DirectoryPath(Path.Combine(this.Root,"backups"),allowShortcut:true);
         var backup=Path.Combine(backupRoot,key,"database");
         var metadata=Path.Combine(backup,"definition-version.json");
-        SourceWorkspace.CheckLinks(metadata);
+        ManagedFiles.CheckLinks(metadata);
         using(var input=File.OpenRead(metadata)){
             var saved=JsonSerializer.Deserialize<DefinitionVersion>(input,ManagementJson.Options);
             if(saved is null||saved.Definition?.Id!=deleted.Database.Definition.Id||saved.Version!=deleted.Database.Version||saved.ArtifactHash!=deleted.Database.ArtifactHash){
@@ -255,7 +255,7 @@ public sealed partial class ManagementStore{
     private string DatabaseGenerationRemovalPath(DatabaseGenerationRemoval removal){
         if(removal.GenerationPaths is not{Length:>0}||removal.OperationId==Guid.Empty){throw new InvalidDataException("世代の削除先が不正です。");}
         var staged=Path.Combine(this.Root,"removed-generations",removal.OperationId.ToString("N"));
-        SourceWorkspace.CheckLinks(staged);
+        ManagedFiles.CheckLinks(staged);
         return staged;
     }
 
@@ -280,7 +280,7 @@ public sealed partial class ManagementStore{
     private string DatabaseGenerationSource(string entry){
         if(!ManagementPlacement.IsEntryName(entry)){throw new InvalidDataException("世代の削除元が不正です。");}
         var source=Path.Combine(this.Root,"generations",entry);
-        SourceWorkspace.CheckLinks(source);
+        ManagedFiles.CheckLinks(source);
         return source;
     }
 
@@ -289,7 +289,7 @@ public sealed partial class ManagementStore{
             throw new InvalidDataException("世代の削除元が不正です。"+relative);
         }
         var source=Path.Combine(this.DatabaseGenerationSource(entry),folder);
-        SourceWorkspace.CheckLinks(source);
+        ManagedFiles.CheckLinks(source);
         return source;
     }
 
@@ -370,7 +370,7 @@ public sealed partial class ManagementStore{
 
     internal static ArtifactManifest ReadGenerationManifest(string directory){
         var path=Path.Combine(directory,"manifest.json");
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         using var input=File.OpenRead(path);
         if(input.Length>64L<<20){throw new InvalidDataException("公開世代の記録が大きすぎます。");}
         return JsonSerializer.Deserialize<ArtifactManifest>(input,ManagementJson.Options)
@@ -379,7 +379,7 @@ public sealed partial class ManagementStore{
 
     internal static DatabasePlacement ReadPlacement(string directory,string name,string relative,long version){
         try{
-            SourceWorkspace.CheckLinks(directory);
+            ManagedFiles.CheckLinks(directory);
             var manifest=ReadGenerationManifest(directory);
             if(manifest.Definition?.Kind!=DefinitionKind.Database||string.IsNullOrWhiteSpace(manifest.Definition.Id)||
                 string.IsNullOrWhiteSpace(manifest.Definition.EntryType)||manifest.Definition.Source?.Files is null||
@@ -481,7 +481,7 @@ public sealed partial class ManagementStore{
             },names);
             var root=Path.Combine(this.Root,"generations");
             if(!Directory.Exists(root)){return;}
-            SourceWorkspace.CheckLinks(root);
+            ManagedFiles.CheckLinks(root);
             var entries=Directory.EnumerateFileSystemEntries(root).Select(path=>{
                 var name=Path.GetFileName(path);
                 return OperatingSystem.IsWindows()&&name.EndsWith(".lnk",StringComparison.OrdinalIgnoreCase)?name[..^4]:name;

@@ -8,7 +8,7 @@ internal sealed class WorkFolder:IAsyncDisposable{
     internal string DirectoryPath{get;}
     internal WorkFolder(string root,string role){
         var parent=Path.Combine(root,".seamless");
-        SourceWorkspace.CheckLinks(parent);
+        ManagedFiles.CheckLinks(parent);
         Directory.CreateDirectory(parent);
         foreach(var path in Directory.GetDirectories(parent,role+"-*")){
             if(!Guid.TryParseExact(Path.GetFileName(path)[(role.Length+1)..],"N",out _)){continue;}
@@ -45,13 +45,13 @@ internal sealed class WorkFolder:IAsyncDisposable{
 internal static class GenerationFiles{
     /// <summary>公開と復元を同時に動かさないための鍵。</summary>
     internal static FileStream Lock(SolutionGenerations generations){
-        SourceWorkspace.CheckLinks(generations.DirectoryPath);
+        ManagedFiles.CheckLinks(generations.DirectoryPath);
         Directory.CreateDirectory(generations.DirectoryPath);
         try{return new(Path.Combine(generations.DirectoryPath,"publish.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None);}
         catch(IOException){throw new ManagementException("Busy","別の公開または復元が動いています。終わってから実行してください。");}
     }
     internal static void Delete(string path){
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(Directory.Exists(path)){Directory.Delete(path,true);}
     }
     /// <summary>フォルダーの名前を変える。IDE で開いたソリューションの中では、ほかのプログラムが読んでいることがある。</summary>

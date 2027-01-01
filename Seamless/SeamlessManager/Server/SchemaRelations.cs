@@ -22,7 +22,7 @@ internal sealed record SchemaBufferResult(SchemaDiagram Diagram,SchemaBufferChan
     public RenameDoubt[] Unresolved{get;init;}=[];
 }
 internal static class SchemaRelations{
-    private static Definition Change(SourceProjectService.SolutionInput input,Definition before,SchemaDiagramEdit edit,RenameTargets found){
+    private static Definition Change(SolutionSources.SolutionInput input,Definition before,SchemaDiagramEdit edit,RenameTargets found){
         if(RevisionOf(input)!=edit.Revision){throw new ManagementException("Conflict","図を開いた後にソースが変わりました。読み直してください。");}
         // 誤りがある間は、読めなかった表や列を無い物として書き換えてしまう。
         if(SyntaxErrors(input) is [var error,..]){
@@ -54,7 +54,7 @@ internal static class SchemaRelations{
             _=>throw new ManagementException("InvalidRequest","関係図の変更を1つ指定してください。")
         };
     }
-    internal static SourceProjectService.SolutionInput WithDocuments(SourceProjectService.SolutionInput input,Dictionary<string,string> documents){
+    internal static SolutionSources.SolutionInput WithDocuments(SolutionSources.SolutionInput input,Dictionary<string,string> documents){
         var files=input.Source.Files.Select(file=>documents.TryGetValue(file.Path,out var text)
             ?file with{Text=text??throw new ManagementException("InvalidRequest","ソースがありません。")}:file).ToArray();
         var source=input.Source with{Files=files};
@@ -111,13 +111,13 @@ internal static class SchemaRelations{
             var path=Path.GetFullPath(change.Path,projects.SchemaDirectory);
             var original=await File.ReadAllBytesAsync(path,cancellation).ConfigureAwait(false);
             var encoding=new UTF8Encoding(original.AsSpan().StartsWith(Encoding.UTF8.Preamble));
-            changes.Add((path,SourceProjectService.HashSourceFile(path),original,[..encoding.GetPreamble(),..encoding.GetBytes(change.After)]));
+            changes.Add((path,SolutionSources.HashSourceFile(path),original,[..encoding.GetPreamble(),..encoding.GetBytes(change.After)]));
         }
         var written=0;
         try{
             foreach(var change in changes){
                 cancellation.ThrowIfCancellationRequested();
-                if(change.Hash is null?File.Exists(change.Path):SourceProjectService.HashSourceFile(change.Path)!=change.Hash){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
+                if(change.Hash is null?File.Exists(change.Path):SolutionSources.HashSourceFile(change.Path)!=change.Hash){throw new ManagementException("Conflict","編集中にソースが変わりました。読み直してください。");}
                 Replace(change.Path,change.Updated);
                 written++;
             }
@@ -250,9 +250,9 @@ internal static class SchemaRelations{
         SchemaRenames.CheckErrors(compilation,updated);
         return RenameRecords.Append(updated,path,edit.Column,name);
     }
-    internal static Task<SourceProjectService.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
-        SourceProjectService.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation);
-    private static string RevisionOf(SourceProjectService.SolutionInput input)=>ManagementJson.Hash(input.Hashes);
+    internal static Task<SolutionSources.SolutionInput> ReadInputAsync(DevelopmentProjects projects,CancellationToken cancellation)=>
+        SolutionSources.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration="Debug"},cancellation);
+    private static string RevisionOf(SolutionSources.SolutionInput input)=>ManagementJson.Hash(input.Hashes);
     internal static Definition Define(SourceSnapshot source)=>new("schema","schema",DefinitionKind.Database,FindEntryType(source),"",source);
     private static string FindEntryType(SourceSnapshot source){
         var compilation=DatabaseDesigner.Compilation(new("schema","schema",DefinitionKind.Database,"","",source));
@@ -271,14 +271,14 @@ internal static class SchemaRelations{
         }
     }
     // 図は C# の宣言だけを読む。関係代数(.rel)の誤りでは、表も列も欠けない。
-    private static SourceProblem[] SyntaxErrors(SourceProjectService.SolutionInput input)=>
+    private static SourceProblem[] SyntaxErrors(SolutionSources.SolutionInput input)=>
         SourceChanges.ReadProblems(input.Source with{Files=[..input.Source.Files.Where(SourceEditor.IsCSharp)]});
-    private static SchemaPosition Position(SourceProjectService.SolutionInput input,Location location){
+    private static SchemaPosition Position(SolutionSources.SolutionInput input,Location location){
         var start=location.GetLineSpan().StartLinePosition;
         var file=input.Files.First(file=>file.Path==location.SourceTree!.FilePath).FullPath;
         return new(Path.GetRelativePath(Path.GetDirectoryName(input.Request.Path)!,file).Replace('\\','/'),start.Line+1,start.Character+1);
     }
-    internal static SchemaPosition? Position(SourceProjectService.SolutionInput input,ISymbol symbol)=>
+    internal static SchemaPosition? Position(SolutionSources.SolutionInput input,ISymbol symbol)=>
         symbol.Locations.Where(static location=>location.IsInSource&&location.SourceTree!.FilePath!=DatabaseDesigner.GeneratedTablesPath)
             .Select(location=>Position(input,location)).FirstOrDefault();
     // 表の経路から行の型をたどる。列の宣言は行の型にあるので、表を開くときはそこを見せる。
@@ -324,7 +324,7 @@ internal static class SchemaRelations{
         }
         return result;
     }
-    private static SchemaDiagram Create(SourceProjectService.SolutionInput input,Definition definition,SourceProblem[] errors){
+    private static SchemaDiagram Create(SolutionSources.SolutionInput input,Definition definition,SourceProblem[] errors){
         var database=DatabaseDesigner.Compilation(definition).GetTypeByMetadataName(definition.EntryType)!;
         var model=DatabaseDesigner.ReadRelationshipModel(definition);
         var tables=model.Tables.ToDictionary(table=>table.Path,StringComparer.Ordinal);

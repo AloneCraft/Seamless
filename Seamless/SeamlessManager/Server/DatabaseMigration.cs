@@ -294,7 +294,7 @@ internal static class DatabaseMigration{
             return;
         }else{
         }
-        SourceWorkspace.CheckLinks(source);
+        ManagedFiles.CheckLinks(source);
         using(ManagementStore.OpenExclusiveLock(source)){
             // 途中で止まっても、壊れた管理領域として開かれないように、管理情報から消す
             DeleteDirectory(Path.Combine(source,"system"));
@@ -312,7 +312,7 @@ internal static class DatabaseMigration{
         throw new ManagementException("NotFound",$"移行で作った管理領域ではありません。migrate-database の --destination に指定した場所を指定してください。場所: {destination}");
     private static string Full(string path){
         path=Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return path;
     }
     /// <summary>まるごと移せる形かを確かめる。</summary>
@@ -364,7 +364,7 @@ internal static class DatabaseMigration{
         }
     }
     private static void DeleteDirectory(string path){
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(Directory.Exists(path)){
             Directory.Delete(path,recursive:true);
         }else{
@@ -487,6 +487,6 @@ internal static class DatabaseMigration{
             }
         }
         // 管理領域と証明書の場所を、1回の置き換えで切り替える
-        SourceWorkspace.Atomic(config,json.ToJsonString(new(){WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping}));
+        ManagedFiles.Atomic(config,json.ToJsonString(new(){WriteIndented=true,Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping}));
     }
 }

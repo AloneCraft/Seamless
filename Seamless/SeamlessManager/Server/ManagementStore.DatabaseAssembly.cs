@@ -17,13 +17,13 @@ public sealed partial class ManagementStore{
             name="@"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.Definition.Id)));
         }
         var path=Path.Combine(this.Root,"generate",name);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         return path;
     }
 
     private static DatabaseAssemblyLocation? ReadDatabaseAssemblyLocation(string directory){
         var path=Path.Combine(directory,"Database.location");
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(!File.Exists(path)){return null;}
         using var input=File.OpenRead(path);
         if(input.Length>4096){throw new InvalidDataException("DB本体DLLの配置記録が大きすぎます。");}
@@ -35,7 +35,7 @@ public sealed partial class ManagementStore{
     }
 
     private static string DatabaseAssemblyHash(string path){
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         using var image=File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(image));
     }
@@ -67,7 +67,7 @@ public sealed partial class ManagementStore{
             throw new InvalidDataException("公開先に由来を確認できない本体DLLがあります。"+current);
         }
         var temporary=Path.Combine(directory,".install-"+expected.Sha256);
-        SourceWorkspace.CheckLinks(temporary);
+        ManagedFiles.CheckLinks(temporary);
         if(File.Exists(temporary)){File.Delete(temporary);}
         if(currentHash!=expected.Sha256){
             try{
@@ -81,7 +81,7 @@ public sealed partial class ManagementStore{
         }
         if(DatabaseAssemblyHash(current)!=expected.Sha256){throw new InvalidDataException("DB直下の本体DLLがハッシュと一致しません。");}
         var pendingRegistration=Path.Combine(directory,".location-"+expected.Sha256);
-        SourceWorkspace.CheckLinks(pendingRegistration);
+        ManagedFiles.CheckLinks(pendingRegistration);
         if(File.Exists(pendingRegistration)){File.Delete(pendingRegistration);}
         if(previous!=expected){
             using(var output=new FileStream(pendingRegistration,FileMode.CreateNew,FileAccess.Write,FileShare.None)){

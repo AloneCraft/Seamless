@@ -8,6 +8,7 @@ using Seamless.Execution;
 
 namespace Seamless.Management.Server;
 
+internal sealed record SourceBuildInspectionContext(string ProjectId,DefinitionExport Current,SourceProjectBinding Binding,bool DevelopmentServer=false);
 internal static class SourceBuildArtifactInspector{
     private const int MaximumFileBytes=64<<20;
     private const int MaximumFiles=128;
@@ -141,7 +142,7 @@ internal static class SourceBuildArtifactInspector{
             Stream input;
             if(current.Bytes is not null){input=new MemoryStream(current.Bytes,false);}
             else{
-                SourceWorkspace.CheckLinks(current.Path!);
+                ManagedFiles.CheckLinks(current.Path!);
                 input=new FileStream(current.Path!,FileMode.Open,FileAccess.Read,FileShare.Read);
             }
             using var ownedInput=input;
@@ -239,7 +240,7 @@ internal static class SourceBuildArtifactInspector{
             cancellationToken.ThrowIfCancellationRequested();path=Path.GetFullPath(path);
             if(this.files.TryGetValue(path,out var existing)){return existing;}
             if(this.files.Count>=MaximumFiles){throw Mismatch("成果物のファイル件数上限を超えています。");}
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
             if(stream.Length is <=0 or >MaximumFileBytes){throw Mismatch("成果物ファイルのサイズが上限外です。");}
             var reservation=budget.ReserveMemory(checked(stream.Length*2+65536));
@@ -271,7 +272,7 @@ internal static class SourceBuildArtifactInspector{
         internal string HashFile(string path){
             ObjectDisposedException.ThrowIf(this.disposed,this);
             cancellationToken.ThrowIfCancellationRequested();
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             using var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
             if(stream.Length is <=0 or >MaximumFileBytes){throw Mismatch("成果物ファイルのサイズが上限外です。");}
             using var reservation=budget.ReserveMemory(65536);

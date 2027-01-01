@@ -182,7 +182,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             using var host=Process.GetCurrentProcess();
             this.owner=new(ProcessIdentity.Read(host),false,null);
             this.Directory=Path.Combine(root,"build-"+Guid.NewGuid().ToString("N"));
-            SourceWorkspace.CheckLinks(this.Directory);
+            ManagedFiles.CheckLinks(this.Directory);
             System.IO.Directory.CreateDirectory(this.Directory);
             this.WriteOwner(this.owner);
         }
@@ -195,19 +195,19 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
             this.owner=value;
         }
         public void Dispose(){
-            SourceWorkspace.CheckLinks(this.Directory);
+            ManagedFiles.CheckLinks(this.Directory);
             System.IO.Directory.Delete(this.Directory,recursive:true);
             RemoveEmptyRoot(Path.GetDirectoryName(this.Directory)!);
         }
         internal static string Recover(string root){
             root=Path.GetFullPath(root);
             if(!System.IO.Directory.Exists(root)){return root;}
-            SourceWorkspace.CheckLinks(root);
+            ManagedFiles.CheckLinks(root);
             foreach(var path in System.IO.Directory.EnumerateDirectories(root,"build-*",SearchOption.TopDirectoryOnly)){
                 if(!Guid.TryParseExact(Path.GetFileName(path).AsSpan(6),"N",out _)){continue;}
                 try{
                     var marker=Path.Combine(path,OwnerFile);
-                    SourceWorkspace.CheckLinks(marker);
+                    ManagedFiles.CheckLinks(marker);
                     if(!File.Exists(marker)||new FileInfo(marker).Length>4096){continue;}
                     var saved=System.Text.Json.JsonSerializer.Deserialize<Owner>(File.ReadAllText(marker));
                     if(saved?.Host is null||saved.Launching||saved.Host.IsRunning()||saved.Sdk?.IsRunning()==true){continue;}
@@ -221,7 +221,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
         }
         private static void RemoveEmptyRoot(string root){
             try{
-                SourceWorkspace.CheckLinks(root);
+                ManagedFiles.CheckLinks(root);
                 if(System.IO.Directory.Exists(root)&&!System.IO.Directory.EnumerateFileSystemEntries(root).Any()){
                     System.IO.Directory.Delete(root);
                 }
@@ -238,7 +238,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
         cancellationToken.ThrowIfCancellationRequested();
         var name="Seamless.Managed_"+sourceHash[..24];
         var project=Path.Combine(directory,name+".csproj");
-        Directory.CreateDirectory(directory);SourceWorkspace.CheckLinks(directory);
+        Directory.CreateDirectory(directory);ManagedFiles.CheckLinks(directory);
         var files=new List<SourceProjectFile>();
         var total=source.Files.Length;
         OperationProgressBoard.SetTotal(total,"files");
@@ -321,7 +321,7 @@ internal sealed partial class DraftSdkBuilder(string root,SourceBuildArtifactSto
     // 失敗したらビルドの出力を返す。成功なら null。
     private static string? Run(BuildWorkspace workspace,string project,CancellationToken cancellationToken,string[]? solutionArguments=null){
         cancellationToken.ThrowIfCancellationRequested();
-        var executable=SourceProjectService.DotnetHost();
+        var executable=SolutionSources.DotnetHost();
         using var process=new Process{StartInfo=new(executable){
             UseShellExecute=false,CreateNoWindow=true,WorkingDirectory=solutionArguments is null?AppContext.BaseDirectory:Path.GetDirectoryName(project)!,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8

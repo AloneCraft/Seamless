@@ -34,7 +34,7 @@ internal sealed record MigrationRecord(MigrationState State,string Source,string
     /// <summary>移行の記録。移した管理領域でなければ null。</summary>
     internal static MigrationRecord? Read(string root){
         var path=Path.Combine(root,FileName);
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         if(!File.Exists(path)){
             return null;
         }else{
@@ -51,7 +51,7 @@ internal sealed record MigrationRecord(MigrationState State,string Source,string
         }
     }
     internal MigrationRecord Write(string root){
-        SourceWorkspace.Atomic(Path.Combine(root,FileName),JsonSerializer.Serialize(this,Json));
+        ManagedFiles.Atomic(Path.Combine(root,FileName),JsonSerializer.Serialize(this,Json));
         return this;
     }
     /// <summary>管理領域を開いてよいかを確かめる。</summary>

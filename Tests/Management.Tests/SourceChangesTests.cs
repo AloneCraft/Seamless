@@ -72,7 +72,7 @@ public sealed class SourceChangesTests{
         Assert.Empty(list.Objects);
         Assert.Single(list.Problems);
     }
-    private static SourceProjectService.SolutionInput Input(params (string Path,string Text)[] files){
+    private static SolutionSources.SolutionInput Input(params (string Path,string Text)[] files){
         var folder=Path.Combine(Path.GetTempPath(),"Shop.Schema");
         return new(new(Path.Combine(folder,"Shop.Schema.csproj"),"net10.0"),[..files.Select(file=>new SourceProjectFile(file.Path,Path.Combine(folder,"定義",file.Path)))],Source(files),[],"");
     }

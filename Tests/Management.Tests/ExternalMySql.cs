@@ -192,7 +192,7 @@ public sealed class ExternalMySql{
             var input=new ExternalImportPreviewRequest(connection,server.Name,target);
             var confirmed=await transfer.PreviewAsync(owner,input,default);
             Assert.Contains(confirmed.Issues,static issue=>issue.Name=="odd");
-            var result=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+            var result=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()));
             var limit=DateTime.UtcNow.AddMinutes(5);
             while(result.State=="Running"){
                 Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+result.Phase);
@@ -203,7 +203,7 @@ public sealed class ExternalMySql{
         }
     }
 
-    private static ExternalTransferService Service(Seamless.Management.Server.ManagementService? service=null)=>new(service,null,new Credentials(),vendors:[vendor]);
+    private static ExternalTransferService Service(Seamless.Management.Server.ManagementService? service=null)=>new(service,new Credentials(),vendors:[vendor]);
     private static async Task<ManagementException> Fails(string connection,string? secret=null){
         var error=await Assert.ThrowsAsync<ManagementException>(()=>Service().ConnectAsync(new("MySql",connection,secret??password),default));
         Assert.Equal("ExternalDatabase",error.Code);

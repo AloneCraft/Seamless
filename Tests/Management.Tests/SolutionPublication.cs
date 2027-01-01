@@ -10,7 +10,7 @@ public sealed class SolutionPublication{
         var path=SourcePath();
         var operation=Guid.NewGuid().ToString("N");
         File.WriteAllText(path,"original");
-        var previous=SourceProjectService.HashSourceFile(path);
+        var previous=SolutionSources.HashSourceFile(path);
         var backup=path+".seamless-"+operation+".bak";
         File.Move(path,backup);
 
@@ -27,7 +27,7 @@ public sealed class SolutionPublication{
         var path=SourcePath();
         var operation=Guid.NewGuid().ToString("N");
         File.WriteAllText(path,"original");
-        var previous=SourceProjectService.HashSourceFile(path);
+        var previous=SolutionSources.HashSourceFile(path);
         var backup=path+".seamless-"+operation+".bak";
         File.Move(path,backup);
         File.WriteAllText(path,"IDE change");

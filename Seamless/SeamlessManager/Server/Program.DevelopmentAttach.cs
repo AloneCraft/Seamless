@@ -21,7 +21,7 @@ public static partial class Program{
         return targets.ToArray();
 
         async Task AddAsync(string store,int? generation){
-            SourceWorkspace.CheckLinks(Path.Combine(store,LocalManagerConnection.FileName));
+            ManagedFiles.CheckLinks(Path.Combine(store,LocalManagerConnection.FileName));
             if(LocalManagerConnection.Read(store) is not{} connection){return;}
             using var client=ManagementClient.ForLocalPipe(connection.GetPipeEndpoint());
             var info=await client.InfoAsync(cancellation).ConfigureAwait(false);

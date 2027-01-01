@@ -58,7 +58,7 @@ public sealed class ExternalPostgreSql{
         listener.Start();
         var port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
-        var service=new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]);
+        var service=new ExternalTransferService(null,new Credentials(),vendors:[vendor]);
         var error=await Assert.ThrowsAsync<ManagementException>(()=>service.ConnectAsync(new("PostgreSql",$"Host=127.0.0.1;Port={port};Username=reader",password),default));
         Assert.Equal("ExternalDatabase",error.Code);
         Assert.StartsWith("PostgreSQL につながりません。",error.Message,StringComparison.Ordinal);
@@ -93,7 +93,7 @@ public sealed class ExternalPostgreSql{
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
         var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        var transfer=new ExternalTransferService(service,null,new Credentials(),vendors:[vendor]);
+        var transfer=new ExternalTransferService(service,new Credentials(),vendors:[vendor]);
         var connection=Server.Request;
 
         Assert.Contains(server.Name,(await transfer.ConnectAsync(connection,default)).Databases);
@@ -138,7 +138,7 @@ public sealed class ExternalPostgreSql{
             var input=new ExternalImportPreviewRequest(connection,server.Name,target);
             var confirmed=await transfer.PreviewAsync(owner,input,default);
             Assert.Contains(confirmed.Issues,static issue=>issue.Name=="odd");
-            var result=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+            var result=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()));
             var limit=DateTime.UtcNow.AddMinutes(5);
             while(result.State=="Running"){
                 Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+result.Phase);
@@ -171,11 +171,11 @@ public sealed class ExternalPostgreSql{
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
         var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        var transfer=new ExternalTransferService(service,null,new Credentials(),vendors:[vendor]);
+        var transfer=new ExternalTransferService(service,new Credentials(),vendors:[vendor]);
         var input=new ExternalImportPreviewRequest(Server.Request,server.Name,"Routines");
         var confirmed=await transfer.PreviewAsync(owner,input,default);
         Assert.Empty(confirmed.Issues);
-        var status=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+        var status=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()));
         var limit=DateTime.UtcNow.AddMinutes(5);
         while(status.State=="Running"){
             Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+status.Phase);
@@ -241,7 +241,7 @@ public sealed class ExternalPostgreSql{
     }
 
     [ExternalPostgreSqlFact]public async Task ServerFailuresAreExplained(){
-        var service=new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]);
+        var service=new ExternalTransferService(null,new Credentials(),vendors:[vendor]);
         var missing=new NpgsqlConnectionStringBuilder(Server.Request.ConnectionString){Database="seamless_nothing_"+Guid.NewGuid().ToString("N")}.ConnectionString;
         var error=await Assert.ThrowsAsync<ManagementException>(()=>service.ConnectAsync(Server.Request with{ConnectionString=missing},default));
         Assert.Equal(("ExternalDatabase","DB を開けません。DB の名前を確かめてください。"),(error.Code,error.Message));

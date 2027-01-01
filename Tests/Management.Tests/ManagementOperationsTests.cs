@@ -67,7 +67,6 @@ public sealed class ManagementOperationsTests{
         Assert.Equal(1,draft.Revision);
         Assert.Equal(definition.Hash(),(await operations.GetDraftAsync(definition.Id)).Definition.Hash());
         Assert.Equal(definition.Hash(),(await operations.FindDraftAsync(definition.Id))!.Definition.Hash());
-        Assert.Null(await ((IManagementSourceOperations)operations).FindImportedSourceBuildAsync(new(definition.Id,draft.Revision)));
         var key=new DraftKey(definition.Id,draft.Revision);
         var build=await operations.BuildAsync(key);
         Assert.DoesNotContain(build.Diagnostics,item=>item.Severity=="Error");

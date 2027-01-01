@@ -9,7 +9,7 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
     internal GatewayManagementCatalog? Catalog{get;init;}
     internal ManagementStore? PhysicalStore{get;init;}
     internal string? PhysicalStorageDirectory{get;init;}
-    private readonly ExternalTransferService gatewayTransfer=new(null,null,new WindowsCredentialStore());
+    private readonly ExternalTransferService gatewayTransfer=new(null,new WindowsCredentialStore());
     internal bool SupportsOwnerTransfer=>this.Catalog?.Transactions.IsVersioned==true;
     internal async Task<bool> CanUseOwnerTransferAsync(RpcRequest request,CancellationToken cancellation){
         if(!this.SupportsOwnerTransfer||string.IsNullOrEmpty(request.Token)){return false;}

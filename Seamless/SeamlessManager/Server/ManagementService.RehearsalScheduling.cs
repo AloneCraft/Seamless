@@ -121,7 +121,7 @@ public sealed partial class ManagementService{
         var runnerFinished=false;
         var runnerStarted=false;
         try{
-            SourceWorkspace.CheckLinks(work);
+            ManagedFiles.CheckLinks(work);
             Directory.CreateDirectory(work);
             using(var signingKey=this.OpenBackupSigningKey(create:false)){
                 var manifest=DatabaseBackupArchive.Verify(backup.Destination,signingKey,Path.Combine(work,"backup"),cancellation,copyEnvelope:true);
@@ -145,7 +145,7 @@ public sealed partial class ManagementService{
             status=status with{State=OperationState.Failed,Reason=error.Message};
         }finally{
             if(!runnerStarted||runnerFinished){
-                try{SourceWorkspace.CheckLinks(work);if(Directory.Exists(work)){Directory.Delete(work,recursive:true);}}
+                try{ManagedFiles.CheckLinks(work);if(Directory.Exists(work)){Directory.Delete(work,recursive:true);}}
                 catch(Exception error) when(error is IOException or UnauthorizedAccessException){
                     status=status with{State=OperationState.Failed,CleanupError="ホストの試験用コピーを片付けられませんでした。"+error.Message};
                 }

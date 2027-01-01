@@ -26,7 +26,6 @@ public sealed partial class ManagementServer:IAsyncDisposable{
     private Task? pipeAccept;
     private readonly string? localUser;
     private readonly LocalOwnerIdentity? localOwner;
-    private readonly SourceProjectService sourceProjects=new();
     private ExternalTransferService? transfer;
     private ConcurrentManagementOperations? execution;
     private readonly global::Seamless.Execution.ExecutionScope? pipeResources;
@@ -128,7 +127,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                             info=info with{Capabilities=[..info.Capabilities,"OwnerExternalTransferV1"]};
                         }
                     }else{
-                        info=info with{Capabilities=[..info.Capabilities,"OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1","OwnerExternalTransferV1"]};
+                        info=info with{Capabilities=[..info.Capabilities,"OwnerExternalTransferV1"]};
                     }
                 }
                 await this.Send(stream,request.Id,"result",info);return;
@@ -140,35 +139,13 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 var applicationResult=await Task.Run(()=>this.service.HandleApplication(request.Operation,request.Payload,operationToken),operationToken).ConfigureAwait(false);
                 await this.Send(stream,request.Id,"result",applicationResult!);return;
             }
-            if(request.Operation is "sourceDirectory" or "sourceLocation" or "sourceProject" or "sourceSynchronize" or "sourceCreate" or "sourceSaveDraft" or "sourceInspectBuild" or "sourceImportBuild" or "sourceImportedBuild" or "sourceFindImportedBuild" or "sourceInspectConflict" or "sourceResolveConflict"){
-                if(owner is null){throw new ManagementException("Permission","開発ソースはOS所有者を確認したローカルIPCでのみ操作できます。");}
-                if(this.execution is{} sourceExecution){executionLease=await sourceExecution.EnterExecutionAsync(operationToken).ConfigureAwait(false);}
-                using var sourceCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
-                object sourceResult=request.Operation switch{
-                    "sourceDirectory"=>await this.sourceProjects.BrowseSourceDirectoryAsync(request.Payload.GetProperty("path").GetString()!,sourceCancellation.Token),
-                    "sourceInspectConflict"=>await this.sourceProjects.InspectSourceConflictAsync(ManagementJson.ReadRequest<SourceProjectConflictRequest>(request.Payload),sourceCancellation.Token),
-                    "sourceResolveConflict"=>await this.sourceProjects.ResolveSourceConflictAsync(ManagementJson.ReadRequest<SourceProjectConflictResolution>(request.Payload),sourceCancellation.Token),
-                    "sourceLocation"=>await this.sourceProjects.OpenSourceLocationAsync(request.Payload.GetProperty("path").GetString()!,sourceCancellation.Token),
-                    "sourceProject"=>await this.sourceProjects.OpenSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectOpenRequest>(request.Payload),sourceCancellation.Token),
-                    "sourceCreate"=>await this.sourceProjects.CreateSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectCreateRequest>(request.Payload),
-                        (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(owner.Account(),id));},sourceCancellation.Token),
-                    "sourceSaveDraft"=>await this.SaveOwnerSourceDraftAsync(request.Payload.GetProperty("id").GetString()!,owner,sourceCancellation.Token),
-                    "sourceInspectBuild"=>await this.sourceProjects.InspectBuildAsync(ManagementJson.ReadRequest<SourceProjectBuildRequest>(request.Payload),
-                        (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(owner.Account(),id));},SourceBuildArtifactInspector.Inspect,sourceCancellation.Token),
-                    "sourceImportBuild"=>await this.ImportOwnerSourceBuildAsync(ManagementJson.ReadRequest<SourceProjectBuildImportRequest>(request.Payload),owner,sourceCancellation.Token),
-                    "sourceImportedBuild"=>this.service.GetImportedSourceBuild(owner.Account(),ManagementJson.ReadRequest<DraftKey>(request.Payload)),
-                    "sourceFindImportedBuild"=>new SourceBuildLookup(this.service.FindImportedSourceBuild(owner.Account(),ManagementJson.ReadRequest<DraftKey>(request.Payload))),
-                    _=>await this.sourceProjects.SynchronizeSourceProjectAsync(ManagementJson.ReadRequest<SourceProjectSynchronization>(request.Payload),sourceCancellation.Token)
-                };
-                await this.Send(stream,request.Id,"result",sourceResult);return;
-            }
             // 書き出しは接続文字列とパスワードを扱い、所有者のファイルを作るので、OS の所有者を確かめた接続だけ。
             if(request.Operation is "previewExport" or "export"){
                 if(owner is null||this.authorization is not null){
                     throw new ManagementException("Permission","書き出しには、この PC の所有者としての接続が必要です。");
                 }
                 using var exportCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
-                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
+                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,new WindowsCredentialStore()));
                 if(request.Operation=="previewExport"){
                     var preview=await transfer.PreviewExportAsync(this.service,owner.Account(),ManagementJson.ReadRequest<DatabaseExportRequest>(request.Payload),exportCancellation.Token);
                     await this.Send(stream,request.Id,"result",preview);return;
@@ -186,7 +163,7 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 }
                 if(owner is null){throw new ManagementException("Permission","外部DBの取り込みはOS所有者を確認したローカルIPCでのみ操作できます。");}
                 using var transferCancellation=CancellationTokenSource.CreateLinkedTokenSource(this.stopping.Token,connectionClosed);
-                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,this.sourceProjects,new WindowsCredentialStore()));
+                var transfer=LazyInitializer.EnsureInitialized(ref this.transfer,()=>new(this.service,new WindowsCredentialStore()));
                 object transferResult=request.Operation switch{
                     "externalConnect"=>await transfer.ConnectAsync(ManagementJson.ReadRequest<ExternalConnectionRequest>(request.Payload),transferCancellation.Token),
                     "externalPreview"=>await transfer.PreviewAsync(owner.Account(),ManagementJson.ReadRequest<ExternalImportPreviewRequest>(request.Payload),transferCancellation.Token),
@@ -408,22 +385,6 @@ public sealed partial class ManagementServer:IAsyncDisposable{
         }
     }
     private sealed class ResponseDeliveryAborted(string message,Exception? cause=null):IOException(message,cause);
-    private async Task<ImportedSourceBuild> ImportOwnerSourceBuildAsync(SourceProjectBuildImportRequest request,LocalOwnerIdentity owner,CancellationToken cancellationToken){
-        var user=owner.Account();var artifacts=this.service.SourceBuilds;
-        using var use=artifacts.Use();
-        var build=await this.sourceProjects.InspectBuildAsync(request.Build,
-            (id,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDraft(user,id));},
-            (context,path,token)=>artifacts.Capture(context,path,request.ExpectedBundleHash,token),cancellationToken);
-        cancellationToken.ThrowIfCancellationRequested();
-        return this.service.BindImportedSourceBuild(user,build);
-    }
-    private Task<Draft> SaveOwnerSourceDraftAsync(string id,LocalOwnerIdentity owner,CancellationToken cancellationToken){
-        var user=owner.Account();
-        return this.sourceProjects.SaveDatabaseDraftAsync(id,
-            (key,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.GetDefinition(user,key));},
-            (key,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.FindDraft(user,key));},
-            (request,token)=>{token.ThrowIfCancellationRequested();return Task.FromResult(this.service.SaveDraft(user,request));},cancellationToken);
-    }
     public async ValueTask DisposeAsync(){
         this.stopping.Cancel();this.managementService?.RequestStop();
         try{if(this.tcp is not null){await this.tcp.DisposeAsync();}}
@@ -432,7 +393,6 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 if(this.pipeAccept is not null){await this.pipeAccept;}
                 await Task.WhenAll(this.connections.Values);
                 if(this.authorization is{} gatewayAuthorization){await gatewayAuthorization.WaitForOwnerTransfersAsync();}
-                this.sourceProjects.Dispose();
             }
             finally{
                 this.authorization?.Catalog?.DisposeServerHealth();

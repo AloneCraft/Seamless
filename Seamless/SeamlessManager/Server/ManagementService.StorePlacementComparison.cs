@@ -80,7 +80,7 @@ public sealed partial class ManagementService{
         var sourceRoot=WorkRoot(sourceVolume);
         var candidateRoot=WorkRoot(candidate);
         if(request.Run){
-            SourceWorkspace.CheckLinks(source!);
+            ManagedFiles.CheckLinks(source!);
             var disks=PhysicalDiskIdentity.Resolve(source!,stable:true);
             if(disks is null||!disks.SetEquals(sourceRoot.Disks)){
                 throw new ManagementException("Conflict","専用ストアと現在地の作業領域が同じ物理ディスク上にありません。");
@@ -100,7 +100,7 @@ public sealed partial class ManagementService{
                 throw new ManagementException("Unsupported","現在地と候補地の両方に、許可された比較作業領域が必要です。");
             }
             if(request.Run){
-                SourceWorkspace.CheckLinks(work);
+                ManagedFiles.CheckLinks(work);
                 if(!Directory.Exists(work)||ProfileEnvironment.Storage(work)!=volume.PlacementIdentity||
                     PhysicalDiskIdentity.Resolve(work,stable:true) is not{} disks||!disks.SetEquals(area.Disks)){
                     throw new ManagementException("Conflict","比較作業領域の物理配置を読み直してください。");

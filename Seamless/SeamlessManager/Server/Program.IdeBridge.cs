@@ -385,10 +385,10 @@ public static partial class Program{
     private static async Task<IdeBridgeResponse> ConnectExternalAsync(IdeBridgeRequest request,CancellationToken token){
         var connection=request.Read<ExternalConnectionRequest>();
         if(connection is null||connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
-        return new(request.Id,true,await new ExternalTransferService(null,null,new WindowsCredentialStore()).ConnectAsync(connection,token).ConfigureAwait(false));
+        return new(request.Id,true,await new ExternalTransferService(null,new WindowsCredentialStore()).ConnectAsync(connection,token).ConfigureAwait(false));
     }
     private static async Task<IdeBridgeResponse> ImportIdeSchemaAsync(IdeBridgeRequest request,string root,Action<string> progress,CancellationToken token){
-        var transfer=new ExternalTransferService(null,null,new WindowsCredentialStore());
+        var transfer=new ExternalTransferService(null,new WindowsCredentialStore());
         var input=request.Read<IdeSchemaRequest>();
         if(input?.Connection is null||input.Connection.SavePassword){throw new ManagementException("InvalidRequest","接続を指定してください。");}
         var projects=DevelopmentProjects.Read(root)??throw new ManagementException("InvalidRequest","4 プロジェクトのソリューションが必要です。");
@@ -396,8 +396,8 @@ public static partial class Program{
         var schema=projects.SchemaDirectory;
         var destination=Path.Combine(schema,"Imported.cs");
         void CheckEmpty(){
-            SourceWorkspace.CheckLinks(destination);
-            SourceWorkspace.CheckLinks(Path.Combine(schema,"EmptyDatabase.cs"));
+            ManagedFiles.CheckLinks(destination);
+            ManagedFiles.CheckLinks(Path.Combine(schema,"EmptyDatabase.cs"));
             if(!IsEmptySchema(projects)){throw new ManagementException("Conflict","取り込み先は、作ったばかりの空の構成でなければなりません。表の定義をまだ書いていないソリューションを開いてください。");}
         }
         CheckEmpty();
@@ -411,7 +411,7 @@ public static partial class Program{
             if(!input.IncludeRows){File.Move(temp,destination);}
             else{
                 var target=projects.DevelopmentStore;
-                SourceWorkspace.CheckLinks(target);
+                ManagedFiles.CheckLinks(target);
                 using var running=InterruptedImport.Lock(projects);
                 if(Directory.Exists(target)||File.Exists(target)||new SolutionGenerations(root).Current is not null){throw new ManagementException("Conflict","行を入れる場所に、もう DB があります。行を取り込めるのは、まだ DB を作っていないソリューションだけです。");}
                 var id=Guid.NewGuid();
@@ -420,10 +420,10 @@ public static partial class Program{
                 using(var service=new ManagementService(store,null,startAuditWorker:false)){
                     File.WriteAllText(Path.Combine(stage,"README.txt"),
                         "SeamlessDB の外部 DB 取込領域です。取込の間だけ使います。取込が終わったか失敗したことを確認した後は、このフォルダー全体を削除できます。");
-                    var importer=new ExternalTransferService(service,null,new WindowsCredentialStore());
+                    var importer=new ExternalTransferService(service,new WindowsCredentialStore());
                     var owner=LocalOwnerIdentity.Capture().Account();
                     // 途中で止めて、そこまでの行を取り込めるようにする。
-                    var status=importer.Start(owner,new ExternalImportRequest(new(input.Connection,input.SourceDatabase,name),preview.Token,null,false,id){AllowPartialImport=true});
+                    var status=importer.Start(owner,new ExternalImportRequest(new(input.Connection,input.SourceDatabase,name),preview.Token,false,id){AllowPartialImport=true});
                     using var cancel=token.Register(()=>importer.Cancel(owner,id));
                     var reported="";
                     activeImport=decision=>{
@@ -480,8 +480,8 @@ public static partial class Program{
         return(solution,serverRoot);
     }
     private static LocalManagerConnection? ReadValidatedLocalConnection(string serverRoot){
-        SourceWorkspace.CheckLinks(Path.Combine(serverRoot,LocalServerConnection.FileName));
-        SourceWorkspace.CheckLinks(Path.Combine(serverRoot,LocalManagerConnection.FileName));
+        ManagedFiles.CheckLinks(Path.Combine(serverRoot,LocalServerConnection.FileName));
+        ManagedFiles.CheckLinks(Path.Combine(serverRoot,LocalManagerConnection.FileName));
         var local=LocalManagerConnection.Read(serverRoot);
         if(local is not null){return local;}
         var endpoint=LocalServerConnection.Read(serverRoot);

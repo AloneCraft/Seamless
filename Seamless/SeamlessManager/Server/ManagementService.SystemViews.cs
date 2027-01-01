@@ -116,7 +116,7 @@ public sealed partial class ManagementService{
         var byFolder=active.ToLookup(item=>ManagementStore.TryNamedGeneration(item.StoragePath,out var entry,out _)?entry:item.Database,names);
         var hostHashes=new Dictionary<string,string>(StringComparer.Ordinal);
         var entries=new HashSet<string>(byFolder.Select(group=>group.Key),names);
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         try{
             foreach(var path in Directory.EnumerateFileSystemEntries(root)){
                 cancellation.ThrowIfCancellationRequested();
@@ -178,7 +178,7 @@ public sealed partial class ManagementService{
                 try{
                     var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(this.store.Root,"backups"),allowShortcut:true),key,"database");
                     var metadata=Path.Combine(backup,"definition-version.json");
-                    SourceWorkspace.CheckLinks(metadata);
+                    ManagedFiles.CheckLinks(metadata);
                     using var file=File.OpenRead(metadata);
                     if(file.Length>64L<<20){throw new InvalidDataException("バックアップの記録が大きすぎます。");}
                     var saved=JsonSerializer.Deserialize<DefinitionVersion>(file,ManagementJson.Options);

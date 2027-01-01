@@ -18,7 +18,7 @@ internal sealed class TableStorage{
     internal TableStorage(string managementRoot){
         var path=Path.Combine(managementRoot,"table-storage.json");
         if(!File.Exists(path)){return;}
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         using var file=File.OpenRead(path);
         CheckSize(file);
         using var json=JsonDocument.Parse(file);
@@ -73,7 +73,7 @@ internal sealed class TableStorage{
         foreach(var (table,root) in placements.OrderBy(item=>item.Key,StringComparer.Ordinal)){
             locations.Add(AllocateLocation(id,table,root));
         }
-        SourceWorkspace.Atomic(Path.Combine(generation,LayoutFile),JsonSerializer.Serialize(new TableStorageLayout(id,false,locations.ToArray()),ManagementJson.Options));
+        ManagedFiles.Atomic(Path.Combine(generation,LayoutFile),JsonSerializer.Serialize(new TableStorageLayout(id,false,locations.ToArray()),ManagementJson.Options));
         return id;
     }
 
@@ -85,8 +85,8 @@ internal sealed class TableStorage{
         var stagedData=Path.Combine(staging,"data");
         var created=false;
         try{
-            SourceWorkspace.CheckLinks(allocation);
-            SourceWorkspace.CheckLinks(staging);
+            ManagedFiles.CheckLinks(allocation);
+            ManagedFiles.CheckLinks(staging);
             if(Path.Exists(allocation)||Path.Exists(staging)){throw new IOException("保存先の割り当てが既に存在します。");}
             Directory.CreateDirectory(staging);
             created=true;
@@ -102,7 +102,7 @@ internal sealed class TableStorage{
         }finally{
             if(created){
                 try{
-                    SourceWorkspace.CheckLinks(staging);
+                    ManagedFiles.CheckLinks(staging);
                     if(Directory.Exists(stagedData)){Directory.Delete(stagedData);}
                     File.Delete(stagedOwner);
                     Directory.Delete(staging);
@@ -143,8 +143,8 @@ internal sealed class TableStorage{
             activeGeneration is not null&&ProtectedGeneration(activeGeneration)||activeStores is not null&&activeStores.Any(ProtectedPath)){
             throw Invalid(source,"現在使用中のストアは回収できません。");
         }
-        SourceWorkspace.CheckLinks(original);
-        SourceWorkspace.CheckLinks(retired);
+        ManagedFiles.CheckLinks(original);
+        ManagedFiles.CheckLinks(retired);
         if(Directory.Exists(retired)){
             if(Path.Exists(original)){throw Invalid(source,"元の割り当てと回収中の割り当てが同時に存在します。");}
             CheckRetiredContents(retired,Owner(layout.Id,location!),allowEmpty:true);
@@ -175,9 +175,9 @@ internal sealed class TableStorage{
     }
 
     private static void CheckRetiredContents(string directory,string expectedOwner,bool allowEmpty){
-        SourceWorkspace.CheckLinks(directory);
+        ManagedFiles.CheckLinks(directory);
         var owner=Path.Combine(directory,OwnerFile);
-        SourceWorkspace.CheckLinks(owner);
+        ManagedFiles.CheckLinks(owner);
         if(allowEmpty&&!File.Exists(owner)&&!Directory.EnumerateFileSystemEntries(directory).Any()){return;}
         if(!File.Exists(owner)||new FileInfo(owner).Length>4096||File.ReadAllText(owner)!=expectedOwner){throw Invalid(directory,"旧割り当ての所有記録が一致しません。");}
         var pending=new Stack<string>();
@@ -209,10 +209,10 @@ internal sealed class TableStorage{
     internal static void DiscardUnpublishedMove(string generation,TableStorageLayout layout,string table,string root,Guid allocation){
         var location=MoveLocation(table,root,allocation);
         var directory=AllocationPath(location);
-        SourceWorkspace.CheckLinks(directory);
+        ManagedFiles.CheckLinks(directory);
         if(!Directory.Exists(directory)||IsMovePublished(generation,layout,table,root,allocation)){return;}
         var owner=Path.Combine(directory,OwnerFile);
-        SourceWorkspace.CheckLinks(owner);
+        ManagedFiles.CheckLinks(owner);
         if(!File.Exists(owner)||new FileInfo(owner).Length>4096||File.ReadAllText(owner)!=Owner(layout.Id,location)){
             throw Invalid(directory,"途中のストアの所有を確認できません。");
         }
@@ -231,7 +231,7 @@ internal sealed class TableStorage{
     internal static TableStorageLayout? Read(string generation){
         var path=Path.Combine(generation,LayoutFile);
         if(!File.Exists(path)){return null;}
-        SourceWorkspace.CheckLinks(path);
+        ManagedFiles.CheckLinks(path);
         using var file=File.OpenRead(path);
         CheckSize(file);
         var layout=JsonSerializer.Deserialize<TableStorageLayout>(file,ManagementJson.Options);
@@ -269,7 +269,7 @@ internal sealed class TableStorage{
 
     private static IReadOnlyDictionary<string,string> ReadPublishedPaths(string generation){
         var directory=SharedStoreDirectory(generation);
-        SourceWorkspace.CheckLinks(Path.Combine(directory,"store.json"));
+        ManagedFiles.CheckLinks(Path.Combine(directory,"store.json"));
         return ExecutionStore.ReadPublishedComponentDirectories(directory);
     }
 
@@ -298,7 +298,7 @@ internal sealed class TableStorage{
         var layout=Read(source);
         var manifestPath=Path.Combine(source,"manifest.json");
         if(File.Exists(manifestPath)){
-            SourceWorkspace.CheckLinks(manifestPath);
+            ManagedFiles.CheckLinks(manifestPath);
             using var file=File.OpenRead(manifestPath);
             if(file.Length>64L<<20){throw Invalid(manifestPath,"公開世代の記録が大きすぎます。");}
             using var manifest=JsonDocument.Parse(file);
@@ -316,18 +316,18 @@ internal sealed class TableStorage{
             NativeRuntime.CopyGenerationDirectory(from,to,cancellation,bundleTables:false);
         }
         ExecutionStore.UseBundledComponentDirectories(SharedStoreDirectory(destination),paths);
-        SourceWorkspace.Atomic(Path.Combine(destination,LayoutFile),JsonSerializer.Serialize(
+        ManagedFiles.Atomic(Path.Combine(destination,LayoutFile),JsonSerializer.Serialize(
             layout with{Bundled=true,Locations=locations.Select(item=>item.Location).ToArray()},ManagementJson.Options));
     }
 
     private static string DataPath(string generation,TableStorageLayout layout,TableStorageLocation location){
         var path=layout.Bundled?BundlePath(generation,location):Path.Combine(AllocationPath(location),"data");
         try{
-            SourceWorkspace.CheckLinks(path);
+            ManagedFiles.CheckLinks(path);
             if(!Directory.Exists(path)){throw new DirectoryNotFoundException(path);}
             if(!layout.Bundled){
                 var owner=Path.Combine(AllocationPath(location),OwnerFile);
-                SourceWorkspace.CheckLinks(owner);
+                ManagedFiles.CheckLinks(owner);
                 if(new FileInfo(owner).Length>4096||File.ReadAllText(owner)!=Owner(layout.Id,location)){throw new InvalidDataException("所有記録が一致しません。");}
             }
             return path;

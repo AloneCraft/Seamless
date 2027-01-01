@@ -17,7 +17,7 @@ public sealed class ExternalVendors{
     [Fact]public async Task ServiceUsesOnlyTheRegisteredVendor(){
         var store=new Credentials();
         var vendor=new Sample();
-        var service=new ExternalTransferService(null,null,store,vendors:[vendor]);
+        var service=new ExternalTransferService(null,store,vendors:[vendor]);
         var connection=new ExternalConnectionRequest("Sample","host=db1",Password,SavePassword:true);
 
         var info=await service.ConnectAsync(connection,default);
@@ -43,7 +43,7 @@ public sealed class ExternalVendors{
         var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
         var vendor=new Sample();
         ExternalTransferService transfer=null!;
-        transfer=new(service,null,new Credentials(),status=>{
+        transfer=new(service,new Credentials(),status=>{
             if(status is{State:"Running",Phase:"LoadingInterruptible",Rows:Sample.PauseAt}){transfer.Decide(owner,new(status.OperationId,ImportDecision.Pause));}
             else if(status is{State:"Running",Phase:"Paused"}){transfer.Decide(owner,new(status.OperationId,ImportDecision.KeepRows));}
         },[vendor]);
@@ -90,7 +90,7 @@ public sealed class ExternalVendors{
         async Task<ExternalTransferStatus> Import(string target,bool interruptible){
             var input=new ExternalImportPreviewRequest(connection,"shop",target);
             var confirmed=await transfer.PreviewAsync(owner,input,default);
-            var status=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()){AllowPartialImport=interruptible});
+            var status=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()){AllowPartialImport=interruptible});
             var limit=DateTime.UtcNow.AddMinutes(10);
             while(status.State=="Running"){
                 Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+status.Phase);
@@ -103,7 +103,7 @@ public sealed class ExternalVendors{
 
     /// <summary>製品の失敗は、直し方の分かる文で返す。通信の失敗は、内側に OS の例外を持っていても同じ。</summary>
     [Fact]public async Task VendorFailuresAreExplained(){
-        var service=new ExternalTransferService(null,null,new Credentials(),vendors:[new Sample{Refused=true}]);
+        var service=new ExternalTransferService(null,new Credentials(),vendors:[new Sample{Refused=true}]);
         var error=await Assert.ThrowsAsync<ManagementException>(()=>service.ConnectAsync(new("Sample","host=db1",Password),default));
         Assert.Equal(("ExternalDatabase","見本の DB との通信が切れました。"),(error.Code,error.Message));
 
@@ -112,7 +112,7 @@ public sealed class ExternalVendors{
         listener.Start();
         var port=((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
         listener.Stop();
-        var sql=new ExternalTransferService(null,null,new Credentials());
+        var sql=new ExternalTransferService(null,new Credentials());
         error=await Assert.ThrowsAsync<ManagementException>(()=>sql.ConnectAsync(new("SqlServer",$"Server=tcp:127.0.0.1,{port};User ID=reader;Connect Timeout=5;ConnectRetryCount=0",Password),default));
         Assert.Equal("ExternalDatabase",error.Code);
         Assert.StartsWith("SQL Server につながりません。",error.Message,StringComparison.Ordinal);

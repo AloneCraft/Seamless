@@ -30,8 +30,8 @@ internal static class MigrationInspection{
     internal static MigrationReport Inspect(string root,string id,long version,string artifact,string work,string? verifier,CancellationToken cancellation,TimeSpan? idleLimit=null){
         root=Path.GetFullPath(root);
         work=Path.GetFullPath(work);
-        SourceWorkspace.CheckLinks(root);
-        SourceWorkspace.CheckLinks(work);
+        ManagedFiles.CheckLinks(root);
+        ManagedFiles.CheckLinks(work);
         if(Directory.Exists(work)||File.Exists(work)){
             throw new IOException($"写しの置き場がすでにあります。まだないフォルダーを指定してください。場所: {work}");
         }else if(verifier is not null&&!File.Exists(verifier)){
@@ -54,7 +54,7 @@ internal static class MigrationInspection{
         }finally{
             // この命令が作った写しだけを消す
             if(Directory.Exists(work)){
-                SourceWorkspace.CheckLinks(work);
+                ManagedFiles.CheckLinks(work);
                 Directory.Delete(work,recursive:true);
             }else{
             }

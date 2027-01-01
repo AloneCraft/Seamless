@@ -12,7 +12,7 @@ internal static class MigrationSource{
     internal static string[] Create(DevelopmentProjects projects,MigrationDraft[] drafts){
         if(drafts.Length==0){throw new ManagementException("Unsupported","ひな形では直せません。表示された理由を見て、Schema か Migration のソースを直してください。");}
         var directory=Path.GetDirectoryName(projects.MigrationProject)!;
-        SourceWorkspace.CheckLinks(directory);
+        ManagedFiles.CheckLinks(directory);
         var files=drafts.Select(draft=>(Name:ClassName(draft)+".cs",Text:Write(projects.Name,draft))).ToArray();
         foreach(var file in files){
             if(File.Exists(Path.Combine(directory,file.Name))){throw new ManagementException("Conflict",file.Name+" がもうあります。中を確認してください。上書きはしません。");}

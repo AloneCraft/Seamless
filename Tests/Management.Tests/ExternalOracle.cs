@@ -95,7 +95,7 @@ public sealed partial class ExternalOracle(ITestOutputHelper output){
             await connection.OpenAsync();
             Assert.Equal(encrypted,connection.IsNNEEncrypted);
             // 画面の「接続」と同じ口。
-            await new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]).ConnectAsync(request,default);
+            await new ExternalTransferService(null,new Credentials(),vendors:[vendor]).ConnectAsync(request,default);
         }
     }
 
@@ -120,7 +120,7 @@ public sealed partial class ExternalOracle(ITestOutputHelper output){
         using var store=ManagementStore.Initialize(root,"admin","TestPassword-123");
         using var service=new Seamless.Management.Server.ManagementService(store,null,startAuditWorker:false);
         var owner=service.Authenticate(service.Login(new("admin","TestPassword-123")).Token);
-        var transfer=new ExternalTransferService(service,null,new Credentials(),vendors:[vendor]);
+        var transfer=new ExternalTransferService(service,new Credentials(),vendors:[vendor]);
         Assert.Contains(origin,(await transfer.ConnectAsync(Server.Request,default)).Databases);
         // 同じ値で入れられない行があれば、何も公開しない。
         var refused=await Import(origin,"Refused");
@@ -191,7 +191,7 @@ public sealed partial class ExternalOracle(ITestOutputHelper output){
             var input=new ExternalImportPreviewRequest(Server.Request,user,target);
             var confirmed=await transfer.PreviewAsync(owner,input,default);
             Assert.Equal(user==origin,confirmed.Issues.Any(static issue=>issue.Name=="ODD"));
-            var result=transfer.Start(owner,new(input,confirmed.Token,null,false,Guid.NewGuid()));
+            var result=transfer.Start(owner,new(input,confirmed.Token,false,Guid.NewGuid()));
             var limit=DateTime.UtcNow.AddMinutes(5);
             while(result.State=="Running"){
                 Assert.True(DateTime.UtcNow<limit,"取り込みが終わりません: "+result.Phase);
@@ -271,7 +271,7 @@ public sealed partial class ExternalOracle(ITestOutputHelper output){
     }
 
     private static async Task<string> Refused(string connection){
-        var service=new ExternalTransferService(null,null,new Credentials(),vendors:[vendor]);
+        var service=new ExternalTransferService(null,new Credentials(),vendors:[vendor]);
         var error=await Assert.ThrowsAsync<ManagementException>(()=>service.ConnectAsync(new("Oracle",connection,password),default));
         Assert.Equal("ExternalDatabase",error.Code);
         Assert.DoesNotContain(password,error.Message,StringComparison.Ordinal);

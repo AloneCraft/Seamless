@@ -1,7 +1,7 @@
 namespace Seamless.Management.Server;
 
 /// <summary>同居サーバーの管理処理を、同じServiceへ有界に配送する。</summary>
-public sealed partial class ConcurrentManagementOperations:IManagementOperations,IManagementSourceOperations,IRelationalConversionOperations,IAsyncDisposable{
+public sealed partial class ConcurrentManagementOperations:IManagementOperations,IRelationalConversionOperations,IAsyncDisposable{
     bool IRelationalConversionOperations.CanConvertRelations=>true;
     Task<RelationalConversionPreview> IRelationalConversionOperations.PreviewRelationsAsync(string id,long version,string name,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.PreviewRelations(this.owner,id,version,name),cancellationToken);
@@ -22,7 +22,6 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<CatalogPage<CatalogSchema>> SchemasAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Schemas(this.owner,request),cancellationToken);
     public Task<CatalogObjectDetails> GetObjectDetailsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.PublishedObjectDetails(this.owner,request),cancellationToken);
     private readonly UserAccount owner=LocalOwnerIdentity.Capture().Account();
-    private readonly SourceProjectService sources=new();
     private readonly SemaphoreSlim slots;
     private readonly int capacity;
     private readonly CancellationTokenSource stopping=new();
@@ -63,7 +62,7 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>operation(this.service,authenticate()),cancellationToken);
     internal Task<T> InvokeAuthenticatedTaskAsync<T>(Func<UserAccount> authenticate,Func<ManagementService,UserAccount,Task<T>> operation,CancellationToken cancellationToken,bool isQuery=false)=>
         this.InvokeTaskAsync(()=>operation(this.service,authenticate()),cancellationToken,isQuery);
-    public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Info with{Capabilities=[..this.service.Info.Capabilities,"OwnerExternalTransferV1","OwnerExternalExportV1","OwnerSourceProjectsV1","OwnerSourceDirectoryV1","OwnerSourceDraftsV1","OwnerSourceBuildsV1","OwnerSourceSdkBuildV1","OwnerSourceBuildImportsV1","OwnerSourceBuildPublicationV1","OwnerSourceConflictsV1","OwnerSourceConfigurationsV1"]},cancellationToken);
+    public Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Info with{Capabilities=[..this.service.Info.Capabilities,"OwnerExternalTransferV1","OwnerExternalExportV1"]},cancellationToken);
     public Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Databases(this.owner,cursor,versionToken),cancellationToken);
     public Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.RenameDatabase(this.owner,request,cancellationToken),cancellationToken);
@@ -140,34 +139,11 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>this.service.AuditDeliveryStatus(this.owner,cursor),cancellationToken);
     public Task<AuditReadBufferStatus> ReadAuditStatusAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ReadAuditStatus(this.owner),cancellationToken);
-    public Task<SourceDirectory> BrowseSourceDirectoryAsync(string path,CancellationToken cancellationToken=default)=>this.sources.BrowseSourceDirectoryAsync(path,cancellationToken);
-    public Task<SourceProjectConflict> InspectSourceConflictAsync(SourceProjectConflictRequest request,CancellationToken cancellationToken=default)=>this.sources.InspectSourceConflictAsync(request,cancellationToken);
-    public Task<SourceProjectConflictResult> ResolveSourceConflictAsync(SourceProjectConflictResolution request,CancellationToken cancellationToken=default)=>this.sources.ResolveSourceConflictAsync(request,cancellationToken);
-    public Task<SourceProjectLocation> OpenSourceLocationAsync(string path,CancellationToken cancellationToken=default)=>this.sources.OpenSourceLocationAsync(path,cancellationToken);
-    public Task<SourceProjectDocument> OpenSourceProjectAsync(SourceProjectOpenRequest request,CancellationToken cancellationToken=default)=>this.sources.OpenSourceProjectAsync(request,cancellationToken);
-    public Task<SourceProjectDocument> SynchronizeSourceProjectAsync(SourceProjectSynchronization request,CancellationToken cancellationToken=default)=>this.sources.SynchronizeSourceProjectAsync(request,cancellationToken);
-    public Task<SourceProjectDocument> CreateSourceProjectAsync(SourceProjectCreateRequest request,CancellationToken cancellationToken=default)=>this.sources.CreateSourceProjectAsync(request,this.GetDraftAsync,cancellationToken);
-    public Task<Draft> SaveSourceProjectDraftAsync(string id,CancellationToken cancellationToken=default)=>
-        this.sources.SaveDatabaseDraftAsync(id,this,cancellationToken);
-    public Task<SourceProjectBuild> InspectSourceProjectBuildAsync(SourceProjectBuildRequest request,CancellationToken cancellationToken=default)=>
-        this.sources.InspectBuildAsync(request,this.GetDraftAsync,SourceBuildArtifactInspector.Inspect,cancellationToken);
-    public async Task<ImportedSourceBuild> ImportSourceProjectBuildAsync(SourceProjectBuildImportRequest request,CancellationToken cancellationToken=default){
-        var artifacts=this.service.SourceBuilds;
-        using var use=artifacts.Use();
-        var build=await this.sources.InspectBuildAsync(request.Build,this.GetDraftAsync,
-            (context,path,token)=>artifacts.Capture(context,path,request.ExpectedBundleHash,token),cancellationToken).ConfigureAwait(false);
-        return await this.InvokeAsync(()=>this.service.BindImportedSourceBuild(this.owner,build),cancellationToken).ConfigureAwait(false);
-    }
-    public Task<ImportedSourceBuild> GetImportedSourceBuildAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync(()=>this.service.GetImportedSourceBuild(this.owner,key),cancellationToken);
-    public Task<ImportedSourceBuild?> FindImportedSourceBuildAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync(()=>this.service.FindImportedSourceBuild(this.owner,key),cancellationToken);
     public ValueTask DisposeAsync(){lock(this.disposalGate){return new(this.disposal??=this.DisposeCoreAsync());}}
     internal void StopAccepting()=>this.stopping.Cancel();
     private async Task DisposeCoreAsync(){
         this.StopAccepting();
         for(var index=0;index<this.capacity;index++){await this.slots.WaitAsync().ConfigureAwait(false);}
-        this.sources.Dispose();
         this.slots.Dispose();this.stopping.Dispose();
     }
 }

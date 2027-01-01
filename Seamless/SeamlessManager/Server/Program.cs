@@ -272,7 +272,7 @@ public static partial class Program{
         }else{
         }
         if(ManagementPlacement.Overlaps(source,destination)){throw new ArgumentException("コピー元と先は独立した領域にしてください。");}
-        SourceWorkspace.CheckLinks(source);SourceWorkspace.CheckLinks(destination);
+        ManagedFiles.CheckLinks(source);ManagedFiles.CheckLinks(destination);
         if(!Directory.Exists(destination)){
             NativeRuntime.WriteBackupDirectory(destination,cancellation,Copy);
             return;

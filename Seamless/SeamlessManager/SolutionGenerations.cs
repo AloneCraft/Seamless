@@ -25,7 +25,7 @@ internal sealed record SolutionGenerations(string Root){
     /// <summary>ビルドが DLL 名に使う候補番号を書く。番号の正本はフォルダー名で、このファイルは作り直せる。</summary>
     internal void WriteCandidate(){
         Directory.CreateDirectory(this.DirectoryPath);
-        SourceWorkspace.Atomic(Path.Combine(this.DirectoryPath,"Candidate.props"),
+        ManagedFiles.Atomic(Path.Combine(this.DirectoryPath,"Candidate.props"),
             "<Project>\n  <PropertyGroup>\n    <SeamlessGeneration>"+this.Candidate.ToString(CultureInfo.InvariantCulture)+"</SeamlessGeneration>\n  </PropertyGroup>\n</Project>\n");
     }
 }

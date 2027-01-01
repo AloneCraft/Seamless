@@ -130,7 +130,7 @@ public sealed partial class ManagementService{
     private DatabaseBackupOperation ReconcileBackupOperation(DatabaseBackupOperation operation,CancellationToken cancellation){
         try{
             var root=Path.GetDirectoryName(Path.GetDirectoryName(operation.Destination))!;
-            SourceWorkspace.CheckLinks(root);
+            ManagedFiles.CheckLinks(root);
             _=File.GetAttributes(root);
             try{
                 _=File.GetAttributes(operation.Destination);
@@ -190,7 +190,7 @@ public sealed partial class ManagementService{
 
     private static void TestBackupDestination(string root,CancellationToken cancellation){
         cancellation.ThrowIfCancellationRequested();
-        SourceWorkspace.CheckLinks(root);
+        ManagedFiles.CheckLinks(root);
         Directory.CreateDirectory(root);
         var pending=Path.Combine(root,".backup-probe-"+Guid.NewGuid().ToString("N"));
         var moved=pending+"-moved";
@@ -206,7 +206,7 @@ public sealed partial class ManagementService{
         }finally{
             foreach(var path in new[]{pending,moved}){
                 if(!Directory.Exists(path)){continue;}
-                SourceWorkspace.CheckLinks(path);
+                ManagedFiles.CheckLinks(path);
                 File.Delete(Path.Combine(path,"probe"));
                 Directory.Delete(path);
             }

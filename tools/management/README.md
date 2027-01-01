@@ -155,8 +155,6 @@ Server.exe serve --config <開発の設定ファイル> --environment 開発
 # サーバーをビルドする。BuildUI／WithUIは既存スクリプト用の互換名
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -BuildUI
 ./tools/management/Invoke-Checks.ps1 -Configuration Debug -WithUI
-# ソース同期の試験と、作成したDBプロジェクトの実ビルド
-./tools/management/Test-SourceWorkspace.ps1 -Configuration Debug
 # 共通画面を含むWindows/LinuxサーバーのRelease ZIP
 ./tools/management/Publish.ps1
 ```

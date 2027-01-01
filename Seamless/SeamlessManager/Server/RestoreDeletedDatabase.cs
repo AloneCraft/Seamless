@@ -19,7 +19,7 @@ internal static class RestoreDeletedDatabase{
             throw new ManagementException("Conflict","同じDB名や定義が稼働中か、対象に別の削除操作があります。");
         }
         var backup=Path.Combine(ManagementPlacement.DirectoryPath(Path.Combine(store.Root,"backups"),allowShortcut:true),key);
-        SourceWorkspace.CheckLinks(backup);
+        ManagedFiles.CheckLinks(backup);
         using var runtime=new NativeRuntime(store,startAuditWorker:false);
         var pending=Path.Combine("generations",previous.Database,".pending-"+Guid.NewGuid().ToString("N"));
         var restored=Recover(previous,Path.Combine(backup,"database"),pending);
@@ -56,8 +56,8 @@ internal static class RestoreDeletedDatabase{
         return restored;
 
         DefinitionVersion Recover(DefinitionVersion version,string source,string? pendingPath=null){
-            SourceWorkspace.CheckLinks(source);
-            var metadata=Path.Combine(source,"definition-version.json");SourceWorkspace.CheckLinks(metadata);
+            ManagedFiles.CheckLinks(source);
+            var metadata=Path.Combine(source,"definition-version.json");ManagedFiles.CheckLinks(metadata);
             using(var file=File.OpenRead(metadata)){
                 var saved=JsonSerializer.Deserialize<DefinitionVersion>(file,ManagementJson.Options);
                 if(saved is null||saved.Definition.Hash()!=version.Definition.Hash()||saved.Version!=version.Version||
@@ -76,7 +76,7 @@ internal static class RestoreDeletedDatabase{
                 var manifestPath=Path.Combine(generation,"manifest.json");
                 var manifest=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(manifestPath),ManagementJson.Options)
                     ??throw new InvalidDataException("バックアップに公開世代の記録がありません。");
-                SourceWorkspace.Atomic(manifestPath,JsonSerializer.Serialize(manifest with{PublishedVersion=next.Version},ManagementJson.Options));
+                ManagedFiles.Atomic(manifestPath,JsonSerializer.Serialize(manifest with{PublishedVersion=next.Version},ManagementJson.Options));
                 ManagementPlacement.SealData(generation);
             }
             using var artifact=runtime.ReadArtifact(next,pendingPath);

@@ -385,7 +385,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
                     NativeWorkflow.Publish(service,admin,WithSchema(NativeWorkflow.Database()),revision,current.Version);
                 }catch(Exception error){
                     using var process=Process.GetCurrentProcess();
-                    SourceWorkspace.Atomic(Path.Combine(work,"ready.json"),JsonSerializer.Serialize(new{
+                    ManagedFiles.Atomic(Path.Combine(work,"ready.json"),JsonSerializer.Serialize(new{
                         Pid=process.Id,Created=process.StartTime.ToUniversalTime(),Error=error.ToString()
                     },ManagementJson.Options));
                     throw;
@@ -411,7 +411,7 @@ public sealed partial class ExternalTableStorage(Xunit.Abstractions.ITestOutputH
 
         void Hold(PhysicalStoreMoveStatus status,string phase){
             using var process=Process.GetCurrentProcess();
-            SourceWorkspace.Atomic(Path.Combine(work,"ready.json"),JsonSerializer.Serialize(new{
+            ManagedFiles.Atomic(Path.Combine(work,"ready.json"),JsonSerializer.Serialize(new{
                 Pid=process.Id,Created=process.StartTime.ToUniversalTime(),status,phase
             },ManagementJson.Options));
             Thread.Sleep(Timeout.Infinite);

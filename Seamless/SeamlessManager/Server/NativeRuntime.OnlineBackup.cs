@@ -31,7 +31,7 @@ internal sealed partial class NativeRuntime{
                         throw new ManagementException("NotFound","バックアップする公開 DB がありません。");
                     }
                     var root=this.Full(version.StoragePath);
-                    SourceWorkspace.CheckLinks(root);
+                    ManagedFiles.CheckLinks(root);
                     var dataRoot=ManagementPlacement.DirectoryPath(Path.Combine(root,"data"));
                     if(ManagementPlacement.Overlaps(parent,root)||ManagementPlacement.Overlaps(parent,dataRoot)){
                         throw new IOException("バックアップ先は公開世代とデータの格納先から分けてください。");
@@ -57,7 +57,7 @@ internal sealed partial class NativeRuntime{
                         artifacts.PinDirectory(root,"database",path=>path==Path.Combine(root,"data"),cancellation);
                         for(var index=0;index<queries.Length;index++){
                             var queryRoot=this.Full(queries[index].StoragePath);
-                            SourceWorkspace.CheckLinks(queryRoot);
+                            ManagedFiles.CheckLinks(queryRoot);
                             artifacts.PinDirectory(queryRoot,QueryBackupDirectory(index),static _=>false,cancellation);
                         }
                     });
@@ -69,7 +69,7 @@ internal sealed partial class NativeRuntime{
                 this.AfterBackupPointPinned?.Invoke();
                 var database=registration.Database;
                 var directory=Path.Combine(parent,definitionId);
-                SourceWorkspace.CheckLinks(directory);
+                ManagedFiles.CheckLinks(directory);
                 Directory.CreateDirectory(directory);
                 DatabaseBackupManifest? manifest=null;
                 WriteBackupDirectory(Path.Combine(directory,id.ToString("N")),cancellation,staging=>{
@@ -119,7 +119,7 @@ internal sealed partial class NativeRuntime{
             var artifact=JsonSerializer.Deserialize<ArtifactManifest>(File.ReadAllText(artifactPath),ManagementJson.Options)
                 ??throw new InvalidDataException("公開世代のマニフェストがありません。");
             if(artifact.MetadataConsumer=="audit-v1"&&artifact.AuditDestination is not null){
-                SourceWorkspace.Atomic(artifactPath,JsonSerializer.Serialize(artifact with{AuditDestination=this.store.InstanceId},ManagementJson.Options));
+                ManagedFiles.Atomic(artifactPath,JsonSerializer.Serialize(artifact with{AuditDestination=this.store.InstanceId},ManagementJson.Options));
             }
             if(otherEnvironment is not null){
                 this.CheckBackupSamples(manifest,saved,Path.Combine(verification,"database"));
@@ -205,7 +205,7 @@ internal sealed partial class NativeRuntime{
             foreach(var directory in cleanup){
                 if(retainPrepared&&directory!=verification){continue;}
                 try{
-                    SourceWorkspace.CheckLinks(directory);
+                    ManagedFiles.CheckLinks(directory);
                     if(Directory.Exists(directory)){Directory.Delete(directory,recursive:true);}
                 }catch(IOException){
                     System.Diagnostics.Trace.TraceWarning("復元の一時領域を片付けられませんでした。"+directory);
