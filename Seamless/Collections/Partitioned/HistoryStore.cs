@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.Numerics;
 using System.Threading;
 using Seamless.Collections.Iteration;
 using Seamless.Execution;
@@ -18,6 +19,7 @@ public interface IHistoryStrategy<TSelf> where TSelf:struct,IHistoryStrategy<TSe
 /// <summary>
 /// 過去の時点を読める辞書。キーの最新の行と、置き換えられた古い行を、2つの退避できる表に持つ。
 /// 版は確定番号でたどる。足す操作は1つずつ行い、読むのは何人でもよい。古い行は <see cref="Reclaim"/> でまとめて捨てる。
+/// 更新で置き換えた古い行は、1つ新しい版と違う範囲だけを残すことがある。
 /// 保存するのは最新の行と、いちばん大きい確定番号だけ。開き直すと、古い版はない。
 /// </summary>
 public sealed class HistoryStore{
@@ -29,6 +31,14 @@ public sealed class HistoryStore{
     private const byte Kept=2;
     /// <summary><see cref="Kept"/> と同じで、中身より前の版もある。その番号を、中身の後ろの8バイトに置く。</summary>
     private const byte KeptWithOlder=3;
+    /// <summary>
+    /// 1つ新しい版と違う範囲だけを残した形。古い版の表だけにある。
+    /// 前から同じバイト数4、後ろから同じバイト数4、その間の中身の順に置く。
+    /// </summary>
+    private const byte Range=4;
+    private const int RangeHeader=8;
+    /// <summary>行を丸ごと残すより、これだけ減らなければ丸ごと残す。読むときに戻す手間に見合わないため。</summary>
+    private const int LeastSavedBytes=64;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> latest;
     private readonly RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> old;
     private readonly ResourceBudget budget;
@@ -158,6 +168,71 @@ public sealed class HistoryStore{
             return null;
         }
     }
+    /// <summary>後ろから同じバイトが続く数。</summary>
+    private static int CommonSuffixLength(ReadOnlySpan<byte> first,ReadOnlySpan<byte> second){
+        var most=Math.Min(first.Length,second.Length);
+        first=first[^most..];
+        second=second[^most..];
+        var rest=most;
+        while(rest>=Vector<byte>.Count&&Vector.EqualsAll(new Vector<byte>(first[(rest-Vector<byte>.Count)..]),new Vector<byte>(second[(rest-Vector<byte>.Count)..]))){
+            rest-=Vector<byte>.Count;
+        }
+        while(rest>0&&first[rest-1]==second[rest-1]){
+            rest--;
+        }
+        return most-rest;
+    }
+    /// <summary>古い版の表に残す値。次の行 <paramref name="next"/> と違う範囲だけで足りれば、その範囲だけにする。</summary>
+    private static byte[] Reduce(byte[] value,ReadOnlySpan<byte> next){
+        var row=value.AsSpan(ValueHeader);
+        if(row.Length<RangeHeader+LeastSavedBytes){
+            return value;
+        }else{
+        }
+        var before=row.CommonPrefixLength(next);
+        var after=CommonSuffixLength(row[before..],next[before..]);
+        if(before+after<RangeHeader+LeastSavedBytes){
+            return value;
+        }else{
+        }
+        var changed=row[before..^after];
+        var reduced=new byte[ValueHeader+RangeHeader+changed.Length];
+        value.AsSpan(0,16).CopyTo(reduced);
+        reduced[16]=Range;
+        BinaryPrimitives.WriteInt32LittleEndian(reduced.AsSpan(ValueHeader),before);
+        BinaryPrimitives.WriteInt32LittleEndian(reduced.AsSpan(ValueHeader+4),after);
+        changed.CopyTo(reduced.AsSpan(ValueHeader+RangeHeader));
+        return reduced;
+    }
+    /// <summary>
+    /// 違う範囲だけを残した <paramref name="reduced"/> を、1つ新しい版 <paramref name="next"/> から丸ごとの形に戻す。
+    /// 長さが同じなら <paramref name="next"/> を書き換えて返す。
+    /// </summary>
+    private static byte[] Expand(byte[] next,byte[] reduced){
+        if(reduced.Length<ValueHeader+RangeHeader){
+            throw new InvalidDataException("The versioned row format is invalid.");
+        }else{
+        }
+        var before=BinaryPrimitives.ReadInt32LittleEndian(reduced.AsSpan(ValueHeader));
+        var after=BinaryPrimitives.ReadInt32LittleEndian(reduced.AsSpan(ValueHeader+4));
+        if(before<0||after<0||(long)before+after>next.Length-ValueHeader){
+            throw new InvalidDataException("The versioned row format is invalid.");
+        }else{
+        }
+        var changed=reduced.AsSpan(ValueHeader+RangeHeader);
+        var length=checked(ValueHeader+before+changed.Length+after);
+        var value=next;
+        if(length!=next.Length){
+            value=new byte[length];
+            next.AsSpan(ValueHeader,before).CopyTo(value.AsSpan(ValueHeader));
+            next.AsSpan(next.Length-after).CopyTo(value.AsSpan(length-after));
+        }else{
+        }
+        changed.CopyTo(value.AsSpan(ValueHeader+before));
+        reduced.AsSpan(0,16).CopyTo(value);
+        value[16]=Live;
+        return value;
+    }
     private static bool TryRead(RowTable<byte[],byte[],KeyValuePair<byte[],byte[]>,CodecRow<byte[],byte[],RawBytes,RawBytes>,RangeLock> table,byte[] key,out byte[] value){
         var use=table.Begin(false);
         try{
@@ -204,9 +279,12 @@ public sealed class HistoryStore{
             }else if(Restore(value) is {} kept){
                 // 消す前の行は、消した行の中に残っている
                 value=kept;
-            }else if(!TryRead(this.old,OldKey(key,header.Previous),out value)){
+            }else if(!TryRead(this.old,OldKey(key,header.Previous),out var older)){
                 throw new InvalidDataException("A retained history record could not be read.");
+            }else if(older[16]==Range){
+                value=Expand(value,older);
             }else{
+                value=older;
             }
         }
     }
@@ -228,13 +306,20 @@ public sealed class HistoryStore{
                     }else if(Restore(current) is {} kept){
                         // 同じ確定の中で消してから足し直した。残した中身は、ここで古い版の表へ移す
                         Put(this.old,OldKey(own,header.Previous),kept);
+                    }else if(header.Previous>=0&&TryRead(this.old,OldKey(own,header.Previous),out var older)&&older[16]==Range){
+                        // 同じ確定の中で書き直すと、違う範囲の元にした行がなくなる。先に丸ごとの形へ戻す
+                        Put(this.old,OldKey(own,header.Previous),Expand(current,older));
                     }else{
                     }
                     previous=header.Previous;
                 }else{
                     // 読み手が新しい最新の行を見たときには、たどる先がもうあるようにする
                     previous=header.Version;
-                    Put(this.old,OldKey(own,header.Version),current);
+                    if(header.Deleted||deleted){
+                        Put(this.old,OldKey(own,header.Version),current);
+                    }else{
+                        Put(this.old,OldKey(own,header.Version),Reduce(current,row));
+                    }
                 }
             }else{
             }
