@@ -70,7 +70,6 @@ public static class CrashProbe{
         if(args.Length>0&&args[0]=="--gateway-cli"){Seamless.Database.Server.Program.Main(args[1..]).GetAwaiter().GetResult();return Environment.ExitCode;}
         if(args.Length==2&&args[0]=="--native-update-audit-probe"){return NativeUpdateAudit.RunStopProbe(args[1]);}
         if(args.Length==4&&args[0]=="--audit-delivery-probe"){return AuditDeliveryTests.RunStopProbeAsync(args[1],args[2],args[3]).GetAwaiter().GetResult();}
-        if(args.Length==4&&args[0]=="--oidc-session-probe"){return OidcSessionProbe.RunAsync(args[1..]).GetAwaiter().GetResult();}
         if(args is ["--management-wal-probe",var managementRoot,var managementPhase]){return ManagementWalRecovery.Run(managementRoot,Enum.Parse<global::Seamless.Transactions.PreparedTransactionPhase>(managementPhase));}
         if(args is ["--placement-publication-probe",var placementRoot,var placementPhase,var placementMarker]){
             using var placementStore=new ManagementStore(placementRoot);
