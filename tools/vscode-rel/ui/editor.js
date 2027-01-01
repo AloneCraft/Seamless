@@ -101,16 +101,43 @@ export async function 編集欄を作る(枠, { 例, 補完, 引数, 失敗 }) {
             }
         } }));
     }
+    // 利用者の入力だけを取り消しの履歴に積む。画面が書き込んだ分は除く。
+    let 直前 = '';
+    let 書き込み中 = false;
+    let 記録する = null;
+    model.onDidChangeContent(({ changes }) => {
+        const 前 = 直前;
+        直前 = model.getValue();
+        if (!書き込み中) 記録する?.(前, 直前, changes);
+    });
+    const 書き込む = 処理 => {
+        書き込み中 = true;
+        try { 処理(); }
+        finally { 書き込み中 = false; }
+    };
     const 欄 = {
         get 値() { return model.getValue(); },
-        set 値(文) { model.setValue(文); },
+        set 値(文) { 書き込む(() => model.setValue(文)); },
         /** 変わった所だけを置き換え、カーソルと取り消しの履歴を残す。 */
         反映(文) {
             const 前 = model.getValue();
             let 始 = 0, 末 = 0;
             while (始 < 前.length && 前[始] === 文[始]) 始++;
             while (末 < Math.min(前.length, 文.length) - 始 && 前[前.length - 1 - 末] === 文[文.length - 1 - 末]) 末++;
-            editor.executeEdits('seamless', [{ range: 範囲(始, 前.length - 末), text: 文.slice(始, 文.length - 末) }]);
+            書き込む(() => editor.executeEdits('seamless', [{ range: 範囲(始, 前.length - 末), text: 文.slice(始, 文.length - 末) }]));
+        },
+        /** 履歴から戻すときは、文を置き換えてカーソルを直した所へ移す。 */
+        戻す(文, 位置) {
+            欄.反映(文);
+            editor.setPosition(位置へ(位置));
+            editor.revealPositionInCenterIfOutsideViewport(位置へ(位置));
+            editor.focus();
+        },
+        編集(処理) { 記録する = 処理; },
+        取り消しキー(処理) {
+            const { CtrlCmd, Shift } = monaco.KeyMod;
+            editor.addAction({ id: 'seamless.undo', label: '元に戻す', keybindings: [CtrlCmd | monaco.KeyCode.KeyZ], run: () => 処理(false) });
+            editor.addAction({ id: 'seamless.redo', label: 'やり直し', keybindings: [CtrlCmd | monaco.KeyCode.KeyY, CtrlCmd | Shift | monaco.KeyCode.KeyZ], run: () => 処理(true) });
         },
         選ぶ(始, 長さ) {
             editor.setSelection(範囲(始, 始 + 長さ));

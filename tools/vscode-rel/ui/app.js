@@ -2,6 +2,7 @@ import { 要素, ボタン, 入れ替え, ソースの開き方, エラーの出
 import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeである, 一覧だけ } from './host.js';
 import { アイコン } from './icons.js';
 import { 編集欄を作る } from './editor.js';
+import { 画面の履歴, 取り消しキー } from './history.js';
 import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
 import { 主な画面, 組々 } from './menu.js';
 import * as ホーム from './views/home.js';
@@ -41,6 +42,7 @@ let 未作成 = false;
 // VS Code の大きな画面は一覧を持たない。
 const 一覧なし = VSCodeである && !一覧だけ;
 
+const 履歴 = new 画面の履歴();
 /** 画面へ渡す道具。対象は、画面を開いた時点のものに固定する。 */
 const 文脈 = (対象, 項目) => ({
     対象,
@@ -48,6 +50,13 @@ const 文脈 = (対象, 項目) => ({
     鍵: (画面, 引数) => 鍵を作る(画面, 引数, 対象),
     選択を示す,
     編集欄を作る,
+    履歴,
+    /** この画面のタブを出す。 */
+    見せる() {
+        for (const [鍵, 別] of 開いた) {
+            if (別 === 項目 && 鍵 !== 選択中) 選ぶ(鍵);
+        }
+    },
     変更: () => 変更々.get(対象),
     /** 保存していない行の数を、札と窓の題に示す。 */
     未保存(件数) {
@@ -473,6 +482,13 @@ async function ソースを反映() {
     }
 });
 エラーの出し方((text, actions) => IDE('showError', { text, actions }));
+// 表とクエリ欄の外(ボタンなど)にいるときの取り消し。文字の欄では、その欄の取り消しを使う。
+addEventListener('keydown', 事象 => {
+    const やり直し = 取り消しキー(事象);
+    if (やり直し === null || 事象.defaultPrevented || 事象.target.closest?.('input, textarea, select, [contenteditable], .monaco-editor, dialog')) return;
+    事象.preventDefault();
+    履歴.反映(やり直し);
+});
 // ボタンの処理で受け止めなかった失敗も、黙って消さない。
 addEventListener('unhandledrejection', 出来事 => { エラー(出来事.reason?.message ?? String(出来事.reason)); });
 ソースの開き方(場所 => IDE('openSource', 場所));
