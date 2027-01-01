@@ -214,6 +214,7 @@ public sealed class DatabaseAccessPolicyAnalyzer:DiagnosticAnalyzer{
             &&parameter.Type is INamedTypeSymbol input&&input.Name is "IEnumerable" or "IOrderedEnumerable"){return true;}
         return (metadataName,definition.Name,parameter.Name) is
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Join" or "LeftJoin" or "GroupJoin","inner") or
+            ("System.Linq.Enumerable","RightJoin","inner") or
             ("System.Linq.Enumerable" or "Seamless.Linq.Enumerable","Union" or "Intersect" or "Except" or "Concat","second") or
             ("Seamless.Linq.Set","Union" or "Intersect" or "Except","first" or "second") or
             ("Seamless.Linq.Set","Distinct","rows") or

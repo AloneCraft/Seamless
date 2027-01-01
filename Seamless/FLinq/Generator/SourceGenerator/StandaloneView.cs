@@ -31,7 +31,7 @@ public sealed partial class FLinqIncrementalGenerator{
 
     // DB 生成器の名前付き入口だけに接続し、利用者のメンバーと一般の傍受には手を加えない。
     private static string? BuildStandaloneView(MethodDeclarationSyntax declaration,SemanticModel model,CancellationToken cancellation,
-        out 単独クエリ校正ソース? 校正ソース,int level){
+        out 単独クエリ校正ソース? 校正ソース,int level,SourceProductionContext context){
         校正ソース=null;
         if(!declaration.Identifier.ValueText.StartsWith("ReadQuery",StringComparison.Ordinal)||
             declaration.ExpressionBody?.Expression is not {} readExpression||
@@ -76,8 +76,12 @@ public sealed partial class FLinqIncrementalGenerator{
         var 校正対象=単独クエリ校正対象を取得する(method,model.Compilation);
         var 状態=new GenerationState(target){校正判定型=校正対象?.判定型};
         var 断片一覧=new LinqFragmentBuilder(new GenerationPipeline(状態));
-        if(!断片一覧.TryBuild(target,out var 補助処理一覧,out var 本体,状態.EmittedUnsafeAccessors)||状態.GeneratedFragments.Count==0)
+        if(!断片一覧.TryBuild(target,out var 補助処理一覧,out var 本体,状態.EmittedUnsafeAccessors)||状態.GeneratedFragments.Count==0){
+            foreach(var failure in 状態.InlineFailures){
+                context.ReportDiagnostic(Diagnostic.Create(ViewInliningSkipped,Location.None,failure.Member,failure.Reason));
+            }
             return null;
+        }
         // 生成した補助処理も含め、未展開の例外を含む入口は公開ビューに取り付けない。
         const string 未対応項目="global::Seamless.Linq.GeneratedCodeHelpers.UnsupportedLinqExpansion(";
         if(本体.IndexOf(未対応項目,StringComparison.Ordinal)>=0||補助処理一覧.IndexOf(未対応項目,StringComparison.Ordinal)>=0)

@@ -395,7 +395,7 @@ internal static class MemberBodyInlining{
             if(rowCalls.Contains(node)){visited=visited.WithAdditionalAnnotations(new SyntaxAnnotation(SetCallLowering.RowCallAnnotation));}
             if(model.GetSymbolInfo(node).Symbol is IMethodSymbol method){
                 // 生成先は System.Linq と Seamless.Linq を両方使う。元の拡張呼び出しを同じ静的メソッドに固定して再束縛する。
-                if(reader is not null&&method.ReducedFrom is{} original&&original.ContainingType.ToDisplayString() is SystemEnumerableTypeName or SeamlessEnumerableTypeName or SeamlessSetTypeName
+                if((reader is not null||rowCalls.Contains(node))&&method.ReducedFrom is{} original&&original.ContainingType.ToDisplayString() is SystemEnumerableTypeName or SeamlessEnumerableTypeName or SeamlessSetTypeName
                     &&visited is InvocationExpressionSyntax{Expression:MemberAccessExpressionSyntax access} call){
                     var owner=SyntaxFactory.ParseExpression(original.ContainingType.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat));
                     visited=call.WithExpression(access.WithExpression(owner)).WithArgumentList(call.ArgumentList.WithArguments(

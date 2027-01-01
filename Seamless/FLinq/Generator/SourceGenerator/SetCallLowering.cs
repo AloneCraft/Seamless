@@ -44,8 +44,8 @@ internal static class SetCallLowering{
     private static bool IsRowCall(InvocationExpressionSyntax invocation)=>invocation.HasAnnotations(RowCallAnnotation);
 
     /// <summary>
-    /// ビュー・関数の本体で、返す行の並びを作っている System.Linq.Enumerable の静的呼び出しを集める。
-    /// ISet の Select と区別するために <c>Enumerable.Select(rows,selector)</c> と書いた形で、利用者が問い合わせに書いた静的呼び出しは対象にしない。
+    /// ビュー・関数の本体で、返す行の並びを作っている System.Linq.Enumerable の静的呼び出しと拡張呼び出しを集める。
+    /// 拡張呼び出しも取り込み時に静的な形に固定し、生成先の using で集合演算に変わるのを防ぐ。
     /// 述語・射影の中の集約や副問い合わせは並びの外なので集めない。
     /// </summary>
     internal static void CollectRowCalls(ExpressionSyntax expression,SemanticModel model,HashSet<InvocationExpressionSyntax> calls){
@@ -65,6 +65,7 @@ internal static class SetCallLowering{
             CollectRowCalls(arguments[0].Expression,model,calls);
             first=1;
         }else{
+            if(method.ReducedFrom is not null&&container==SystemEnumerableTypeName){calls.Add(invocation);}
             CollectRowCalls(access.Expression,model,calls);
         }
         if(arguments.Count<=first){return;}

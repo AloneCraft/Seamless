@@ -118,6 +118,7 @@ public sealed class DatabaseAccessPolicyAnalyzerTests{
                 GC.KeepAlive(global::System.Linq.Enumerable.ToArray(match));
                 GC.KeepAlive(match);
                 var joined=global::System.Linq.Enumerable.Join(db.Items,db.Other,a=>a.Key,b=>b.Key,(a,b)=>a.Key);
+                _=global::System.Linq.Enumerable.RightJoin(db.Items,db.Other,a=>a.Key,b=>b.Key,(a,b)=>b.Key);
                 GC.KeepAlive(global::System.Linq.Enumerable.ToArray(joined));
                 GC.KeepAlive(joined);
                 _=global::Seamless.Linq.Set.Union(reader.Items,reader.Other);

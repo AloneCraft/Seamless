@@ -45,3 +45,6 @@ Release では上の `dotnet test` に `-c Release` を加える。Custom は `$
 ## 自然結合と射影の重複検査
 `ThreeQueriesReturnTheSameRows` の実行時に `$env:SEAMLESS_SCHEMA_JOIN_DIAGNOSTICS='1'` を指定すると、通常の3方式に ControlRows を加える。ControlRows は最初の整数キーに 0 を加え、同じ値を返す計算式に変える。主キーを直接残す場合に限った最適化が適用されず、重複検査を行う。計算式の評価も含むので検査単独の計時ではない。
 `SEAMLESS_SCHEMA_SIZE=XLarge`、メモリ Standard、Release の [実測96件](../../Document/performance/20270101-自然結合の重複検査.csv) は seed 42 の各表10万行。初回を除外し、実行順を交替して12回、毎回すべての列と件数を照合する。OpenMilliseconds は呼び出しから結果を受け取るまで。TotalMilliseconds はそこから全行の列挙、配列化、読み取りの終了までを含む通算。終了後は `$env:SEAMLESS_SCHEMA_JOIN_DIAGNOSTICS=$null` で戻す。
+### 表と関係の結合を同じ実行経路で比べる
+ThreeQueriesReturnTheSameRows は初回に各方式の列挙型を Route に記録する。FlatRows、JoinedRows、RelationRows のいずれかが FLinq の ValueEnumerable を使わない場合は試験を失敗にする。クエリ名と列挙型だけで個別の探索戦略までは特定できない。
+[100万行の測定結果](../../Document/performance/20270101-表と関係の結合百万行.csv) は Release、SEAMLESS_SCHEMA_SIZE=Stress、SEAMLESS_SCHEMA_MEMORY=Large、診断用の対照なし。初回を除いて順序を交替し3回測定した。以前の測定では Table の Join と Select は通常の LINQ で列挙しており、同じ経路の比較にはこの結果を使う。
