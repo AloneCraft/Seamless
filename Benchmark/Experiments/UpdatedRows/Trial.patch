@@ -1,0 +1,598 @@
+diff --git a/Benchmark/Experiments/Experiments.csproj b/Benchmark/Experiments/Experiments.csproj
+index 85f94f65..dac1d7d1 100644
+--- a/Benchmark/Experiments/Experiments.csproj
++++ b/Benchmark/Experiments/Experiments.csproj
+@@ -327,6 +327,26 @@
+         <Compile Include="DeletedRows/**/*.cs" />
+       </ItemGroup>
+     </When>
++    <When Condition="'$(ExperimentMode)'=='UpdatedRows'">
++      <PropertyGroup>
++        <OutputType>Exe</OutputType>
++        <TargetFramework>net10.0</TargetFramework>
++        <LangVersion>preview</LangVersion>
++        <Nullable>enable</Nullable>
++        <ImplicitUsings>enable</ImplicitUsings>
++        <IsPackable>false</IsPackable>
++        <AssemblyName>UpdatedRows</AssemblyName><NoWarn>$(NoWarn);SDB010</NoWarn>
++        <RootNamespace>UpdatedRows</RootNamespace>
++      </PropertyGroup>
++      <ItemGroup>
++        <PackageReference Include="MemoryPack" />
++        <ProjectReference Include="../../Seamless/Database/Database.csproj" />
++        <ProjectReference Include="../../Seamless/Runtime.csproj" />
++        <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
++        <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
++        <Compile Include="UpdatedRows/**/*.cs" />
++      </ItemGroup>
++    </When>
+   </Choose>
+   <ItemGroup>
+     <None Include="ProductTransactions/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill'" />
+@@ -344,11 +364,12 @@
+     <None Include="SpilledJoin/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='SpilledJoin'" />
+     <None Include="StoreComparison/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='StoreComparison'" />
+     <None Include="DeletedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='DeletedRows'" />
++    <None Include="UpdatedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdatedRows'" />
+     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
+   </ItemGroup>
+   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
+-    <Error Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='FileReadAhead' And '$(ExperimentMode)'!='SpilledJoin' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison' And '$(ExperimentMode)'!='DeletedRows'" Text="Unknown ExperimentMode. Use ProductTransactions, ProductSpill, PartitionedTable, UpdateMethods, FileReadAhead, SpilledJoin, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench, StoreComparison or DeletedRows." />
++    <Error Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='FileReadAhead' And '$(ExperimentMode)'!='SpilledJoin' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison' And '$(ExperimentMode)'!='DeletedRows' And '$(ExperimentMode)'!='UpdatedRows'" Text="Unknown ExperimentMode. Use ProductTransactions, ProductSpill, PartitionedTable, UpdateMethods, FileReadAhead, SpilledJoin, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench, StoreComparison, DeletedRows or UpdatedRows." />
+   </Target>
+   <PropertyGroup>
+     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
+diff --git a/Seamless/Collections/Partitioned/HistoryStore.Trial.cs b/Seamless/Collections/Partitioned/HistoryStore.Trial.cs
+new file mode 100644
+index 00000000..25d9a3ad
+--- /dev/null
++++ b/Seamless/Collections/Partitioned/HistoryStore.Trial.cs
+@@ -0,0 +1,245 @@
++using System;
++using System.Buffers.Binary;
++using System.IO;
++using System.Numerics;
++using System.Runtime.InteropServices;
++using Seamless.Transactions.Collections;
++namespace Seamless.Collections.Partitioned;
++
++/// <summary>試作。更新で古い版の表へ退避する物。</summary>
++public enum KeptOnUpdate{
++    /// <summary>A。前の行を丸ごと。</summary>
++    Row,
++    /// <summary>B。変えると分かっている列だけ。分からない更新は行を丸ごと。</summary>
++    Columns,
++    /// <summary>C1。前後の行の違う所を、1か所の範囲で。</summary>
++    OneRange,
++    /// <summary>C2。長さの同じ行では、違う所を複数の範囲で。</summary>
++    ManyRanges
++}
++public sealed partial class HistoryStore{
++    public static KeptOnUpdate Saving=Enum.TryParse<KeptOnUpdate>(Environment.GetEnvironmentVariable("SEAMLESS_TRIAL_KEPT"),out var chosen)?chosen:KeptOnUpdate.Row;
++    /// <summary>行を丸ごと残すより、これだけ減らなければ丸ごと残す。</summary>
++    public static int LeastSavedBytes=Environment.GetEnvironmentVariable("SEAMLESS_TRIAL_KEPT") is null?64:-1000000;
++    /// <summary>残した物から、前の行が作れることを毎回確かめる。試験だけで使う。</summary>
++    public static bool Verify=Environment.GetEnvironmentVariable("SEAMLESS_TRIAL_KEPT") is not null;
++    /// <summary>一部だけを残した回数と、丸ごと残した回数。</summary>
++    public static long PartialCount,WholeCount;
++    /// <summary>古い版の表へ書いた値の、量の合計。</summary>
++    public static long KeptBytes;
++    // 一部だけを残した形の印。最新の行の表には現れない
++    private const byte KeptColumns=4;
++    private const byte KeptRange=5;
++    private const byte KeptRanges=6;
++    private const int LongestEqualRun=16;
++    private RowColumns? columnsOfRow;
++
++    /// <summary>1つ新しい版の中身 <paramref name="next"/> から前の行へ戻せる、一部だけの形を作る。減る量が少なければ null。</summary>
++    private byte[]? Reduce(ReadOnlySpan<byte> current,ReadOnlySpan<byte> next,UpdatedColumns? columns){
++        var row=current[ValueHeader..];
++        byte[]? reduced;
++        if(row.Length<LeastSavedBytes){
++            // 行そのものが短いので、比べるまでもない
++            reduced=null;
++        }else{
++            reduced=Saving switch{
++                KeptOnUpdate.Columns when columns is not null=>this.ReduceColumns(current,row,columns),
++                KeptOnUpdate.OneRange=>ReduceRange(current,row,next),
++                KeptOnUpdate.ManyRanges=>row.Length==next.Length?ReduceRanges(current,row,next):ReduceRange(current,row,next),
++                _=>null
++            };
++        }
++        if(Verify){
++            if(reduced is null){
++                System.Threading.Interlocked.Increment(ref WholeCount);
++            }else{
++                System.Threading.Interlocked.Increment(ref PartialCount);
++                var from=new byte[ValueHeader+next.Length];
++                next.CopyTo(from.AsSpan(ValueHeader));
++                if(!this.Apply(from,reduced).AsSpan().SequenceEqual(current)){
++                    throw new InvalidDataException("The reduced version does not restore the previous row.");
++                }
++            }
++        }
++        return reduced;
++    }
++    private static byte[]? Begin(ReadOnlySpan<byte> current,int rowBytes,int bytes,byte kind){
++        if(rowBytes-bytes<LeastSavedBytes){
++            return null;
++        }
++        var value=new byte[ValueHeader+bytes];
++        current[..16].CopyTo(value);
++        value[16]=kind;
++        return value;
++    }
++    private byte[]? ReduceColumns(ReadOnlySpan<byte> current,ReadOnlySpan<byte> row,UpdatedColumns columns){
++        this.columnsOfRow??=columns.Row;
++        byte[]? value;
++        if(columns.Row.IsFixed){
++            value=Begin(current,row.Length,8+columns.RangeBytes+columns.Ranges.Length*8,KeptColumns);
++            if(value is null){return null;}
++            // 場所の決まった行では、範囲の組として書く。戻すときに列を調べなくてよい
++            value[16]=KeptRanges;
++            var place=ValueHeader;
++            foreach(var (from,length) in columns.Ranges){
++                BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(place),from);
++                BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(place+4),length);
++                row.Slice(from,length).CopyTo(value.AsSpan(place+8));
++                place+=8+length;
++            }
++            return value[..place];
++        }
++        Span<int> starts=stackalloc int[columns.Row.Count+1];
++        columns.Row.Locate(row,starts);
++        var bytes=8;
++        for(var mask=columns.Mask;mask!=0;mask&=mask-1){
++            var column=BitOperations.TrailingZeroCount(mask);
++            bytes+=4+starts[column+1]-starts[column];
++        }
++        value=Begin(current,row.Length,bytes,KeptColumns);
++        if(value is null){return null;}
++        BinaryPrimitives.WriteUInt64LittleEndian(value.AsSpan(ValueHeader),columns.Mask);
++        var at=ValueHeader+8;
++        for(var mask=columns.Mask;mask!=0;mask&=mask-1){
++            var column=BitOperations.TrailingZeroCount(mask);
++            var length=starts[column+1]-starts[column];
++            BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(at),length);
++            row.Slice(starts[column],length).CopyTo(value.AsSpan(at+4));
++            at+=4+length;
++        }
++        return value;
++    }
++    private static int CommonSuffix(ReadOnlySpan<byte> a,ReadOnlySpan<byte> b){
++        var most=Math.Min(a.Length,b.Length);
++        var same=0;
++        while(most-same>=Vector<byte>.Count){
++            if(!Vector.EqualsAll(new Vector<byte>(a[^(same+Vector<byte>.Count)..]),new Vector<byte>(b[^(same+Vector<byte>.Count)..]))){
++                break;
++            }
++            same+=Vector<byte>.Count;
++        }
++        while(same<most&&a[^(same+1)]==b[^(same+1)]){
++            same++;
++        }
++        return same;
++    }
++    private static byte[]? ReduceRange(ReadOnlySpan<byte> current,ReadOnlySpan<byte> row,ReadOnlySpan<byte> next){
++        var before=row.CommonPrefixLength(next);
++        var after=CommonSuffix(row[before..],next[before..]);
++        var middle=row.Length-before-after;
++        var value=Begin(current,row.Length,8+middle,KeptRange);
++        if(value is null){return null;}
++        BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(ValueHeader),before);
++        BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(ValueHeader+4),after);
++        row.Slice(before,middle).CopyTo(value.AsSpan(ValueHeader+8));
++        return value;
++    }
++    private static byte[]? ReduceRanges(ReadOnlySpan<byte> current,ReadOnlySpan<byte> row,ReadOnlySpan<byte> next){
++        const int most=32;
++        Span<(int At,int Length)> ranges=stackalloc (int,int)[most];
++        var count=0;
++        var bytes=0;
++        var at=row.CommonPrefixLength(next);
++        while(at<row.Length){
++            // at は違うバイト。同じ所が LongestEqualRun 続くまでを、1つの範囲にする
++            var end=at+1;
++            while(true){
++                while(end<row.Length&&row[end]!=next[end]){end++;}
++                var same=row[end..].CommonPrefixLength(next[end..]);
++                if(end+same==row.Length||same>=LongestEqualRun){
++                    ranges[count++]=(at,end-at);
++                    bytes+=8+end-at;
++                    at=end+same;
++                    break;
++                }
++                end+=same;
++            }
++            if(count==most-1&&at<row.Length){
++                ranges[count++]=(at,row.Length-at);
++                bytes+=8+row.Length-at;
++                break;
++            }
++            if(row.Length-bytes<LeastSavedBytes){return null;}
++        }
++        var value=Begin(current,row.Length,bytes,KeptRanges);
++        if(value is null){return null;}
++        var place=ValueHeader;
++        foreach(var (from,length) in ranges[..count]){
++            BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(place),from);
++            BinaryPrimitives.WriteInt32LittleEndian(value.AsSpan(place+4),length);
++            row.Slice(from,length).CopyTo(value.AsSpan(place+8));
++            place+=8+length;
++        }
++        return value;
++    }
++    /// <summary>1つ新しい版 <paramref name="next"/> に、残した物を当てて、丸ごとの前の版にする。next は書き換えることがある。</summary>
++    private byte[] Apply(byte[] next,byte[] kept){
++        byte[] value;
++        if(kept[16]==KeptRanges){
++            value=next;
++            for(var at=ValueHeader;at<kept.Length;){
++                var from=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(at));
++                var length=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(at+4));
++                kept.AsSpan(at+8,length).CopyTo(value.AsSpan(ValueHeader+from));
++                at+=8+length;
++            }
++        }else if(kept[16]==KeptRange){
++            var before=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(ValueHeader));
++            var after=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(ValueHeader+4));
++            var middle=kept.AsSpan(ValueHeader+8);
++            if(ValueHeader+before+middle.Length+after==next.Length){
++                value=next;
++            }else{
++                value=new byte[ValueHeader+before+middle.Length+after];
++                next.AsSpan(ValueHeader,before).CopyTo(value.AsSpan(ValueHeader));
++                next.AsSpan(next.Length-after).CopyTo(value.AsSpan(value.Length-after));
++            }
++            middle.CopyTo(value.AsSpan(ValueHeader+before));
++        }else if(kept[16]==KeptColumns){
++            var row=this.columnsOfRow!;
++            Span<int> starts=stackalloc int[row.Count+1];
++            row.Locate(next.AsSpan(ValueHeader),starts);
++            var changed=BinaryPrimitives.ReadUInt64LittleEndian(kept.AsSpan(ValueHeader));
++            var total=next.Length;
++            var at=ValueHeader+8;
++            var moves=false;
++            for(var mask=changed;mask!=0;mask&=mask-1){
++                var column=BitOperations.TrailingZeroCount(mask);
++                var length=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(at));
++                var difference=length-(starts[column+1]-starts[column]);
++                moves|=difference!=0;
++                total+=difference;
++                at+=4+length;
++            }
++            value=moves?new byte[total]:next;
++            at=ValueHeader+8;
++            var from=ValueHeader;
++            var to=ValueHeader;
++            for(var mask=changed;mask!=0;mask&=mask-1){
++                var column=BitOperations.TrailingZeroCount(mask);
++                var length=BinaryPrimitives.ReadInt32LittleEndian(kept.AsSpan(at));
++                var same=ValueHeader+starts[column]-from;
++                if(moves){next.AsSpan(from,same).CopyTo(value.AsSpan(to));}
++                to+=same;
++                kept.AsSpan(at+4,length).CopyTo(value.AsSpan(to));
++                to+=length;
++                from=ValueHeader+starts[column+1];
++                at+=4+length;
++            }
++            if(moves){next.AsSpan(from).CopyTo(value.AsSpan(to));}
++        }else{
++            throw new InvalidDataException("The versioned row format is invalid.");
++        }
++        kept.AsSpan(0,16).CopyTo(value);
++        value[16]=Live;
++        return value;
++    }
++    /// <summary>いまの行と同じ確定番号で書き直す前に、一部だけ残した1つ前の版を、丸ごとの形にする。</summary>
++    private void MakeWhole(byte[] key,byte[] current,long previous){
++        if(previous>=0&&TryRead(this.old,OldKey(key,previous),out var kept)&&kept[16]>=KeptColumns){
++            Put(this.old,OldKey(key,previous),this.Apply((byte[])current.Clone(),kept));
++        }
++    }
++    /// <summary>古い版の表に置いてある量。</summary>
++    public long OldCount=>this.old.Count;
++}
+diff --git a/Seamless/Collections/Partitioned/HistoryStore.cs b/Seamless/Collections/Partitioned/HistoryStore.cs
+index aaa32373..c2e743a3 100644
+--- a/Seamless/Collections/Partitioned/HistoryStore.cs
++++ b/Seamless/Collections/Partitioned/HistoryStore.cs
+@@ -20,7 +20,7 @@ public interface IHistoryStrategy<TSelf> where TSelf:struct,IHistoryStrategy<TSe
+ /// 版は確定番号でたどる。足す操作は1つずつ行い、読むのは何人でもよい。古い行は <see cref="Reclaim"/> でまとめて捨てる。
+ /// 保存するのは最新の行と、いちばん大きい確定番号だけ。開き直すと、古い版はない。
+ /// </summary>
+-public sealed class HistoryStore{
++public sealed partial class HistoryStore{
+     private const int ValueHeader=17;
+     // 17バイト目の印。消した行は、中身を捨てた形と、その場に残した形がある
+     private const byte Live=0;
+@@ -204,14 +204,17 @@ public sealed class HistoryStore{
+             }else if(Restore(value) is {} kept){
+                 // 消す前の行は、消した行の中に残っている
+                 value=kept;
+-            }else if(!TryRead(this.old,OldKey(key,header.Previous),out value)){
++            }else if(!TryRead(this.old,OldKey(key,header.Previous),out var older)){
+                 throw new InvalidDataException("A retained history record could not be read.");
++            }else if(older[16]>=KeptColumns){
++                value=this.Apply(value,older);
+             }else{
++                value=older;
+             }
+         }
+     }
+     /// <summary>確定番号を付けて行を足す。<paramref name="deleted"/> は、消した印を足す。</summary>
+-    public void AppendCommittedVersion(ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long commitVersion,bool deleted){
++    public void AppendCommittedVersion(ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long commitVersion,bool deleted,Seamless.Transactions.Collections.UpdatedColumns? columns=null){
+         ArgumentOutOfRangeException.ThrowIfNegative(commitVersion);
+         var own=key.ToArray();
+         lock(this.writes){
+@@ -229,12 +232,18 @@ public sealed class HistoryStore{
+                         // 同じ確定の中で消してから足し直した。残した中身は、ここで古い版の表へ移す
+                         Put(this.old,OldKey(own,header.Previous),kept);
+                     }else{
++                        this.MakeWhole(own,current,header.Previous);
+                     }
+                     previous=header.Previous;
+                 }else{
+                     // 読み手が新しい最新の行を見たときには、たどる先がもうあるようにする
+                     previous=header.Version;
+-                    Put(this.old,OldKey(own,header.Version),current);
++                    byte[]? reduced=null;
++                    if(Saving!=KeptOnUpdate.Row&&!header.Deleted&&!deleted){
++                        reduced=this.Reduce(current,row,columns);
++                    }else{
++                    }
++                    KeptBytes+=(reduced??current).Length;Put(this.old,OldKey(own,header.Version),reduced??current);
+                 }
+             }else{
+             }
+diff --git a/Seamless/Database/Database.csproj b/Seamless/Database/Database.csproj
+index 0c43db67..8f35c243 100644
+--- a/Seamless/Database/Database.csproj
++++ b/Seamless/Database/Database.csproj
+@@ -14,6 +14,7 @@
+   <ItemGroup>
+     <InternalsVisibleTo Include="Server" />
+     <InternalsVisibleTo Include="Database.Query.Tests" />
++    <InternalsVisibleTo Include="UpdatedRows" />
+     <InternalsVisibleTo Include="Management.Tests" />
+   </ItemGroup>
+   <ItemGroup>
+diff --git a/Seamless/Transactions/Collections/ITransactionalTable.cs b/Seamless/Transactions/Collections/ITransactionalTable.cs
+index 4a539318..2f76a3a6 100644
+--- a/Seamless/Transactions/Collections/ITransactionalTable.cs
++++ b/Seamless/Transactions/Collections/ITransactionalTable.cs
+@@ -22,6 +22,7 @@ internal interface ITableChanges<TKey,TRecord>:ITableChanges where TKey:notnull{
+     (bool Found,TRecord Row) Read(TKey key);
+     void VisitFinalChanges(Action<TKey,(bool Found,TRecord Row),(bool Found,TRecord Row)> visit);
+     void Set(TKey key,TRecord row);
++    void Set(TKey key,TRecord row,UpdatedColumns? columns)=>this.Set(key,row);
+     bool Add(TRecord row);
+     bool Remove(TKey key);
+     IEnumerable<TRecord> Rows(global::Seamless.Execution.QueryScanInput? input=null);
+diff --git a/Seamless/Transactions/Collections/TransactionChangeSet.cs b/Seamless/Transactions/Collections/TransactionChangeSet.cs
+index bffccac8..acaa3a3f 100644
+--- a/Seamless/Transactions/Collections/TransactionChangeSet.cs
++++ b/Seamless/Transactions/Collections/TransactionChangeSet.cs
+@@ -2,7 +2,7 @@ using System;
+ using System.Collections.Generic;
+ using System.IO;
+ namespace Seamless.Transactions.Collections;
+-public readonly record struct TransactionChange<TRecord>(bool Deleted,TRecord Record);
++public readonly record struct TransactionChange<TRecord>(bool Deleted,TRecord Record,UpdatedColumns? Columns=null);
+ 
+ /// <summary>
+ /// トランザクション変更を小さいDictionaryから一時バイト索引へ退避する変更集合。
+@@ -150,7 +150,7 @@ public sealed partial class TransactionChangeSet<TKey,TRecord>:IDisposable
+         if(this.UsesEncodedRecords){this.SetEncoded(key,change);return;}
+         // 途中経過も WAL も、等しい値を同じバイトにする。RecordGraph の変換は自分でそろえる
+         key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
+-        if(!change.Deleted){change=new(false,global::Seamless.Collections.StoredValue<TRecord>.Normalize(change.Record));}
++        if(!change.Deleted){change=change with{Record=global::Seamless.Collections.StoredValue<TRecord>.Normalize(change.Record)};}
+         using var encodedChange=this.Encode(change);
+         using var encodedKey=this.resources.Encode(key);
+         if(this.spill is{} spilled) {
+diff --git a/Seamless/Transactions/Collections/TransactionalTable.cs b/Seamless/Transactions/Collections/TransactionalTable.cs
+index 6d3f7ada..23474521 100644
+--- a/Seamless/Transactions/Collections/TransactionalTable.cs
++++ b/Seamless/Transactions/Collections/TransactionalTable.cs
+@@ -489,9 +489,11 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
+ 
+     public override long UpdateRange([global::Seamless.Linq.UnorderedEnumerable]IEnumerable<TKey> keys,Func<TRecord,TRecord> updater)=>this.UpdateRangeCore(keys,updater,null);
+ 
++    public long UpdateRange(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,UpdatedColumns columns)=>this.UpdateRangeCore(keys,updater,null,columns:columns);
++
+     internal long UpdateRangeCore(IEnumerable<TKey> keys,Func<TRecord,TRecord> updater,Action<TRecord,bool>? onChanged,
+         Action<TRecord,TRecord>? onUpdated=null,bool notifyAfterWrite=true,
+-        Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>>? afterBatch=null){
++        Action<IReadOnlyList<TRecord>,IReadOnlyList<TRecord>>? afterBatch=null,UpdatedColumns? columns=null){
+         ArgumentNullException.ThrowIfNull(keys);
+         ArgumentNullException.ThrowIfNull(updater);
+         using var resources=this.CreateQueryScope();
+@@ -502,7 +504,7 @@ public sealed class TransactionCollection<TKey,TRecord>:global::Seamless.Databas
+             this.PlanUpdates(resources,keys,updater,comparer,this.check,original,updated);
+             this.Use(changes=>{
+                 foreach(var key in this.ReplacedKeys(original,updated,comparer)){changes.Remove(key);}
+-                foreach(var row in updated){changes.Set(this.keyOf(row),row);}
++                foreach(var row in updated){changes.Set(this.keyOf(row),row,columns);}
+                 return true;
+             });
+             if(onChanged is not null){
+diff --git a/Seamless/Transactions/Collections/UpdatedColumns.cs b/Seamless/Transactions/Collections/UpdatedColumns.cs
+new file mode 100644
+index 00000000..5ba8d239
+--- /dev/null
++++ b/Seamless/Transactions/Collections/UpdatedColumns.cs
+@@ -0,0 +1,117 @@
++using System;
++using System.Buffers.Binary;
++using System.Collections.Concurrent;
++using System.Collections.Generic;
++using System.Linq;
++using System.Reflection;
++using System.Runtime.CompilerServices;
++namespace Seamless.Transactions.Collections;
++
++/// <summary>試作。書き出した行の中で、列がどこから始まるかを求める手順。型と保存の形ごとに1つ作る。</summary>
++public sealed class RowColumns{
++    /// <summary>列の長さ。正なら固定長、0なら文字列、負なら「印の1バイトの後に -長さ バイト。NULL は印だけ」。</summary>
++    private readonly int[] lengths;
++    /// <summary>行の長さが変わらない形での、列の場所。</summary>
++    private readonly int[]? offsets;
++    private readonly int start;
++    private readonly bool canonical;
++    public int Count=>this.lengths.Length;
++    public IReadOnlyList<string> Names{get;}
++    /// <summary>行の長さが変わらず、いつも同じ場所にある。</summary>
++    internal bool IsFixed=>this.offsets is not null;
++    private RowColumns(string[] names,int[] lengths,int[]? offsets,int start,bool canonical){
++        this.Names=names;this.lengths=lengths;this.offsets=offsets;this.start=start;this.canonical=canonical;
++    }
++    /// <summary>既定の形。参照を含まない型はメモリのまま、含む型は MemoryPack で書いてある。</summary>
++    public static RowColumns Default<T>(){
++        var fields=Fields<T>();
++        if(!RuntimeHelpers.IsReferenceOrContainsReferences<T>()){
++            return new(fields.Select(Name).ToArray(),fields.Select(static field=>SizeOf(field.FieldType)).ToArray(),
++                fields.Select(static field=>global::Seamless.Collections.Partitioned.Padding.OffsetOf(typeof(T),field)).ToArray(),0,false);
++        }else{
++            return new(fields.Select(Name).ToArray(),fields.Select(static field=>field.FieldType==typeof(string)?0:SizeOf(field.FieldType)).ToArray(),null,1,false);
++        }
++    }
++    /// <summary>CanonicalV1 の形。<paramref name="header"/> は、行の前に付く型の印の長さ。</summary>
++    public static RowColumns Canonical<T>(int header){
++        var fields=Fields<T>();
++        return new(fields.Select(Name).ToArray(),fields.Select(static field=>{
++            if(field.FieldType==typeof(string)){return 0;}
++            var type=Nullable.GetUnderlyingType(field.FieldType)??field.FieldType;
++            // NULL 可の値は、NULL でないとき、中の値にも印が付く
++            var marks=type==field.FieldType?0:1;
++            if(type==typeof(DateTime)){return -9-marks;}
++            return -SizeOf(type)-marks;
++        }).ToArray(),null,header+1,true);
++    }
++    private static FieldInfo[] Fields<T>()=>typeof(T).GetFields(BindingFlags.Instance|BindingFlags.Public|BindingFlags.NonPublic).OrderBy(static field=>field.MetadataToken).ToArray();
++    private static string Name(FieldInfo field)=>field.Name.StartsWith('<')?field.Name[1..field.Name.IndexOf('>')]:field.Name;
++    private static int SizeOf(Type type){
++        if(RuntimeHelpers.IsReferenceOrContainsReferences<int>()||!type.IsValueType){throw new NotSupportedException(type.FullName);}
++        return (int)typeof(Unsafe).GetMethod(nameof(Unsafe.SizeOf))!.MakeGenericMethod(type).Invoke(null,null)!;
++    }
++    /// <summary>列の始まりを <paramref name="starts"/> に書く。最後の1つは行の終わり。</summary>
++    internal void Locate(ReadOnlySpan<byte> row,Span<int> starts){
++        var at=this.start;
++        for(var i=0;i<this.lengths.Length;i++){
++            starts[i]=at;
++            var length=this.lengths[i];
++            if(length>0){
++                at+=length;
++            }else if(length<0){
++                at+=row[at]==0?1:1-length;
++            }else if(this.canonical){
++                at+=row[at]==0?1:5+BinaryPrimitives.ReadInt32LittleEndian(row[(at+1)..])*2;
++            }else{
++                // MemoryPack の文字列。-1 は NULL、0 は空、負は UTF-8 の長さを反転した値の後に文字数
++                var header=BinaryPrimitives.ReadInt32LittleEndian(row[at..]);
++                if(header is 0 or -1){
++                    at+=4;
++                }else if(header<0){
++                    at+=8+~header;
++                }else{
++                    at+=4+header*2;
++                }
++            }
++        }
++        starts[this.lengths.Length]=at;
++        if(at!=row.Length){throw new System.IO.InvalidDataException("The row columns could not be located.");}
++    }
++    internal int OffsetOf(int column)=>this.offsets![column];
++    internal int LengthOf(int column)=>this.lengths[column];
++}
++
++/// <summary>試作。1つの更新で変える列の組。生成コードが静的な値として1つ持つことを想定する。</summary>
++public sealed class UpdatedColumns{
++    private readonly ConcurrentDictionary<ulong,UpdatedColumns> unions;
++    public RowColumns Row{get;}
++    public ulong Mask{get;}
++    /// <summary>場所の決まった行で、残す場所。隣り合う列は1つにまとめる。</summary>
++    internal (int At,int Length)[] Ranges{get;}
++    internal int RangeBytes{get;}
++    public UpdatedColumns(RowColumns row,params string[] columns):this(row,columns.Aggregate(0UL,(mask,name)=>{
++        var index=row.Names.ToList().IndexOf(name);
++        if(index<0){throw new ArgumentException(name);}
++        return mask|1UL<<index;
++    }),new()){}
++    private UpdatedColumns(RowColumns row,ulong mask,ConcurrentDictionary<ulong,UpdatedColumns> unions){
++        this.Row=row;this.Mask=mask;this.unions=unions;this.Ranges=[];
++        if(row.IsFixed){
++            var ranges=new List<(int At,int Length)>();
++            foreach(var column in Enumerable.Range(0,row.Count).Where(index=>(mask>>index&1)!=0).OrderBy(row.OffsetOf)){
++                var at=row.OffsetOf(column);
++                if(ranges.Count!=0&&ranges[^1].At+ranges[^1].Length==at){ranges[^1]=(ranges[^1].At,ranges[^1].Length+row.LengthOf(column));}
++                else{ranges.Add((at,row.LengthOf(column)));}
++            }
++            this.Ranges=ranges.ToArray();
++            this.RangeBytes=ranges.Sum(static range=>range.Length);
++        }
++    }
++    /// <summary>同じ取引で、同じ行の違う列を更新した。</summary>
++    internal UpdatedColumns Union(UpdatedColumns other){
++        var mask=this.Mask|other.Mask;
++        if(mask==this.Mask){return this;}
++        if(mask==other.Mask){return other;}
++        return this.unions.GetOrAdd(mask,static(all,self)=>new(self.Row,all,self.unions),this);
++    }
++}
+diff --git a/Seamless/Transactions/Collections/VersionedTransactionalTable.cs b/Seamless/Transactions/Collections/VersionedTransactionalTable.cs
+index ba40f160..28490c31 100644
+--- a/Seamless/Transactions/Collections/VersionedTransactionalTable.cs
++++ b/Seamless/Transactions/Collections/VersionedTransactionalTable.cs
+@@ -99,18 +99,18 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
+         }
+         var length=0;if(!deleted){length=this.rowCodec.GetEncodedLength(row);}return this.data.EstimateAppendBytes(this.keyCodec.GetEncodedLength(key),length);
+     }
+-    private void Append(HistoryStore access,TKey key,TRecord row,long version,bool deleted){
++    private void Append(HistoryStore access,TKey key,TRecord row,long version,bool deleted,UpdatedColumns? columns=null){
+         // Auto はすき間も書くので、書く直前にもそろえる
+         key=this.Normalize(key);
+         if(!deleted&&this.encoding!=VersionedRecordEncoding.RecordGraphV1){row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);}
+         if(this.encoding==VersionedRecordEncoding.Auto){
+             var keyBytes=global::Seamless.Collections.Serializers.Auto<TKey>.Serialize(ref key);
+             if(deleted){access.AppendCommittedVersion(keyBytes,[],version,true);}
+-            else{var rowBytes=global::Seamless.Collections.Serializers.Auto<TRecord>.Serialize(ref row);access.AppendCommittedVersion(keyBytes,rowBytes,version,false);}return;
++            else{var rowBytes=global::Seamless.Collections.Serializers.Auto<TRecord>.Serialize(ref row);access.AppendCommittedVersion(keyBytes,rowBytes,version,false,columns);}return;
+         }
+         using var encodedKey=this.resources.Encode(key);
+         if(deleted){access.AppendCommittedVersion(encodedKey.Memory.Span,[],version,true);}
+-        else{using var encodedRow=this.resources.Encode(row);access.AppendCommittedVersion(encodedKey.Memory.Span,encodedRow.Memory.Span,version,false);}
++        else{using var encodedRow=this.resources.Encode(row);access.AppendCommittedVersion(encodedKey.Memory.Span,encodedRow.Memory.Span,version,false,columns);}
+     }
+ 
+     private sealed partial class Changes:ITableChanges<TKey,TRecord>,IVersionedTransactionChanges{
+@@ -143,10 +143,16 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
+                 visit(pair.Key,this.ReadBase(pair.Key,encoded.Memory.Span),(!pair.Value.Deleted,pair.Value.Record));
+             }
+         }
+-        public void Set(TKey key,TRecord row){
++        public void Set(TKey key,TRecord row)=>this.Set(key,row,null);
++        public void Set(TKey key,TRecord row,UpdatedColumns? columns){
+             this.context.EnsureWritable();key=this.table.Normalize(key);row=global::Seamless.Collections.StoredValue<TRecord>.NormalizeStruct(row);if(!this.table.resources.Codecs.GetEqualityComparer<TKey>().Equals(key,this.table.keyOf(row))){throw new ArgumentException("Record key does not match the indexer key.",nameof(row));}
+             using var encoded=this.table.resources.Encode(key);this.context.ObserveWrite(this.table,encoded.Memory.Span);
+-            this.changes.Set(this.table.keyCodec.Decode(encoded.Memory.Span),new(false,this.table.Clone(row)));
++            this.changes.Set(this.table.keyCodec.Decode(encoded.Memory.Span),new(false,this.table.Clone(row),this.Combine(key,columns)));
++        }
++        /// <summary>同じ取引の前の更新と、列を合わせる。前に列の分からない書き込みがあれば、分からないままにする。</summary>
++        private UpdatedColumns? Combine(TKey key,UpdatedColumns? columns){
++            if(columns is null||this.changes.IsEmpty||!this.changes.TryGetValue(key,out var own)){return columns;}
++            if(own.Columns is null){return null;}return own.Columns.Union(columns);
+         }
+         public bool Add(TRecord row){this.context.EnsureWritable();var key=this.table.keyOf(row);if(this.Read(key).Found){return false;}this.Set(key,row);return true;}
+         public bool Remove(TKey key){
+@@ -276,7 +282,7 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
+             // 借りた場所を返してから、行を足す
+             prepared.Capacity.Dispose();
+             foreach(var pair in this.changes.Enumerate()){
+-                this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted);
++                this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted,pair.Value.Columns);
+             }
+             prepared.History.Retain();
+         }
