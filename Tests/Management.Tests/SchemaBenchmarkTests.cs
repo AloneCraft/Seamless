@@ -224,6 +224,65 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         Assert.Contains(result.Result.Diagnostics,item=>item.Code=="SDB015"&&item.Severity=="Error");
     }
     [Fact]
+    public void TableViewsKeepRepeatedRowsAcrossOperators(){
+        const string source="""
+            using System.Collections.Generic;
+            using System.Linq;
+            using Seamless.Database;
+            namespace Repeated{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public static class Fixture{
+                    public static void Seed(Db db){
+                        db.Child.Insert(new(new(1),7));
+                        db.Child.Insert(new(new(2),7));
+                        db.Parent.Insert(new(new(7),20));
+                    }
+                    private static int Offset=>1;
+                    public readonly record struct Reading(int Value);
+                    extension(Db.IReader q){
+                        public IEnumerable<Reading> PrivateView=>q.Child.Select(c=>new Reading(c.Owner+Offset));
+                        public IEnumerable<Reading> Filtered=>q.Child.Where(c=>c.Owner==7).Select(c=>new Reading(c.Owner));
+                        public IEnumerable<Reading> Joined=>q.Child.Join(q.Parent,c=>c.Owner,p=>p.Id,(c,p)=>new Reading(p.Value));
+                        public IEnumerable<Reading> Left=>q.Child.LeftJoin(q.Parent,c=>c.Owner,p=>p.Id,(c,p)=>new Reading(p.Value));
+                        public IEnumerable<Reading> Right=>q.Parent.RightJoin(q.Child,p=>p.Id,c=>c.Owner,(p,c)=>new Reading(p.Value));
+                        public IEnumerable<Reading> Many=>q.Child.SelectMany(c=>q.Parent,(c,p)=>new Reading(p.Value));
+                        public IEnumerable<Reading> Grouped=>q.Child.GroupBy(c=>c.Owner).Select(g=>new Reading(g.Count()));
+                        public IEnumerable<Reading> Unique=>q.Child.Select(c=>new Reading(c.Owner)).Distinct();
+                    }
+                }
+            }
+            namespace Repeated.Tables{
+                public partial struct Parent{[Key]public partial int Id{get;}public partial int Value{get;}}
+                public partial struct Child{[Key]public partial int Id{get;}public partial int Owner{get;}}
+            }
+            """;
+        using var compiled=new RuntimeCompiler().Compile(new("1",[new("Repeated.cs",source)],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(d=>d.Severity=="Error")));
+        Assert.Contains(compiled.Result.Diagnostics,d=>d.Code=="FLINQ011"&&d.Severity=="Info"&&d.Message.Contains("PrivateView")&&d.Message.Contains("Offset"));
+        var context=new AssemblyLoadContext("Repeated_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType("Repeated.Db")!,BenchmarkOptions())!;
+            CompiledFixtureCall.Invoke(assembly.GetType("Repeated.Fixture")!.GetMethod("Seed")!,null,[db]);
+            void Check(string name,params int[] expected){
+                using var result=Assert.Single(db.Queries,q=>q.Name==name).Execute(db);
+                var route=result.Value!.GetType();
+                if(name!="PrivateView"){Assert.True(route.IsGenericType&&route.GetGenericTypeDefinition().FullName=="Seamless.Linq.ValueEnumerable`2",$"{name}: {route}");}
+                var rows=((System.Collections.IEnumerable)result.Value).Cast<object>();
+                Assert.Equal(expected,rows.Select(row=>(int)CompiledFixtureCall.GetValue(row.GetType().GetProperty("Value")!,row)!));
+            }
+            Check("PrivateView",8,8);
+            Check("Filtered",7,7);
+            Check("Joined",20,20);
+            Check("Left",20,20);
+            Check("Right",20,20);
+            Check("Many",20,20);
+            Check("Grouped",2);
+            Check("Unique",7);
+        }finally{context.Unload();}
+    }
+    [Fact]
     public void OnlyKeyPreservingNaturalJoinCanSkipDeduplication(){
         const string source="""
             using Seamless.Database;
@@ -332,6 +391,11 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
                     long opened=0;
                     using(var result=query.Execute(db)){
                         if(diagnose){opened=System.Diagnostics.Stopwatch.GetTimestamp();}
+                        if(round==0){
+                            var route=result.Value!.GetType();
+                            output.WriteLine($"Route {name} {query.Name} {route.FullName}");
+                            Assert.True(route.IsGenericType&&route.GetGenericTypeDefinition().FullName=="Seamless.Linq.ValueEnumerable`2",$"{name}.{query.Name}: {route}");
+                        }
                         rows=((System.Collections.IEnumerable)result.Value!).Cast<object>().ToArray();
                     }
                     var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;

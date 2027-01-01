@@ -296,6 +296,11 @@
       "forkPoint": "25abec9d76c9540dea07e99b1f937e185b5998c6",
       "purpose": "管理画面への要望メモを整理して仕様を聞き取る"
     },
+    "表のビューで元の行演算を保つ": {
+      "parent": "main",
+      "forkPoint": "a3fa0cbdf",
+      "purpose": "表のビューを取り込むときも元の行演算を保ち、結合の実行経路を検証する"
+    },
     "作り方の選択と取り込みの出し分け": {
       "parent": "main",
       "forkPoint": "c0af15dca",

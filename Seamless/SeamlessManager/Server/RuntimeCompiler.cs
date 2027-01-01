@@ -262,7 +262,7 @@ public sealed partial class RuntimeCompiler{
             resources=[exportSource.AsResource()];
         }
         var emit=output.Emit(pe,manifestResources:resources);
-        var diagnostics=schemaDiagnostics.Concat(linqDiagnostics).Concat(emit.Diagnostics).Where(item=>item.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning).Distinct().Select(SourceEditor.ToDiagnostic).Select(item=>{if(item.Code is "FLINQ002" or "CS8785"){return item with{Severity="Error"};}return item;}).ToArray();
+        var diagnostics=schemaDiagnostics.Concat(linqDiagnostics).Concat(emit.Diagnostics).Where(item=>item.Severity is DiagnosticSeverity.Error or DiagnosticSeverity.Warning||item.Id=="FLINQ011").Distinct().Select(SourceEditor.ToDiagnostic).Select(item=>{if(item.Code is "FLINQ002" or "CS8785"){return item with{Severity="Error"};}return item;}).ToArray();
         if(!emit.Success||diagnostics.Any(item=>item.Severity=="Error")){return new([],new(hash,"",diagnostics,[]));}
         var bytes=pe.ToArray();var artifactHash=Convert.ToHexString(SHA256.HashData(bytes));QueryAuditMetadata? audit=null;if(auditEntry is not null){audit=QueryAuditMetadataBuilder.Create(auditEntry,schemaCompilation,bytes,hash,artifactHash);}pe.Position=0;return new(bytes,new(hash,artifactHash,diagnostics,ExecutionPlanDocument.Read(pe))){AuditMetadata=audit};
     }

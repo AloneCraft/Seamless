@@ -7,6 +7,8 @@ namespace Seamless.FLinq.Generator;
 
 [Generator]
 public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
+    private static readonly DiagnosticDescriptor ViewInliningSkipped=new("FLINQ011","ビューまたは関数の本体を取り込めません",
+        "{0} の最適化を見送りました。{1}","Seamless.FLinq",DiagnosticSeverity.Info,true);
     private static readonly DiagnosticDescriptor NavigationOutsideQuery=new("FLINQ010","外部キーの読み取り元を特定できません",
         "{0}","Seamless.FLinq",DiagnosticSeverity.Error,true);
     private static void CheckNavigation(SourceProductionContext context,Compilation analysis,Compilation input,bool enabled,int level){
@@ -214,7 +216,7 @@ public sealed partial class FLinqIncrementalGenerator:IIncrementalGenerator {
                     if(!構文木.FilePath.EndsWith(".Queries.g.cs",StringComparison.Ordinal)){continue;}
                     foreach(var 宣言 in 構文木.GetRoot(生成コンテキスト.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>()){
                         var (対象の宣言,モデル)=KeepOneQuery(宣言,解析結果,生成コンテキスト.CancellationToken);
-                        var 入力元=BuildStandaloneView(対象の宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース,入力.Right.Right);
+                        var 入力元=BuildStandaloneView(対象の宣言,モデル,生成コンテキスト.CancellationToken,out var 校正ソース,入力.Right.Right,生成コンテキスト);
                         if(入力元 is not null){生成コンテキスト.AddSource("StandaloneView"+位置+++".g.cs",SourceText.From(入力元,Encoding.UTF8));}
                         if(校正ソース is not null){校正ソース一覧.Add(校正ソース);}
                     }
