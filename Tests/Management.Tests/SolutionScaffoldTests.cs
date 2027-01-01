@@ -74,6 +74,30 @@ public sealed class SolutionScaffoldTests:IDisposable{
         await removing;
         Assert.False(Directory.Exists(work));
     }
+    /// <summary>VS Code などが空になった作業用のフォルダーをつかんでいても、終わった作成を失敗にしない。</summary>
+    [Fact]
+    public async Task AHeldEmptyWorkFolderDoesNotFailTheCreation(){
+        var work=Directory.CreateDirectory(Path.Combine(this.Folder("HeldEmpty"),".seamless")).FullName;
+        if(!OperatingSystem.IsWindows()){
+            SolutionScaffold.RemoveEmptyWork(work);
+            Assert.False(Directory.Exists(work));
+            return;
+        }
+        // 実行中のプログラムの作業フォルダーは、Windows では消せない。
+        using var holder=System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe","/c pause"){
+            WorkingDirectory=work,RedirectStandardInput=true,RedirectStandardOutput=true,UseShellExecute=false,CreateNoWindow=true})!;
+        try{
+            // 子が作業フォルダーをつかむのは起動の途中。何か表示するまでは、まだ消せることがある。
+            Assert.NotEqual(0,await holder.StandardOutput.ReadAsync(new char[1]));
+            SolutionScaffold.RemoveEmptyWork(work);
+            Assert.True(Directory.Exists(work));
+        }finally{
+            holder.Kill(true);
+            await holder.WaitForExitAsync();
+        }
+        SolutionScaffold.RemoveEmptyWork(work);
+        Assert.False(Directory.Exists(work));
+    }
     /// <summary>Visual Studio は、作ったファイルを利用者の書き方へ整え直す。整え直しただけの空の構成へは取り込める。</summary>
     [Theory]
     [InlineData("namespace Shop.Schema;\npublic sealed partial class ApplicationDatabase(Seamless.Database.DatabaseContainerOptions options):Seamless.Database.DatabaseContainer(options);",true)]

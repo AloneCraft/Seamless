@@ -39,7 +39,15 @@ internal static partial class SolutionScaffold{
             Place(staging.DirectoryPath,folder,state.SolutionName,name);
             return name;
         }finally{
-            if(createdWork&&Directory.Exists(work)&&!Directory.EnumerateFileSystemEntries(work).Any()){Directory.Delete(work);}
+            if(createdWork){RemoveEmptyWork(work);}
+        }
+    }
+    /// <summary>IDE などが作業用のフォルダーをつかんでいて消せなくても、空のフォルダーが残るだけなので、作った結果は変えない。</summary>
+    internal static void RemoveEmptyWork(string work){
+        try{
+            if(Directory.Exists(work)&&!Directory.EnumerateFileSystemEntries(work).Any()){Directory.Delete(work);}
+        }catch(Exception error)when(error is IOException or UnauthorizedAccessException){
+            System.Diagnostics.Trace.TraceWarning("作業用のフォルダーを片付けられませんでした: "+work+" "+error.Message);
         }
     }
     private static void Place(string staging,string folder,string solutionName,string name){

@@ -330,4 +330,7 @@ nav .枝.列 .列型{margin-inline-start:auto;text-align:right;white-space:nowra
 nav .枝.列:focus-visible{outline:1px solid var(--強調);outline-offset:-1px}
 nav .枝.列 .結果型{margin-inline-start:auto;text-align:right}
 nav .名前編集{flex:1;width:100%;min-width:40px;padding:1px 3px}
+/* 入力欄が行からはみ出すと、欄ごと省略記号に置き換わる。編集中の行は残りの幅に収める。 */
+nav button:has(>.名前編集){display:flex;align-items:center;gap:4px;text-overflow:clip}
+nav button:has(>.名前編集) .アイコン{flex:none}
 nav .列名[hidden],nav .列型[hidden]{display:none}

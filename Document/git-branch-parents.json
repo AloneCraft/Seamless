@@ -300,6 +300,11 @@
       "parent": "main",
       "forkPoint": "c0af15dca",
       "purpose": "「＋」で作り方を先に選び、取り込めない DB では取り込みを出さず、VS の重複ボタンを消す"
+    },
+    "作り終えた後に左の一覧を出し直す": {
+      "parent": "main",
+      "forkPoint": "380e50006",
+      "purpose": "管理画面の実画面確認で見つけた不具合を直す。DB 作成後に左の一覧が案内のまま残る、片付けの失敗で作成が失敗になる、名前の入力欄が見えない、列の名前の変更で集計や Client の参照が直らない、StoredProcedure を返す手続きの名前を変えられない"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

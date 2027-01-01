@@ -1,4 +1,4 @@
-using Microsoft.CodeAnalysis;
+﻿using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 namespace Seamless.Management.Server;
@@ -69,9 +69,17 @@ internal static partial class SchemaRenames{
         return targets.Any(target=>SymbolEqualityComparer.Default.Equals(target,symbol.OriginalDefinition)||
             symbol.OriginalDefinition.DeclaringSyntaxReferences.Any(reference=>target.DeclaringSyntaxReferences.Any(item=>item.SyntaxTree==reference.SyntaxTree&&item.Span==reference.Span)));
     }
-    private static CSharpCompilation Project(string name,CSharpCompilation schema,IEnumerable<SyntaxTree> trees)=>CSharpCompilation.Create(name,trees,
-        schema.References.Append(schema.ToMetadataReference()).Append(MetadataReference.CreateFromFile(typeof(ApplicationServer<>).Assembly.Location)),
-        new(OutputKind.DynamicallyLinkedLibrary,allowUnsafe:true,nullableContextOptions:NullableContextOptions.Enable));
+    private static CSharpCompilation Project(string name,CSharpCompilation schema,IEnumerable<SyntaxTree> trees){
+        var compilation=CSharpCompilation.Create(name,trees,
+            schema.References.Append(schema.ToMetadataReference()).Append(MetadataReference.CreateFromFile(typeof(ApplicationServer<>).Assembly.Location))
+                .Append(MetadataReference.CreateFromFile(typeof(Seamless.Database.Client.NativeQueryClient).Assembly.Location)),
+            new(OutputKind.DynamicallyLinkedLibrary,allowUnsafe:true,nullableContextOptions:NullableContextOptions.Enable));
+        // クライアントの型はビルド時に生成される。解析でも生成しないと、その戻り値を通した参照を直せない。
+        GeneratorDriver driver=CSharpGeneratorDriver.Create([new global::Seamless.Database.Generator.DatabaseNativeClientGenerator().AsSourceGenerator()],
+            parseOptions:(CSharpParseOptions)schema.SyntaxTrees.First().Options);
+        driver.RunGeneratorsAndUpdateCompilation(compilation,out var generated,out _);
+        return (CSharpCompilation)generated;
+    }
     private static SourceFile[] ReadSources(string schemaDirectory,string folder,IReadOnlyDictionary<string,string> documents){
         if(!Directory.Exists(folder)){return [];}
         var options=new EnumerationOptions{RecurseSubdirectories=true,AttributesToSkip=FileAttributes.ReparsePoint};

@@ -118,9 +118,13 @@ class SeamlessDbExplorerView {
         }
         await this.bridge?.receive(message);
     }
-    /** 状態が変わったので、一覧を読み直させる。 */
+    /** 状態が変わったので、一覧を読み直させる。案内を出している間は、この場所に作られたかもしれないので出し直す。 */
     refresh() {
-        this.view?.webview.postMessage({ type: 'refresh' });
+        if (this.bridge) {
+            this.view.webview.postMessage({ type: 'refresh' });
+        } else {
+            this.render();
+        }
     }
     /** 保存したソースが出している場所のものなら、DB との違いを調べ直させる。 */
     sourceSaved(file) {
