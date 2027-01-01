@@ -239,7 +239,7 @@ test('名前を変えて作るときは、フォルダーを閉じた後でフ�
     };
     const connect = async (root, use) => use({ request: async (method, params) => requests.push([root, method, params]) });
     const then = { view: '取り込み', args: { 元: { server: 'localhost', database: 'AdventureWorks2016', password: '秘密' } } };
-    assert.equal(await createHere(vscode, state, connect, from, { name: 'AdventureWorks2016', sample: false, rename: true, then }), 'reopening');
+    assert.equal(await createHere(vscode, state, connect, from, { name: 'AdventureWorks2016', sample: 'none', rename: true, then }), 'reopening');
     assert.deepEqual(executed, [['workbench.action.closeFolder']]);
     assert.ok(!JSON.stringify(stored).includes('秘密'), 'パスワードを保存しました。');
 
@@ -250,7 +250,7 @@ test('名前を変えて作るときは、フォルダーを閉じた後でフ�
     const to = path.join(base, 'AdventureWorks2016');
     assert.deepEqual(fs.readdirSync(to).sort(), ['AdventureWorks2016.slnLaunch', 'AdventureWorks2016.slnx']);
     assert.ok(!fs.existsSync(from));
-    assert.deepEqual(requests, [[to, 'createSolution', { name: 'AdventureWorks2016', sample: false }]]);
+    assert.deepEqual(requests, [[to, 'createSolution', { name: 'AdventureWorks2016', sample: 'none' }]]);
     assert.equal(executed.at(-1)[0], 'vscode.openFolder');
 
     vscode.workspace.workspaceFolders = [{ uri: { fsPath: to } }];
@@ -264,8 +264,8 @@ test('名前を変えないときは、その場で作る', async () => {
     const { createHere } = require('./newSolution');
     const requests = [];
     const connect = async (root, use) => use({ request: async (method, params) => requests.push([root, method, params]) });
-    assert.equal(await createHere({}, {}, connect, 'G:\\Shop', { name: 'Shop', sample: true, rename: false }), 'created');
-    assert.deepEqual(requests, [['G:\\Shop', 'createSolution', { name: 'Shop', sample: true }]]);
+    assert.equal(await createHere({}, {}, connect, 'G:\\Shop', { name: 'Shop', sample: 'item', rename: false }), 'created');
+    assert.deepEqual(requests, [['G:\\Shop', 'createSolution', { name: 'Shop', sample: 'item' }]]);
 });
 
 test('開いた直後に、空の場所なら画面を1回出し、関係のない場所では出さない', async context => {

@@ -24,7 +24,7 @@ public static partial class Program{
             return new SqlSyntaxError(offset,offset==text.Length?0:char.IsSurrogatePair(text,offset)?2:1,error.Line,error.Column,error.Message);
         }).ToArray();
     }
-    private sealed record IdeCreateRequest(string Name,bool Sample);
+    private sealed record IdeCreateRequest(string Name,string Sample);
     private sealed record IdeSourceLocationRequest(string ObjectId,string? Column=null,Dictionary<string,string>? Documents=null);
     /// <summary>VS Code拡張から共通.NET管理基盤(ManagementClient/LocalServerConnection)を呼ぶための薄いstdio JSON-Lines窓口。</summary>
     private static async Task<int> RunIdeBridgeAsync(string[] args){

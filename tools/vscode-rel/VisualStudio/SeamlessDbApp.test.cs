@@ -38,7 +38,7 @@ internal static class SeamlessDbAppTests{
         public void StartDevelopment(){}
         public void NewSolution(){}
         internal string Created;
-        public void CreateHere(string name,bool sample,bool rename,JObject then)=>this.Created=name+"|"+sample+"|"+rename+"|"+then.Value<string>("view");
+        public void CreateHere(string name,string sample,bool rename,JObject then)=>this.Created=name+"|"+sample+"|"+rename+"|"+then.Value<string>("view");
     }
     internal static void Run(){
         var root=Path.Combine(Path.GetTempPath(),"seamless-app-"+Guid.NewGuid().ToString("N"));
@@ -160,8 +160,8 @@ internal static class SeamlessDbAppTests{
         Check(!(await Host("{type:'host',id:7,action:'openEverything'}")).Value<bool>("ok"),"知らない操作を受け入れました。");
         await Host("{type:'host',id:12,action:'remember',params:{name:'関係のある表だけ',value:true}}");
         Check((await Host("{type:'host',id:13,action:'recall'}"))["result"].Value<bool>("関係のある表だけ"),"画面の切り替えを覚えていません。");
-        var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:false,rename:true,then:{view:'取り込み'}}}");
-        Check(made.Value<string>("result")=="reopening"&&host.Created=="A|False|True|取り込み","作る操作を渡せません。");
+        var made=await Host("{type:'host',id:9,action:'createHere',params:{name:'A',sample:'edgecase',rename:true,then:{view:'取り込み'}}}");
+        Check(made.Value<string>("result")=="reopening"&&host.Created=="A|edgecase|True|取り込み","作る操作を渡せません。");
         Console.WriteLine("PASS: page protocol, cancellation, registered connections and files");
     }
     // エラーの窓を画面の外に出し、文・ボタン・押した結果を確かめる。

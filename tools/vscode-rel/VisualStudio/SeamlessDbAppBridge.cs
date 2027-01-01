@@ -33,7 +33,7 @@ internal interface ISeamlessDbHost{
     void Remember(string name,JToken value);
     void NewSolution();
     /// <summary>開いている場所に作る。閉じて開き直すので、返事を待たない。then は開き直した後に出す画面。</summary>
-    void CreateHere(string name,bool sample,bool rename,JObject then);
+    void CreateHere(string name,string sample,bool rename,JObject then);
 }
 
 /// <summary>画面1枚の受け渡し。長い処理は別の橋渡しで動かし、ほかの操作を待たせない。VS Code の appPanel.js と同じ約束に従う。</summary>
@@ -232,7 +232,7 @@ internal sealed class SeamlessDbAppBridge:IDisposable{
                 this.host.NewSolution();
                 return true;
             case "createHere":
-                this.host.CreateHere(Text("name"),parameters.Value<bool>("sample"),parameters.Value<bool>("rename"),parameters["then"] as JObject??new JObject());
+                this.host.CreateHere(Text("name"),Text("sample"),parameters.Value<bool>("rename"),parameters["then"] as JObject??new JObject());
                 return "reopening";
             case "openGeneration":
                 this.host.ShowInFolder(Path.Combine(this.solutionRoot,"generations",parameters.Value<int>("generation").ToString(System.Globalization.CultureInfo.InvariantCulture)));

@@ -379,12 +379,12 @@ public sealed class SeamlessDbToolWindow:ToolWindowPane,ISeamlessDbHost{
         var file=Path.Combine(ExtensionFolder,"server-path.txt");
         return File.Exists(file)?File.ReadAllText(file).Trim():"";
     }
-    void ISeamlessDbHost.CreateHere(string name,bool sample,bool rename,JObject then){
+    void ISeamlessDbHost.CreateHere(string name,string sample,bool rename,JObject then){
         var folder=this.root;
         ThreadHelper.JoinableTaskFactory.RunAsync(()=>this.CreateHereAsync(folder,name,sample,rename,then)).FileAndForget("seamlessdb/create");
     }
     // 開いたままでは名前もソリューションの中身も変えられないので、閉じてから作り、開き直す。
-    private async Task CreateHereAsync(string folder,string name,bool sample,bool rename,JObject then){
+    private async Task CreateHereAsync(string folder,string name,string sample,bool rename,JObject then){
         await ThreadHelper.JoinableTaskFactory.SwitchToMainThreadAsync();
         // 画面への返事を送り終えてから、画面を片付ける。
         await Task.Yield();
