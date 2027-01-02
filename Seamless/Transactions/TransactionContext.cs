@@ -15,6 +15,7 @@ public sealed partial class TransactionContext{
     internal TransactionContext(Guid id,bool readOnly){this.Id=id;this.IsReadOnly=readOnly;}
     public Guid Id{get;}
     public bool IsReadOnly{get;}
+    internal bool HoldsStableRead{get;init;}
     internal IReadOnlyDictionary<ITransactionParticipant,bool>? TableAccess{get;init;}
     internal bool CanWriteTable(ITransactionParticipant participant)=>this.TableAccess is null||this.TableAccess.TryGetValue(participant,out var write)&&write;
     internal void CheckTableAccess(ITransactionParticipant participant,bool write){

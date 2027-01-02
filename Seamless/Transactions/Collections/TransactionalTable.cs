@@ -96,6 +96,24 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
         private readonly TransactionChangeSet<TKey,TRecord> stored;
         private bool disposed;
         private TransactionChangeSet<TKey,TRecord> changes{get{ObjectDisposedException.ThrowIf(this.disposed,this);return this.stored;}}
+        // 取引の読取権がある間だけ、直前に復元した値を1件保持する。比較に利用者の Equals を呼ばない。
+        private sealed class LastRead{
+            private TKey key=default!;
+            internal TRecord Row=default!;
+            private bool valid;
+            private static ReadOnlySpan<byte> Bytes(ref TKey value)=>
+                global::System.Runtime.InteropServices.MemoryMarshal.CreateReadOnlySpan(ref global::System.Runtime.CompilerServices.Unsafe.As<TKey,byte>(ref value),global::System.Runtime.CompilerServices.Unsafe.SizeOf<TKey>());
+            internal bool Matches(ref TKey value)=>this.valid&&Bytes(ref this.key).SequenceEqual(Bytes(ref value));
+            internal void Save(TKey value,TRecord row){
+                this.key=value;
+                this.Row=row;
+                this.valid=true;
+            }
+        }
+        private LastRead? lastRead;
+        private static readonly bool SmallValues=!global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TKey>()
+            &&!global::System.Runtime.CompilerServices.RuntimeHelpers.IsReferenceOrContainsReferences<TRecord>()
+            &&global::System.Runtime.CompilerServices.Unsafe.SizeOf<TKey>()<=32&&global::System.Runtime.CompilerServices.Unsafe.SizeOf<TRecord>()<=128;
         private readonly ResourceReservation walMemory;
         public Changes(TransactionalTable<TKey,TRecord> table,TransactionContext? context=null):this(table,context,new(table.resources,table.memoryLimit)){}
         private Changes(TransactionalTable<TKey,TRecord> table,TransactionContext? context,TransactionChangeSet<TKey,TRecord> stored){this.table=table;this.context=context;this.stored=stored;this.walMemory=table.resources.Budget.ReserveMemory(0);}
@@ -119,6 +137,13 @@ public sealed class TransactionalTable<TKey,TRecord>:IContextualTransactionParti
             this.context?.ThrowIfUnavailable();
             if(this.changes.TryGetNormalized(key,out var change)){
                 if(change.Deleted){return(false,default!);}return(true,this.table.Snapshot(change.Record));
+            }
+            if(SmallValues&&this.table.joinWorkload is not null&&this.context is{HoldsStableRead:true,Domain:null}&&this.changes.IsEmpty&&this.table.CanReturnDetachedBaseRows){
+                var last=this.lastRead??=new();
+                if(last.Matches(ref key)){return(true,last.Row);}
+                var found=this.table.read(key);
+                if(found.Found){last.Save(key,found.Row);}
+                return found;
             }
             var current=this.table.read(key);
             // Canonical 基表の読み取りは、点照合でも呼び出し元が所有する行を復号する。

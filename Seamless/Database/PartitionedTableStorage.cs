@@ -157,8 +157,8 @@ internal sealed class PartitionedTableStorage<TKey,TRecord,TStrategy>(RowTable<T
                 ObjectDisposedException.ThrowIf(table.IsDisposed,table);
                 key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
                 // キーの寿命はこの探索だけ。長いキーは従来と同じ長さの配列に書く。
-                var bytes=StoreSerializer<TKey>.Serialize(key,stackalloc byte[128]);
-                return table.TryGetNormalized(use,ref key,bytes,out record!);
+                var bytes=StoreSerializer<TKey>.EncodeLookup(key,stackalloc byte[128],out var hash);
+                return table.TryGetNormalized(use,ref key,bytes,hash,out record!);
             }
             return table.TryGet(use,key,out record!);
         }finally{

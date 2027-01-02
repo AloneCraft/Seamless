@@ -5,6 +5,34 @@ namespace Seamless.Transactions.Tests;
 
 public sealed class TransactionReadOnlyTests{
     [Fact]
+    public async Task RepeatedParentLookupIsLocalToOneReadTransaction(){
+        using var resources=new ExecutionScope();
+        await using var owner=new TransactionCoordinator();
+        var data=new Dictionary<int,(int Id,long Value)>{{1,(1,100)},{2,(2,200)}};
+        var reads=0;
+        var table=new TransactionalTable<int,(int Id,long Value)>(0,1,"parent",resources,1024,
+            key=>{reads++;return(data.TryGetValue(key,out var row),row);},
+            (key,row)=>data[key]=row,key=>data.Remove(key),static row=>row.Id,()=>data.GetEnumerator(),
+            checkWrite:null,detachedBaseRows:true,joinWorkload:()=>null);
+        owner.Register(table);
+        await using(var tx=await owner.BeginReadOnlyAsync()){
+            var rows=table.For(tx);
+            Assert.Equal(100,rows[1].Value);
+            Assert.Equal(100,rows[1].Value);
+            Assert.Equal(1,reads);
+            Assert.False(rows.TryGetValue(9,out _));
+            Assert.Equal(200,rows[2].Value);
+            Assert.Equal(100,rows[1].Value);
+            Assert.Equal(4,reads);
+            await tx.CommitAsync();
+        }
+        data[1]=(1,300);
+        await using var second=await owner.BeginReadOnlyAsync();
+        Assert.Equal(300,table.For(second)[1].Value);
+        Assert.Equal(5,reads);
+        await second.CommitAsync();
+    }
+    [Fact]
     public async Task ReadOnlyEnumerationUsesRowsFromTheCommittedScan(){
         using var resources=new ExecutionScope();
         await using var owner=new TransactionCoordinator();

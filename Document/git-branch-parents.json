@@ -321,6 +321,11 @@
       "forkPoint": "c40dbaa90",
       "purpose": "Persisted の一覧から、末尾を消す Remove() を削除する"
     },
+    "親の検索で同じ処理を繰り返さない": {
+      "parent": "main",
+      "forkPoint": "466ee61b8",
+      "purpose": "親の検索の使用区間、符号化、ハッシュ、復元とアクセス順を調べる"
+    },
     "主キー結合の割り当てを減らし複合キーも校正する": {
       "parent": "main",
       "forkPoint": "c555dbebc",
