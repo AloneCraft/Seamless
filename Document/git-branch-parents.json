@@ -395,6 +395,11 @@
       "parent": "main",
       "forkPoint": "317eee465",
       "purpose": "表を1件ずつ読む作りに変わった後も、64件まとめて読む前提のままだった結合の試験の期待値を直す"
+    },
+    "どの取引も見ていない前の行を捨てる": {
+      "parent": "main",
+      "forkPoint": "b5270769a",
+      "purpose": "版付き方式で、どの取引も見ていない古い行を捨て、更新を重ねたときのメモリを減らす"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
