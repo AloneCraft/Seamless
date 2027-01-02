@@ -133,11 +133,11 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
                 }
             }
         }
-        var payload = this.ReadRecord(dataOffset);
         if(this.keyPolicy is not null){
-            return this.keyPolicy.Equals(this.ExtractKeyBytes(payload),probeKeyBytes);
+            return this.keyPolicy.Equals(this.ExtractKeyBytes(this.ReadRecord(dataOffset)),probeKeyBytes);
         }
-        return ByteRange.Equals(this.ExtractKeyBytes(payload),probeKeyBytes);
+        using var record=this.OpenRecord(dataOffset);
+        return ByteRange.Equals(this.ExtractKeyBytes(record.Bytes),probeKeyBytes);
     }
 
     // キーバイト列からデータオフセットを O(1) で解決する。索引未使用なら false。
@@ -145,14 +145,18 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         this.TryLookupKey(keyBytes,out recordOffset,-1);
 
     internal bool TryLookupKey(ReadOnlySpan<byte> keyBytes,out long recordOffset,long knownOffset) {
-        if(this.keyIndex is null) {
+        // ほかのスレッドが閉じると null になるので、一度だけ読む
+        var keyIndex=this.keyIndex;
+        if(keyIndex is null) {
+            // 閉じた後に「ない」と答えると、読んでいる最中に閉じた全件読みが、欠けた結果を返してしまう
+            this.ThrowIfDisposed();
             recordOffset=-1;
             return false;
         }
         if(this.keyIndexStale) {
             this.RebuildKeyIndex();
         }
-        return this.keyIndex.TryGetOffset(this.HashKey(keyBytes),this,keyBytes,out recordOffset,this.keyPolicy is null?knownOffset:-1);
+        return keyIndex.TryGetOffset(this.HashKey(keyBytes),this,keyBytes,out recordOffset,this.keyPolicy is null?knownOffset:-1);
     }
 
     private ulong HashKey(ReadOnlySpan<byte> key){
@@ -189,12 +193,16 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
     internal sealed override void AddAsIs(T item) {
         this.ThrowIfDisposed();
         var bytes = TSerializer.Serialize(ref item);
-        this.AppendRecord(bytes.ToArray());
+        if(this.keyPolicy is not null) {
+            // キーの決まりが値を書き出すことがあるので、書き出した場所を使い回さない
+            bytes=bytes.ToArray();
+        }
+        this.AppendRecord(bytes);
     }
 
     internal void AddRawBytes(ReadOnlySpan<byte> item) {
         this.ThrowIfDisposed();
-        this.AppendRecord(item.ToArray());
+        this.AppendRecord(item);
     }
 
     //    public override void Add(scoped ReadOnlySpan<byte> item) {
@@ -207,19 +215,22 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         if(this.Count<2)
             return;
 
-        this.SortBySerializedBits();
-
         var writeIndex = 1L;
-        var previousOffset = this.ReadIndexUnchecked(0);
-        for(var readIndex = 1L;readIndex<this.Count;readIndex++) {
-            var currentOffset = this.ReadIndexUnchecked(readIndex);
-            if(this.CompareData(previousOffset,currentOffset)==0)
-                continue;
-            if(writeIndex!=readIndex) {
-                this.WriteIndexUnchecked(writeIndex,currentOffset);
+        using(var indexes=this.indexAccessor.Open())
+        using(var data=this.dataAccessor.Open()) {
+            this.SortBySerializedBits(indexes,data);
+
+            var previousOffset = this.ReadIndexUnchecked(indexes,0);
+            for(var readIndex = 1L;readIndex<this.Count;readIndex++) {
+                var currentOffset = this.ReadIndexUnchecked(indexes,readIndex);
+                if(this.CompareData(data,previousOffset,currentOffset)==0)
+                    continue;
+                if(writeIndex!=readIndex) {
+                    this.WriteIndexUnchecked(indexes,writeIndex,currentOffset);
+                }
+                previousOffset=currentOffset;
+                writeIndex++;
             }
-            previousOffset=currentOffset;
-            writeIndex++;
         }
 
         // 重複を除くだけなら、索引が指すオフセットのレコードは同じキーのまま残るので索引は有効。
@@ -285,7 +296,7 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         this.indexAccessor.Flush();
         this.dataAccessor.Flush();
     }
-    private void AppendRecord(byte[] bytes) {
+    private void AppendRecord(ReadOnlySpan<byte> bytes) {
         this.EnsureIndexCapacity(this.Count+1);
         var recordOffset = this.DataLength;
         var recordLength = checked(sizeof(int)+(long)bytes.Length);
@@ -371,7 +382,7 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         this.ApplyTuning();
     }
 
-    private void SortBySerializedBits() {
+    private void SortBySerializedBits(PersistedView indexes,PersistedView data) {
         var stack = new Stack<(long Left,long Right)>();
         stack.Push((0,this.Count-1));
 
@@ -383,18 +394,18 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
             while(left<right) {
                 var i = left;
                 var j = right;
-                var pivotOffset = this.ReadIndexUnchecked(left+((right-left)>>1));
+                var pivotOffset = this.ReadIndexUnchecked(indexes,left+((right-left)>>1));
 
                 while(i<=j) {
-                    while(this.CompareData(this.ReadIndexUnchecked(i),pivotOffset)<0) {
+                    while(this.CompareData(data,this.ReadIndexUnchecked(indexes,i),pivotOffset)<0) {
                         i++;
                     }
-                    while(this.CompareData(this.ReadIndexUnchecked(j),pivotOffset)>0) {
+                    while(this.CompareData(data,this.ReadIndexUnchecked(indexes,j),pivotOffset)>0) {
                         j--;
                     }
                     if(i<=j) {
                         if(i!=j) {
-                            this.SwapIndex(i,j);
+                            this.SwapIndex(indexes,i,j);
                         }
                         i++;
                         j--;
@@ -416,26 +427,28 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
         }
     }
 
-    private void SwapIndex(long left,long right) {
-        var leftOffset = this.ReadIndexUnchecked(left);
-        var rightOffset = this.ReadIndexUnchecked(right);
-        this.WriteIndexUnchecked(left,rightOffset);
-        this.WriteIndexUnchecked(right,leftOffset);
+    private void SwapIndex(PersistedView indexes,long left,long right) {
+        var leftOffset = this.ReadIndexUnchecked(indexes,left);
+        var rightOffset = this.ReadIndexUnchecked(indexes,right);
+        this.WriteIndexUnchecked(indexes,left,rightOffset);
+        this.WriteIndexUnchecked(indexes,right,leftOffset);
     }
 
-    private int CompareData(long leftOffset,long rightOffset) {
+    private int CompareData(PersistedView data,long leftOffset,long rightOffset) {
         if(leftOffset==rightOffset)
             return 0;
 
-        var leftLength = this.ReadRecordLength(leftOffset);
-        var rightLength = this.ReadRecordLength(rightOffset);
+        var leftLength = this.ReadRecordLength(data,leftOffset,this.DataLength);
+        var rightLength = this.ReadRecordLength(data,rightOffset,this.DataLength);
         var leftPosition = this.GetRecordPosition(leftOffset)+sizeof(int);
         var rightPosition = this.GetRecordPosition(rightOffset)+sizeof(int);
-        var minimumLength = Math.Min(leftLength,rightLength);
+        if(data.TrySpan(leftPosition,leftLength,out var left)&&data.TrySpan(rightPosition,rightLength,out var right))
+            return left.SequenceCompareTo(right);
 
+        var minimumLength = Math.Min(leftLength,rightLength);
         for(var i = 0;i<minimumLength;i++) {
-            var leftByte = this.dataAccessor.ReadByte(leftPosition+i);
-            var rightByte = this.dataAccessor.ReadByte(rightPosition+i);
+            var leftByte = data.Read<byte>(leftPosition+i);
+            var rightByte = data.Read<byte>(rightPosition+i);
             if(leftByte!=rightByte)
                 return leftByte.CompareTo(rightByte);
         }
@@ -482,11 +495,31 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
     }
 
     private T DeserializeAt(long recordOffset) {
-        var bytes = this.ReadRecord(recordOffset);
-        return TSerializer.Deserialize(bytes);
+        using var record=this.OpenRecord(recordOffset);
+        return TSerializer.Deserialize(record.Bytes);
     }
 
-    // データオフセットのレコード payload(TSerializer が扱うバイト列)を読む。索引 lookup 後の値抽出に使う。
+    /// <summary>1件の中身を押さえて見る。メモリにあれば写さない。離すまで、この一覧を伸ばさない。</summary>
+    private protected PersistedRecord OpenRecord(long recordOffset) {
+        var view=this.dataAccessor.Open();
+        try {
+            var length=this.ReadRecordLength(view,recordOffset,this.DataLength);
+            if(WorkKeyComparison.Counters is{} counters){counters.PayloadBytes+=length;}
+            var position=this.GetRecordPosition(recordOffset)+sizeof(int);
+            if(view.TrySpan(position,length,out var bytes)) {
+                return new(view,bytes);
+            } else {
+                var copied=new byte[length];
+                view.Read(position,copied);
+                return new(view,copied);
+            }
+        } catch {
+            view.Dispose();
+            throw;
+        }
+    }
+
+    // データオフセットのレコード payload(TSerializer が扱うバイト列)を読む。
     protected byte[] ReadRecordPayload(long recordOffset) => this.ReadRecord(recordOffset);
     protected int GetRecordByteLength(long recordOffset)=>this.ReadRecordLength(recordOffset);
 
@@ -645,32 +678,31 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
     }
 
     private byte[] ReadRecord(long recordOffset) {
-        var length = this.ReadRecordLength(recordOffset);
-        if(WorkKeyComparison.Counters is{} counters){counters.PayloadBytes+=length;}
-        var bytes = new byte[length];
-        if(length==0)
-            return bytes;
-        this.dataAccessor.ReadArray(this.GetRecordPosition(recordOffset)+sizeof(int),bytes,0,length);
-        return bytes;
+        using var record=this.OpenRecord(recordOffset);
+        return record.Bytes.ToArray();
     }
 
-    private int ReadRecordLength(long recordOffset) => this.ReadRecordLength(recordOffset,this.DataLength);
+    private int ReadRecordLength(long recordOffset) {
+        using var data=this.dataAccessor.Open();
+        return this.ReadRecordLength(data,recordOffset,this.DataLength);
+    }
 
-    private int ReadRecordLength(long recordOffset,long dataLength) {
+    private int ReadRecordLength(PersistedView data,long recordOffset,long dataLength) {
         if(recordOffset<0||recordOffset>dataLength-sizeof(int))
             throw new InvalidDataException("The managed list record offset is invalid.");
 
-        var length = this.dataAccessor.ReadInt32(this.GetRecordPosition(recordOffset));
+        var length = data.Read<int>(this.GetRecordPosition(recordOffset));
         if(length<0||recordOffset+sizeof(int)+(long)length>dataLength)
             throw new InvalidDataException("The managed list record length is invalid.");
         return length;
     }
 
-    private void WriteRecord(long recordOffset,byte[] bytes) {
+    private void WriteRecord(long recordOffset,ReadOnlySpan<byte> bytes) {
         var position = this.GetRecordPosition(recordOffset);
-        this.dataAccessor.Write(position,bytes.Length);
+        using var data=this.dataAccessor.Open();
+        data.Write(position,bytes.Length);
         if(bytes.Length!=0) {
-            this.dataAccessor.WriteArray(position+sizeof(int),bytes,0,bytes.Length);
+            data.Write(position+sizeof(int),bytes);
         }
     }
 
@@ -694,17 +726,21 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
 
     private long ReadIndexUnchecked(long index) => this.indexAccessor.ReadInt64(this.GetIndexOffset(index));
 
+    private long ReadIndexUnchecked(PersistedView indexes,long index) => indexes.Read<long>(this.GetIndexOffset(index));
+
     private void WriteIndexUnchecked(long index,long recordOffset) {
         this.indexAccessor.Write(this.GetIndexOffset(index),recordOffset);
     }
+    private void WriteIndexUnchecked(PersistedView indexes,long index,long recordOffset) => indexes.Write(this.GetIndexOffset(index),recordOffset);
 
     // 保存(Commit)済みの部分は連続している。保存後に追記した未確定の部分は、強制終了でファイルへ書き戻された順序が歯抜けになりうるので、
     // 最初の未使用エントリまでを数える。それより先の有効に見えるエントリは未確定なので、RollbackTo が保存済みの件数へ戻すときに捨てる。
     // 保存済みの部分に歯抜けがあれば、数えた件数が保存済みの件数より少なくなり、RollbackTo が拒否する。
     private long LoadCount() {
         var count = 0L;
+        using var indexes=this.indexAccessor.Open();
         for(var index = 0L;index<this.Capacity;index++) {
-            var recordOffset = this.ReadIndexUnchecked(index);
+            var recordOffset = this.ReadIndexUnchecked(indexes,index);
             if(recordOffset==UnusedIndex) {
                 break;
             }
@@ -717,11 +753,13 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
 
     private long LoadDataLength() {
         var dataLength = 0L;
+        using var indexes=this.indexAccessor.Open();
+        using var data=this.dataAccessor.Open();
         for(var index = 0L;index<this.Count;index++) {
-            var recordOffset = this.ReadIndexUnchecked(index);
+            var recordOffset = this.ReadIndexUnchecked(indexes,index);
             long recordEnd;
             try {
-                var recordLength = this.ReadRecordLength(recordOffset,this.DataCapacity);
+                var recordLength = this.ReadRecordLength(data,recordOffset,this.DataCapacity);
                 recordEnd=checked(recordOffset+sizeof(int)+(long)recordLength);
             } catch(InvalidDataException) {
                 // 保存後に追記した未確定の記録は、強制終了で壊れうる。壊れた記録から先は未確定として数えない(保存済みの部分なら RollbackTo が拒否する)。
@@ -735,8 +773,17 @@ public class SerializedList<T, TSerializer>:RandomAccessList<T>, IPersistedKeyMa
     }
 
     private void InitializeIndexRange(long startIndex,long endIndexExclusive) {
-        for(var index = startIndex;index<endIndexExclusive;index++) {
-            this.WriteIndexUnchecked(index,UnusedIndex);
+        const int Most=1<<20;
+        using var indexes=this.indexAccessor.Open();
+        for(var index = startIndex;index<endIndexExclusive;index+=Most) {
+            var count=(int)Math.Min(endIndexExclusive-index,Most);
+            if(indexes.TrySpan(this.GetIndexOffset(index),count*sizeof(long),out var unused)) {
+                MemoryMarshal.Cast<byte,long>(unused).Fill(UnusedIndex);
+            } else {
+                for(var at=index;at<index+count;at++) {
+                    this.WriteIndexUnchecked(indexes,at,UnusedIndex);
+                }
+            }
         }
     }
 }
@@ -790,9 +837,8 @@ public sealed class BlittableList<T>:RandomAccessList<T>
     internal override void AddAsIs(T item) {
         this.ThrowIfDisposed();
         this.EnsureCapacity(this.Count+1);
-        this.accessor.Write(this.GetOffset(this.Count),ref item);
+        this.accessor.Write(this.GetOffset(this.Count),ref item,0,this.Count+1);
         this.Count++;
-        this.OnCountChanged();
     }
 
     public override void SetTuning(StorageTuning tuning) {
@@ -809,9 +855,64 @@ public sealed class BlittableList<T>:RandomAccessList<T>
         this.ApplyTuning();
     }
 
-    protected override T GetItem(long index) {
-        this.accessor.Read(this.GetOffset(index),out T value);
-        return value;
+    protected override T GetItem(long index) => this.accessor.Read<T>(this.GetOffset(index));
+
+    public override ReadOnlySpan<T> AsSpan(long start,int length) {
+        this.ThrowIfDisposed();
+        this.ValidateSpanRange(start,length);
+        if(length==0)
+            return ReadOnlySpan<T>.Empty;
+        var items=new T[length];
+        this.CopyTo(start,items);
+        return items;
+    }
+
+    private void CopyTo(long start,Span<T> items) {
+        // バイト数が int に収まる範囲に分ける
+        var most=Math.Max(1,(1<<30)/Unsafe.SizeOf<T>());
+        using var view=this.accessor.Open();
+        while(!items.IsEmpty) {
+            var count=Math.Min(items.Length,most);
+            view.Read(this.GetOffset(start),MemoryMarshal.AsBytes(items[..count]));
+            items=items[count..];
+            start+=count;
+        }
+    }
+
+    /// <summary>列挙が先に読んだ値。足した値は書き換わらないので、件数を戻すまで使える。</summary>
+    private sealed class ReadWindow(T[] items) {
+        internal readonly T[] Items=items;
+        /// <summary>作ったスレッド。列挙を写してほかのスレッドで進めると、そのスレッドは自分の置き場を作る。</summary>
+        internal readonly int Thread=Environment.CurrentManagedThreadId;
+        internal long Start;
+        internal int Count,Rollbacks;
+    }
+    private int rollbacks;
+
+    internal override T ReadNext(long index,ref object? window) {
+        if(this.accessor.InMemory) {
+            return this[index];
+        }
+        this.ThrowIfDisposed();
+        if((ulong)index>=(ulong)this.Count)
+            throw new ArgumentOutOfRangeException(nameof(index));
+        var read=window as ReadWindow;
+        if(read is null||read.Thread!=Environment.CurrentManagedThreadId) {
+            // 1件ごとに押さえると遅いので、4KBまで先に読む
+            read=new(new T[Math.Min(this.Count-index,Math.Max(1,4096/Unsafe.SizeOf<T>()))]);
+            window=read;
+        } else if(read.Rollbacks==this.rollbacks&&(ulong)(index-read.Start)<(ulong)read.Count) {
+            return read.Items[index-read.Start];
+        } else {
+        }
+        // 途中で例外になっても、前の中身を今の番号の値として返さない
+        read.Count=0;
+        var count=(int)Math.Min(this.Count-index,read.Items.Length);
+        this.CopyTo(index,read.Items.AsSpan(0,count));
+        read.Start=index;
+        read.Rollbacks=this.rollbacks;
+        read.Count=count;
+        return read.Items[0];
     }
 
     protected override void OnCountChanged() {
@@ -833,6 +934,7 @@ public sealed class BlittableList<T>:RandomAccessList<T>
         this.ThrowIfDisposed();
         if(state.Count<0||state.Count>this.Count)
             throw new InvalidDataException("The saved state does not match the list file.");
+        this.rollbacks++;
         this.Count=state.Count;
         this.OnCountChanged();
     }
