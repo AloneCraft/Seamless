@@ -223,7 +223,8 @@ public sealed class SqlTransactionSemantics{
         var children=new TableCatalog("Children",table.Columns,new("PK_Children",[new("Id",false)])){
             ForeignKeys=[new("FK_Children_Items","dbo","Items",[("Id","Id")],"CASCADE","NO_ACTION")]
         };
-        var catalog=new DatabaseCatalog("fixture",[new("dbo",[table,copies,archive,children])]);
+        var points=new TableCatalog("Points",table.Columns,new("PK_Points",[new("Id",false)]));
+        var catalog=new DatabaseCatalog("fixture",[new("dbo",[table,copies,archive,children,points])]);
         using(var host=await GatewayDatabaseHost.OpenAsync(directory,compiler,options,[catalog])){
             var engine=new SqlExecutionEngine(host.Databases);
             using var session=new SessionContext(326,"fixture");
@@ -238,6 +239,7 @@ public sealed class SqlTransactionSemantics{
                         public partial Relation<global::{{ns}}.Keys.dbo.Items,global::{{ns}}.Tables.dbo.Items> Items{get;set;}
                         public partial Relation<global::{{ns}}.Keys.dbo.Copies,global::{{ns}}.Tables.dbo.Copies> Copies{get;set;}
                         public partial Relation<global::{{ns}}.Tables.dbo.Archive> Archive{get;set;}
+                        public partial Relation<global::{{ns}}.Keys.dbo.Children,global::{{ns}}.Tables.dbo.Children> Children{get;set;}
                     }
                 }
                 namespace {{ns}}.Procedures{
@@ -250,7 +252,7 @@ public sealed class SqlTransactionSemantics{
                                 }
                             }
                             [Procedure]
-                            public void DeleteChild(int id){db.Children.Delete(new(id));}
+                            public void DeletePoint(int id){db.Points.Delete(new(id));}
                             [Procedure,global::Seamless.FLinq.LinqIntercept(true)]
                             public int AssignBoth(bool fail){
                                 try{
@@ -310,7 +312,7 @@ public sealed class SqlTransactionSemantics{
                 var databaseId=Guid.NewGuid();
                 var schemaId=Guid.NewGuid();
                 var procedures=new Dictionary<string,Guid>(StringComparer.Ordinal){
-                    ["AssignBoth"]=Guid.NewGuid(),["DeleteChild"]=Guid.NewGuid()
+                    ["AssignBoth"]=Guid.NewGuid(),["DeletePoint"]=Guid.NewGuid()
                 };
                 var roleId=Guid.NewGuid();
                 await using var issuer=await global::Management.Tests.OidcDevelopmentIssuer.StartAsync();
@@ -371,9 +373,10 @@ public sealed class SqlTransactionSemantics{
                 Assert.Equal(0,await Count("SELECT COUNT(*) FROM dbo.Archive WHERE Label=N'archived';"));
                 Assert.Equal(1,await Count("SELECT COUNT(*) FROM dbo.Archive WHERE Label=N'kept';"));
                 Assert.Equal(0,await Count("SELECT COUNT(*) FROM dbo.Children;"));
-                await ExecuteSql("INSERT dbo.Children VALUES(1,N'point');");
-                await ExecuteSql("EXEC dbo.DeleteChild @id=1;");
-                Assert.Equal(0,await Count("SELECT COUNT(*) FROM dbo.Children;"));
+                await ExecuteSql("INSERT dbo.Points VALUES(1,N'point'),(2,N'kept');");
+                await ExecuteSql("EXEC dbo.DeletePoint @id=1;");
+                Assert.Equal(0,await Count("SELECT COUNT(*) FROM dbo.Points WHERE Id=1;"));
+                Assert.Equal(1,await Count("SELECT COUNT(*) FROM dbo.Points;"));
                 await ExecuteSql("DELETE dbo.Copies;");
                 await ExecuteSql("INSERT dbo.Items VALUES(2,N'remove');");
 

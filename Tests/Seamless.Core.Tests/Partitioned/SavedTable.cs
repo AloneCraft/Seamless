@@ -1060,9 +1060,12 @@ public sealed partial class SavedTable{
                     var seed=i+round*10;
                     workers[i]=Task.Factory.StartNew(()=>Work(own,seed),TaskCreationOptions.LongRunning);
                 }
-                var end=DateTime.UtcNow.AddSeconds(4);
+                //遅いディスクでも、変更と重なる保存を十分な回数だけ行う
+                var start=DateTime.UtcNow;
+                var end=start.AddSeconds(4);
+                var limit=start.AddMinutes(2);
                 var saves=0;
-                while(DateTime.UtcNow<end&&!Array.Exists(workers,static worker=>worker.IsFaulted)){
+                while((DateTime.UtcNow<end||saves<=5&&DateTime.UtcNow<limit)&&!Array.Exists(workers,static worker=>worker.IsFaulted)){
                     store.Save();
                     saves++;
                     Thread.Sleep(saves%7);
@@ -1281,11 +1284,12 @@ public sealed partial class SavedTable{
         try{
             var random=new Random(1);
             var version=0;
-            for(var round=0;round<8;round++){
+            //遅いディスクでは、止めるまでの間に保存が終わらないことがある。何度か確定するまで、待つ幅を広げて続ける
+            for(var round=0;round<8||version<=3&&round<40;round++){
                 using var child=StartProbe(root,"Any");
                 try{
                     Assert.Equal("ready",await child.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(60)));
-                    await Task.Delay(random.Next(20,700));
+                    await Task.Delay(random.Next(20,700*(1+round/8)));
                     Assert.False(child.HasExited);
                 }finally{
                     child.Kill(true);

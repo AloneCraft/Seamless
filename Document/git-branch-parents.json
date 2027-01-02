@@ -395,6 +395,11 @@
       "parent": "main",
       "forkPoint": "317eee465",
       "purpose": "表を1件ずつ読む作りに変わった後も、64件まとめて読む前提のままだった結合の試験の期待値を直す"
+    },
+    "以前から失敗する試験を直す": {
+      "parent": "main",
+      "forkPoint": "bc94810c6",
+      "purpose": "以前から失敗していた試験の原因を調べ、古い期待値・環境に左右される条件・製品の不具合をそれぞれ直す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
