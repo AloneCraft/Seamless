@@ -405,6 +405,11 @@
       "parent": "main",
       "forkPoint": "b5270769a",
       "purpose": "版付き方式で、どの取引も見ていない古い行を捨て、更新を重ねたときのメモリを減らす"
+    },
+    "古い行の片付けを速くする": {
+      "parent": "main",
+      "forkPoint": "13cc2f2c1",
+      "purpose": "消した行がなければ全件を読まず、あるときも行の中身を写さずに、版付きの表の片付けを短くする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

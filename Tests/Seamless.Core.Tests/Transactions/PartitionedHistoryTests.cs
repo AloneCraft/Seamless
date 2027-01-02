@@ -197,6 +197,64 @@ public sealed partial class PartitionedHistoryTests{
         }
     }
 
+    /// <summary>消す、足し直す、ない行を消す、片付ける、を繰り返しても、片付けの後に消した印の行は残らず、残りの行は変わらない。</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void RepeatedReclamationLeavesOnlyTheLiveRows(int seed){
+        const int keys=200;
+        using var store=Store.CreateMemory(new(){MemoryBytes=64L<<20,DiskBytes=0});
+        var history=store.CreatePartitionedHistory("rows","test");
+        var random=new Random(seed);
+        var model=new System.Collections.Generic.Dictionary<int,byte[]>();
+        for(var version=1L;version<=300;version++){
+            // 消さない時期も作り、全件を見ない片付けと見る片付けを交ぜる
+            var erases=version%30<15;
+            for(var change=random.Next(0,20);change>0;change--){
+                var key=random.Next(keys);
+                if(erases&&random.Next(3)==0){
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),[],version,true);
+                    model.Remove(key);
+                }else{
+                    var row=Change(random,model.GetValueOrDefault(key));
+                    history.AppendCommittedVersion(BitConverter.GetBytes(key),row,version,false);
+                    model[key]=row;
+                }
+            }
+            if(random.Next(4)==0){
+                history.Reclaim();
+                Assert.Equal(model.Count,history.LatestCount);
+                Check(history,model,keys,version);
+            }else{
+            }
+        }
+    }
+    /// <summary>消した印の行を片付けずに保存しても、開き直した後の片付けでなくなる。</summary>
+    [Fact]
+    public void RowsErasedBeforeSavingAreReclaimedAfterReopening(){
+        var path=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_TEST_DATA_ROOT")!,"history-"+Guid.NewGuid().ToString("N"));
+        using(var store=Store.Open(path)){
+            var history=store.CreatePartitionedHistory("rows","test");
+            for(var key=0;key<Keys;key++){
+                history.AppendCommittedVersion(BitConverter.GetBytes(key),BitConverter.GetBytes(key*10L),1,false);
+            }
+            for(var key=0;key<Keys;key+=2){
+                history.AppendCommittedVersion(BitConverter.GetBytes(key),[],2,true);
+            }
+            store.Save();
+        }
+        using(var store=Store.Open(path)){
+            var history=store.CreatePartitionedHistory("rows","test");
+            Assert.Equal(Keys,history.LatestCount);
+            history.Reclaim();
+            Assert.Equal(Keys/2,history.LatestCount);
+            for(var key=0;key<Keys;key++){
+                Assert.Equal(key%2==0,history.ReadRecord(BitConverter.GetBytes(key)) is null);
+            }
+        }
+    }
+
     /// <summary>列挙が返す場所は、次へ進むまで動かない。残した前の行の配列は動くことがあるので、そのままは返せない。</summary>
     [Fact]
     public void RowsReplacedDuringAScanDoNotMoveWithMemory(){
