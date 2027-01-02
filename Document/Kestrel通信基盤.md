@@ -24,7 +24,7 @@ Gateway CLIは、既存の`Authorization.Native`、`NativeCertificatePath`に加
 
 非既定IPでは、秘密鍵付きTLS、実認証器、有限の接続／要求枠・全buffer・受信／送信期限を必須とする。CLIではDBと管理storeを開く前に構成を検査し、実サーバーは実際の認証器で再検査する。`ValidateNativeTransport(true)`は宣言のpreflightであり、本人確認を行うAPIではない。起動通知の`NativeListenAddress`と`NativePort`、consoleのIPv6括弧付き表示はサーバーが保持する値を使う。
 
-型付き RPC は登録済みモジュールの公開クエリ ID を使う。各要求で呼び出し主体の認可を行い、明示的取引では開始時の権限を使用する。Gateway CLI は公開世代・DLL・依存 DB と資源の承認を検査する。`Authorization.Native` は未知の設定項目を拒否し、削除済みの `Lambdas` 設定が残る構成も起動時の JSON 検査でエラーとする。
+型付き RPC は登録済みモジュールの公開クエリ ID を使う。各要求で呼び出し主体の認可を行い、明示的取引では開始時の権限を使用する。Gateway CLI は、公開中の検証済みの版であることと、問い合わせが使うすべての DB に利用者が接続できること（`Discover`）を検査する。`Authorization.Native` は未知の設定項目を拒否し、削除済みの `Lambdas`・`Queries` 設定が残る構成も起動時の JSON 検査でエラーとする。
 
 ホストは`NativeQueryServer.CreateAuthenticated`と有限の`NativeServerLimits`を指定する。保存・ロード時に検証した公開RPCだけを許可する場合は、`NativeGatewayAuthorization.ForPublishedQueries`を使用する。`NativeQueryExecution`は、その取引から見えるquery世代、manifest／DLL hash、実module・definition、全依存DBのWAL・DB ID・物理世代・schema fingerprint・DLL hashを照合した情報である。実行前の再解決後にも同じ権限leaseで照合し、最新一覧だけと比較して旧取引を拒否しない。引数は実際のmoduleの型から作った検査器で、MemoryPack復元前に確認する。型を推測したり、要求ごとにDLLを読み直したりしない。
 
@@ -64,15 +64,12 @@ Microsoft JDBCの一覧取得では、保護TDSからデータベース名、ス
 
 | Native保護設定 | 内容 |
 |---|---|
-| `Authorization.Native.Queries` | 承認した公開RPCの一覧。対象DB ID、module/query ID、query世代ID、manifest／DLL hash、永続resource ID、全依存DBの承認とアクセス集合を持つ。 |
-| `Queries[].Databases` | 各依存DBのDB ID、物理世代ID、schema fingerprint、DLL hash。すべて一致する実行物だけを許可する。 |
-| `Queries[].Access` | resource ID、`Permissions`、`Delegated`を明示する。委任しないアクセスは実行者にも要求し、委任したアクセスはその正確なDLLとともに信頼する開発者が承認する。公開RPC自体のExecute権限は常に要求する。 |
 | `Authorization.Native.Limits` | 接続・TLS確立・要求・受信frame・保持要求・未完了送信の有限上限と期限。`MaximumConcurrentHandshakes`の既定は32。`MaximumConcurrentRequests`の既定64は、保護入口の認可lease取得と所属再確認も含む。従来のNative専用上限と重ねて指定しない。共有バッファ予算を使う場合、その値はNative上限以下にする。 |
 | `MaximumConcurrentAuthentications` / `AuthenticationTimeout` | `Authorization.Native`内の初回アプリ認証枠と期限。既定32・15秒。枠超過では有界の最初のframeを受け取ってからBusyを返し、認証元への照会を始めない。 |
 | `Authorization.Native.TransactionOutcomeKeySha256` | 認証付きNativeの取引結果照会を有効にするSHA-256の16進値。指定時は、同じ32バイト鍵をBase64で `SEAMLESS_GATEWAY_NATIVE_OUTCOME_KEY` に設定する。省略時は従来の保護入口の動作を維持する。 |
 | `Authorization.MaximumConcurrentIdentityVerifications` | 保護TDS、Native、権限管理RPCが共有するOIDC検証枠。既定32、起動時に正の整数を指定する。 |
 
-公開クエリの承認は、起動設定の `Authorization.Native.Queries` だけで決まる。一覧に無い実行はすべて拒否し、変更は次の起動から反映する。稼働中に承認を足す承認ファイル、管理RPCの公開版の照会・一覧・書き出し・登録は削除した（2026-11-12の決定）。廃止した `ApprovalFile`・`ManageApprovalFile` を書いた設定は起動を中止する。承認に必要な公開版の識別（世代ID・マニフェストとDLLのハッシュ・依存DB）は、組み込みホストの `GatewayTransactionManager.InspectNativePublication` で取得する。DB定義.csに承認を書く方式は未実装。
+DB に接続できる利用者（DB の `Discover` を持つ利用者）は、公開した問い合わせを全員が実行できる。データを書き換える問い合わせも含む（2027-01-02 の決定）。問い合わせごとの承認の一覧も、問い合わせや表ごとの権限の検査も、この入口には無い。表を直接読む権限が無い利用者や、表の読み取りを明示的に拒否された利用者も、公開した問い合わせを通して中身を読める。見せたくないデータを扱う問い合わせは公開しないか、DB への接続を制限する。ほかの DB も使う問い合わせでは、使うすべての DB に接続できることを求める。公開し直した版は、設定の変更も再起動もなしで実行できる。廃止した `Queries`・`ApprovalFile`・`ManageApprovalFile` を書いた設定は、黙って読み飛ばさず起動を中止する。
 
 保護入口はTLS確立の前に専用枠を取得する。満員時はプロトコル応答を送らず接続を閉じる。確立成功時はアプリ認証を始める前に枠を返し、失敗・期限・切断・停止でも返す。TLS期限は15秒で、接続総数と初回認証の枠は別に数える。上限はリスナー起動時に設定する正の整数である。
 
@@ -82,9 +79,7 @@ Microsoft JDBCの一覧取得では、保護TDSからデータベース名、ス
 
 認証付きNativeクライアントでは、`ConnectAsync`後に`ReauthenticateAsync`を呼ぶと、同じTLS接続で資格情報を更新できる。主体は初回認証に固定する。取引中の更新は拒否し、結果列挙中は送受信の順番を待つ。更新が規定のエラーで拒否された場合は以前の資格情報を維持する。送信後に応答を確認できなければ接続を閉じ、問い合わせや更新要求を自動再送しない。
 
-承認は、検証した成果物の情報を起動設定へ登録する。名前や公開型契約の一致だけで、別のDLLへ承認を引き継がない。依存DBの最新世代だけへ書き換えて旧取引の承認を失わせず、必要な旧世代の承認も保持する。これらの設定変更は次の起動から反映する。
-
-`ForPublishedQueries`で検証した通常RPCでは、引数・戻り値の実型がともに`bool`、`byte`、`sbyte`、`char`、`short`、`ushort`、`int`、`uint`、`long`、`ulong`、`float`、`double`のいずれかで、両方の完全なwire契約hashが一致すれば、クライアントのDB fingerprintが旧版でも呼び出せる。内部DDL後も公開契約が同じなら、同じクライアントDLLを利用できる。サーバーのmoduleと実DBのfingerprint、および新DLL・DB世代の承認は必ず照合する。公開型を変えた場合は旧型の要求を拒否する。
+`ForPublishedQueries`で検証した通常RPCでは、引数・戻り値の実型がともに`bool`、`byte`、`sbyte`、`char`、`short`、`ushort`、`int`、`uint`、`long`、`ulong`、`float`、`double`のいずれかで、両方の完全なwire契約hashが一致すれば、クライアントのDB fingerprintが旧版でも呼び出せる。内部DDL後も公開契約が同じなら、同じクライアントDLLを利用できる。サーバーのmoduleと実DBのfingerprintは必ず照合する。公開型を変えた場合は旧型の要求を拒否する。
 
 現段階の資格はこの12種の固定幅型に限る。配列・Nullable・string・Guid・decimal・日時型・独自DTO等は従来のDB fingerprint確認を維持する。legacy静的登録とラムダの世代確認も維持する。v1 hashと保存済みmanifestは変更していない。DTOなど全型へ広げるための、配置・formatterを識別する版付き契約は未完成であり、固定幅型の確認結果をその完了と扱わない。
 

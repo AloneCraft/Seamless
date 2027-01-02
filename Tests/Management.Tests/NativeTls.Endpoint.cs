@@ -21,7 +21,7 @@ public sealed partial class NativeTls{
     [Theory][InlineData("no-limits")][InlineData("zero-connections")][InlineData("zero-handshake-capacity")][InlineData("legacy-limits")][InlineData("buffer-limit")][InlineData("negative-buffer")][InlineData("zero-authentication-capacity")][InlineData("infinite-authentication-timeout")][InlineData("zero-identity-verification-capacity")][InlineData("null-address")][InlineData("invalid-port")][InlineData("no-certificate")]
     public Task NativeEndpointRejectsInvalidDeclaredProtectionBeforeOpeningStores(string kind)=>ManagementTransport.WithServerCertificate(async certificate=>{
         var root=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-        var native=new GatewayNativeAuthorizationConfiguration([]);var expected="";
+        var native=new GatewayNativeAuthorizationConfiguration();var expected="";
         var endpoints=new Dictionary<string,object?>{{"NativeListenAddress","::1"},{"NativePort",0}};
         switch(kind){
             case "no-limits":native=native with{Limits=null!};expected="finite limits";break;
