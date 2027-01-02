@@ -340,6 +340,11 @@
       "parent": "main",
       "forkPoint": "132988a59",
       "purpose": "実行範囲に結び付けた問い合わせの型（ScopedQuery）と、どの画面からも呼ばれていない管理操作2つを削除する"
+    },
+    "foreachのLINQを展開する": {
+      "parent": "main",
+      "forkPoint": "132988a59",
+      "purpose": "foreach の in の後ろの LINQ を展開し、メソッド全体が例外になる不具合を直す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
