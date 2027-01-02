@@ -43,12 +43,12 @@ public sealed class ApplicationServer<T>:IAsyncDisposable where T:DatabaseContai
     }
     internal static Task<ApplicationServer<T>> OpenProductionAsync(string root,bool listen)=>OpenStoreAsync(root,false,listen,(service,_)=>
         Task.FromResult((T)service.OpenProductionDatabase(typeof(T))),default);
-    internal static Task<ApplicationServer<T>> OpenDevelopmentAsync(DevelopmentProjects projects,CancellationToken cancellationToken){
+    internal static async Task<ApplicationServer<T>> OpenDevelopmentAsync(DevelopmentProjects projects,CancellationToken cancellationToken){
         var root=projects.DevelopmentStore;
         ManagedFiles.CheckLinks(root);
-        if(ManagementStore.CanInitialize(root)){ApplicationCommand.InitializeStore(root);}
-        return OpenStoreAsync(root,true,true,async (service,token)=>
-            (T)await service.OpenDevelopmentDatabaseAsync(projects,typeof(T),token).ConfigureAwait(false),cancellationToken);
+        if(ManagementStore.CanInitialize(root)){await ApplicationCommand.InitializeDevelopmentStoreAsync(projects,cancellationToken).ConfigureAwait(false);}
+        return await OpenStoreAsync(root,true,true,async (service,token)=>
+            (T)await service.OpenDevelopmentDatabaseAsync(projects,typeof(T),token).ConfigureAwait(false),cancellationToken).ConfigureAwait(false);
     }
     private static async Task<ApplicationServer<T>> OpenStoreAsync(string root,bool development,bool listen,Func<ManagementService,CancellationToken,Task<T>> open,CancellationToken cancellation){
         ManagedFiles.CheckLinks(root);

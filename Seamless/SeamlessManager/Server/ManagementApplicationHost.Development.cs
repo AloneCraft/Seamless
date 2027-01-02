@@ -40,8 +40,7 @@ public sealed partial class ManagementService{
         var active=this.store.Read<DefinitionVersion>("active",definition.Id);
         var version=active?.Version??0;
         definition=definition with{Migration=active is null?null:this.runtime.DeriveMigration(active,running,development).Definition};
-        // 起動時の候補は専用の所有者に保存し、Manager の対話的な下書きと分ける。
-        var owner=this.AuthenticateLocal("local-owner");
+        var owner=this.AuthenticateLocal(ApplicationOwner);
         using var use=this.SourceBuilds.Use();
         var context=DevelopmentContext(input,definition,version);
         var build=SourceBuildArtifactInspector.Inspect(context,database.AssemblyPath,cancellation,(captured,files)=>{

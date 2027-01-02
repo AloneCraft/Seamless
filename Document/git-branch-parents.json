@@ -365,6 +365,11 @@
       "parent": "main",
       "forkPoint": "5469cd27a",
       "purpose": "作成画面とひな形の見本から「商品の表」を外し、その表を配布の検証用のファイルへ移す"
+    },
+    "初回起動の中断から復帰する": {
+      "parent": "main",
+      "forkPoint": "0c75a9220",
+      "purpose": "開発用の Server の最初の起動を途中で止めても、次の起動で使えるようにする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
