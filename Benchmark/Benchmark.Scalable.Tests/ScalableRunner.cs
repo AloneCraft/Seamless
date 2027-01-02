@@ -15,7 +15,7 @@ public sealed class ScalableRunner{
     public void ContentAndBudgetMetrics(long count,Workload workload){
         var path=Path.Combine(Path.GetTempPath(),"scalable-content-"+Guid.NewGuid().ToString("N")+".db");
         try{
-            var request=new ScalableRequest(Count:count,Workload:workload,Implementation:ScalableImplementation.Scoped,ChunkSize:16);
+            var request=new ScalableRequest(Count:count,Workload:workload,Implementation:ScalableImplementation.System,ChunkSize:16);
             var result=new Core.ScalableRunner(new(new(path))).Run(request);
             Assert.Equal("scalable-content-v2",result.Conditions.MeasurementVersion);
             Assert.All(result.Samples,sample=>{
@@ -77,9 +77,8 @@ public sealed class ScalableRunner{
         }finally{File.Delete(path);}
     }
     [Theory]
-    [InlineData(ScalableImplementation.Scoped,Workload.FilterAggregate)]
-    [InlineData(ScalableImplementation.Scoped,Workload.Sort)]
-    [InlineData(ScalableImplementation.Scoped,Workload.Join)]
+    [InlineData(ScalableImplementation.System,Workload.FilterAggregate)]
+    [InlineData(ScalableImplementation.System,Workload.Sort)]
     [InlineData(ScalableImplementation.System,Workload.Join)]
     public void Linq(ScalableImplementation implementation,Workload workload){
         var path=Path.Combine(Path.GetTempPath(),"scalable-linq-"+Guid.NewGuid().ToString("N")+".db");

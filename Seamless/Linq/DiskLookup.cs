@@ -40,7 +40,6 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     private const int ElementBytes=12;
     private const long FirstSlots=256;
     private readonly ExecutionScope scope;
-    private readonly string? root;
     /// <summary>比べるキーを書く変換。</summary>
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey> keys;
     /// <summary>元の値のキーを読み書きする変換。<see cref="keys"/> が書いたバイトも読める。</summary>
@@ -63,10 +62,8 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     private long end=8;
     private bool disposed;
     /// <param name="comparer">null なら、そろえた形のキーを書き出したバイトが同じかどうかで比べる。</param>
-    /// <param name="root">置き場所。null なら、実行の設定に従う。</param>
-    internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer,string? root=null){
+    internal DiskLookup(ExecutionScope scope,IEqualityComparer<TKey>? comparer){
         this.scope=scope;
-        this.root=root;
         this.comparer=comparer;
         this.originals=scope.Codecs.GetOriginal<TKey>();
         if(comparer is null){
@@ -82,34 +79,27 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         }
         this.decoded=scope.Budget.ReserveMemory(0);
         try{
-            this.index=new(scope,scope.CreateTemporaryFile(root),FirstSlots*sizeof(Slot));
-            this.rows=new(scope,scope.CreateTemporaryFile(root),1<<12);
+            this.index=new(scope,scope.CreateTemporaryFile(),FirstSlots*sizeof(Slot));
+            this.rows=new(scope,scope.CreateTemporaryFile(),1<<12);
             scope.Own(this);
         }catch{
             this.Dispose();
             throw;
         }
     }
-    internal void Add(TKey key,TElement value)=>this.Add(key,value,false);
-    /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
-    internal bool TryAddKey(TKey key,TElement value)=>this.Add(key,value,true);
-    private bool Add(TKey key,TElement value,bool onlyNew){
+    internal void Add(TKey key,TElement value){
         this.Check();
-        return this.Add(key,this.Encode(this.Compared(key)),value,onlyNew);
+        this.Add(key,this.Encode(this.Compared(key)),value);
     }
     /// <param name="key">元の値のキー。</param>
     /// <param name="bytes">比べる形で書き出したキー。</param>
     internal void AddEncoded(TKey key,ReadOnlySpan<byte> bytes,TElement value){
         this.Check();
-        this.Add(key,bytes,value,false);
+        this.Add(key,bytes,value);
     }
-    private bool Add(TKey key,ReadOnlySpan<byte> bytes,TElement value,bool onlyNew){
+    private void Add(TKey key,ReadOnlySpan<byte> bytes,TElement value){
         var hash=this.HashOf(key,bytes);
         var group=this.Find(key,bytes,hash,out var slot);
-        if(group!=0&&onlyNew){
-            return false;
-        }else{
-        }
         if(group==0&&this.groups>=this.slots/2){
             this.GrowIndex();
             slot=this.FreeSlot((Slot*)this.index.Start,this.slots,hash);
@@ -173,7 +163,6 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
         }
         this.end=next;
         this.scope.Budget.RecordTemporaryWrite((int)Math.Min(next-at,int.MaxValue));
-        return true;
     }
     /// <summary>書いた量。</summary>
     internal long Bytes=>this.end+this.slots*sizeof(Slot);
@@ -297,7 +286,7 @@ internal sealed unsafe class DiskLookup<TKey,TElement>:IDisposable{
     }
     private void GrowIndex(){
         var size=checked(this.slots*2);
-        var larger=new MappedTemporaryFile(this.scope,this.scope.CreateTemporaryFile(this.root),checked(size*sizeof(Slot)));
+        var larger=new MappedTemporaryFile(this.scope,this.scope.CreateTemporaryFile(),checked(size*sizeof(Slot)));
         var from=(Slot*)this.index.Start;
         var to=(Slot*)larger.Start;
         for(var i=0L;i<this.slots;i++){

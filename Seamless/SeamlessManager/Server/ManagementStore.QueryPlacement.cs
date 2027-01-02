@@ -79,7 +79,7 @@ public sealed partial class ManagementStore{
             }
             foreach(var evidence in measurements.Evidence){
                 var rule=ToRule(evidence);
-                if(rule.Operation is not (QuerySpillPlacement.GroupBy or QuerySpillPlacement.SharedWhere or QuerySpillPlacement.OrderBy)||
+                if(rule.Operation is not (QuerySpillPlacement.SharedWhere or QuerySpillPlacement.OrderBy)||
                     string.IsNullOrWhiteSpace(rule.Shape)||rule.Operation==QuerySpillPlacement.OrderBy&&rule.Shape!=QuerySpillPlacement.MergeRuns||
                     rule.Rows<=0||rule.MemoryBytes<=0||evidence.MeasuredAt==default||evidence.Runs<5||
                     !double.IsFinite(evidence.BaselineMilliseconds)||!double.IsFinite(evidence.TargetMilliseconds)||

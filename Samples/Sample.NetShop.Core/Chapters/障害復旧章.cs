@@ -2,7 +2,7 @@ using Sample.NetShop.Core.Shop;
 
 namespace Sample.NetShop.Core;
 
-/// <summary>8章: 確定した取引だけが残ること。取引の途中で止まった注文は、開き直すと存在しない。</summary>
+/// <summary>7章: 確定した取引だけが残ること。取引の途中で止まった注文は、開き直すと存在しない。</summary>
 public sealed class 障害復旧章:物語の章{
     public override string 題名=>"停電からの復旧";
     public override string 使う機能=>"取引の原子性 / WAL / ストレージ方式の再オープン";

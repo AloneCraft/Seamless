@@ -335,6 +335,11 @@
       "parent": "main",
       "forkPoint": "c555dbebc",
       "purpose": "C# の SelectWindow の累計を行数に比例する手間にし、順位の関数を足し、FLinq でループに展開する"
+    },
+    "使わない問い合わせの型と操作を消す": {
+      "parent": "main",
+      "forkPoint": "132988a59",
+      "purpose": "実行範囲に結び付けた問い合わせの型（ScopedQuery）と、どの画面からも呼ばれていない管理操作2つを削除する"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

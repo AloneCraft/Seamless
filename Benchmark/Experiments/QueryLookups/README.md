@@ -15,6 +15,8 @@ dotnet build Benchmark/Experiments/Experiments.csproj -c Release -p:ExperimentMo
 dotnet Benchmark/Experiments/bin/QueryLookups/Release/net10.0/QueryLookups.dll number 100000 4 5
 ```
 
+C# の `scope.Query(...)` は 2027-01-02 に削除した。今の版で測り直せるのは「検索表を作る」、`sql` の経路、実験の中だけの「先頭100件だけの並べ替え」と「件数だけ」。結合・グループ化・重複を除く・並べ替えと、相手のいないキーを先に外す結合の値は、削除前の版の記録として残す。
+
 引数は順に、行の形、件数、メモリの上限（MB）、回数。処理の順番は毎回混ぜ、最初の1回は測らない。結果の合計も出すので、版を替えても同じ答えになることを確かめられる。
 
 ## 結果

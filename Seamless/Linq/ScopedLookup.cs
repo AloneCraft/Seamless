@@ -8,29 +8,26 @@ namespace Seamless.Linq;
 /// <summary>
 /// クエリの途中結果の検索表。1つのキーに、足した順に並ぶ要素を何件でも持つ。グループは、キーが最初に出た順に並ぶ。
 /// 少ないうちは値のままメモリに置き、上限に達したら全部を <see cref="DiskLookup{TKey,TElement}"/> へ移す。どちらでも結果は同じ。
-/// 要素を <see cref="NoElement"/> にすると、キーがあるかどうかだけを覚える。1つのスレッドからだけ使う。
+/// 1つのスレッドからだけ使う。
 /// </summary>
 internal abstract class ScopedLookup<TKey,TElement>:IDisposable{
     /// <summary>キーの比べ方を1回だけ選んで作る。</summary>
     /// <param name="comparer">null なら、そろえた形のキーを書き出したバイトが同じかどうかで比べる。グループのキーは、最初に出た元の値を返す。</param>
-    internal static ScopedLookup<TKey,TElement> Create(ExecutionScope scope,IEqualityComparer<TKey>? comparer,bool allowSpill=true,ResourceBudget.MemoryPool? retentionPool=null,long maxRetention=0,IQueryStorageSource? storageSource=null){
+    internal static ScopedLookup<TKey,TElement> Create(ExecutionScope scope,IEqualityComparer<TKey>? comparer,bool allowSpill=true,ResourceBudget.MemoryPool? retentionPool=null,long maxRetention=0){
         if(comparer is null){
             if(LookupKeys.AreBytesEquality<TKey>()&&!scope.Codecs.HasCustomCodecs){
-                return new ScopedLookup<TKey,TElement,DefaultKeys<TKey>>(scope,default,null,allowSpill,retentionPool,maxRetention,storageSource);
+                return new ScopedLookup<TKey,TElement,DefaultKeys<TKey>>(scope,default,null,allowSpill,retentionPool,maxRetention);
             }else{
-                return new ScopedLookup<TKey,TElement,EncodedKeys<TKey>>(scope,new(scope),null,allowSpill,retentionPool,maxRetention,storageSource);
+                return new ScopedLookup<TKey,TElement,EncodedKeys<TKey>>(scope,new(scope),null,allowSpill,retentionPool,maxRetention);
             }
         }else if(typeof(TKey).IsValueType&&ReferenceEquals(comparer,EqualityComparer<TKey>.Default)){
             // クラスのキーでは機械語が共有され、標準の比較器を毎回取り出すことになるので、下で比較器を持っておく
-            return new ScopedLookup<TKey,TElement,DefaultKeys<TKey>>(scope,default,comparer,allowSpill,retentionPool,maxRetention,storageSource);
+            return new ScopedLookup<TKey,TElement,DefaultKeys<TKey>>(scope,default,comparer,allowSpill,retentionPool,maxRetention);
         }else{
-            return new ScopedLookup<TKey,TElement,ComparedKeys<TKey>>(scope,new(comparer),comparer,allowSpill,retentionPool,maxRetention,storageSource);
+            return new ScopedLookup<TKey,TElement,ComparedKeys<TKey>>(scope,new(comparer),comparer,allowSpill,retentionPool,maxRetention);
         }
     }
     internal abstract void Add(TKey key,TElement element);
-    /// <summary>キーがなければ足す。あれば何も変えずに false。</summary>
-    internal abstract bool TryAddKey(TKey key,TElement element);
-    internal abstract bool ContainsKey(TKey key);
     /// <summary>一時ファイルへ書いた量。メモリにあれば0。</summary>
     internal abstract long FileBytes{get;}
     /// <summary>キーの最初の要素の場所。なければ0。全部を足し終えてから使う。</summary>
@@ -60,7 +57,6 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
     }
     private readonly ExecutionScope scope;
     private readonly IEqualityComparer<TKey>? comparer;
-    private readonly IQueryStorageSource? storageSource;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TKey>? keyCodec;
     private readonly global::Seamless.Execution.Codecs.IAdapter<TElement>? elementCodec;
     private readonly bool spillAllowed;
@@ -79,21 +75,20 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
     private int count;
     private DiskLookup<TKey,TElement>? disk;
     private bool disposed;
-    internal ScopedLookup(ExecutionScope scope,TKeys keys,IEqualityComparer<TKey>? comparer,bool allowSpill,ResourceBudget.MemoryPool? retentionPool,long maxRetention,IQueryStorageSource? storageSource){
+    internal ScopedLookup(ExecutionScope scope,TKeys keys,IEqualityComparer<TKey>? comparer,bool allowSpill,ResourceBudget.MemoryPool? retentionPool,long maxRetention){
         this.scope=scope;
         this.keys=keys;
         this.comparer=comparer;
-        this.storageSource=storageSource;
         if(scope.Codecs.CanEncode<TKey>()){
             this.keyCodec=scope.Codecs.Get<TKey>();
         }else{
         }
-        if(typeof(TElement)!=typeof(NoElement)&&scope.Codecs.CanEncode<TElement>()){
+        if(scope.Codecs.CanEncode<TElement>()){
             this.elementCodec=scope.Codecs.Get<TElement>();
         }else{
         }
         this.spillAllowed=allowSpill;
-        this.canSpill=allowSpill&&this.keyCodec is not null&&(this.elementCodec is not null||typeof(TElement)==typeof(NoElement));
+        this.canSpill=allowSpill&&this.keyCodec is not null&&this.elementCodec is not null;
         if(retentionPool is null){
             this.threshold=Math.Max(256,(scope.Budget.MemoryLimitBytes-scope.Budget.MemoryBytes)/3);
             this.memory=scope.Budget.ReserveMemory(this.used);
@@ -118,20 +113,6 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
         }
     }
     internal override long FileBytes=>this.disk?.Bytes??0;
-    internal override bool TryAddKey(TKey key,TElement element){
-        this.Check();
-        if(this.disk is not null){
-            return this.disk.TryAddKey(key,element);
-        }else{
-        }
-        var hash=this.keys.Prepare(key);
-        if(this.Find(key,hash)>=0){
-            return false;
-        }else{
-            this.Append(key,hash,-1,element);
-            return true;
-        }
-    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]private int Find(TKey key,uint hash){
         var buckets=this.buckets;
         if(buckets.Length==0){
@@ -161,7 +142,7 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
             }
         }else{
         }
-        if(typeof(TElement)!=typeof(NoElement)&&this.count==this.items.Length){
+        if(this.count==this.items.Length){
             need+=(Larger(this.count)-this.count)*(long)Unsafe.SizeOf<Item>();
             overlap=Math.Max(overlap,this.count*(long)Unsafe.SizeOf<Item>());
         }else{
@@ -177,20 +158,17 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
         }else{
         }
         ref var entry=ref this.entries[group];
-        if(typeof(TElement)!=typeof(NoElement)){
-            if(this.count==this.items.Length){
-                Array.Resize(ref this.items,Larger(this.count));
-            }else{
-            }
-            this.items[this.count]=new(){Next=-1,Value=element};
-            if(entry.Count==0){
-                entry.First=this.count;
-            }else{
-                this.items[entry.Last].Next=this.count;
-            }
-            entry.Last=this.count;
+        if(this.count==this.items.Length){
+            Array.Resize(ref this.items,Larger(this.count));
         }else{
         }
+        this.items[this.count]=new(){Next=-1,Value=element};
+        if(entry.Count==0){
+            entry.First=this.count;
+        }else{
+            this.items[entry.Last].Next=this.count;
+        }
+        entry.Last=this.count;
         entry.Count=checked(entry.Count+1);
         this.count++;
     }
@@ -271,14 +249,6 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
             throw new CodecUnavailableException(typeof(TElement));
         }
     }
-    internal override bool ContainsKey(TKey key){
-        this.Check();
-        if(this.disk is not null){
-            return this.disk.ContainsKey(key);
-        }else{
-            return this.Find(key,this.keys.Prepare(key))>=0;
-        }
-    }
     internal override long FindFirst(TKey key){
         this.Check();
         if(this.disk is not null){
@@ -331,33 +301,13 @@ internal sealed class ScopedLookup<TKey,TElement,TKeys>:ScopedLookup<TKey,TEleme
         }
     }
     private void Spill(){
-        QuerySpillPlacementChoice placement=new(null,"GroupByCalibrationIneligible");
-        if(this.storageSource is {} source&&this.comparer is null&&typeof(TKey)==typeof(int)&&typeof(TElement)==typeof(int)&&this.scope.Codecs.UsesDefaultInt32Codec){
-            var snapshot=QuerySpillPlacement.Snapshot(source,this.scope.Budget);
-            if(snapshot is not {HasRules:true}){
-                placement=new(null,"NoPlacementCalibration");
-            }else if(this.groups>=16&&this.groups==this.count){
-                placement=QuerySpillPlacement.SelectMeasured(snapshot,source,QuerySpillPlacement.GroupBy,"distinct-prefix",
-                    this.scope.TemporaryDirectory,this.scope.Budget.MemoryLimitBytes,this.scope.Budget.TemporaryStorageLimitBytes);
-            }else{
-            }
-        }else{
-        }
-        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer,placement.Directory);
+        var disk=new DiskLookup<TKey,TElement>(this.scope,this.comparer);
         try{
             for(var group=0;group<this.groups;group++){
                 ref var entry=ref this.entries[group];
-                if(typeof(TElement)==typeof(NoElement)){
-                    this.Move(disk,group,entry.Key,default!);
-                }else{
-                    for(var at=entry.First;at>=0;at=this.items[at].Next){
-                        this.Move(disk,group,entry.Key,this.items[at].Value);
-                    }
+                for(var at=entry.First;at>=0;at=this.items[at].Next){
+                    this.Move(disk,group,entry.Key,this.items[at].Value);
                 }
-            }
-            if(this.storageSource is not null){
-                QuerySpillPlacement.RecordOpened("GroupBySpillPlacement",placement);
-            }else{
             }
         }catch{
             disk.Dispose();

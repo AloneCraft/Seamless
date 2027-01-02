@@ -14,12 +14,12 @@ internal readonly struct FirstRows;
 /// </summary>
 internal static unsafe class ExternalSort<T,TKey>{
     private readonly record struct Row(long Position,TKey Key,T Value);
-    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage=null,SequentialTemporaryFiles? sequentialFiles=null)=>
-        Sort<AllRows>(scope,source,selector,comparer,long.MaxValue,inputStorage,sequentialFiles);
+    internal static IEnumerable<T> Sort(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,IQueryStorageSource? inputStorage=null)=>
+        Sort<AllRows>(scope,source,selector,comparer,long.MaxValue,inputStorage);
     /// <summary>並べ替えた先頭の <paramref name="first"/> 行だけを返す。メモリに置くのは、その2倍の行数まで。</summary>
     internal static IEnumerable<T> SortFirst(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,long first,IQueryStorageSource? inputStorage=null)=>
-        Sort<FirstRows>(scope,source,selector,comparer,first,inputStorage,null);
-    private static IEnumerable<T> Sort<TRows>(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,long first,IQueryStorageSource? inputStorage,SequentialTemporaryFiles? sequentialFiles) where TRows:struct{
+        Sort<FirstRows>(scope,source,selector,comparer,first,inputStorage);
+    private static IEnumerable<T> Sort<TRows>(ExecutionScope scope,IEnumerable<T> source,Func<T,TKey> selector,IComparer<TKey> comparer,long first,IQueryStorageSource? inputStorage) where TRows:struct{
         using var metadata=scope.Budget.ReserveMemory(2048);
         using var memory=scope.Budget.ReserveMemory(0);
         Comparison<Row> order=(x,y)=>{
@@ -34,11 +34,6 @@ internal static unsafe class ExternalSort<T,TKey>{
         global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)>? codec=null;
         if(scope.Codecs.CanEncode<(long,TKey,T)>()){
             codec=scope.Codecs.GetOriginal<(long,TKey,T)>();
-        }else{
-        }
-        // 組み込みの値codecで同期読み取りする退避だけを、別の枝へ引き渡す。
-        if(sequentialFiles is not null&&(codec is null||!scope.Codecs.CanUseParallelCodec<(long,TKey,T)>())){
-            sequentialFiles=null;
         }else{
         }
         long position=0;
@@ -152,13 +147,13 @@ internal static unsafe class ExternalSort<T,TKey>{
             var placement=QuerySpillPlacement.SelectPlacement(inputStorage,scope.Budget,QuerySpillPlacement.OrderBy,
                 QuerySpillPlacement.MergeRuns,scope.TemporaryDirectory,scope.Budget.MemoryLimitBytes,scope.Budget.TemporaryStorageLimitBytes);
             // 区切りをたどる間は、区切りごとに1行だけをメモリに置く。1つの区切りの行数までなら、書くときと同じメモリで済む
-            var opened=new Runs(scope,codec!,placement.Directory,sequentialFiles,Math.Clamp(rows.Count,2,1024));
+            var opened=new Runs(scope,codec!,placement.Directory,Math.Clamp(rows.Count,2,1024));
             QuerySpillPlacement.RecordOpened("OrderBySpillPlacement",placement);
             return opened;
         }
     }
     /// <summary>書いた区切り。段ごとに1本のファイルに続けて置く。1つの段が一杯になったら、全部をまとめて次の段の1つの区切りにし、その段のファイルを先頭から使い直す。</summary>
-    private sealed class Runs(ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,string? root,SequentialTemporaryFiles? sequentialFiles,int fanIn):IDisposable{
+    private sealed class Runs(ExecutionScope scope,global::Seamless.Execution.Codecs.IAdapter<(long,TKey,T)> codec,string? root,int fanIn):IDisposable{
         internal sealed class Level(MappedTemporaryFile file){
             public readonly MappedTemporaryFile File=file;
             public readonly List<(long Start,long End)> Runs=[];
@@ -180,7 +175,7 @@ internal static unsafe class ExternalSort<T,TKey>{
         /// <summary>空きのある段を返す。一杯なら、先に次の段へまとめる。</summary>
         private Level LevelAt(int number,Comparison<Row> order){
             if(number==this.levels.Count){
-                this.levels.Add(new(new(scope,scope.CreateTemporaryFile(root,sequentialFiles),1<<12)));
+                this.levels.Add(new(new(scope,scope.CreateTemporaryFile(root),1<<12)));
             }else if(this.levels[number].Runs.Count==fanIn){
                 this.Raise(number,order);
             }else{
