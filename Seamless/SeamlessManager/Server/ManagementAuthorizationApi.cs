@@ -60,7 +60,6 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         var supported=request.Operation switch{
             "gatewaySchemaDraft"=>this.Catalog?.SupportsDrafts==true,
             "gatewaySetSqlHistoryReader" or "readDatabaseCalibrationSettings" or "saveDatabaseCalibrationSettings"=>this.Catalog is not null,
-            "debuggerAttached"=>true,
             "serverHealth"=>this.Catalog is not null,
             "readPhysicalHost"=>this.PhysicalStore is not null,
             "catalogDatabases" or "catalogSchemas" or "catalogObjects" or "catalogPublishedDetails" or "readRows" or "gatewaySqlProcedureHistory"=>this.Catalog is not null,
@@ -76,10 +75,6 @@ internal sealed class ManagementAuthorizationApi(StoredAuthorization policy,Oidc
         return await this.InvokeAuthorizedAsync(request,operation).ConfigureAwait(false);
     }
     internal async Task<object> InvokeAuthorizedAsync(RpcRequest request,AuthorizationLease operation){
-        if(request.Operation=="debuggerAttached"){
-            operation.CancellationToken.ThrowIfCancellationRequested();
-            return System.Diagnostics.Debugger.IsAttached;
-        }
         if(request.Operation=="readPhysicalHost"&&this.PhysicalStore is{} physicalStore){
             void Authorize()=>operation.Demand(policy.Policy.ServerId,SecurityPermission.ManageServer);
             Authorize();

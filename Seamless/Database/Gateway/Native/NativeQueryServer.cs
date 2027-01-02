@@ -12,8 +12,8 @@ using System.Threading.Channels;
 using MemoryPack;
 using Seamless.Database.Client;
 using Seamless.Database.Gateway.Hosting;
+using Seamless.Collections.Persisted;
 using Seamless.Execution;
-using Seamless.Linq;
 using Microsoft.AspNetCore.Connections;
 using Seamless.Transport.Kestrel;
 using Seamless.Authentication;
@@ -243,7 +243,7 @@ public sealed partial class NativeQueryServer:IDisposable{
                                 using var context=new NativeContext(adapter.Database,database.Name,requestToken,budget:recordResources.Budget);
                                 var rows=ExecuteRows(resolved.Module,definition,request.Arguments,context);
                                 if(atomic is not null||point is not null){
-                                    using var buffered=recordResources.Query(rows).ToStorage();
+                                    using var buffered=StoreRows(recordResources,rows);
                                     if(atomic is not null){atomic.Commit();atomic.Dispose();atomic=null;}
                                     if(point is not null){transaction!.ReleaseSavepoint(point);point=null;}
                                     statementEnded=true;
@@ -421,7 +421,7 @@ public sealed partial class NativeQueryServer:IDisposable{
             var rows=session.Enumerate(Read());
             if(module.Definition.IsReadOnly){foreach(var row in rows){cancellationToken.ThrowIfCancellationRequested();await stream.WriteAsync(NativeFrame.Row,row,outputCancellationToken).ConfigureAwait(false);}}
             else{
-                using var resources=new ExecutionScope(manager.QueryExecutionOptions(cancellationToken));using var buffered=resources.Query(rows).ToStorage();
+                using var resources=new ExecutionScope(manager.QueryExecutionOptions(cancellationToken));using var buffered=StoreRows(resources,rows);
                 session.Run(()=>{manager.ValidateNativeStatement(session);foreignKeys?.Validate();if(implicitTransaction){manager.Commit(session);}else if(savepoint is not null){session.ReleaseSavepoint(savepoint);savepoint=null;}return 0;});
                 foreach(var row in buffered){cancellationToken.ThrowIfCancellationRequested();await stream.WriteAsync(NativeFrame.Row,row,outputCancellationToken).ConfigureAwait(false);}
             }
@@ -431,6 +431,20 @@ public sealed partial class NativeQueryServer:IDisposable{
                 else if(savepoint is not null&&session.TransactionState>0){try{session.RollbackToSavepoint(savepoint);}catch{session.MarkRollbackOnly();throw;}}return 0;
             });throw;
         }finally{if(savepoint is not null&&session.IsInTransaction){session.Run(()=>{session.ReleaseSavepoint(savepoint);return 0;});}}
+    }
+    /// <summary>取引を確定する前に、結果の行をすべて読み切って一時ファイルに置く。</summary>
+    private static ScopedStoredSequence<byte[]> StoreRows(ExecutionScope scope,IEnumerable<byte[]> rows){
+        var stored=new ScopedStoredSequence<byte[]>(scope);
+        try{
+            foreach(var row in rows){
+                stored.Append(row);
+            }
+            stored.Seal();
+            return stored;
+        }catch{
+            stored.Dispose();
+            throw;
+        }
     }
     private static void ValidateContracts(NativeQueryDefinition definition,NativeQueryRequest request,string? schemaFingerprint,NativeQueryExecution? execution=null){
         if(definition.ArgumentsContract is{} arguments&&arguments!=request.ArgumentsContract){throw new NativeQueryException("The native query argument contract does not match the client type.",true);}

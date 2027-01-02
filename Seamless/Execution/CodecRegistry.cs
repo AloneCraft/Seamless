@@ -35,7 +35,6 @@ public sealed class CodecRegistry{
     private ResourceBudget? graphBudget;
     private CancellationToken graphCancellation;
     public bool UsesRecordGraphSerialization{get{lock(this.gate){return this.graphBudget is not null;}}}
-    internal bool UsesDefaultInt32Codec=>this.graphBudget is null&&!this.registered.ContainsKey(typeof(int));
     public bool HasCustomCodecs{get{lock(this.gate){return this.graphBudget is not null||this.registered.Count!=0;}}}
     /// <summary>最初の型解決前に、全データを同じ版付き参照形式へ固定する。</summary>
     public void UseRecordGraphSerialization(ResourceBudget budget,CancellationToken cancellationToken=default){

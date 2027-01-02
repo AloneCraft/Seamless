@@ -1,6 +1,6 @@
 namespace Sample.NetShop.Core;
 
-/// <summary>6章: FLinq。同じ LINQ を、通常の System.Linq とコンパイル時に展開した FLinq で比べる。</summary>
+/// <summary>5章: FLinq。同じ LINQ を、通常の System.Linq とコンパイル時に展開した FLinq で比べる。</summary>
 public sealed class FLinq章:物語の章{
     public override string 題名=>"FLinq で書き換える";
     public override string 使う機能=>"Seamless.FLinq.Generator / LinqIntercept";

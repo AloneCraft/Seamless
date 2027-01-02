@@ -94,7 +94,6 @@ internal sealed class QueryPlacementSnapshot{
 }
 
 internal static class QuerySpillPlacement{
-    internal const string GroupBy="GroupBy";
     internal const string SharedWhere="SharedWhere";
     internal const string OrderBy="OrderBy";
     internal const string MergeRuns="sequential-runs-and-merge";
@@ -104,13 +103,13 @@ internal static class QuerySpillPlacement{
         source is null?new(null,"InputStorageUnknown"):
             SelectMeasured(Snapshot(source,queryBudget),source,operation,shape,currentRoot,memoryBytes,requiredBytes);
 
-    internal static QueryPlacementSnapshot? Snapshot(IQueryStorageSource source,ResourceBudget? queryBudget=null){
+    private static QueryPlacementSnapshot? Snapshot(IQueryStorageSource source,ResourceBudget? queryBudget){
         var owner=source.StorageBudget?.QueryPlacement;
         var query=queryBudget?.QueryPlacement;
         return owner is not null&&query is not null&&!ReferenceEquals(owner,query)?null:(owner??query)?.Current;
     }
 
-    internal static QuerySpillPlacementChoice SelectMeasured(QueryPlacementSnapshot? snapshot,IQueryStorageSource source,string operation,
+    private static QuerySpillPlacementChoice SelectMeasured(QueryPlacementSnapshot? snapshot,IQueryStorageSource source,string operation,
         string shape,string currentRoot,long memoryBytes,long requiredBytes){
         if(snapshot is not{HasRules:true}){return new(null,"NoPlacementCalibration");}
         if(source.StorageDirectory is not{} input||!source.TryGetStorageWorkload(out var rows,out var evicted)){

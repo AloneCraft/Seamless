@@ -4,13 +4,11 @@ using System.IO;
 namespace Seamless.Execution;
 
 /// <summary>直列な計画の左枝から右枝に、空にした退避ファイルを1件渡す。</summary>
-internal sealed class SequentialTemporaryFiles(ExecutionScope owner,string site):IDisposable{
+internal sealed class SequentialTemporaryFiles(ExecutionScope owner):IDisposable{
     private readonly object gate=new();
     private (string Parent,string Path)? idle;
     private bool readingRight;
     private bool disposed;
-
-    internal SequentialTemporaryFiles(ExecutionScope owner):this(owner,"UnionAll"){}
 
     internal TemporaryFile Create(ExecutionScope scope,string parent){
         string? reusedPath=null;
@@ -32,7 +30,7 @@ internal sealed class SequentialTemporaryFiles(ExecutionScope owner,string site)
         try{
             scope.Own(file);
             if(reusedPath is not null&&QueryProfiler.Current is{} profiler){
-                profiler.RecordDecision(new("SequentialTemporaryFile",site,"ReusedFile","LeftBranchDisposed",
+                profiler.RecordDecision(new("SequentialTemporaryFile","UnionAll","ReusedFile","LeftBranchDisposed",
                     [new("ReusedFile","Selected","SameDirectory")]));
             }
             return file;

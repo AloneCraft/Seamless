@@ -5,7 +5,8 @@ using Benchmark.Infrastructure;
 namespace Benchmark.Scalable.Core;
 
 public enum Workload{Collections,FilterAggregate,Sort,Join}
-public enum ScalableImplementation{Native,Scoped,System}
+// 保存済みの計測記録は番号で残っている。1は削除した方式の番号なので、使い直さない。
+public enum ScalableImplementation{Native=0,System=2}
 public sealed record ScalableRequest(
     long Count=4096,int Seed=42,string Backend="Partitioned",StoreKind Kind=StoreKind.Memory,
     Workload Workload=Workload.Collections,Profile Profile=Profile.Minimum,string Growth="profile",
