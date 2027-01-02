@@ -76,6 +76,21 @@ $start.Arguments='"{0}" 0' -f (Join-Path $app 'Shop.Server/bin/Release/net10.0/S
 $start.UseShellExecute=$false
 $start.CreateNoWindow=$true
 $start.RedirectStandardOutput=$true
+# 最初の起動を、管理領域の作成中と最初の公開中に止める。その後の起動で普通に使えることは、下の読み書きで確かめる。
+foreach($mark in '.seamless/store-*','.seamless/test/drafts/Shop'){
+    $interrupted=[Diagnostics.Process]::Start($start)
+    try{
+        $limit=[DateTime]::UtcNow.AddSeconds(60)
+        while(!(Test-Path -Path (Join-Path $app $mark))){
+            if($interrupted.HasExited -or [DateTime]::UtcNow -gt $limit){throw "起動を止める時点を見つけられませんでした: $mark"}
+            Start-Sleep -Milliseconds 5
+        }
+    }finally{
+        if(!$interrupted.HasExited){$interrupted.Kill()}
+        $interrupted.WaitForExit()
+        $interrupted.Dispose()
+    }
+}
 $server=[Diagnostics.Process]::Start($start)
 try{
     $line=$server.StandardOutput.ReadLineAsync()

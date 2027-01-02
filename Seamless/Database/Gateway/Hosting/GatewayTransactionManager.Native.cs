@@ -98,22 +98,6 @@ public sealed partial class GatewayTransactionManager{
             return(dependency.Database,registration.Adapter as InProcessDatabaseAdapter??throw new NativeQueryException("A native dependency requires an in-process database.",true));
         }),this.budget);
     }
-    /// <summary>管理ホストが現在公開されている成果物と依存DBの識別情報を取得する。</summary>
-    public NativeQueryExecution InspectNativePublication(string database,string moduleId,string queryId,CancellationToken cancellationToken=default){
-        this.EnsureReady();
-        var registry=this.generationRegistry??throw new NotSupportedException("Native publication inspection requires generation storage.");
-        using var session=new SessionContext(Interlocked.Decrement(ref this.nextNativeSessionId),database){CancellationToken=cancellationToken};
-        return session.Run(()=>{
-            using var binding=DatabaseRegistry.EnterSqlSession(session);
-            var registration=registry.Resolve(database);
-            var adapter=(InProcessDatabaseAdapter)registration.Adapter;
-            using var read=adapter.AcquireReadSession(session);
-            if(!this.TryResolveNativeVersion(session,moduleId,out var version)){throw new NativeQueryException("The native publication is unavailable.",true);}
-            var definition=version.Manifest.Queries.SingleOrDefault(query=>query.Id==queryId&&string.Equals(query.Database,registration.Name,StringComparison.OrdinalIgnoreCase))
-                ??throw new NativeQueryException("The native publication does not contain the requested query.",true);
-            return this.DescribeNativeExecution(session,version,definition);
-        });
-    }
     private GatewayNativeQueryVersion? ResolveNativeVersion(SessionContext session,string id){var transaction=session.SnapshotTransaction;if(transaction?.NativeChanges.GetValueOrDefault(id) is{} own){return own;}if(this.versioned is not null&&transaction?.Scope is{} scope){var reference=this.versioned.ReadNative(scope,id);if(reference is null){return null;}lock(this.gate){return this.versioned.NativeVersions.GetValueOrDefault(reference.Id)??throw new InvalidDataException("The visible native query generation is not retained.");}}lock(this.gate){return this.nativePublished.GetValueOrDefault(id)?.Version;}}
     internal T ExecuteNativeOperation<T>(SessionContext session,Func<T> action){if(this.versioned is not null&&session.SnapshotTransaction?.Scope is{} scope){return scope.ExecuteOwnedOperation(action);}return action();}
     internal IDisposable AcquireNativeQueryReads(SessionContext session,string id,bool readOnly)=>

@@ -44,6 +44,18 @@ internal sealed record ApplicationCommand(string Action,string? Approval,string?
         // 利用者は所有者専用の接続口だけを使う。最初のパスワードは残さない。
         using var store=ManagementStore.Initialize(root,"local-owner",Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32)));
     }
+    /// <summary>開発用 DB の管理領域を作る。別の場所で作り終えてから1回の移動で置くので、途中で止められても作りかけの領域は残らない。</summary>
+    internal static async Task InitializeDevelopmentStoreAsync(DevelopmentProjects projects,CancellationToken cancellation,Action? prepared=null){
+        var root=projects.DevelopmentStore;
+        await using var work=new WorkFolder(projects.Root,"store");
+        InitializeStore(work.DirectoryPath);
+        prepared?.Invoke();
+        // 利用者が置いたビルド作業先(Temp)を残すため、管理領域の本体である system だけを移す。ほかは開くときに作られる。
+        Directory.CreateDirectory(root);
+        try{NativeRuntime.MoveDirectory(Path.Combine(work.DirectoryPath,"system"),Path.Combine(root,"system"),cancellation);}
+        // 同時に起動した別の Server が先に置いた場合は、その領域を使う。
+        catch(IOException)when(!ManagementStore.CanInitialize(root)){}
+    }
 }
 internal sealed record ReleasePlan(int? Current,int Candidate,string Database,string[] Changes,DiscardedData[] Discarded,Dictionary<string,long> Rows,bool Running,string Approval);
 internal sealed record ReleaseOutcome(bool Ok,ReleasePlan? Plan=null,int? Generation=null,bool Restarted=false,Dictionary<string,long>? Rows=null,string[]? Notices=null,string? ErrorCode=null,string? Message=null,MigrationDraft[]? Drafts=null);

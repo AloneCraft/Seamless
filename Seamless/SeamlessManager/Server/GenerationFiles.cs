@@ -92,6 +92,24 @@ internal static class GenerationFiles{
             else if(name!="management.lock"&&name!=LocalManagerConnection.FileName){File.Copy(path,Path.Combine(destination,name));}
         }
     }
+    // 見本のひな形(DatabaseFactory)は、この名前のファイルが無い開発用 DB に見本の行を入れる。
+    private const string SampleMark="sample-seeded";
+    /// <summary>開発用 DB を、運用用の写しに置き換える。置けなかった場合は前の開発用 DB を戻す。</summary>
+    internal static void ReplaceDevelopmentStore(string copy,string target,string previous){
+        if(Directory.Exists(target)){
+            using(ManagementStore.OpenExclusiveLock(target)){}
+            Move(target,previous);
+        }
+        try{
+            // 写した行に見本の行が混ざったり、上書きされたりしないようにする。
+            File.WriteAllText(Path.Combine(copy,SampleMark),"");
+            Move(copy,target);
+        }
+        catch{
+            if(Directory.Exists(previous)){Move(previous,target);}
+            throw;
+        }
+    }
     /// <summary>版の実行ファイルで隣の Store を開き、読めた行数を返す。</summary>
     internal static async Task<Dictionary<string,long>> VerifyAsync(string directory,CancellationToken cancellation){
         var result=Path.Combine(directory,"verify.json");
