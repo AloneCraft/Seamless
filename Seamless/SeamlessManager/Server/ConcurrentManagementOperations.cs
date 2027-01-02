@@ -7,8 +7,6 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
         this.InvokeAsync(()=>this.service.PreviewRelations(this.owner,id,version,name),cancellationToken);
     Task<Draft> IRelationalConversionOperations.SaveRelationsAsync(RelationalConversionPreview preview,CancellationToken cancellationToken)=>
         this.InvokeAsync(()=>this.service.SaveRelations(this.owner,preview),cancellationToken);
-    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
-        this.InvokeAsync(static()=>System.Diagnostics.Debugger.IsAttached,cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync(()=>this.service.ServerHealth(this.owner,cancellationToken),cancellationToken);
     public Task<QueryExecutionHistoryPage> QueryExecutionHistoryAsync(QueryExecutionHistoryQuery query,CancellationToken cancellationToken=default)=>this.InvokeTaskAsync(()=>this.service.QueryExecutionHistoryAsync(this.owner,query,cancellationToken),cancellationToken);
@@ -69,8 +67,6 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<CatalogPage<CatalogObject>> ObjectsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Objects(this.owner,request),cancellationToken);
     public Task<Draft> GetDraftAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetDraft(this.owner,id),cancellationToken);
     public Task<Draft?> FindDraftAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.FindDraft(this.owner,id),cancellationToken);
-    public Task<Page<DraftSummary>> UnpublishedDatabasesAsync(long cursor=0,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync(()=>this.service.UnpublishedDatabases(this.owner,cursor),cancellationToken);
     public Task<DefinitionVersion> GetDefinitionAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetDefinition(this.owner,id),cancellationToken);
     public Task<Draft> SaveDraftAsync(SaveDraftRequest request,CancellationToken cancellationToken=default){
         var frozen=request with{Definition=request.Definition.Freeze()};
@@ -80,7 +76,6 @@ public sealed partial class ConcurrentManagementOperations:IManagementOperations
     public Task<ValidationDatabase> CreateValidationDraftAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.CreateValidationDraft(this.owner,key),cancellationToken);
     public Task DropValidationAsync(string id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>{this.service.DropValidation(this.owner,id);return true;},cancellationToken);
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Preview(this.owner,key,cancellationToken),cancellationToken);
-    public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.DiscardUnpublishedDatabase(this.owner,key),cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.Apply(this.owner,request),cancellationToken);
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>this.InvokeAsync(()=>this.service.GetOperation(this.owner,id),cancellationToken);
     // 実行枠が埋まっていても進み具合は読めるよう、枠を取らずに記録係を直接読む。
