@@ -216,7 +216,7 @@ public sealed partial class TransactionCoordinator:IAsyncDisposable{
             if(this.SupportsTableAdmission){marker.Admission=await this.tableAdmission.Acquire(access,cancellationToken,readOnly).ConfigureAwait(false);}
             if(access is null&&this.Concurrency==TransactionConcurrencyMode.Exclusive&&!(readOnly&&this.versioned is not null)){await this.gate.WaitAsync(cancellationToken).ConfigureAwait(false);acquired=true;marker.HoldsExclusiveGate=true;}
             cancellationToken.ThrowIfCancellationRequested();ObjectDisposedException.ThrowIf(this.disposed||this.stopping,this);this.failure.ThrowIfFailed();
-            var id=Guid.NewGuid();if(requestedId is{} requested){id=requested;}context=new(id,readOnly){TableAccess=access};
+            var id=Guid.NewGuid();if(requestedId is{} requested){id=requested;}context=new(id,readOnly){TableAccess=access,HoldsStableRead=readOnly&&this.versioned is null&&(marker.HoldsExclusiveGate||marker.Admission is not null)};
             if(this.versioned is not null){await this.versioned.Start(context,cancellationToken).ConfigureAwait(false);}
             marker.StoreRevision=this.captureStoreRevision?.Invoke()??long.MaxValue;
             marker.Context=context;return new TransactionScope(this,marker,context);

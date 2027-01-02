@@ -425,6 +425,13 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         var columns=fields.Split(',');
         var files=new[]{"",".Seed",".Compare"}.Select(suffix=>new SourceFile(name+suffix+".cs",File.ReadAllText(PathOf(name+suffix)))).ToList();
         files.Add(new(name+".rel",File.ReadAllText(Path.ChangeExtension(PathOf(name),".rel"))));
+        if(name=="Enterprise"&&Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_ONE_PARENT")=="1"){
+            // 受注1件の子を複数にし、出荷先も同じ明細へ対応させる。主キーと結果の件数は保つ。
+            files[1]=files[1] with{Text=files[1].Text
+                .Replace("rows受注明細[index]=new(new(i,1),","rows受注明細[index]=new(new(1,i),",StringComparison.Ordinal)
+                .Replace("rows出荷明細[index]=new(new(i,1),i,1,","rows出荷明細[index]=new(new(i,1),1,i,",StringComparison.Ordinal)};
+            if(Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_LIMIT") is not null){throw new ArgumentException("同じ親の比較と件数の絞り込みは別々に指定してください。");}
+        }
         var expectedRows=count;
         if(Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_LIMIT") is{} text){
             if(!int.TryParse(text,out var limit)||limit<1||limit>count){throw new ArgumentOutOfRangeException("SEAMLESS_SCHEMA_JOIN_LIMIT");}

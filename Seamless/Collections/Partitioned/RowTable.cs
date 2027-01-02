@@ -341,13 +341,13 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>:I
     internal bool TryGet(Usage u,TKey key,[MaybeNullWhen(false)]out TRow row){
         ObjectDisposedException.ThrowIf(this.IsDisposed,this);
         var bytes=BytesOf(ref key);
-        return this.TryGetNormalized(u,ref key,bytes,out row);
+        return this.TryGetNormalized(u,ref key,bytes,HashOf(ref key,bytes),out row);
     }
     /// <summary>正規化済みのキーと、この表の符号化方式で書いたバイト列を使用区間の中で検索する。</summary>
-    internal bool TryGetNormalized(Usage u,ref TKey key,scoped ReadOnlySpan<byte> bytes,[MaybeNullWhen(false)]out TRow row){
+    internal bool TryGetNormalized(Usage u,ref TKey key,scoped ReadOnlySpan<byte> bytes,ulong hash,[MaybeNullWhen(false)]out TRow row){
         row=default!;
         var reader=new ValueReader(ref row);
-        if(this.TryRead(u,ref key,HashOf(ref key,bytes),bytes,ref reader)){
+        if(this.TryRead(u,ref key,hash,bytes,ref reader)){
             return true;
         }else{
             // 錠なしで読んだ途中の値が残っているかもしれない
