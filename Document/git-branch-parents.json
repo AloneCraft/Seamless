@@ -321,6 +321,16 @@
       "forkPoint": "c40dbaa90",
       "purpose": "Persisted の一覧から、末尾を消す Remove() を削除する"
     },
+    "親の検索で同じ処理を繰り返さない": {
+      "parent": "main",
+      "forkPoint": "466ee61b8",
+      "purpose": "親の検索の使用区間、符号化、ハッシュ、復元とアクセス順を調べる"
+    },
+    "主キー結合の割り当てを減らし複合キーも校正する": {
+      "parent": "main",
+      "forkPoint": "c555dbebc",
+      "purpose": "主キー検索の短い配列をなくし、表と関係の複合キーを既存の結合方式の校正に渡す"
+    },
     "使っていないファイルと操作を削る": {
       "parent": "main",
       "forkPoint": "4d32b5367",
@@ -345,6 +355,11 @@
       "parent": "main",
       "forkPoint": "132988a59",
       "purpose": "foreach の in の後ろの LINQ を展開し、メソッド全体が例外になる不具合を直す"
+    },
+    "拡張の作成まわりのコードを整理する": {
+      "parent": "main",
+      "forkPoint": "132988a59",
+      "purpose": "VS Code 拡張の作成と画面を開く処理から、重複と使われていない状態を除く。動きは変えない"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

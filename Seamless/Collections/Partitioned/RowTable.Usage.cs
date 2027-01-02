@@ -119,7 +119,25 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
         }else{
         }
         try{
-            TableUse.Enter(new(in use));
+            if(TLock.IsShared&&!u.Whole){
+                var shared=this.gate!;
+                // 単独の表は複数表の走査を省く。予算不足の場合だけ書込側で場所を空ける。
+                while(true){
+                    u.Slot=shared.EnterRead();
+                    try{
+                        if(u.TryPrepare()){
+                            u.IsInside=true;
+                            break;
+                        }
+                    }finally{
+                        if(!u.IsInside){shared.ExitRead(u.Slot);}
+                    }
+                    shared.EnterWrite();
+                    try{u.Reserve();}finally{shared.ExitWrite();}
+                }
+            }else{
+                TableUse.Enter(new(in use));
+            }
             return u;
         }catch{
             u.Cancel();
@@ -133,14 +151,19 @@ internal sealed unsafe partial class RowTable<TKey,TRow,TItem,TStrategy,TLock>{
     internal void End(Usage u){
         TableUse use=u;
         try{
-            TableUse.Exit(new(in use));
+            if(TLock.IsShared&&!u.Whole){
+                try{u.Close();}finally{u.Leave();}
+            }else{
+                TableUse.Exit(new(in use));
+            }
         }finally{
             if(TLock.IsShared){
                 ThreadUsage.End();
             }else{
             }
         }
-        TableUse.Finish(new ReadOnlySpan<TableUse>(in use));
+        u.WriteOut();
+        u.Finish();
     }
     /// <summary>使い始めたスレッドでなければ例外。</summary>
     internal void CheckOwner(Usage u){

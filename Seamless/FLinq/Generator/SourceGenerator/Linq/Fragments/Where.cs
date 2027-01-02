@@ -57,7 +57,9 @@ internal class Where_predicate(int 番号,Enumerable source,FuncFragment predica
         RenderEnumeratorExpressionWithClosure(this.EnumeratorTypeName,new[] { predicate },source.GetEnumeratorExpression);
     public override string GetEnumeratorPrimaryConstructorParameters =>
         $"TEnum {this.e}{this.ClosureParameterSuffix(predicate)}";
-    public override string GetEnumeratorFields => string.Empty;
+    internal bool ExposeImportedJoinSource{get;set;}
+    public override string GetEnumeratorFields=>this.ExposeImportedJoinSource
+        ?$"internal object? ImportedJoinSource=>this.{this.e} is {source.EnumeratorTypeName} root?root.ImportedJoinSource:null;":string.Empty;
     public override string GetTryGetNextBody {
         get {
             var (preCode,condExpr)=this.FuncInvokeCondition(predicate,nameof(predicate),this.temp,this.item);

@@ -351,6 +351,22 @@ test('取り込みは、空の構成と途中で止まった取り込みにだ�
     assert.deepEqual(名({ emptySchema: false, interruptedImport: ['x'] }), ['取り込み', '書き出し']);
 });
 
+test('「＋」で選んだ作り方は、10分を過ぎたら使わない', async context => {
+    const { chooseFolder, resume } = require('./newSolution');
+    const chosen = temporary(context);
+    const state = fakeContext({}).globalState;
+    const vscode = { workspace: {}, window: { showOpenDialog: async () => [{ fsPath: chosen }] }, commands: { executeCommand: async () => { } } };
+    context.mock.timers.enable({ apis: ['Date'], now: 0 });
+    await chooseFolder(vscode, state, 'sample');
+    vscode.workspace.workspaceFolders = [{ uri: { fsPath: chosen } }];
+    context.mock.timers.tick(10 * 60 * 1000 + 1);
+    assert.equal(await resume(vscode, state, null, () => assert.fail()), false);
+    context.mock.timers.setTime(10 * 60 * 1000);
+    let shown = 0;
+    assert.equal(await resume(vscode, state, null, () => shown++), true);
+    assert.equal(shown, 1);
+});
+
 test('「＋」で選んだ作り方は、フォルダーを開き直した後の作成画面へ渡す', async context => {
     const { chooseFolder, resume } = require('./newSolution');
     const chosen = temporary(context);

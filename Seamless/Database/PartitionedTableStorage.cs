@@ -1,5 +1,6 @@
 using Seamless.Collections.Partitioned;
 using Seamless.Collections.Serializers;
+using static Seamless.Database.SqlServer.Functions.SqlServerUdtBinary;
 namespace Seamless.Database;
 
 /// <summary>取引で書く表の、保存先への操作。表の本体はこれだけに頼る。</summary>
@@ -152,6 +153,13 @@ internal sealed class PartitionedTableStorage<TKey,TRecord,TStrategy>(RowTable<T
     public bool TryGetValue(TKey key,out TRecord record){
         var use=table.Begin(false);
         try{
+            if(typeof(TStrategy)==typeof(CodecRow<TKey,TRecord,StoreSerializer<TKey>,StoreSerializer<TRecord>>)){
+                ObjectDisposedException.ThrowIf(table.IsDisposed,table);
+                key=global::Seamless.Collections.StoredValue<TKey>.Normalize(key);
+                // キーの寿命はこの探索だけ。長いキーは従来と同じ長さの配列に書く。
+                var bytes=StoreSerializer<TKey>.EncodeLookup(key,stackalloc byte[128],out var hash);
+                return table.TryGetNormalized(use,ref key,bytes,hash,out record!);
+            }
             return table.TryGet(use,key,out record!);
         }finally{
             table.End(use);

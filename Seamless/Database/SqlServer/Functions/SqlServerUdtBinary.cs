@@ -85,11 +85,43 @@ public static class SqlServerUdtBinary{
         return registry;
     }
     internal readonly struct StoreSerializer<T>:global::Seamless.Collections.Serializers.IStrategy<T>{
-        private static readonly IAdapter<T> Codec=CreateRegistry().Get<T>();
-        public static ReadOnlySpan<byte> Serialize(ref T value){
-            var bytes=new byte[Codec.GetEncodedLength(value)];
-            Codec.Encode(value,bytes);
-            return bytes;
+        private static readonly CodecRegistry Registry=CreateRegistry();
+        private static readonly IAdapter<T> Codec=Registry.Get<T>();
+        // 同じ型のキーでは先頭の型情報と全長がともに固定の場合だけ途中のハッシュを共有する。
+        private static class KeyLayout{
+            internal static readonly int Length;
+            internal static readonly ulong Prefix;
+            static KeyLayout(){
+                if(!Registry.HasFixedIntegerLayout(typeof(T))){return;}
+                var size=Codec.GetEncodedLength(default!);
+                if(size<32||size>128){return;}
+                Span<byte> sample=stackalloc byte[size];
+                Codec.Encode(default!,sample);
+                Length=size;
+                Prefix=global::Seamless.Collections.Partitioned.RowBytes.FoldHeader(sample);
+            }
+        }
+        internal static ReadOnlySpan<byte> EncodeLookup(T key,Span<byte> buffer,out ulong hash){
+            if(KeyLayout.Length==0){
+                var bytes=Serialize(key,buffer);
+                hash=global::Seamless.Collections.Partitioned.RowBytes.Hash(bytes);
+                return bytes;
+            }
+            buffer=buffer[..KeyLayout.Length];
+            Codec.Encode(key,buffer);
+            hash=global::Seamless.Collections.Partitioned.RowBytes.HashAfterHeader(buffer,KeyLayout.Prefix);
+            return buffer;
+        }
+        public static ReadOnlySpan<byte> Serialize(ref T value)=>Serialize(value,default);
+        internal static ReadOnlySpan<byte> Serialize(T value,Span<byte> buffer){
+            var length=Codec.GetEncodedLength(value);
+            if(length>buffer.Length){
+                buffer=new byte[length];
+            }else{
+                buffer=buffer[..length];
+            }
+            Codec.Encode(value,buffer);
+            return buffer;
         }
 
         public static T Deserialize(ReadOnlySpan<byte> bytes)=>Codec.Decode(bytes);

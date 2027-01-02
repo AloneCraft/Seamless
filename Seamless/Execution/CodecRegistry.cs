@@ -406,6 +406,13 @@ public sealed class CodecRegistry{
         il.Emit(OpCodes.Ret);
         return method.CreateDelegate<CanonicalFieldWriter>();
     }
+    // 整数と、それだけを保持する値型は値にかかわらず同じ長さで書く。
+    internal bool HasFixedIntegerLayout(Type type){
+        if(this.registered.ContainsKey(type)){return false;}
+        if(type==typeof(int)||type==typeof(long)||type==typeof(short)||type==typeof(byte)||
+            type==typeof(uint)||type==typeof(ulong)||type==typeof(ushort)||type==typeof(sbyte)){return true;}
+        return this.WritesFieldsInPlace(type)&&this.GetMembers(type).All(m=>m is FieldInfo f&&this.HasFixedIntegerLayout(f.FieldType));
+    }
     private bool WritesFieldsInPlace(Type type)=>
         type.IsValueType&&!type.IsEnum&&!IsScalar(type)&&Nullable.GetUnderlyingType(type) is null&&!this.registered.ContainsKey(type);
     private void EmitWriteFields(ILGenerator il,Type type,Action loadOwner){

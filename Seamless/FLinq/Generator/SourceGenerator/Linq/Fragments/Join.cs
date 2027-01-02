@@ -12,7 +12,15 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,KeySelector out
     internal bool 方式を比較できるか=>this.取り込み表の主キーの証明?.固定方式を比較できるか==true;
     internal bool 方式を固定できるか=>this.取り込み表の主キーの証明?.固定方式を使えるか==true&&this.判断する演算箇所 is not null;
     internal bool 費用校正を使用できるか=>this.方式を固定できるか&&this.取り込み表の主キーの証明?.費用校正を使えるか==true
-        &&this.outerSource is Root{ProvidesRemainingEnumerator:true};
+        &&this.校正の外側入力 is not null;
+    // 絞り込みは再評価せず、実際の列挙器が保持する同じ読取表から校正条件を得る。
+    private Root? 校正の外側入力=>this.outerSource switch{
+        Root{ProvidesRemainingEnumerator:true} root=>root,
+        Where_predicate{Source:Root{ProvidesRemainingEnumerator:true} root}=>root,
+        PipelineEnumerable{Source:Root{ProvidesRemainingEnumerator:true} root} pipeline
+            when pipeline.Stages.All(static stage=>stage.Kind==PipelineStageKind.Where)=>root,
+        _=>null
+    };
     internal bool 予約付きハッシュを使えるか=>this.費用校正を使用できるか&&this.取り込み表の主キーの証明?.予約付きハッシュを使えるか==true;
     internal bool 整数キーの予約付きハッシュを使えるか=>this.予約付きハッシュを使えるか&&this.取り込み表の主キーの証明?.整数キーの列 is not null;
     internal bool 常駐モデルを使えるか=>this.予約付きハッシュを使えるか&&this.取り込み表の主キーの証明?.常駐モデルを使えるか==true;
@@ -35,12 +43,14 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,KeySelector out
     }
     private const string 探索経路の型名="global::Seamless.Execution.ImportedJoinLookupRoute";
     internal void 取り込み表の主キー探索を使う(取り込み表の主キー探索の証明? キー探索の証明){
-        if(キー探索の証明 is not null&&this.innerSource is Root{ProvidesRemainingEnumerator:true} ルート&&this.comparerExpression=="null"
+        if(キー探索の証明 is not null&&this.innerSource is Root{ProvidesRemainingEnumerator:true} ルート&&this.UsesDefaultJoinComparer
             &&!ルート.TreeContainsNoHoist()&&!this.outerKey.ContainsNoHoist&&!this.innerKey.ContainsNoHoist){
             this.取り込み表の主キーの証明=キー探索の証明;
             ルート.ExposeImportedJoinSource=true;
-            if(キー探索の証明.費用校正を使えるか&&this.outerSource is Root{ProvidesRemainingEnumerator:true} 外側の入力起点){
+            if(キー探索の証明.費用校正を使えるか&&this.校正の外側入力 is{} 外側の入力起点){
                 外側の入力起点.ExposeImportedJoinSource=true;
+                if(this.outerSource is Where_predicate where){where.ExposeImportedJoinSource=true;}
+                if(this.outerSource is PipelineEnumerable pipeline){pipeline.ExposeImportedJoinSource=true;}
             }
         }
     }
@@ -323,6 +333,9 @@ internal class Join(int 番号,Enumerable outer,Enumerable inner,KeySelector out
     private string 取り込み表のキーの実引数(取り込み表の主キー探索の証明 キー探索の証明){
         if(キー探索の証明.複合キーの成分 is not{} 構成要素){
             return this.key+(キー探索の証明.NULL許容に変換したか?".GetValueOrDefault()":string.Empty);
+        }
+        if(キー探索の証明.組からキーを読む){
+            return string.Join(",",構成要素.Select(part=>FormattableString.Invariant($"{this.key}.Item{part.成分番号+1}")));
         }
         return string.Join(",",構成要素.Select(part=>FormattableString.Invariant(
             $"global::Seamless.Database.SqlServer.Functions.SqlJoinKey.ReadPart<{part.成分の型}>({this.key}!,{part.成分番号})")));

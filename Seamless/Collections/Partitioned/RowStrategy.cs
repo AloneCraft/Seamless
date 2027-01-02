@@ -290,8 +290,18 @@ internal static class RowBytes{
     }
     internal static ulong Hash(ReadOnlySpan<byte> bytes)=>HashLong(ref MemoryMarshal.GetReference(bytes),bytes.Length);
     private static ulong HashLong(ref byte bytes,int size){
-        var hash=(ulong)size*0x9E3779B97F4A7C15UL;
-        var at=0;
+        return HashSuffix(ref bytes,size,0,(ulong)size*0x9E3779B97F4A7C15UL);
+    }
+    internal static ulong FoldHeader(ReadOnlySpan<byte> sample){
+        var hash=(ulong)sample.Length*0x9E3779B97F4A7C15UL;
+        for(var at=0;at<32;at+=8){
+            hash=Fold(hash^MemoryMarshal.Read<ulong>(sample[at..]));
+        }
+        return hash;
+    }
+    internal static ulong HashAfterHeader(ReadOnlySpan<byte> bytes,ulong hash)=>
+        HashSuffix(ref MemoryMarshal.GetReference(bytes),bytes.Length,32,hash);
+    private static ulong HashSuffix(ref byte bytes,int size,int at,ulong hash){
         for(;at+8<=size;at+=8){
             hash=Fold(hash^Unsafe.ReadUnaligned<ulong>(ref Unsafe.Add(ref bytes,at)));
         }
