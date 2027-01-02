@@ -19,18 +19,18 @@ dotnet build ./Shop/Shop.slnx
 
 更新・再導入時は `dotnet new uninstall SeamlessDB.Templates` で既存のテンプレート登録を削除してから、新しいパッケージをインストールします。同じローカルパッケージを `--force` で重ねて登録すると、SDK 10.0.405 では生成に失敗することがあります。登録済みの NuGet ソースは再追加不要です。
 
-既定では、表も公開操作も無い空の構成を生成します。表と操作の例が入る見本は `--sample` で選びます。`item` は商品の表1つ、`edgecase` は複合キーや外部キーの端の形を含む限界を試す見本、`enterprise` は製造・受注・会計などを模した実用の見本です。`edgecase` と `enterprise` は、開発用の DB を初めて開いたときに各表6行を入れます。
+既定では、表も公開操作も無い空の構成を生成します。表と操作の例が入る見本は `--sample` で選びます。`edgecase` は複合キーや外部キーの端の形を含む限界を試す見本、`enterprise` は製造・受注・会計などを模した実用の見本です。どちらも、開発用の DB を初めて開いたときに各表6行を入れます。
 
 ```powershell
-dotnet new seamlessdb -n Sample -o Sample --sample item
+dotnet new seamlessdb -n Sample -o Sample --sample enterprise
 dotnet build ./Sample/Sample.slnx
 ```
 
-どちらも Schema、Server、Client、Migration の 4 プロジェクトです。空の構成でも Server は起動でき、Client は公開操作の定義を案内します。生成時に外部 DB への接続や取込は行いません。
+空の構成も見本も、Schema、Server、Client、Migration の 4 プロジェクトです。空の構成でも Server は起動でき、Client は公開操作の定義を案内します。生成時に外部 DB への接続や取込は行いません。
 
 ### 開いているソリューションに作る
 
-VS Code か Visual Studio で、空の `.slnx` か空のフォルダーを開くと、SeamlessDB の画面が自動で出ます。「ほかの DB から取り込んで作る」か「空で作る」を選ぶと、その場所に 4 プロジェクトを作ります。区切り線の下の「見本」から、商品の表、限界を試す見本、実用を模した見本を作れます。
+VS Code か Visual Studio で、空の `.slnx` か空のフォルダーを開くと、SeamlessDB の画面が自動で出ます。「ほかの DB から取り込んで作る」か「空で作る」を選ぶと、その場所に 4 プロジェクトを作ります。区切り線の下の「見本」から、限界を試す見本、実用を模した見本を作れます。
 
 - DB の名前がソリューション名かフォルダー名と違うときは、両方を DB 名に変えるか確認します。断ると今の名前のまま作ります。DB とプロジェクトは DB の名前になり、`.slnx` の名前と違っていても使えます。
 - 名前を変えるときは、ソリューションをいったん閉じて開き直します。ファイルが使用中で変えられないときは、元の名前のまま続けるか確認します。
@@ -82,16 +82,14 @@ dotnet run --project Shop.Server
 dotnet run --project Shop.Client -- 51235
 ```
 
-たとえばクライアントの `Program.cs` で、生成済みの `client` を使って次のように書けます。
+実用を模した見本（`--sample enterprise`）で作ったときは、クライアントの `Program.cs` で、生成済みの `client` を使って次のように書けます。
 
 ```csharp
-await client.AddItemAsync(7, 1500m);
-await foreach (var item in client.FindByPriceAsync(1000m, 5000m))
+Console.WriteLine(await client.CountRowsAsync(3));
+await foreach (var row in client.FindRowsAsync(3))
 {
-    Console.WriteLine(item.Price);
+    Console.WriteLine(row.名称);
 }
-await client.SetPriceAsync(7, 1800m);
-await client.DeleteItemAsync(7);
 ```
 
 テンプレートの受入試験は `Template/Verify-SeamlessDB.ps1` で実行します。配布用の2個のパッケージを置いたフォルダーを `-Feed`、未使用の検証先を `-OutputDirectory` に指定します。

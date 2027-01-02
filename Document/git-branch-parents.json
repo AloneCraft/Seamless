@@ -365,6 +365,11 @@
       "parent": "main",
       "forkPoint": "f0164e8db",
       "purpose": "主キー結合の改善で増えた、値をバイトにする呼び出しの数を試験に反映する"
+    },
+    "見本からShopを外す": {
+      "parent": "main",
+      "forkPoint": "5469cd27a",
+      "purpose": "作成画面とひな形の見本から「商品の表」を外し、その表を配布の検証用のファイルへ移す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

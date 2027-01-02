@@ -23,7 +23,7 @@ internal static partial class SolutionScaffold{
                 :null;
         return new(folder,solutionName,null,reason);
     }
-    /// <summary>sample はテンプレートの見本の指定(none・item・edgecase・enterprise)。作った DB の名前を返す。同じ名前のファイルがあるときは何も変えない。途中で失敗したときは、足した分だけを戻す。</summary>
+    /// <summary>sample はテンプレートの見本の指定(none・edgecase・enterprise)。作った DB の名前を返す。同じ名前のファイルがあるときは何も変えない。途中で失敗したときは、足した分だけを戻す。</summary>
     internal static async Task<string> CreateAsync(string folder,string name,string sample,CancellationToken cancellation){
         var state=Inspect(folder);
         if(state.Database is not null){throw new ManagementException("Conflict","このソリューションには SeamlessDB があります。");}
