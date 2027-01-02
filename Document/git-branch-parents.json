@@ -395,6 +395,11 @@
       "parent": "main",
       "forkPoint": "2ad944f3a",
       "purpose": "見本の作成画面が途中で閉じても分かるようにし、作った直後の F5 の復元の失敗を直し、見本に TPC-E の33表を加える"
+    },
+    "空の結合の読み取り件数の試験を直す": {
+      "parent": "main",
+      "forkPoint": "317eee465",
+      "purpose": "表を1件ずつ読む作りに変わった後も、64件まとめて読む前提のままだった結合の試験の期待値を直す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
