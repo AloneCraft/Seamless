@@ -1097,7 +1097,7 @@ public sealed partial class FLinqIncrementalGenerator {
     /// <summary>
     /// <c>foreach (T x in expr) { … }</c> 文を生成する。
     /// 要素型をセマンティックモデルで解決して完全修飾名にする（<c>var</c> はそのまま残す）。
-    /// 列挙対象式は <see cref="RenderExpressionForGeneratedMethod"/> でレンダリングする。
+    /// 列挙対象式の LINQ は <see cref="TryRenderForEachQuery"/> で展開し、展開できない式は <see cref="RenderExpressionForGeneratedMethod"/> で書き写す。
     /// 本体は <see cref="文を生成コードへ変換"/> で再帰処理する。
     /// </summary>
     private bool ForEach文生成(
@@ -1116,7 +1116,13 @@ public sealed partial class FLinqIncrementalGenerator {
         var typeName = typeSymbol is not null
             ? typeSymbol.ToDisplayString(完全修飾形式)
             : (statement.Type is IdentifierNameSyntax { IsVar: true } ? "var" : NormalizeExpressionText(statement.Type.ToString()));
-        var exprText = RenderExpressionForGeneratedMethod(statement.Expression,semanticModel,containingType,unsafeAccessorCollector);
+        if(typeSymbol is not null&&statement.Type.IsVar&&ContainsAnonymousType(typeSymbol)){typeName="var";}
+        if(!this.TryRenderForEachQuery(statement,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames,out var exprText,out var streams)){
+            exprText=RenderExpressionForGeneratedMethod(statement.Expression,semanticModel,containingType,unsafeAccessorCollector);
+        }
+        if(streams){
+            return this.RenderStreamingLoop(statement,typeName,exprText,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames);
+        }
         builder.AppendLine($"foreach({typeName} {statement.Identifier} in {exprText})");
         return 本体文生成(statement.Statement,semanticModel,containingType,ref uniqueNumber,methodIsStatic,ref staticMethods,unsafeAccessorCollector,generatedFragments,builder,ref linqInvocationCount,usedNames);
     }
