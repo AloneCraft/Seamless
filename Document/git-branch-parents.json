@@ -335,6 +335,11 @@
       "parent": "main",
       "forkPoint": "c555dbebc",
       "purpose": "C# の SelectWindow の累計を行数に比例する手間にし、順位の関数を足し、FLinq でループに展開する"
+    },
+    "foreachのLINQを展開する": {
+      "parent": "main",
+      "forkPoint": "132988a59",
+      "purpose": "foreach の in の後ろの LINQ を展開し、メソッド全体が例外になる不具合を直す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
