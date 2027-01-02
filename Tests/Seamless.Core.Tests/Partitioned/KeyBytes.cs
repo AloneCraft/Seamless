@@ -7,6 +7,19 @@ using global::Seamless.Collections.Partitioned;
 /// <summary>書き出した形のままのキーで引く。</summary>
 [Trait("Category","Unit")]
 public class KeyBytes{
+    [Fact]public void ReusingTheHeaderPreservesAllHashBits(){
+        var random=new Random(42);
+        var sample=new byte[128];
+        for(var length=32;length<=sample.Length;length++){
+            random.NextBytes(sample);
+            var key=sample.AsSpan(0,length);
+            var prefix=RowBytes.FoldHeader(key);
+            for(var repeat=0;repeat<8;repeat++){
+                random.NextBytes(key[32..]);
+                Assert.Equal(RowBytes.Hash(key),RowBytes.HashAfterHeader(key,prefix));
+            }
+        }
+    }
     private readonly record struct Gapped(long A,byte B,int C);
     private static CommonStore Create()=>CommonStore.CreateTemporary(new(){MemoryBytes=2L<<20,DiskBytes=1L<<30});
     /// <summary>値のキーで引いたときと、同じ結果になる。溢れた行も含む。</summary>
