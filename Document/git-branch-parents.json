@@ -375,6 +375,11 @@
       "parent": "main",
       "forkPoint": "b1a33a05b",
       "purpose": "起動設定に書く公開問い合わせの承認の一覧を削除し、DB に接続できる利用者は公開した問い合わせを全員実行できるようにする"
+    },
+    "見本の作成画面の直しとTPC-Eの見本": {
+      "parent": "main",
+      "forkPoint": "2ad944f3a",
+      "purpose": "見本の作成画面が途中で閉じても分かるようにし、作った直後の F5 の復元の失敗を直し、見本に TPC-E の33表を加える"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

@@ -22,20 +22,32 @@ internal sealed class WorkFolder:IAsyncDisposable{
         this.mark=Mark(this.DirectoryPath);
     }
     private static FileStream Mark(string path)=>new(path+".lock",FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None,1,FileOptions.DeleteOnClose);
+    /// <summary>ほかの処理が、同じ役割のフォルダーを使っているか。停電などで残っただけの印は数えない。</summary>
+    internal static bool InUse(string root,string role){
+        var parent=Path.Combine(root,".seamless");
+        return Directory.Exists(parent)&&Directory.GetFiles(parent,role+"-*.lock").Any(static path=>{
+            try{using var mark=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.None);return false;}
+            catch(FileNotFoundException){return false;}
+            catch(Exception error)when(error is IOException or UnauthorizedAccessException){return true;}
+        });
+    }
     public async ValueTask DisposeAsync(){
         using var hold=this.mark;
         await RemoveAsync(this.DirectoryPath).ConfigureAwait(false);
     }
     /// <summary>
-    /// 中止した直後の Server や、IDE で開いた場所を見ているほかのプログラムが、まだ中を開いていることがあるので、手を放すまで待つ。
+    /// フォルダーかファイルを消す。中止した直後の Server や、IDE で開いた場所を見ているほかのプログラムが、まだ開いていることがあるので、手を放すまで待つ。
     /// 片付けられなくても、元の処理の結果は変えない。
     /// </summary>
     internal static async Task RemoveAsync(string path){
         var clock=Stopwatch.StartNew();
         while(true){
-            try{GenerationFiles.Delete(path);return;}
-            catch(Exception error)when(error is IOException or UnauthorizedAccessException){
-                if(clock.Elapsed>TimeSpan.FromSeconds(30)){Trace.TraceWarning("作業用のフォルダーを片付けられませんでした: "+path);return;}
+            try{
+                if(File.Exists(path)){File.Delete(path);}
+                else{GenerationFiles.Delete(path);}
+                return;
+            }catch(Exception error)when(error is IOException or UnauthorizedAccessException){
+                if(clock.Elapsed>TimeSpan.FromSeconds(30)){Trace.TraceWarning("作業用の物を片付けられませんでした: "+path);return;}
             }
             await Task.Delay(100).ConfigureAwait(false);
         }
