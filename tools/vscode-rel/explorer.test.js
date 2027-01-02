@@ -275,8 +275,8 @@ test('名前を変えないときは、その場で作る', async () => {
     const { createHere } = require('./newSolution');
     const requests = [];
     const connect = async (root, use) => use({ request: async (method, params) => requests.push([root, method, params]) });
-    assert.equal(await createHere({}, {}, connect, 'G:\\Shop', { name: 'Shop', sample: 'item', rename: false }), 'created');
-    assert.deepEqual(requests, [['G:\\Shop', 'createSolution', { name: 'Shop', sample: 'item' }]]);
+    assert.equal(await createHere({}, {}, connect, 'G:\\Shop', { name: 'Shop', sample: 'enterprise', rename: false }), 'created');
+    assert.deepEqual(requests, [['G:\\Shop', 'createSolution', { name: 'Shop', sample: 'enterprise' }]]);
 });
 
 test('開いた直後に、空の場所なら画面を1回出し、関係のない場所では出さない', async context => {

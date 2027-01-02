@@ -2,7 +2,7 @@
 
 ## Windows ゲスト内での配布試験
 
-新規 Windows 11 のスナップショットを作成してから、ゲスト内で `Verification/Verify-WindowsGuest.ps1` を実行します。同じフォルダーに `SeamlessDBClient.cs.txt` と `offline.zip` を置きます。ZIP の直下には、テンプレートと本体および復元に必要な依存パッケージを含む `feed/` と、`Publish-Editors.ps1` の出力一式を含む `Editors/` が必要です。
+新規 Windows 11 のスナップショットを作成してから、ゲスト内で `Verification/Verify-WindowsGuest.ps1` を実行します。同じフォルダーに `SeamlessDBClient.cs.txt`、`ShopSchema.cs.txt`、`offline.zip` を置きます。ZIP の直下には、テンプレートと本体および復元に必要な依存パッケージを含む `feed/` と、`Publish-Editors.ps1` の出力一式を含む `Editors/` が必要です。
 
 既定では既存の .NET SDK 10.0.405 と VS Code を使います。新規ゲストで `-InstallPrerequisites` を指定すると、足りない場合に同梱の Microsoft 署名付き `sdk.exe` と `VSCodeSetup.exe` を実行します。ゲストの管理者確認が表示されることがあります。
 

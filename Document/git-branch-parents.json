@@ -355,6 +355,11 @@
       "parent": "main",
       "forkPoint": "132988a59",
       "purpose": "VS Code 拡張の作成と画面を開く処理から、重複と使われていない状態を除く。動きは変えない"
+    },
+    "見本からShopを外す": {
+      "parent": "main",
+      "forkPoint": "5469cd27a",
+      "purpose": "作成画面とひな形の見本から「商品の表」を外し、その表を配布の検証用のファイルへ移す"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",
