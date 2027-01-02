@@ -321,6 +321,11 @@
       "forkPoint": "c40dbaa90",
       "purpose": "Persisted の一覧から、末尾を消す Remove() を削除する"
     },
+    "主キー結合の割り当てを減らし複合キーも校正する": {
+      "parent": "main",
+      "forkPoint": "c555dbebc",
+      "purpose": "主キー検索の短い配列をなくし、表と関係の複合キーを既存の結合方式の校正に渡す"
+    },
     "使っていないファイルと操作を削る": {
       "parent": "main",
       "forkPoint": "4d32b5367",

@@ -48,3 +48,5 @@ Release では上の `dotnet test` に `-c Release` を加える。Custom は `$
 ### 表と関係の結合を同じ実行経路で比べる
 ThreeQueriesReturnTheSameRows は初回に各方式の列挙型を Route に記録する。FlatRows、JoinedRows、RelationRows のいずれかが FLinq の ValueEnumerable を使わない場合は試験を失敗にする。クエリ名と列挙型だけで個別の探索戦略までは特定できない。
 [100万行の測定結果](../../Document/performance/20270101-表と関係の結合百万行.csv) は Release、SEAMLESS_SCHEMA_SIZE=Stress、SEAMLESS_SCHEMA_MEMORY=Large、診断用の対照なし。初回を除いて順序を交替し3回測定した。以前の測定では Table の Join と Select は通常の LINQ で列挙しており、同じ経路の比較にはこの結果を使う。
+### 主キー索引とハッシュ結合を比較する
+リポジトリの Management.Tests で ThreeQueriesReturnTheSameRows を Release 実行するとき、SEAMLESS_SCHEMA_SIZE=Large と SEAMLESS_SCHEMA_JOIN_CALIBRATION=1 を指定すると各表1万行で固定方式の結果、校正、実行経路を確認できる。さらに SEAMLESS_SCHEMA_JOIN_LIMIT=10 を指定すると、保存行数を変えずに子を結合前に10行に絞る。指定範囲は1から保存行数まで。全件比較に戻すには LIMIT の環境変数を削除する。

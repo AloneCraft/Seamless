@@ -43,8 +43,7 @@ public sealed partial class FLinqIncrementalGenerator{
                 !取り込み表のキーを証明する(row,new(StringComparer.Ordinal){{singleColumn.Name,(singleColumn,0)}},意味モデル.Compilation,default,out key,out _,out _)){
                 return null;
             }
-        }else if(joinType.SpecialType!=SpecialType.System_Object||
-            !複合結合の主キー探索を証明する(row,parameter,inner,意味モデル,arguments[1].Expression,out key,out keyParts)){
+        }else if(!複合結合の主キー探索を証明する(row,parameter,inner,joinType,意味モデル,arguments[1].Expression,out key,out keyParts)){
             return null;
         }
         string? 判断の起点=null;
@@ -85,26 +84,31 @@ public sealed partial class FLinqIncrementalGenerator{
                 .Any(メソッド=>メソッド.Parameters.Length==2&&メソッド.Parameters[1].RefKind==RefKind.In)==true,
             keyParts,方式比較?.GetMembers("TrySelectTypedCompositeProbe").Length is >0,
             collection.GetMembers("TryReserveCalibratedTypedHash").Length!=0&&collection.GetMembers("SelectImportedJoinRoute").OfType<IMethodSymbol>()
-                .Any(候補メソッド=>候補メソッド.Parameters.Length==4&&候補メソッド.Parameters[3].Type.SpecialType==SpecialType.System_Boolean));
+                .Any(候補メソッド=>候補メソッド.Parameters.Length==4&&候補メソッド.Parameters[3].Type.SpecialType==SpecialType.System_Boolean)){
+            組からキーを読む=keyParts is not null&&joinType.SpecialType!=SpecialType.System_Object
+        };
     }
 
-    private static bool 複合結合の主キー探索を証明する(INamedTypeSymbol 行の型,IParameterSymbol 行の仮引数,IOperation? 内側入力,SemanticModel 意味モデル,
+    private static bool 複合結合の主キー探索を証明する(INamedTypeSymbol 行の型,IParameterSymbol 行の仮引数,IOperation? 内側入力,ITypeSymbol 結合型,SemanticModel 意味モデル,
         ExpressionSyntax 外側のキー選択子,out string キー,out 取り込み表の結合キー成分[]? キー成分){
         キー=null!;
         キー成分=null;
+        var sql=結合型.SpecialType==SpecialType.System_Object;
         if(!行の型.IsUnmanagedType||
             WithoutParentheses(外側のキー選択子) is not SimpleLambdaExpressionSyntax{Body:ExpressionSyntax outerBody} outerLambda||
             意味モデル.GetDeclaredSymbol(outerLambda.Parameter) is not IParameterSymbol outerParameter||
-            !SQL結合キーの成分を読み取る(内側入力,out var buildParts)||
-            !SQL結合キーの成分を読み取る(意味モデル.GetOperation(outerBody),out var probeParts)||
+            !結合キーの成分を読み取る(内側入力,結合型,out var buildParts)||
+            !結合キーの成分を読み取る(意味モデル.GetOperation(outerBody),結合型,out var probeParts)||
             buildParts.Length!=probeParts.Length){
             return false;
         }
         var bindings=new Dictionary<string,(IPropertySymbol Column,long Value)>(StringComparer.Ordinal);
         var probeColumns=new IPropertySymbol?[probeParts.Length];
         for(var index=0;index<buildParts.Length;index++){
-            var build=SQL結合キーのボックス化を除く(buildParts[index]);
-            var probe=SQL結合キーのボックス化を除く(probeParts[index]);
+            var build=sql?SQL結合キーのボックス化を除く(buildParts[index]):buildParts[index];
+            var probe=sql?SQL結合キーのボックス化を除く(probeParts[index]):probeParts[index];
+            if(!sql&&(build is not IPropertyReferenceOperation||probe is not IPropertyReferenceOperation||
+                !SymbolEqualityComparer.Default.Equals(build.Type,probe.Type))){return false;}
             if(値を保つ型変換を除く(build) is not IPropertyReferenceOperation{Instance:IParameterReferenceOperation instance} access||
                 !SymbolEqualityComparer.Default.Equals(instance.Parameter,行の仮引数)||
                 整数型の幅を取得する(access.Property.Type)==0||
@@ -119,7 +123,7 @@ public sealed partial class FLinqIncrementalGenerator{
                 SymbolEqualityComparer.Default.Equals(NULL許容を除いた整数型を取得する(probeAccess.Property.Type),access.Property.Type)&&
                 IsStoredImportedColumn(probeAccess.Property,意味モデル.Compilation,default)){
                 probeColumns[index]=probeAccess.Property;
-            }
+            }else if(!sql){return false;}
         }
         if(!取り込み表のキーを証明する(行の型,bindings,意味モデル.Compilation,default,out キー,out var キーが非管理型か,out var members)||!キーが非管理型か){
             return false;
@@ -135,7 +139,23 @@ public sealed partial class FLinqIncrementalGenerator{
         return true;
     }
 
-    private static bool SQL結合キーの成分を読み取る(IOperation? 式,out ImmutableArray<IOperation> 成分一覧){
+    private static bool 結合キーの成分を読み取る(IOperation? 式,ITypeSymbol 結合型,out ImmutableArray<IOperation> 成分一覧){
+        // 匿名型も生成時はタプルになる。要素の変換や式全体の型変換を含む場合は対象にしない。
+        if(結合型.SpecialType!=SpecialType.System_Object){
+            成分一覧=[];
+            if(式 is ITupleOperation tuple&&結合型 is INamedTypeSymbol{IsTupleType:true} type){
+                // タプルの要素名は等値性に関係しない。暗黙の数値変換も認めない。
+                if(type.TupleElements.Length!=tuple.Elements.Length){return false;}
+                for(var i=0;i<tuple.Elements.Length;i++){
+                    if(!SymbolEqualityComparer.Default.Equals(type.TupleElements[i].Type,tuple.Elements[i].Type)){return false;}
+                }
+                成分一覧=tuple.Elements;
+            }else if(式 is IAnonymousObjectCreationOperation anonymous&&SymbolEqualityComparer.Default.Equals(anonymous.Type,結合型)&&
+                anonymous.Initializers.All(static item=>item is ISimpleAssignmentOperation)){
+                成分一覧=anonymous.Initializers.Select(static item=>((ISimpleAssignmentOperation)item).Value).ToImmutableArray();
+            }
+            return 成分一覧.Length>1;
+        }
         if(値を保つ型変換を除く(式) is IInvocationOperation call&&call.TargetMethod.Name=="Of"&&
             call.TargetMethod.ContainingType.ToDisplayString()==SQL結合キーの型名&&
             call.TargetMethod.ContainingType.GetMembers("ReadPart").Length!=0&&

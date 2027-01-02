@@ -29,9 +29,13 @@ internal sealed partial class PipelineEnumerable {
             return string.Join(", ",parameters);
         }
     }
+    internal bool ExposeImportedJoinSource{get;set;}
     public override string GetEnumeratorFields {
         get {
             var builder = new StringBuilder();
+            if(this.ExposeImportedJoinSource){
+                builder.AppendLine($"internal object? ImportedJoinSource=>this.{this.e} is {source.EnumeratorTypeName} root?root.ImportedJoinSource:null;");
+            }
             if(this.SupportsOrderedMaterialization){
                 // ValueEnumerable.Enumeratorのコピーだけへ設定し、元の通常列挙は変更しない。
                 builder.AppendLine($"private bool {OrderedMaterializationFlag}={this.skipSingletonOrderKeyEvaluation.ToString().ToLowerInvariant()};");

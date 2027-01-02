@@ -2,6 +2,7 @@ using System.Runtime.Loader;
 using Seamless.Database;
 using Seamless.Management;
 using Seamless.Management.Server;
+using Seamless.Execution;
 namespace Management.Tests;
 public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper output){
     private static string PathOf(string name,[System.Runtime.CompilerServices.CallerFilePath]string source="")=>
@@ -283,6 +284,71 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         }finally{context.Unload();}
     }
     [Fact]
+    public void OnlyCompleteDirectCompositeKeysCanUseTheParentIndex(){
+        const string source="""
+            using System.Linq;
+            using System.Collections.Generic;
+            using Seamless.Database;
+            namespace Composite{
+                internal static partial class DatabaseGenerator;
+                public sealed partial class Db(DatabaseContainerOptions options):DatabaseContainer(options);
+                public static class Fixture{
+                    public static void Seed(Db db){
+                        foreach(var text in new[]{"短",new string('長',200)}){
+                            db.Named.Insert(new(new(text),99));
+                            if(!db.Named.TryGetValue(new(text),out var value)||value.Amount!=99||db.Named.TryGetValue(new(text+"外"),out _)){
+                                throw new System.InvalidOperationException("文字列キーの検索結果が一致しません。");
+                            }
+                        }
+                        db.Parent.Insert(new(new(7,1),10));
+                        db.Parent.Insert(new(new(7,2),20));
+                        db.Child.Insert(new(new(1),7,2));
+                        db.Child.Insert(new(new(2),7,2));
+                        db.Child.Insert(new(new(3),7,3));
+                    }
+                    public readonly record struct Result(int Amount);
+                    extension(Db.IReader q){
+                        public IEnumerable<Result> Reversed=>q.Child.Join(q.Parent,c=>new{B=c.Y,A=c.X},p=>new{p.B,p.A},(c,p)=>new Result(p.Amount));
+                        public IEnumerable<Result> Tuple=>q.Child.Join(q.Parent,c=>(c.Y,c.X),p=>(p.B,p.A),(c,p)=>new Result(p.Amount));
+                        public IEnumerable<Result> Partial=>q.Child.Join(q.Parent,c=>c.X,p=>p.A,(c,p)=>new Result(p.Amount));
+                        public IEnumerable<Result> Repeated=>q.Child.Join(q.Parent,c=>(c.X,c.X),p=>(p.A,p.A),(c,p)=>new Result(p.Amount));
+                        public IEnumerable<Result> Computed=>q.Child.Join(q.Parent,c=>(c.X,c.Y-1),p=>(p.A,p.B),(c,p)=>new Result(p.Amount));
+                        public IEnumerable<Result> Converted=>q.Child.Join(q.Parent,c=>((long)c.X,c.Y),p=>((long)p.A,p.B),(c,p)=>new Result(p.Amount));
+                    }
+                }
+            }
+            namespace Composite.Tables{
+                public partial struct Named{[Key]public partial string Text{get;}public partial int Amount{get;}}
+                public partial struct Parent{[Key]public partial int A{get;}[Key]public partial int B{get;}public partial int Amount{get;}}
+                public partial struct Child{[Key]public partial int Id{get;}public partial int X{get;}public partial int Y{get;}}
+            }
+            """;
+        using var compiled=new RuntimeCompiler().Compile(new("1",[new("Composite.cs",source)],[]));
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(d=>d.Severity=="Error")));
+        var context=new AssemblyLoadContext("Keys_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType("Composite.Db")!,BenchmarkOptions())!;
+            CompiledFixtureCall.Invoke(assembly.GetType("Composite.Fixture")!.GetMethod("Seed")!,null,[db]);
+            void Check(string name,bool eligible,params int[] expected){
+                var query=Assert.Single(db.Queries,q=>q.Name==name);
+                var sites=query.GetCalibrationSites!();
+                Assert.True(sites.Length==(eligible?1:0),$"{name}: {sites.Length}");
+                using var probe=eligible?ImportedJoinComparison.Begin(sites[0].Site,ImportedJoinComparisonMode.PrimaryKey):null;
+                using var result=query.Execute(db);
+                var rows=((System.Collections.IEnumerable)result.Value!).Cast<object>();
+                Assert.Equal(expected,rows.Select(row=>(int)CompiledFixtureCall.GetValue(row.GetType().GetProperty("Amount")!,row)!).Order());
+                if(eligible){Assert.Equal(ImportedJoinLookupRoute.PrimaryKey,probe!.ActualRoute);}
+            }
+            Check("Reversed",true,20,20);
+            Check("Tuple",true,20,20);
+            Check("Partial",false,10,10,10,20,20,20);
+            Check("Repeated",false,10,10,10,20,20,20);
+            Check("Computed",false,10,10,20);
+            Check("Converted",false,20,20);
+        }finally{context.Unload();}
+    }
+    [Fact]
     public void OnlyKeyPreservingNaturalJoinCanSkipDeduplication(){
         const string source="""
             using Seamless.Database;
@@ -359,6 +425,19 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         var columns=fields.Split(',');
         var files=new[]{"",".Seed",".Compare"}.Select(suffix=>new SourceFile(name+suffix+".cs",File.ReadAllText(PathOf(name+suffix)))).ToList();
         files.Add(new(name+".rel",File.ReadAllText(Path.ChangeExtension(PathOf(name),".rel"))));
+        var expectedRows=count;
+        if(Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_LIMIT") is{} text){
+            if(!int.TryParse(text,out var limit)||limit<1||limit>count){throw new ArgumentOutOfRangeException("SEAMLESS_SCHEMA_JOIN_LIMIT");}
+            // 両側の表を全件保存したまま、結合前の子だけを絞る。各サンプルの番号は1から連続する。
+            var column=name=="EdgeCase"?"Id0":"受注番号";
+            var child=name=="EdgeCase"?"Child0":"受注明細";
+            var filter=$".Where(x=>x.{column}<={limit})";
+            files[2]=files[2] with{Text=files[2].Text
+                .Replace("=>q.Denormalized.Select","=>q.Denormalized"+filter+".Select",StringComparison.Ordinal)
+                .Replace($"=>q.Row.{child}.Join",$"=>q.Row.{child}"+filter+".Join",StringComparison.Ordinal)};
+            files[^1]=files[^1] with{Text=files[^1].Text.Replace($"Relational.{child}",$"Relational.{child}\n    where {column} <= {limit}",StringComparison.Ordinal)};
+            expectedRows=limit;
+        }
         var diagnose=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_DIAGNOSTICS")=="1";
         if(diagnose){
             // 同じ値を返しながらキーを式にし、直接射影の一意性証明を使わない比較対象を同じ DB に置く。
@@ -382,6 +461,46 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
                 Assert.Single(db.Queries,item=>item.Name=="JoinedRows"),Assert.Single(db.Queries,item=>item.Name=="RelationRows")};
             if(diagnose){queries=[..queries,Assert.Single(db.Queries,item=>item.Name=="ControlRows")];}
             string[]? expected=null;
+            void Check(object[] rows){
+                Assert.Equal(expectedRows,rows.Length);
+                if(rows.Length!=0){
+                    var getters=columns.Select(field=>CompiledFixtureCall.Bind(rows[0].GetType().GetProperty(field)!.GetMethod!)).ToArray();
+                    var actual=rows.Select(row=>System.Text.Json.JsonSerializer.Serialize(getters.Select(get=>get.Invoke(row,[])).ToArray())).Order(StringComparer.Ordinal).ToArray();
+                    expected??=actual;
+                    Assert.Equal(expected,actual);
+                }
+            }
+            var calibrate=Environment.GetEnvironmentVariable("SEAMLESS_SCHEMA_JOIN_CALIBRATION")=="1";
+            if(calibrate&&count==0){throw new InvalidOperationException("空の表では結合方式を比較できません。");}
+            if(calibrate||size=="Demo"){
+                using(var flat=queries[0].Execute(db)){Check(((System.Collections.IEnumerable)flat.Value!).Cast<object>().ToArray());}
+                foreach(var query in queries.Skip(1).Take(2)){
+                    var site=Assert.Single(query.GetCalibrationSites!());
+                    foreach(var mode in new[]{ImportedJoinComparisonMode.Hash,ImportedJoinComparisonMode.PrimaryKey}){
+                        using var observation=ImportedJoinComparison.Begin(site.Site,mode);
+                        using var result=query.Execute(db);
+                        Check(((System.Collections.IEnumerable)result.Value!).Cast<object>().ToArray());
+                        Assert.Equal(mode==ImportedJoinComparisonMode.Hash?ImportedJoinLookupRoute.HashComparison:ImportedJoinLookupRoute.PrimaryKey,observation.ActualRoute);
+                    }
+                    if(!calibrate){continue;}
+                    var op=Assert.Single(db.公開ビューを校正する(query,default).Operators);
+                    Assert.True(op.CalibrationId is not null,$"{name}.{query.Name} {op.UnavailableReason}");
+                    var comparison=op.Comparison!;
+                    Assert.Equal(expectedRows,comparison.Rows);
+                    foreach(var trial in comparison.Trials){
+                        output.WriteLine($"Trial {name} {query.Name} {trial.Iteration} {trial.Mode} {trial.Route} {trial.Milliseconds:F4} {trial.ThreadAllocatedBytes}");
+                    }
+                    using var automatic=ImportedJoinComparison.Begin(site.Site,ImportedJoinComparisonMode.Automatic);
+                    using var profiler=global::Seamless.Execution.QueryProfiler.Begin();
+                    object[] rows;
+                    using(var selected=query.Execute(db)){rows=((System.Collections.IEnumerable)selected.Value!).Cast<object>().ToArray();}
+                    var decision=Assert.Single(profiler.Complete().OptimizationDecisions!.Decisions,d=>d.Kind=="JoinLookup"&&d.Site==site.Site);
+                    output.WriteLine($"Calibrated {name} {query.Name} {site.OperatorId} {op.CalibrationId} {automatic.ActualRoute} {decision.ActualRoute} {decision.Reason}");
+                    Check(rows);
+                    Assert.Equal(op.CalibrationId,decision.CalibrationId);
+                    Assert.Equal(comparison.照合の結果!.ActualRoute,automatic.ActualRoute);
+                }
+            }
             for(var round=0;round<=(diagnose?12:3);round++){
                 for(var step=0;step<queries.Length;step++){
                     var query=queries[(step+round)%queries.Length];
@@ -401,13 +520,7 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
                     var bytes=GC.GetAllocatedBytesForCurrentThread()-allocated;
                     var time=System.Diagnostics.Stopwatch.GetElapsedTime(start);
                     if(diagnose&&round!=0){output.WriteLine($"Open {name} {round} {query.Name} {System.Diagnostics.Stopwatch.GetElapsedTime(start,opened).TotalMilliseconds:F4} ms");}
-                    Assert.Equal(count,rows.Length);
-                    if(rows.Length!=0){
-                        var getters=columns.Select(field=>CompiledFixtureCall.Bind(rows[0].GetType().GetProperty(field)!.GetMethod!)).ToArray();
-                        var actual=rows.Select(row=>System.Text.Json.JsonSerializer.Serialize(getters.Select(get=>get.Invoke(row,[])).ToArray())).Order(StringComparer.Ordinal).ToArray();
-                        expected??=actual;
-                        Assert.Equal(expected,actual);
-                    }
+                    Check(rows);
                     if(round!=0){output.WriteLine($"{name} {size} round {round} {query.Name} {rows.Length} rows {time.TotalMilliseconds:F3} ms {bytes} bytes");}
                 }
             }
