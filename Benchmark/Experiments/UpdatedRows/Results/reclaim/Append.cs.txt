@@ -1,0 +1,17 @@
+using Seamless.Collections.Partitioned;using Seamless.Execution;using System.Buffers.Binary;using System.Diagnostics;
+namespace Pbench;
+static class Program{
+    static void Main(string[] a){
+        const int n=40_000;var size=int.Parse(a[2]);var reclaims=a[3]=="reclaim";
+        for(var at=0;at<14;at++){
+            using var store=Seamless.Execution.Store.CreateMemory(new(){MemoryBytes=4L<<30});
+            var history=store.CreatePartitionedHistory("h","schema");var key=new byte[4];var row=new byte[size];
+            GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();
+            var pause=GC.GetTotalPauseDuration();var gen0=GC.CollectionCount(0);var start=Stopwatch.GetTimestamp();
+            for(var i=0;i<n;i++){BinaryPrimitives.WriteInt32LittleEndian(key,i);BinaryPrimitives.WriteInt32LittleEndian(row,i);history.AppendCommittedVersion(key,row,1,false);}
+            var ns=Stopwatch.GetElapsedTime(start).TotalNanoseconds/n;
+            Console.WriteLine($"{{\"label\":\"{a[0]}\",\"round\":{a[1]},\"size\":{size},\"kind\":\"{a[3]}\",\"at\":{at},\"ns\":{ns:F1},\"pause\":{(GC.GetTotalPauseDuration()-pause).TotalNanoseconds/n:F1},\"gen0\":{GC.CollectionCount(0)-gen0}}}");
+            if(reclaims){history.Reclaim();}
+        }
+    }
+}

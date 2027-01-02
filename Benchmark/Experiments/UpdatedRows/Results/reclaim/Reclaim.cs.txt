@@ -1,0 +1,25 @@
+using Seamless.Collections.Partitioned;using Seamless.Execution;
+using System.Buffers.Binary;using System.Diagnostics;
+namespace Pbench;
+static class Program{
+    static string Label="";static int Round;
+    static void Report(int size,string name,int at,double ns)=>Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new{label=Label,round=Round,size,name,at,ns}));
+    static double Time(int n,Action work){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();var start=Stopwatch.GetTimestamp();work();return Stopwatch.GetElapsedTime(start).TotalNanoseconds/n;}
+    static void Main(string[] a){
+        Label=a[0];Round=int.Parse(a[1]);const int n=40_000;
+        // 先頭の2回は慣らしで、出力には残すが集計しない
+        for(var at=0;at<8;at++){foreach(var size in new[]{40,136,453,2000}){
+            using var store=Seamless.Execution.Store.CreateMemory(new(){MemoryBytes=4L<<30});
+            var history=store.CreatePartitionedHistory("h","schema");var key=new byte[4];var row=new byte[size];
+            void Write(long version,byte value){for(var i=0;i<n;i++){BinaryPrimitives.WriteInt32LittleEndian(key,i);BinaryPrimitives.WriteInt32LittleEndian(row,i);row[size/2]=value;history.AppendCommittedVersion(key,row,version,false);}}
+            void Erase(long version,int step){for(var i=0;i<n;i+=step){BinaryPrimitives.WriteInt32LittleEndian(key,i);history.AppendCommittedVersion(key,[],version,true);}}
+            Report(size,"新しい行を足す",at,Time(n,()=>Write(1,1)));
+            Report(size,"更新する",at,Time(n,()=>Write(2,2)));
+            Report(size,"片付け・消した行なし",at,Time(n,()=>history.Reclaim()));
+            Erase(3,100);Report(size,"片付け・消した行が1%",at,Time(n,()=>history.Reclaim()));
+            if(history.LatestCount!=n-n/100){throw new InvalidDataException("1%");}
+            Write(4,4);Erase(5,2);Report(size,"片付け・消した行が50%",at,Time(n,()=>history.Reclaim()));
+            if(history.LatestCount!=n/2){throw new InvalidDataException("50%");}
+        }}
+    }
+}

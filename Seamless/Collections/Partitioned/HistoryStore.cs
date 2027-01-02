@@ -44,6 +44,8 @@ public sealed class HistoryStore{
     private readonly ResourceBudget budget;
     private readonly object writes=new();
     private long maximumCommittedVersion;
+    /// <summary>最新の行の表に、消した印の行が残っているかもしれないか。なければ、片付けで全件を読まなくてよい。</summary>
+    private bool mayHaveDeleted;
 
     private HistoryStore(global::Seamless.Execution.Store store,string name,string schemaIdentity,int pageBytes){
         this.SchemaIdentity=schemaIdentity;
@@ -302,6 +304,10 @@ public sealed class HistoryStore{
         ArgumentOutOfRangeException.ThrowIfNegative(commitVersion);
         var own=key.ToArray();
         lock(this.writes){
+            if(deleted){
+                this.mayHaveDeleted=true;
+            }else{
+            }
             var previous=-1L;
             byte[]? unlinked=null;
             var unlinkedBytes=0L;
@@ -472,19 +478,23 @@ public sealed class HistoryStore{
     /// <summary>読み手がいないときに呼ぶ。消した行と、古い版を捨てる。</summary>
     public void Reclaim(){
         lock(this.writes){
-            var rows=this.latest.GetSnapshotEnumerator();
-            using(rows){
-                while(rows.MoveNext()){
-                    if(Header(rows.Current.Value).Deleted){
-                        var use=this.latest.Begin(true);
-                        try{
-                            this.latest.Remove(use,rows.Current.Key);
-                        }finally{
-                            this.latest.End(use);
+            if(this.mayHaveDeleted){
+                // 行の中身は使わないので、写さずに印だけを見る
+                using(var rows=this.latest.GetBorrowedEnumerator()){
+                    while(rows.MoveNext()){
+                        if(Header(rows.Current.Rest).Deleted){
+                            var use=this.latest.Begin(true);
+                            try{
+                                this.latest.Remove(use,rows.Current.Key.ToArray());
+                            }finally{
+                                this.latest.End(use);
+                            }
+                        }else{
                         }
-                    }else{
                     }
                 }
+                this.mayHaveDeleted=false;
+            }else{
             }
             this.ClearOld();
         }
@@ -503,6 +513,8 @@ public sealed class HistoryStore{
             }
             history.maximumCommittedVersion=version;
             history.HasRecoveredCheckpoint=true;
+            // 消した印の行があるかは保存していないので、開いた後の最初の片付けでは全件を見る
+            history.mayHaveDeleted=true;
         }
         public void Dispose()=>history.old.Dispose();
     }
