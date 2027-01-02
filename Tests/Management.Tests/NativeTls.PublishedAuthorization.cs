@@ -55,9 +55,9 @@ public sealed partial class NativeTls{
         Assert.Equal(0,await client.ExecuteScalarAsync<int,int>("tls","exists","fixture",Fingerprint,10,timeout.Token));
     });
 
-    [Theory][InlineData("Lambdas")][InlineData("UnknownPermissionOption")]
+    [Theory][InlineData("Lambdas")][InlineData("Queries")][InlineData("UnknownPermissionOption")]
     public void UnsupportedNativeAuthorizationSettingsAreRejected(string property){
-        Assert.Throws<JsonException>(()=>JsonSerializer.Deserialize<GatewayNativeAuthorizationConfiguration>("{\"Queries\":[],\""+property+"\":[]}"));
+        Assert.Throws<JsonException>(()=>JsonSerializer.Deserialize<GatewayNativeAuthorizationConfiguration>("{\""+property+"\":[]}"));
     }
 
     private sealed class TableQueryPolicy(Guid authority){

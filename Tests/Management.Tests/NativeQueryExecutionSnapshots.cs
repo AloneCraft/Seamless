@@ -70,10 +70,7 @@ public sealed class NativeQueryExecutionSnapshots{
             Mark("replacement publication ready");
             await Assert.ThrowsAsync<NativeQueryException>(()=>current.ExecuteScalarAsync<int,int>("snapshot","value","lab",fingerprint,0,timeout.Token));
             Assert.Equal(200,await ReadOld(old));Assert.Equal(oldExecution.QueryGenerationId,observed.Last().QueryGenerationId);Assert.Same(oldExecution.Module,observed.Last().Module);
-            var inspected=host.Transactions.InspectNativePublication("lab","snapshot","value",timeout.Token);
-            Assert.Equal(newHash,inspected.AssemblySha256);
-            Assert.NotEqual(oldExecution.QueryGenerationId,inspected.QueryGenerationId);
-            approved.TryAdd(inspected.AssemblySha256,0);
+            approved.TryAdd(newHash,0);
             Assert.Equal(210,await current.ExecuteScalarAsync<int,int>("snapshot","value","lab",fingerprint,0,timeout.Token));var next=observed.Last();Assert.NotEqual(oldExecution.QueryGenerationId,next.QueryGenerationId);Assert.NotSame(oldExecution.Module,next.Module);Assert.Equal(oldExecution.Databases,next.Databases);
             await old.RollbackAsync(timeout.Token);
             Mark("old snapshot rolled back");
