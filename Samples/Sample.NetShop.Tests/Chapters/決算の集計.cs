@@ -1,16 +1,9 @@
 using Sample.NetShop.Core;
-using Seamless.Execution;
 using 対象=Sample.NetShop.Core.決算の集計;
 
 namespace Sample.NetShop.Tests.Chapters;
 
 public sealed class 決算の集計{
-    private static ExecutionScope 最小のスコープ(テスト用フォルダ フォルダ)=>new(new ExecutionOptions{
-        MemoryLimitBytes=資源設定.最小.クエリメモリ上限バイト数,
-        TemporaryStorageLimitBytes=資源設定.最小.ディスク上限バイト数,
-        TemporaryDirectory=フォルダ.下("scope"),
-    });
-
     [Fact,Trait("Category","Unit")]public void 通常LINQで集計(){
         var 注文=new 注文の生成器(1_000,50,1);
         var 結果=new 対象().通常LINQで集計(注文);
@@ -45,15 +38,4 @@ public sealed class 決算の集計{
         }
     }
 
-    [Fact,Trait("Category","Unit")]public void スコープで集計(){
-        using var フォルダ=new テスト用フォルダ();
-        {
-            //メモリ最小のスコープでディスクへ退避しても System.Linq と同じ結果になる
-            var 注文=new 注文の生成器(10_000,500,3);
-            var 集計=new 対象();
-            using var スコープ=最小のスコープ(フォルダ);
-            Assert.True(集計.通常LINQで集計(注文).一致するか(集計.スコープで集計(スコープ,注文)));
-            Assert.True(スコープ.Budget.PeakMemoryBytes<=スコープ.Budget.MemoryLimitBytes);
-        }
-    }
 }

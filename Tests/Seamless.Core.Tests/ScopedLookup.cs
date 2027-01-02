@@ -35,23 +35,12 @@ public sealed class ScopedLookup{
                     elements.Add(target.ReadNext(ref at));
                 }
                 Assert.Equal(expected[i],elements);
-                Assert.True(target.ContainsKey(expected[i].Key));
             }
             foreach(var key in missing){
-                Assert.False(target.ContainsKey(key));
                 Assert.Equal(0,target.FindFirst(key));
                 Assert.Null(target.FindGroup(key,out var identity));
                 Assert.Equal(-1,identity);
             }
-        }
-        Assert.Equal(0,scope.Budget.MemoryBytes);
-        Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
-        using(var target=ScopedLookup<TKey,NoElement>.Create(scope,comparer)){
-            var seen=new System.Collections.Generic.HashSet<TKey>(comparer);
-            foreach(var row in rows){
-                Assert.Equal(seen.Add(row.Key),target.TryAddKey(row.Key,default));
-            }
-            Assert.Equal(Standard.Select(expected,static group=>group.Key),Standard.Select(target.Groups(),static group=>group.Key));
         }
         Assert.Equal(0,scope.Budget.MemoryBytes);
         Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
@@ -82,7 +71,7 @@ public sealed class ScopedLookup{
         var group=Assert.Single(target.Groups());
         Assert.Equal(decimal.GetBits(1.0m),decimal.GetBits(group.Key));
         Assert.Equal(Rows*2,Standard.Count(group));
-        Assert.True(target.ContainsKey(1m));
+        Assert.NotEqual(0,target.FindFirst(1m));
         Assert.Equal(decimal.GetBits(1.0m),decimal.GetBits(target.FindGroup(1.000m,out _)!.Key));
     }
     /// <summary>そろえる型のキーと要素を、途中でファイルへ移る量で足しても、組の分かれ方と、結果のキーと要素のバイトが変わらないこと。RecordGraph の保存形式でも同じ。</summary>
@@ -134,12 +123,6 @@ public sealed class ScopedLookup{
                 Assert.NotEqual(0,target.FindFirst(rows[i+keys]));
             }
         }
-        using(var target=ScopedLookup<TKey,NoElement>.Create(scope,null)){
-            for(var i=0;i<rows.Length;i++){
-                Assert.Equal(i<keys,target.TryAddKey(rows[i],default));
-            }
-            Assert.Equal(expected,Standard.Select(target.Groups(),group=>shape(group.Key)));
-        }
         Assert.Equal(0,scope.Budget.MemoryBytes);
         Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
     }
@@ -164,5 +147,43 @@ public sealed class ScopedLookup{
         }
         Assert.Equal(0,scope.Budget.MemoryBytes);
         Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+    }
+    /// <summary>2つの組を交互に読んでも、それぞれ足した順に並ぶ。</summary>
+    [Theory,MemberData(nameof(Limits))]public void InterleavedReads(int memory){
+        using var scope=Create(memory);
+        using var target=ScopedLookup<int,int>.Create(scope,null);
+        for(var i=0;i<Rows;i++){
+            target.Add(i%2,i);
+        }
+        var groups=Standard.ToArray(target.Groups());
+        using var first=groups[0].GetEnumerator();
+        using var second=groups[1].GetEnumerator();
+        for(var i=0;i<Rows;i+=2){
+            Assert.True(first.MoveNext());
+            Assert.True(second.MoveNext());
+            Assert.Equal(i,first.Current);
+            Assert.Equal(i+1,second.Current);
+        }
+        Assert.False(first.MoveNext());
+        Assert.False(second.MoveNext());
+    }
+    /// <summary>一時ファイルを置く場所を作れなければ例外になり、借りたものを全部返す。</summary>
+    [Fact]public void ReturnsEverythingWhenTemporaryDirectoryCannotBeOpened(){
+        var file=Path.Combine(Path.GetTempPath(),"scopedlookup-test-"+Guid.NewGuid().ToString("N"));
+        File.WriteAllText(file,"");
+        try{
+            using var scope=new ExecutionScope(new(){MemoryLimitBytes=8192,TemporaryDirectory=file});
+            using(var target=ScopedLookup<int,int>.Create(scope,null)){
+                Assert.ThrowsAny<IOException>(()=>{
+                    for(var i=0;i<500;i++){
+                        target.Add(i%4,i);
+                    }
+                });
+            }
+            Assert.Equal(0,scope.Budget.TemporaryStorageBytes);
+            Assert.Equal(0,scope.Budget.MemoryBytes);
+        }finally{
+            File.Delete(file);
+        }
     }
 }

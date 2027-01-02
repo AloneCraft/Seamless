@@ -63,7 +63,7 @@ public sealed class 物語の再生器{
         using var フォルダ2=new テスト用フォルダ();
         {
             //最後の章(停電からの復旧)から始めても、取引の中の注文は登録に成功する
-            var 再生器=new 対象(最小設定(フォルダ2) with{開始章=7}){速度=0};
+            var 再生器=new 対象(最小設定(フォルダ2) with{開始章=6}){速度=0};
             var ログ=new ConcurrentQueue<string>();
             再生器.報告時+=(_,報告)=>{
                 if(報告 is ログ報告 行){

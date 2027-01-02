@@ -84,11 +84,10 @@ public sealed class ExecutionScope:IDisposable,IAsyncDisposable{
         try{owner.Attach(this);this.Own(owner);return owner;}catch{owner.Dispose();throw;}
     }
     public TemporaryFile CreateTemporaryFile()=>this.CreateTemporaryFile(null);
-    internal TemporaryFile CreateTemporaryFile(string? root)=>this.CreateTemporaryFile(root,null);
-    internal TemporaryFile CreateTemporaryFile(string? root,SequentialTemporaryFiles? sequentialFiles){
+    internal TemporaryFile CreateTemporaryFile(string? root){
         this.ThrowIfUnavailable();
         var parent=Path.TrimEndingDirectorySeparator(Path.GetFullPath(root??this.options.TemporaryDirectory));
-        if((sequentialFiles??this.options.SequentialTemporaryFiles) is{} reuse){return reuse.Create(this,parent);}
+        if(this.options.SequentialTemporaryFiles is{} reuse){return reuse.Create(this,parent);}
         lock(this.gate){
             var file=new TemporaryFile(this,this.AllocateTemporaryFilePath(parent));
             this.resources.Add(file);

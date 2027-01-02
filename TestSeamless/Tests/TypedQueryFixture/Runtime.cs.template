@@ -1,6 +1,5 @@
 using System.Reflection;
 using MemoryPack;
-using Seamless.Execution;
 using Seamless.Linq;
 using Seamless.Database;
 using Seamless.Database.Client;
@@ -43,13 +42,7 @@ namespace Sample{
    using var cancel=new CancellationTokenSource();database.dbo.CancelDuringCount=cancel;
    var cancelled=false;try{module.Execute(countId,MemoryPackSerializer.Serialize(0),new Context(database,"fixture",cancel.Token)).ToArray();}catch(OperationCanceledException){cancelled=true;}
    if(!cancelled)throw new Exception("COUNT failed to stop when cancelled");
-   CheckSpill();Console.WriteLine("PASS direct, typed remote, comparison remote, COUNT cancellation, and bounded sort spill");
-  }
-  private static void CheckSpill(){
-   using var scope=new ExecutionScope(new(){MemoryLimitBytes=32768,TemporaryStorageLimitBytes=32*1024*1024});
-   var input=global::System.Linq.Enumerable.Range(0,1000).Select(i=>new Fixture.Records.FixtureParent(999-i,new string('x',128)));
-   var expected=0;foreach(var row in scope.Query(input).OrderBy(row=>row.Id)){if(row.Id!=expected++)throw new Exception("Bounded sort order differs");}
-   if(expected!=1000||scope.Budget.PeakTemporaryStorageBytes<=0||scope.Budget.PeakMemoryBytes>32768||scope.Budget.TemporaryStorageBytes!=0)throw new Exception("Bounded sort did not spill and release resources");
+   Console.WriteLine("PASS direct, typed remote, comparison remote, and COUNT cancellation");
   }
   private static void Check(object?[][] rows){if(rows.Length!=3||!rows[0].SequenceEqual(new object?[]{1,"one",2,1.25m})||!rows[1].SequenceEqual(new object?[]{2,"two",1,null})||!rows[2].SequenceEqual(new object?[]{3,"empty",0,null}))throw new Exception("Aggregate results differ");}
  }

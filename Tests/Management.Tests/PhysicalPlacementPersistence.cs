@@ -91,7 +91,7 @@ public sealed class PhysicalPlacementPersistence{
             string fingerprint;
             using(var store=ManagementStore.Initialize(root,"admin","TestPassword-123")){
                 fingerprint=store.SavePhysicalObservation(reading,paths).PlacementFingerprint!;
-                var evidence=new PhysicalPlacementMeasurement("GroupBy","distinct-prefix","source","target",40960,true,32768,now,5,200,150);
+                var evidence=new PhysicalPlacementMeasurement(QuerySpillPlacement.OrderBy,QuerySpillPlacement.MergeRuns,"source","target",40960,true,32768,now,5,200,150);
                 store.SavePhysicalMeasurements(new(fingerprint,[evidence]));
                 var previous=store.QueryPlacement.Current;
                 Assert.Equal(output,Select(store));
@@ -109,7 +109,7 @@ public sealed class PhysicalPlacementPersistence{
                 var oldSnapshot=store.QueryPlacement.Current!;
                 Assert.NotEqual(fingerprint,store.SavePhysicalObservation(reading,changed).PlacementFingerprint);
                 Assert.Null(Select(store));
-                Assert.Equal(output,oldSnapshot.Select(input,input,"GroupBy","distinct-prefix",40960,true,32768,1L<<20));
+                Assert.Equal(output,oldSnapshot.Select(input,input,QuerySpillPlacement.OrderBy,QuerySpillPlacement.MergeRuns,40960,true,32768,1L<<20));
                 Assert.Equal("Conflict",Assert.Throws<ManagementException>(()=>store.SavePhysicalMeasurements(new(fingerprint,[]))).Code);
             }
             using(var store=new ManagementStore(root)){
@@ -119,6 +119,6 @@ public sealed class PhysicalPlacementPersistence{
             }
         }finally{if(Directory.Exists(root)){Directory.Delete(root,true);}}
 
-        string? Select(ManagementStore store)=>store.QueryPlacement.Current?.Select(input,input,"GroupBy","distinct-prefix",40960,true,32768,1L<<20);
+        string? Select(ManagementStore store)=>store.QueryPlacement.Current?.Select(input,input,QuerySpillPlacement.OrderBy,QuerySpillPlacement.MergeRuns,40960,true,32768,1L<<20);
     }
 }

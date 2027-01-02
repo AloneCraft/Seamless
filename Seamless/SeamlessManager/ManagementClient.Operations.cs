@@ -3,8 +3,6 @@ using System.Text.Json;
 namespace Seamless.Management;
 
 public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperations{
-    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
-        this.CallAsync<bool>("debuggerAttached","",new{},cancellationToken);
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.CallAsync<ServerHealthSnapshot>("serverHealth","*",new{},cancellationToken);
     Task<SqlProcedureExecution[]> IGatewaySqlProcedureHistoryOperations.ReadSqlProcedureHistoryAsync(GatewaySqlProcedureHistoryRequest request,CancellationToken cancellationToken)=>
@@ -54,8 +52,6 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<UserProfile>("editUserProfile","*",request.Freeze(),cancellationToken);
     public Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<CatalogDatabase>("renameDatabase",request.ExpectedName,request,cancellationToken);
-    public Task<Page<DraftSummary>> UnpublishedDatabasesAsync(long cursor=0,CancellationToken cancellationToken=default)=>
-        this.CallAsync<Page<DraftSummary>>("unpublishedDatabases","",new{cursor},cancellationToken);
     public Task<CatalogPage<CatalogObject>> ObjectsAsync(CatalogRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<CatalogPage<CatalogObject>>("catalogObjects","",request,cancellationToken);
     public Task<Draft> GetDraftAsync(string id,CancellationToken cancellationToken=default)=>
@@ -76,8 +72,6 @@ public sealed partial class ManagementClient:IGatewaySqlProcedureHistoryOperatio
         this.CallAsync<JsonElement>("dropValidation","",new{id},cancellationToken);
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.CallAsync<ChangePreview>("preview","",key,cancellationToken);
-    public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.CallAsync<bool>("discardUnpublishedDatabase","",key,cancellationToken);
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>
         this.CallAsync<OperationInfo>("apply","",request,cancellationToken);
     public Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default)=>
