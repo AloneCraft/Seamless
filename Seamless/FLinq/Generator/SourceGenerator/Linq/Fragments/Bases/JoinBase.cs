@@ -68,6 +68,7 @@ internal abstract class JoinBase(int 番号,Enumerable outer,Enumerable inner,Ke
     protected readonly FuncFragment outerKey = outerKeySelector.Function;
     protected readonly FuncFragment innerKey = innerKeySelector.Function;
     protected readonly FuncFragment resultSelector = resultSelector;
+    protected readonly bool UsesDefaultJoinComparer=comparer=="null";
     protected readonly string comparerExpression = RenderJoinComparer(comparer,innerKeySelector.Function);
     private static string RenderJoinComparer(string comparer,FuncFragment key){
         if(comparer!="null"||key.TupleHashMembers.Length==0){

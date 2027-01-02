@@ -86,10 +86,16 @@ public static class SqlServerUdtBinary{
     }
     internal readonly struct StoreSerializer<T>:global::Seamless.Collections.Serializers.IStrategy<T>{
         private static readonly IAdapter<T> Codec=CreateRegistry().Get<T>();
-        public static ReadOnlySpan<byte> Serialize(ref T value){
-            var bytes=new byte[Codec.GetEncodedLength(value)];
-            Codec.Encode(value,bytes);
-            return bytes;
+        public static ReadOnlySpan<byte> Serialize(ref T value)=>Serialize(value,default);
+        internal static ReadOnlySpan<byte> Serialize(T value,Span<byte> buffer){
+            var length=Codec.GetEncodedLength(value);
+            if(length>buffer.Length){
+                buffer=new byte[length];
+            }else{
+                buffer=buffer[..length];
+            }
+            Codec.Encode(value,buffer);
+            return buffer;
         }
 
         public static T Deserialize(ReadOnlySpan<byte> bytes)=>Codec.Decode(bytes);
