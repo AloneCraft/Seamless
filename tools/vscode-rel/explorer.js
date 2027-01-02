@@ -31,6 +31,9 @@ function findSolutionsBelow(folderPath, isSolution = isSeamlessSolutionFolder) {
         .map(entry => path.join(folderPath, entry.name)).filter(child => isSolution(child));
 }
 
+/** この PC にある、開いているフォルダー。 */
+const localFolders = vscode => (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
+
 const 作り方々 = [
     { label: 'ほかの DB から取り込んで作る', 作り方: 'import' },
     { label: '空で作る', 作り方: 'empty' },
@@ -52,7 +55,7 @@ class SeamlessDbExplorerView {
         this.stop = null;
     }
     getSolutionFolders() {
-        return (this.vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file' && this.isSolution(folder.uri.fsPath));
+        return localFolders(this.vscode).filter(folder => this.isSolution(folder.uri.fsPath));
     }
     resolveWebviewView(view) {
         const uiUri = this.vscode.Uri.joinPath(this.context.extensionUri, 'ui');
@@ -99,8 +102,7 @@ class SeamlessDbExplorerView {
     startHtml(webview, uiUri) {
         const escape = text => String(text).replace(/[&<>"]/g, mark => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[mark]);
         const button = (label, command, root = '') => `<p><button type="button" data-command="${command}" data-root="${escape(root)}" title="${escape(root)}">${escape(label)}</button></p>`;
-        const below = (this.vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file')
-            .flatMap(folder => this.findBelow(folder.uri.fsPath));
+        const below = localFolders(this.vscode).flatMap(folder => this.findBelow(folder.uri.fsPath));
         const link = name => webview.asWebviewUri(this.vscode.Uri.joinPath(uiUri, name));
         return `<!DOCTYPE html><html lang="ja"><head><meta charset="UTF-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${webview.cspSource}; script-src ${webview.cspSource};"><link rel="stylesheet" href="${link('app.css')}"></head>`
             + '<body class="一覧だけ"><nav><p>SeamlessDB のソリューションが開かれていません。</p>'
@@ -172,10 +174,11 @@ function register(vscode, context, serverDll, open = openApp) {
             show(root, { view, target: element?.target ?? target });
         }
     });
-    command('seamless.refreshExplorer', () => {
+    const refreshAll = () => {
         provider.refresh();
         refreshApps();
-    });
+    };
+    command('seamless.refreshExplorer', refreshAll);
     context.subscriptions.push(vscode.workspace.onDidSaveTextDocument(({ fileName }) => {
         if (/\.(cs|rel)$/i.test(fileName)) {
             provider.sourceSaved(fileName);
@@ -202,14 +205,13 @@ function register(vscode, context, serverDll, open = openApp) {
         const result = await createHere(vscode, context.globalState, connect, root, request);
         if (result === 'created') {
             await vscode.commands.executeCommand('setContext', 'seamless.hasDatabaseProject', true);
-            await vscode.commands.executeCommand('setContext', 'seamless.hasNoDatabaseProject', false);
         }
         return result;
     });
     // 開いた直後に、SeamlessDB のソリューションか空の場所なら画面を出す。閉じた後は出し直さない。
     resume(vscode, context.globalState, connect, show).then(resumed => {
         const root = provider.getSolutionFolders()[0]?.uri.fsPath
-            ?? (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri).find(uri => uri.scheme === 'file' && isEmptyPlace(uri.fsPath))?.fsPath;
+            ?? localFolders(vscode).find(folder => isEmptyPlace(folder.uri.fsPath))?.uri.fsPath;
         if (!resumed && root) {
             show(root);
         }
@@ -239,10 +241,7 @@ function register(vscode, context, serverDll, open = openApp) {
     let waiting;
     const changed = () => {
         clearTimeout(waiting);
-        waiting = setTimeout(() => {
-            provider.refresh();
-            refreshApps();
-        }, 300);
+        waiting = setTimeout(refreshAll, 300);
     };
     watcher.onDidCreate(changed);
     watcher.onDidChange(changed);
