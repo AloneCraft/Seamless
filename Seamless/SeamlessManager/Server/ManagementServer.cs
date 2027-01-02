@@ -136,8 +136,12 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             var operationToken=requestCancellation.Token;
             if(request.Operation is "stopApplication" or "copyApplication"){
                 if(owner is null){throw new ManagementException("Permission","Server の停止と写しの作成には、同じ PC の所有者の接続が必要です。");}
-                var applicationResult=await Task.Run(()=>this.service.HandleApplication(request.Operation,request.Payload,operationToken),operationToken).ConfigureAwait(false);
-                await this.Send(stream,request.Id,"result",applicationResult!);return;
+                if(request.Operation=="stopApplication"){
+                    // Ctrl+C などで先に停止が始まっていても返事を送り切る。相手が読まないときは、応答の送信期限で打ち切る。
+                    await this.service.StopApplicationAsync(state=>this.Send(stream,request.Id,"result",state,CancellationToken.None)).ConfigureAwait(false);return;
+                }
+                var publicKey=await Task.Run(()=>this.service.CopyApplication(request.Payload,operationToken),operationToken).ConfigureAwait(false);
+                await this.Send(stream,request.Id,"result",publicKey);return;
             }
             // 書き出しは接続文字列とパスワードを扱い、所有者のファイルを作るので、OS の所有者を確かめた接続だけ。
             if(request.Operation is "previewExport" or "export"){
