@@ -26,6 +26,11 @@ public sealed class TransactionHistoryReservation:IDisposable{
     private int state;
     internal TransactionHistoryReservation(TransactionCoordinator.OptimisticDomain owner,long memory,long storage){this.owner=owner;this.memory=memory;this.storage=storage;}
     public void Retain(){if(Interlocked.CompareExchange(ref this.state,1,0)!=0){throw new InvalidOperationException("The history reservation has already been completed.");}}
+    /// <summary>古い版を捨てたときに、まとめて返せる分として残す。<paramref name="unlinked"/> は、代わりに外した途中の版の量。</summary>
+    internal void RetainDiscardable(long unlinked){
+        this.Retain();
+        if(this.memory!=0){this.owner.RetainDiscardable(this.memory,0,unlinked,0);}else{this.owner.RetainDiscardable(0,this.storage,0,unlinked);}
+    }
     public void Dispose(){if(Interlocked.CompareExchange(ref this.state,2,0)==0){this.owner.ReleaseHistory(this.memory,this.storage);}}
 }
 
@@ -98,6 +103,37 @@ public sealed partial class TransactionCoordinator{
                 var reservation=new TransactionHistoryReservation(this,memory,storage);this.historyMemory=checked(this.historyMemory+memory);this.historyStorage=checked(this.historyStorage+storage);return reservation;
             }
         }
+        /// <summary>履歴の量のうち、古い版を捨てれば返せる分。</summary>
+        private long discardableMemory,discardableStorage;
+        /// <summary>古い版が残っているかもしれない保存先。反映は1件ずつなので、確定の反映と共通の回収だけが触る。</summary>
+        private readonly HashSet<global::Seamless.Collections.Partitioned.HistoryStore> discardable=[];
+        internal void RetainDiscardable(long memory,long storage,long unlinkedMemory,long unlinkedStorage){
+            lock(this.sync){
+                this.discardableMemory+=memory;this.discardableStorage+=storage;
+                // 復旧で足した古い版は、履歴の量に数えていない
+                unlinkedMemory=Math.Min(unlinkedMemory,this.discardableMemory);unlinkedStorage=Math.Min(unlinkedStorage,this.discardableStorage);
+                this.discardableMemory-=unlinkedMemory;this.discardableStorage-=unlinkedStorage;
+                this.historyMemory-=unlinkedMemory;this.historyStorage-=unlinkedStorage;
+            }
+        }
+        /// <summary>
+        /// 最新の時点より前を見ている取引がなければ、古い版を全部捨てる。これから始まる取引は最新の時点を見るので、判断の後に増えることはない。
+        /// 途中の書き込み取引も、見ている取引に数える。次の確定が反映を始める前に呼ぶ。
+        /// </summary>
+        /// <returns>最新の時点より前を見ている取引のうち、いちばん新しい時点。いなければ -1。</returns>
+        private long DiscardUnseen(TransactionContext own){
+            long memory,storage;
+            lock(this.sync){
+                var newest=-1L;
+                foreach(var other in this.active){if(other!=own&&other.ReadVersion<this.published){newest=Math.Max(newest,other.ReadVersion);}}
+                if(newest>=0||this.discardable.Count==0){return newest;}
+                memory=this.discardableMemory;storage=this.discardableStorage;
+            }
+            foreach(var store in this.discardable){store.DiscardOld();}
+            this.discardable.Clear();
+            lock(this.sync){this.discardableMemory-=memory;this.discardableStorage-=storage;this.historyMemory-=memory;this.historyStorage-=storage;}
+            return -1;
+        }
         internal void ReleaseHistory(long memory,long storage){lock(this.sync){this.historyMemory-=memory;this.historyStorage-=storage;}}
         internal async ValueTask Reclaim(CancellationToken cancellationToken,bool cancelReaders=true){
             Task<Exception?> task;lock(this.sync){task=this.StartReclaim(cancelReaders);}
@@ -142,7 +178,7 @@ public sealed partial class TransactionCoordinator{
                     lock(this.sync){this.maintenanceStep=TransactionMaintenanceStep.Finalize;}
                     this.ReserveMaintenance();
                     lock(this.sync){
-                        foreach(var item in this.versions.Values){item.Memory.Dispose();}this.versions.Clear();this.historyMemory=0;this.historyStorage=0;
+                        foreach(var item in this.versions.Values){item.Memory.Dispose();}this.versions.Clear();this.historyMemory=0;this.historyStorage=0;this.discardableMemory=0;this.discardableStorage=0;this.discardable.Clear();
                     }
                 }catch(Exception error){
                     result=error;if(physical){

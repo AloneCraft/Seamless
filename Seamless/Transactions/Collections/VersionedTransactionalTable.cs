@@ -99,18 +99,18 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
         }
         var length=0;if(!deleted){length=this.rowCodec.GetEncodedLength(row);}return this.data.EstimateAppendBytes(this.keyCodec.GetEncodedLength(key),length);
     }
-    private void Append(HistoryStore access,TKey key,TRecord row,long version,bool deleted){
+    private long Append(HistoryStore access,TKey key,TRecord row,long version,bool deleted,long newestOlderReader=long.MaxValue){
         // Auto はすき間も書くので、書く直前にもそろえる
         key=this.Normalize(key);
         if(!deleted&&this.encoding!=VersionedRecordEncoding.RecordGraphV1){row=global::Seamless.Collections.StoredValue<TRecord>.Normalize(row);}
         if(this.encoding==VersionedRecordEncoding.Auto){
             var keyBytes=global::Seamless.Collections.Serializers.Auto<TKey>.Serialize(ref key);
-            if(deleted){access.AppendCommittedVersion(keyBytes,[],version,true);}
-            else{var rowBytes=global::Seamless.Collections.Serializers.Auto<TRecord>.Serialize(ref row);access.AppendCommittedVersion(keyBytes,rowBytes,version,false);}return;
+            if(deleted){return access.AppendCommittedVersion(keyBytes,[],version,true,newestOlderReader);}
+            else{var rowBytes=global::Seamless.Collections.Serializers.Auto<TRecord>.Serialize(ref row);return access.AppendCommittedVersion(keyBytes,rowBytes,version,false,newestOlderReader);}
         }
         using var encodedKey=this.resources.Encode(key);
-        if(deleted){access.AppendCommittedVersion(encodedKey.Memory.Span,[],version,true);}
-        else{using var encodedRow=this.resources.Encode(row);access.AppendCommittedVersion(encodedKey.Memory.Span,encodedRow.Memory.Span,version,false);}
+        if(deleted){return access.AppendCommittedVersion(encodedKey.Memory.Span,[],version,true,newestOlderReader);}
+        else{using var encodedRow=this.resources.Encode(row);return access.AppendCommittedVersion(encodedKey.Memory.Span,encodedRow.Memory.Span,version,false,newestOlderReader);}
     }
 
     private sealed partial class Changes:ITableChanges<TKey,TRecord>,IVersionedTransactionChanges{
@@ -270,15 +270,17 @@ public sealed partial class VersionedTransactionalTable<TKey,TRecord>:ITransacti
                 try{return ValueTask.FromResult<PreparedTransactionParticipant>(new Preparation(this,count,history,capacity,preparation));}catch{capacity.Dispose();throw;}
             }catch{history.Dispose();throw;}
         }
+        HistoryStore? IVersionedTransactionChanges.History=>this.table.data;
         public void Install(TransactionInstallationContext installation,PreparedTransactionParticipant preparation){
             var prepared=(Preparation)preparation;if(!ReferenceEquals(prepared.Owner,this)){throw new InvalidOperationException("The preparation belongs to a different table change set.");}
             var access=this.table.Access();
             // 借りた場所を返してから、行を足す
             prepared.Capacity.Dispose();
+            var unlinked=0L;
             foreach(var pair in this.changes.Enumerate()){
-                this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted);
+                unlinked=checked(unlinked+this.table.Append(access,pair.Key,pair.Value.Record,installation.CommitVersion,pair.Value.Deleted,installation.NewestOlderReader));
             }
-            prepared.History.Retain();
+            prepared.History.RetainDiscardable(unlinked);
         }
         public IReadOnlyList<WalEntry> Encode()=>throw new NotSupportedException("Prepare the versioned change set before encoding WAL rows.");
         public void Apply()=>throw new NotSupportedException("Versioned changes require atomic domain installation.");
