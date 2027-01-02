@@ -87,7 +87,13 @@ public sealed class NativeRecordTransportTests{
             Assert.Equal(NativeFrame.Completed,(await NativeFrame.ReadAsync(pipe,timeout.Token))!.Value.Kind);
         }
         await using var connection=NativeQueryClient.ForLocalOwner(fixture.Server.PipeName!);var client=new RecordQueriesClient(connection,Fingerprint);
-        Assert.Equal(0,await client.CountAsync(Input(),timeout.Token));Check(Input(),await Single(client.WriteAsync(Input(),timeout.Token)));Assert.Equal(1,await client.CountAsync(Input(),timeout.Token));
+        // 切れた接続の片付けが終わるまでは、同時に受ける数(1)を前の要求が使っていて、次の要求は断られる。
+        int count;
+        while(true){
+            try{count=await client.CountAsync(Input(),timeout.Token);break;}
+            catch(NativeQueryException error) when(error.Message=="The native request limit has been reached."){await Task.Delay(10,timeout.Token);}
+        }
+        Assert.Equal(0,count);Check(Input(),await Single(client.WriteAsync(Input(),timeout.Token)));Assert.Equal(1,await client.CountAsync(Input(),timeout.Token));
     }
     [Theory,InlineData(false),InlineData(true)]
     public async Task LocalOwnerStopCancelsActiveWorkAndCanRestart(bool gateway){
