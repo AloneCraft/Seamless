@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Seamless.Management;
@@ -25,20 +26,23 @@ public sealed class LocalServerSetup{
         var directory=Directory.CreateDirectory(Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N")));
         var path=Path.Combine(directory.FullName,"connection.json");
         using var stop=new CancellationTokenSource();
-        var readers=Enumerable.Range(0,3).Select(_=>Task.Run(()=>{
-            var seen=0;
+        var seen=new int[3];
+        var readers=Enumerable.Range(0,seen.Length).Select(reader=>Task.Run(()=>{
             while(!stop.IsCancellationRequested){
-                if(StartupFile.Read(path) is{} text){Assert.Equal("接続情報",text);seen++;}
+                if(StartupFile.Read(path) is{} text){Assert.Equal("接続情報",text);Interlocked.Increment(ref seen[reader]);}
             }
-            return seen;
         })).ToArray();
+        // 読み手が動き出す前に書き終えることがあるので、すべての読み手が1回は読むまで続ける。
+        var limit=Stopwatch.StartNew();
         try{
-            for(var index=0;index<1000;index++){
+            for(var index=0;index<1000||Enumerable.Range(0,seen.Length).Any(reader=>Volatile.Read(ref seen[reader])==0&&!readers[reader].IsCompleted)
+                &&limit.Elapsed<TimeSpan.FromMinutes(1);index++){
                 StartupFile.Publish(path,"接続情報",overwrite:true);
                 if(index%3==0){File.Delete(path);}
             }
         }finally{stop.Cancel();}
-        Assert.All(await Task.WhenAll(readers),seen=>Assert.True(seen>0));
+        await Task.WhenAll(readers);
+        Assert.All(seen,count=>Assert.True(count>0));
     }
     [Fact]public async Task AnExpiredOwnerDoesNotOpenTheLocalStore(){
         var directory=Path.Combine(Environment.GetEnvironmentVariable("SEAMLESS_MANAGEMENT_TEST_ROOT")!,Guid.NewGuid().ToString("N"));

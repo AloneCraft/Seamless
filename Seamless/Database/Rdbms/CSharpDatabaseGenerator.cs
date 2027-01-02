@@ -662,6 +662,17 @@ public static partial class CSharpDatabaseGenerator {
     private static string RoutineRowQualifier(RoutineName routine)=>routine.Source.Kind==RoutineKind.TableFunction
         ?"Functions."+routine.Schema:RoutineRowNamespace(routine);
 
+    /// <summary>外部キーの名前が、宣言から自動で決まる名前と違うか。違えば宣言に Name= を書く。</summary>
+    private static bool NeedsForeignKeyName(TableName table,ForeignKeyCatalog key,IReadOnlyList<SchemaName> schemas){
+        var automaticName=DatabaseNames.ForeignKeyName(table.Source.Name,key.ReferencedTable,key.Columns.Select(pair=>pair.Column));
+        var conventionalName=key.Columns.Count==1&&key.Name=="FK_"+table.Source.Name+"_"+key.ReferencedTable
+            &&!schemas.SelectMany(static item=>item.Tables).Any(otherTable=>otherTable.Source.ForeignKeys.Any(other=>
+                !ReferenceEquals(other,key)&&(other.Name==automaticName||DatabaseNames.ForeignKeyName(otherTable.Source.Name,
+                    other.ReferencedTable,other.Columns.Select(static pair=>pair.Column))==automaticName)));
+        return key.Name!=automaticName&&!conventionalName||table.Source.ForeignKeys.Count(other=>
+            other.ReferencedSchema==key.ReferencedSchema&&other.ReferencedTable==key.ReferencedTable)>1;
+    }
+
     private static string CreateTableSource(string databaseName,SchemaName schema,TableName table,bool editableDefaults,
         IReadOnlyDictionary<string,string> checks,IReadOnlyDictionary<string,string> triggers,IReadOnlyDictionary<string,AuthoredSqlTrigger> authoredTriggers,
         IReadOnlyDictionary<ColumnName,string>? getters,IReadOnlyList<SchemaName> schemas,bool managedImport){
@@ -684,22 +695,22 @@ public static partial class CSharpDatabaseGenerator {
                     TypeName(pair.Child.Source.Type with{IsNullable=false})!=TypeName(pair.Parent.Source.Type with{IsNullable=false}))){continue;}
                 var parentType=$"global::{databaseName}.Tables.{parentSchema.Name}.{parent.Name}";
                 var arguments=new List<string>();
-                var automaticName=DatabaseNames.ForeignKeyName(table.Source.Name,parent.Source.Name,key.Columns.Select(pair=>pair.Column));
-                var conventionalName=pairs.Length==1&&key.Name=="FK_"+table.Source.Name+"_"+parent.Source.Name
-                    &&!schemas.SelectMany(static item=>item.Tables).Any(otherTable=>otherTable.Source.ForeignKeys.Any(other=>
-                        !ReferenceEquals(other,key)&&(other.Name==automaticName||DatabaseNames.ForeignKeyName(otherTable.Source.Name,
-                            other.ReferencedTable,other.Columns.Select(static pair=>pair.Column))==automaticName)));
-                var needsName=key.Name!=automaticName&&!conventionalName||table.Source.ForeignKeys.Count(other=>
-                    other.ReferencedSchema==key.ReferencedSchema&&other.ReferencedTable==key.ReferencedTable)>1;
+                var needsName=NeedsForeignKeyName(table,key,schemas);
+                // [外部キー/参照名] 省略時の参照名が、列や逆向きの外部キーの参照名と重なるときは、自己参照と同じ形の名前を書く。
+                var self=ReferenceEquals(parent,table);
+                var parentNameIsTaken=table.Columns.Any(column=>column.Name==(needsName?key.Name:parent.Name))||
+                    !needsName&&parent.Source.ForeignKeys.Any(other=>other.ReferencedSchema==schema.Source.Name&&
+                        other.ReferencedTable==table.Source.Name&&!NeedsForeignKeyName(parent,other,schemas));
+                var childrenNameIsTaken=parent.Columns.Any(column=>column.Name==(needsName?key.Name:table.Name));
                 foreach(var (child,referenced) in pairs){
                     if(!foreignKeyDeclarations.TryGetValue(child.Name,out var attributes)){attributes=[];foreignKeyDeclarations.Add(child.Name,attributes);}
                     arguments.Clear();
                     if(pairs.Length>1){arguments.Add($"nameof({parentType}.{referenced.Name})");}
                     if(needsName){arguments.Add($"Name={Literal(key.Name)}");}
-                    if(ReferenceEquals(parent,table)&&child==pairs[0].Child){
+                    if(child==pairs[0].Child){
                         var role=child.Name.TrimStart('@');
-                        arguments.Add("Parent="+Literal("Parent_"+role));
-                        arguments.Add("Children="+Literal("Children_"+role));
+                        if(self||parentNameIsTaken){arguments.Add("Parent="+Literal("Parent_"+role));}
+                        if(self||childrenNameIsTaken){arguments.Add("Children="+Literal("Children_"+role));}
                     }
                     var suffix=arguments.Count==0?string.Empty:$"({string.Join(",",arguments)})";
                     attributes.Add($"[global::Seamless.Database.ForeignKey<{parentType}>{suffix}]");

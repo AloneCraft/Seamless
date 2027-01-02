@@ -32,7 +32,7 @@ public static class GeneratorTestHelpers {
     public static CSharpCompilation CreateCompilation(IEnumerable<(string fileName,string source)> sources) {
         var options = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
             .WithNullableContextOptions(NullableContextOptions.Enable);
-        var references = GetNetCoreReferences();
+        var references = NetCoreReferences;
         var syntaxTrees = sources
             .Select(s => CSharpSyntaxTree.ParseText(s.source,ParseOptions,path: s.fileName))
             .ToArray();
@@ -43,6 +43,9 @@ public static class GeneratorTestHelpers {
             references: references,
             options: options);
     }
+
+    // 参照のファイルは組み立てのたびに読まず、全試験で共有する。毎回読むと、Linux では回収されるまで10GBを超えてたまる。
+    private static readonly ImmutableArray<MetadataReference> NetCoreReferences=GetNetCoreReferences();
 
     private static ImmutableArray<MetadataReference> GetNetCoreReferences() {
         var trustedAssemblies = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string??string.Empty;
