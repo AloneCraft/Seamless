@@ -360,6 +360,11 @@
       "parent": "main",
       "forkPoint": "5469cd27a",
       "purpose": "作成画面とひな形の見本から「商品の表」を外し、その表を配布の検証用のファイルへ移す"
+    },
+    "見本の作成画面の直しとTPC-Eの見本": {
+      "parent": "main",
+      "forkPoint": "2ad944f3a",
+      "purpose": "見本の作成画面が途中で閉じても分かるようにし、作った直後の F5 の復元の失敗を直し、見本に TPC-E の33表を加える"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

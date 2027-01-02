@@ -3,8 +3,9 @@ using System.Text.Json;
 namespace Seamless.Management.Server;
 /// <summary>両 IDE から使う、ソリューションのビルドと Server への指示。</summary>
 internal static class SolutionCommands{
+    // 復元に効く設定を足さない。F5 や IDE の復元と設定が違うと、obj を書き直し合い、重なったときに片方が失敗する。
     internal static Task BuildAsync(DevelopmentProjects projects,string configuration,CancellationToken cancellation)=>
-        DotnetAsync(["build",projects.Solution,"-c",configuration,"-nologo","-v","quiet","-p:NuGetAudit=false"],projects.Root,"ソリューションをビルドできませんでした。",cancellation);
+        DotnetAsync(["build",projects.Solution,"-c",configuration,"-nologo","-v","quiet"],projects.Root,"ソリューションをビルドできませんでした。",cancellation);
     internal static async Task DotnetAsync(string[] arguments,string directory,string failure,CancellationToken cancellation){
         var start=new ProcessStartInfo("dotnet"){WorkingDirectory=directory,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true};
         foreach(var argument in arguments){start.ArgumentList.Add(argument);}
@@ -28,7 +29,7 @@ internal static class SolutionCommands{
         // 例: C:\Shop\Schema.cs(3,5): error CS1002: ; が必要です [C:\Shop\Shop.Schema.csproj]
         var problems=output.Split('\n').Select(static line=>line.Trim())
             .Where(static line=>System.Text.RegularExpressions.Regex.IsMatch(line,@"(^|:)\s*(\w+\s+)?error(\s+[A-Za-z]+[0-9]+)?\s*:",System.Text.RegularExpressions.RegexOptions.IgnoreCase))
-            .Select(static line=>System.Text.RegularExpressions.Regex.Replace(line,@"\s+\[[^\[\]]+proj(::[^\[\]]*)?\]$","")).Distinct().ToArray();
+            .Select(static line=>System.Text.RegularExpressions.Regex.Replace(line,@"\s+\[[^\[\]]+(proj|\.slnx)(::[^\[\]]*)?\]$","")).Distinct().ToArray();
         if(problems.Length==0){return output.Trim();}
         var text=string.Join(Environment.NewLine,problems.Take(shown));
         return problems.Length>shown?text+Environment.NewLine+"ほかに "+(problems.Length-shown)+" 件あります。":text;

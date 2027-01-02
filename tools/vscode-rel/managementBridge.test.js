@@ -138,3 +138,29 @@ test('途中で終わったら理由を返し、次の要求で起動し直す',
     assert.equal(children.length, 3);
     client.dispose();
 });
+
+test('detached なら、VS Code が要求の途中で終わっても、管理プログラムは最後まで続ける', async context => {
+    const fs = require('node:fs');
+    const os = require('node:os');
+    const path = require('node:path');
+    const { execFileSync } = require('node:child_process');
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'seamless-bridge-'));
+    context.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+    const done = path.join(folder, 'done');
+    // 要求を受けたら知らせ、少し後に仕事を終える。
+    const worker = `process.stdin.once('data', () => {
+        process.stdout.write('{"id":"1","progress":"始めた"}\\n');
+        setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(done)}, ''), 500);
+    });`;
+    const host = `const { spawn } = require('node:child_process');
+        const { ManagementBridgeClient } = require(${JSON.stringify(path.join(__dirname, 'managementBridge'))});
+        const client = new ManagementBridgeClient('Server.dll', undefined, {
+            detached: true, spawn: (command, args, options) => spawn(process.execPath, ['-e', ${JSON.stringify(worker)}], { ...options, cwd: undefined })
+        });
+        client.request('createSolution', {}, undefined, { progress: () => process.exit() }).catch(() => { });`;
+    execFileSync(process.execPath, ['-e', host]);
+    for (let i = 0; i < 100 && !fs.existsSync(done); i++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    assert.ok(fs.existsSync(done));
+});
