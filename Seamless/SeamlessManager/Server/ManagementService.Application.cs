@@ -12,23 +12,24 @@ public sealed partial class ManagementService{
     /// <summary>起動時の候補を保存する専用の所有者。Manager や VS Code の対話的な下書きとは分ける。</summary>
     private const string ApplicationOwner="local-owner";
     internal RunningApplication? Application{get;set;}
-    internal object? HandleApplication(string operation,JsonElement payload,CancellationToken cancellation){
-        if(this.Application is not{} application){throw new ManagementException("Unsupported","この Server は、この操作に対応していません。");}
-        switch(operation){
-            case "stopApplication":
-                application.Stop();
-                return new ApplicationState(Environment.GetCommandLineArgs().Skip(1).ToArray(),Environment.CurrentDirectory,application.Development);
-            case "copyApplication":
-                var destination=payload.GetProperty("destination").GetString();
-                if(string.IsNullOrEmpty(destination)||!Path.IsPathFullyQualified(destination)||Directory.Exists(destination)){
-                    throw new ManagementException("InvalidRequest","写しの保存先には、まだ無いフォルダーを指定してください。");
-                }
-                using(var key=ECDsa.Create(ECCurve.NamedCurves.nistP256)){
-                    this.runtime.CreateOnlineBackup(this.ApplicationVersion().Definition.Id,Guid.NewGuid(),destination,key,cancellation);
-                    return key.ExportSubjectPublicKeyInfo();
-                }
-            default:throw new ManagementException("InvalidRequest","Server への操作が不正です。");
+    private RunningApplication RequireApplication()=>this.Application??throw new ManagementException("Unsupported","この Server は、この操作に対応していません。");
+    /// <summary>停止の要求に答える。返事を送り終えてから、停止を始める。</summary>
+    /// <remarks>停止を始めると管理用の接続口が閉じ、送りかけの返事は取り消される。相手が先に切れて返事を送れなくても、受け付けた停止は行う。</remarks>
+    internal async Task StopApplicationAsync(Func<ApplicationState,Task> reply){
+        var application=this.RequireApplication();
+        var state=new ApplicationState(Environment.GetCommandLineArgs().Skip(1).ToArray(),Environment.CurrentDirectory,application.Development);
+        try{await reply(state).ConfigureAwait(false);}
+        finally{application.Stop();}
+    }
+    internal byte[] CopyApplication(JsonElement payload,CancellationToken cancellation){
+        this.RequireApplication();
+        var destination=payload.GetProperty("destination").GetString();
+        if(string.IsNullOrEmpty(destination)||!Path.IsPathFullyQualified(destination)||Directory.Exists(destination)){
+            throw new ManagementException("InvalidRequest","写しの保存先には、まだ無いフォルダーを指定してください。");
         }
+        using var key=ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        this.runtime.CreateOnlineBackup(this.ApplicationVersion().Definition.Id,Guid.NewGuid(),destination,key,cancellation);
+        return key.ExportSubjectPublicKeyInfo();
     }
     private DefinitionVersion? FindApplicationVersion(){
         var databases=this.store.PlacementRecords<DefinitionVersion>("active").Where(item=>item.Definition.Kind==DefinitionKind.Database).ToArray();
