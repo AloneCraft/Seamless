@@ -369,7 +369,7 @@
     "初回起動の中断から復帰する": {
       "parent": "main",
       "forkPoint": "0c75a9220",
-      "purpose": "開発用の Server の最初の起動を途中で止めても、次の起動で使えるようにする"
+      "purpose": "開発用の Server の最初の起動を途中で止めても、次の起動で使えるようにする。運用用から写した開発用に見本の行を入れない"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

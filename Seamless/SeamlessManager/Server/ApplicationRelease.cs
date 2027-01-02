@@ -248,16 +248,7 @@ internal static class ApplicationRelease<T> where T:DatabaseContainer{
         var copy=Path.Combine(work,"store");
         await CopySourceAsync(generations.StoreOf(current),copy,work,cancellation).ConfigureAwait(false);
         var rows=Migrate(projects,await input.ConfigureAwait(false),copy,cancellation);
-        var old=Path.Combine(work,"previous");
-        if(Directory.Exists(target)){
-            using(ManagementStore.OpenExclusiveLock(target)){}
-            GenerationFiles.Move(target,old);
-        }
-        try{GenerationFiles.Move(copy,target);}
-        catch{
-            if(Directory.Exists(old)){GenerationFiles.Move(old,target);}
-            throw;
-        }
+        GenerationFiles.ReplaceDevelopmentStore(copy,target,Path.Combine(work,"previous"));
         return new(true,Rows:rows,Notices:["開発用 DB を、運用用の版 "+current+" の写しに置き換えました。"]);
     }
 }
