@@ -248,12 +248,17 @@ public sealed partial class TransactionCoordinator{
                 this.owner.failure.ThrowIfFailed();
                 // Memoryの設置失敗も、途中まで適用した状態で続行させない。
                 accepted=true;
-                foreach(var item in preparations){item.Changes.Install(new(context.Id,order.Version,lsn,this.Id),item.Prepared);}
+                // 前の確定の後に読み手が終わっていれば、ここで捨てられる
+                var newestOlderReader=this.DiscardUnseen(context);
+                foreach(var item in preparations){
+                    if(item.Changes.History is {} store){this.discardable.Add(store);}
+                    item.Changes.Install(new(context.Id,order.Version,lsn,this.Id){NewestOlderReader=newestOlderReader},item.Prepared);
+                }
                 installed?.Invoke(new(context.Id,order.Version,lsn,this.Id));
                 lock(this.sync){
                     this.owner.failure.ThrowIfFailed();this.owner.AppliedLsn=Math.Max(this.owner.AppliedLsn,lsn);this.published=order.Version;
                 }
-                completed=true;return new(context.Id,TransactionCommitKind.Committed,lsn);
+                completed=true;this.DiscardUnseen(context);return new(context.Id,TransactionCommitKind.Committed,lsn);
             }catch(Exception error){
                 if(!accepted&&error is TransactionCommitException commitError&&commitError.Outcome!=TransactionOutcomeKind.Aborted){accepted=true;durable=commitError.Outcome==TransactionOutcomeKind.Committed;}
                 if(!accepted&&this.owner.failure.Error is null&&(error is TransactionAbortedException||error is ResourceLimitException||error is OperationCanceledException||error is TransactionCommitException{Outcome:TransactionOutcomeKind.Aborted})){
@@ -263,7 +268,7 @@ public sealed partial class TransactionCoordinator{
                     throw new TransactionAbortedException(context.Id,reason,error);
                 }
                 this.owner.failure.Fail(error);this.owner.journal?.Writer.Fail(error);
-                var outcome=TransactionOutcomeKind.Unknown;if(durable){outcome=TransactionOutcomeKind.Committed;}
+                var outcome=TransactionOutcomeKind.Unknown;if(durable||completed){outcome=TransactionOutcomeKind.Committed;}
                 throw new TransactionCommitException(context.Id,outcome,error);
             }finally{
                 try{

@@ -1,0 +1,821 @@
+diff --git a/Benchmark/Experiments/Experiments.csproj b/Benchmark/Experiments/Experiments.csproj
+index 85f94f65..1730537e 100644
+--- a/Benchmark/Experiments/Experiments.csproj
++++ b/Benchmark/Experiments/Experiments.csproj
+@@ -327,6 +327,26 @@
+         <Compile Include="DeletedRows/**/*.cs" />
+       </ItemGroup>
+     </When>
++    <When Condition="'$(ExperimentMode)'=='UpdatedRows'">
++      <PropertyGroup>
++        <OutputType>Exe</OutputType>
++        <TargetFramework>net10.0</TargetFramework>
++        <LangVersion>preview</LangVersion>
++        <Nullable>enable</Nullable>
++        <ImplicitUsings>enable</ImplicitUsings>
++        <IsPackable>false</IsPackable>
++        <AssemblyName>UpdatedRows</AssemblyName><InterceptorsNamespaces>$(InterceptorsNamespaces);Intercept</InterceptorsNamespaces><NoWarn>$(NoWarn);SDB010</NoWarn>
++        <RootNamespace>UpdatedRows</RootNamespace>
++      </PropertyGroup>
++      <ItemGroup>
++        <PackageReference Include="MemoryPack" />
++        <ProjectReference Include="../../Seamless/Database/Database.csproj" />
++        <ProjectReference Include="../../Seamless/Runtime.csproj" />
++        <ProjectReference Include="../../Seamless/Database/Generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
++        <ProjectReference Include="../../Seamless/FLinq/Generator/Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
++        <Compile Include="UpdatedRows/**/*.cs" />
++      </ItemGroup>
++    </When>
+   </Choose>
+   <ItemGroup>
+     <None Include="ProductTransactions/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill'" />
+@@ -344,11 +364,12 @@
+     <None Include="SpilledJoin/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='SpilledJoin'" />
+     <None Include="StoreComparison/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='StoreComparison'" />
+     <None Include="DeletedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='DeletedRows'" />
++    <None Include="UpdatedRows/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='UpdatedRows'" />
+     <None Include="GroupByLazyBench/**/*.cs" Exclude="**/bin/**;**/obj/**" Condition="'$(ExperimentMode)'!='GroupByLazyBench'" />
+   </ItemGroup>
+   <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+   <Target Name="ValidateExperimentMode" BeforeTargets="PrepareForBuild">
+-    <Error Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='FileReadAhead' And '$(ExperimentMode)'!='SpilledJoin' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison' And '$(ExperimentMode)'!='DeletedRows'" Text="Unknown ExperimentMode. Use ProductTransactions, ProductSpill, PartitionedTable, UpdateMethods, FileReadAhead, SpilledJoin, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench, StoreComparison or DeletedRows." />
++    <Error Condition="'$(ExperimentMode)'!='ProductTransactions' And '$(ExperimentMode)'!='ProductSpill' And '$(ExperimentMode)'!='PartitionedTable' And '$(ExperimentMode)'!='UpdateMethods' And '$(ExperimentMode)'!='FileReadAhead' And '$(ExperimentMode)'!='SpilledJoin' And '$(ExperimentMode)'!='LookupMethods' And '$(ExperimentMode)'!='ColumnUpdates' And '$(ExperimentMode)'!='LockModes' And '$(ExperimentMode)'!='IndexPlacements' And '$(ExperimentMode)'!='StoredRows' And '$(ExperimentMode)'!='SavedRows' And '$(ExperimentMode)'!='FieldSetCounts' And '$(ExperimentMode)'!='QueryLookups' And '$(ExperimentMode)'!='GroupByLazyBench' And '$(ExperimentMode)'!='StoreComparison' And '$(ExperimentMode)'!='DeletedRows' And '$(ExperimentMode)'!='UpdatedRows'" Text="Unknown ExperimentMode. Use ProductTransactions, ProductSpill, PartitionedTable, UpdateMethods, FileReadAhead, SpilledJoin, LookupMethods, ColumnUpdates, LockModes, IndexPlacements, StoredRows, SavedRows, FieldSetCounts, QueryLookups, GroupByLazyBench, StoreComparison, DeletedRows or UpdatedRows." />
+   </Target>
+   <PropertyGroup>
+     <SeamlessLinqAnalysis>false</SeamlessLinqAnalysis>
+diff --git a/Benchmark/Experiments/UpdatedRows/Correct.cs b/Benchmark/Experiments/UpdatedRows/Correct.cs
+deleted file mode 100644
+index 82648b73..00000000
+--- a/Benchmark/Experiments/UpdatedRows/Correct.cs
++++ /dev/null
+@@ -1,237 +0,0 @@
+-using System.Globalization;
+-using HistoryStore=Seamless.Collections.Partitioned.HistoryStore;
+-using KeptOnUpdate=Seamless.Collections.Partitioned.KeptOnUpdate;
+-using Seamless.Database;
+-using Seamless.Transactions;
+-using Seamless.Transactions.Collections;
+-namespace UpdatedRows;
+-
+-internal static partial class DatabaseGenerator;
+-public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
+-    public Table<int,TextRow> Texts=>this.Table<int,TextRow>(static row=>row.Id);
+-    public Table<int,ShortRow> Shorts=>this.Table<int,ShortRow>(static row=>row.Id);
+-    public Table<int,WideRow> Wides=>this.Table<int,WideRow>(static row=>row.Id);
+-    public Table<int,WideFixedRow> WideFixeds=>this.Table<int,WideFixedRow>(static row=>row.Id);
+-}
+-internal static class Setup{
+-    internal static DatabaseContainerOptions Options(string root,DatabaseStorageMode storage,DatabaseRecordSerialization form=DatabaseRecordSerialization.Default,long changeLimit=512L<<20)=>new(){
+-        TransactionConcurrency=TransactionConcurrencyMode.Optimistic,StorageMode=storage,StorageDirectory=Path.Combine(root,"database"),TemporaryDirectory=Path.Combine(root,"temporary"),RecordSerialization=form,
+-        ManagedMemoryLimitBytes=2L<<30,TransactionMemoryLimit=changeLimit,MaximumQueryWorkers=1,
+-        TransactionHistory=new(){MaxRetainedMemoryBytes=1L<<30,MaxRetainedStorageBytes=2L<<30,MaxMetadataBytes=128L<<20,MaintenanceReserveMemoryBytes=4L<<20,MaintenanceReserveStorageBytes=4L<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(30)},
+-    };
+-    internal static void Reset(string root){
+-        if(Directory.Exists(root)){Directory.Delete(root,true);}
+-        Directory.CreateDirectory(root);
+-    }
+-}
+-/// <summary>同じ操作をした普通の辞書と、すべての時点の中身を比べる。</summary>
+-internal static class Correct{
+-    private const int Keys=24;
+-    private static readonly (string[] Columns,Func<Random,Func<TextRow,TextRow>> Make)[] Kinds=[
+-        (["Amount"],static random=>{var value=random.NextInt64(5);return row=>row with{Amount=value};}),
+-        (["Count"],static random=>{int? value=random.Next(3)==0?null:random.Next(4);return row=>row with{Count=value};}),
+-        (["Note"],static random=>{string? value=random.Next(5) switch{0=>null,1=>"",_=>new((char)('あ'+random.Next(20)),random.Next(1,200))};return row=>row with{Note=value};}),
+-        (["Status","Changed"],static random=>{var value=random.Next(3);return row=>row with{Status=value,Changed=Shapes.Day.AddDays(value)};}),
+-        (["Amount","Note","Changed"],static random=>{var value=random.Next(9);return row=>row with{Amount=value,Note=row.Note+value,Changed=Shapes.Day.AddDays(-value)};}),
+-        // 同じ値への更新
+-        (["Amount","Count","Note","Status","Changed"],static random=>row=>row)];
+-    internal static async Task<string> Run(string root,KeptOnUpdate kept,DatabaseStorageMode storage,DatabaseRecordSerialization form,int seed,long changeLimit){
+-        Setup.Reset(root);
+-        HistoryStore.Saving=kept;
+-        HistoryStore.Verify=true;
+-        // 半分の回では、量が減らなくても必ず一部だけを残す
+-        HistoryStore.LeastSavedBytes=seed%2==0?-1000000:64;
+-        HistoryStore.PartialCount=HistoryStore.WholeCount=0;
+-        var row=form==DatabaseRecordSerialization.CanonicalV1?Shapes.Canonical<TextRow>():RowColumns.Default<TextRow>();
+-        var columns=Kinds.Select(kind=>new UpdatedColumns(row,kind.Columns)).ToArray();
+-        var random=new Random(seed);
+-        var model=new Dictionary<int,TextRow>();
+-        var checks=0;
+-        var options=Setup.Options(root,storage,form,changeLimit);
+-        using(var db=new Database(options)){
+-            for(var round=0;round<4;round++){
+-                var readers=new List<(IAsyncDisposable Transaction,Table<int,TextRow> Rows,Dictionary<int,TextRow> Model,IEnumerator<TextRow> Half,List<TextRow> Read)>();
+-                await Open();
+-                for(var step=0;step<20;step++){
+-                    var next=new Dictionary<int,TextRow>(model);
+-                    await using(var scope=await db.BeginTransactionScopeAsync()){
+-                        var table=(TransactionCollection<int,TextRow>)new Database.TypedTransaction(db,scope).Texts;
+-                        Operate(table,next,random.Next(1,7));
+-                        if(random.Next(3)==0){
+-                            var kept2=new Dictionary<int,TextRow>(next);
+-                            scope.CreateSavepoint("s");
+-                            Operate(table,next,random.Next(1,5));
+-                            scope.RollbackToSavepoint("s");
+-                            next=kept2;
+-                            Operate(table,next,random.Next(0,3));
+-                        }
+-                        Compare(table,next);
+-                        if(random.Next(6)!=0){
+-                            await scope.CommitAsync();
+-                            model=next;
+-                        }
+-                    }
+-                    await Open();
+-                    foreach(var reader in readers){
+-                        // 開いたままの列挙を、確定の間に少しずつ進める
+-                        for(var count=random.Next(3);count>0&&reader.Half.MoveNext();count--){reader.Read.Add(reader.Half.Current);}
+-                    }
+-                }
+-                foreach(var reader in readers){
+-                    while(reader.Half.MoveNext()){reader.Read.Add(reader.Half.Current);}
+-                    if(!reader.Read.OrderBy(static row=>row.Id).SequenceEqual(reader.Model.Values.OrderBy(static row=>row.Id))){throw new InvalidDataException("途中まで開いた列挙が違う");}
+-                    Compare(reader.Rows,reader.Model);
+-                    checks++;
+-                    reader.Half.Dispose();
+-                    await reader.Transaction.DisposeAsync();
+-                }
+-                await db.CheckpointTransactionsAsync();
+-                async Task Open(){
+-                    // 書く取引と同じ流れの中では開けないので、別の流れで開く
+-                    var reader=await Task.Run(async()=>await db.BeginReadOnlyTransactionAsync());
+-                    readers.Add((reader,reader.Texts,new(model),reader.Texts.GetEnumerator(),[]));
+-                }
+-            }
+-            await Conflict(db);
+-        }
+-        if(storage==DatabaseStorageMode.Storage){
+-            using var reopened=new Database(options);
+-            await using var reader=await reopened.BeginReadOnlyTransactionAsync();
+-            Compare(reader.Texts,model);
+-        }
+-        Directory.Delete(root,true);
+-        return $"一部だけ {HistoryStore.PartialCount} 回、丸ごと {HistoryStore.WholeCount} 回、時点 {checks}";
+-        void Operate(TransactionCollection<int,TextRow> table,Dictionary<int,TextRow> next,int count){
+-            for(;count>0;count--){
+-                var id=random.Next(Keys);
+-                if(!next.TryGetValue(id,out var current)){
+-                    var added=Shapes.MakeText(id,random.Next(3)*60) with{Note=random.Next(4)==0?null:new('x',random.Next(300))};
+-                    if(table.InsertRange([added])!=1){throw new InvalidDataException("足せない");}
+-                    next[id]=added;
+-                    continue;
+-                }
+-                switch(random.Next(12)){
+-                    case 0:
+-                        if(table.DeleteRange([id])!=1){throw new InvalidDataException("消せない");}
+-                        next.Remove(id);
+-                        break;
+-                    case 1:{
+-                        // 消して、すぐ足し直す
+-                        var again=current with{Amount=random.Next(100),Note="again"+random.Next(9)};
+-                        table.DeleteRange([id]);
+-                        table.InsertRange([again]);
+-                        next[id]=again;
+-                        break;
+-                    }
+-                    case 2:{
+-                        // キーの変更
+-                        var to=random.Next(Keys);
+-                        if(next.ContainsKey(to)){break;}
+-                        if(table.UpdateRange([id],row=>row with{Id=to},columns[0])!=1){throw new InvalidDataException("キーを変えられない");}
+-                        next.Remove(id);
+-                        next[to]=current with{Id=to};
+-                        break;
+-                    }
+-                    case 3:{
+-                        // 列の分からない更新
+-                        var whole=current with{Amount=random.Next(9),Status=random.Next(9)};
+-                        table[id]=whole;
+-                        next[id]=whole;
+-                        break;
+-                    }
+-                    default:{
+-                        var kind=random.Next(Kinds.Length);
+-                        var change=Kinds[kind].Make(random);
+-                        if(table.UpdateRange([id],change,columns[kind])!=1){throw new InvalidDataException("更新できない");}
+-                        next[id]=change(current);
+-                        break;
+-                    }
+-                }
+-            }
+-        }
+-        async Task Conflict(Database db){
+-            // 2つの取引が同じ行の違う列を変える。後の確定は失敗し、先の変更だけが残る
+-            await using(var tx=await db.BeginTransactionAsync()){
+-                tx.Texts.DeleteRange([0]);
+-                tx.Texts.InsertRange([Shapes.MakeText(0,100)]);
+-                await tx.CommitAsync();
+-            }
+-            model[0]=Shapes.MakeText(0,100);
+-            var first=await Task.Run(async()=>await db.BeginTransactionAsync());
+-            var second=await Task.Run(async()=>await db.BeginTransactionAsync());
+-            ((TransactionCollection<int,TextRow>)first.Texts).UpdateRange([0],static row=>row with{Amount=77},columns[0]);
+-            var failed=false;
+-            try{
+-                ((TransactionCollection<int,TextRow>)second.Texts).UpdateRange([0],static row=>row with{Status=88,Changed=Shapes.Day},columns[3]);
+-                await first.CommitAsync();
+-                await second.CommitAsync();
+-            }catch(TransactionAbortedException){
+-                failed=true;
+-            }
+-            await first.DisposeAsync();
+-            await second.DisposeAsync();
+-            if(!failed){throw new InvalidDataException("衝突した確定が通った");}
+-            model[0]=model[0] with{Amount=77};
+-            await using var last=await db.BeginReadOnlyTransactionAsync();
+-            Compare(last.Texts,model);
+-        }
+-    }
+-    private static void Compare(Table<int,TextRow> rows,Dictionary<int,TextRow> model){
+-        var all=rows.ToDictionary(static row=>row.Id);
+-        if(all.Count!=model.Count||all.Any(pair=>!model.TryGetValue(pair.Key,out var row)||row!=pair.Value)){throw new InvalidDataException("全件読みの中身が違う");}
+-        for(var id=0;id<Keys;id++){
+-            var found=rows.TryGetValue(id,out var row);
+-            if(found!=model.TryGetValue(id,out var expected)||found&&row!=expected){throw new InvalidDataException("1件読みの中身が違う");}
+-        }
+-    }
+-}
+-/// <summary>確定した番号を1つずつ出力する。強制終了の後に開き直し、出力した確定が残り、途中の確定が混ざらないことを確かめる。</summary>
+-internal static class Crash{
+-    private const int Keys=40;
+-    private static IEnumerable<(int Id,int Kind,int Value)> Changes(int step){
+-        var random=new Random(step*7919+13);
+-        foreach(var id in Enumerable.Range(0,Keys).OrderBy(_=>random.Next()).Take(12)){yield return(id,random.Next(5),random.Next(300));}
+-    }
+-    private static TextRow? Next(TextRow? before,int id,int kind,int value,int step)=>before is not {} row?Shapes.MakeText(id,value)
+-        :kind==0?null:kind==1?row with{Note=new('n',value)}:row with{Amount=step};
+-    internal static async Task Write(string root,KeptOnUpdate kept){
+-        HistoryStore.Saving=kept;HistoryStore.Verify=true;
+-        var columns=RowColumns.Default<TextRow>();
+-        var note=new UpdatedColumns(columns,"Note");
+-        var amount=new UpdatedColumns(columns,"Amount");
+-        using var db=new Database(Setup.Options(root,DatabaseStorageMode.Storage));
+-        // 古い版が残るように、最初の時点を読む取引を開いておく
+-        await using var reader=await Task.Run(async()=>await db.BeginReadOnlyTransactionAsync());
+-        for(var step=1;;step++){
+-            await using var tx=await db.BeginTransactionAsync();
+-            var table=(TransactionCollection<int,TextRow>)tx.Texts;
+-            foreach(var (id,kind,value) in Changes(step)){
+-                TextRow? before=table.TryGetValue(id,out var row)?row:null;
+-                var next=Next(before,id,kind,value,step);
+-                if(before is null){table.InsertRange([next!.Value]);}
+-                else if(next is null){table.DeleteRange([id]);}
+-                else{table.UpdateRange([id],_=>next.Value,kind==1?note:amount);}
+-            }
+-            if(table.DeleteRange([Keys])!=1&&step>1){throw new InvalidDataException();}
+-            table.InsertRange([new(Keys,step,null,null,0,Shapes.Day)]);
+-            await tx.CommitAsync();
+-            Console.WriteLine(step);
+-        }
+-    }
+-    internal static async Task Read(string root,int acknowledged){
+-        using var db=new Database(Setup.Options(root,DatabaseStorageMode.Storage));
+-        await using var tx=await db.BeginReadOnlyTransactionAsync();
+-        var steps=(int)tx.Texts[Keys].Amount;
+-        if(steps<acknowledged||steps>acknowledged+1){throw new InvalidDataException($"{acknowledged} まで確定したのに {steps} が残っている");}
+-        var model=new Dictionary<int,TextRow>{[Keys]=new(Keys,steps,null,null,0,Shapes.Day)};
+-        for(var step=1;step<=steps;step++){
+-            foreach(var (id,kind,value) in Changes(step)){
+-                TextRow? before=model.TryGetValue(id,out var row)?row:null;
+-                if(Next(before,id,kind,value,step) is {} next){model[id]=next;}else{model.Remove(id);}
+-            }
+-        }
+-        var all=tx.Texts.ToDictionary(static row=>row.Id);
+-        if(all.Count!=model.Count||all.Any(pair=>model[pair.Key]!=pair.Value)){throw new InvalidDataException("中身が違う");}
+-        Console.WriteLine($"ok acknowledged={acknowledged} recovered={steps}");
+-    }
+-}
+diff --git a/Benchmark/Experiments/UpdatedRows/DatabaseMeasure.cs b/Benchmark/Experiments/UpdatedRows/DatabaseMeasure.cs
+deleted file mode 100644
+index c49b4c50..00000000
+--- a/Benchmark/Experiments/UpdatedRows/DatabaseMeasure.cs
++++ /dev/null
+@@ -1,141 +0,0 @@
+-using System.Diagnostics;
+-using System.Text.Json;
+-using Seamless.Database;
+-using Seamless.Transactions.Collections;
+-using HistoryStore=Seamless.Collections.Partitioned.HistoryStore;
+-using KeptOnUpdate=Seamless.Collections.Partitioned.KeptOnUpdate;
+-namespace UpdatedRows;
+-
+-/// <summary>DB の取引として更新を確定し、確定の時間と、読み取りを比べる。</summary>
+-internal static class DatabaseMeasure{
+-    internal static Task Run(string root,string shape,DatabaseStorageMode storage,int rounds)=>shape switch{
+-        "text40"=>Run(root,shape,storage,rounds,20000,static id=>Shapes.MakeText(id,40),static tx=>tx.Texts,Pick(Shapes.TextChanges)),
+-        "text1000"=>Run(root,shape,storage,rounds,4000,static id=>Shapes.MakeText(id,1000),static tx=>tx.Texts,Pick(Shapes.TextChanges)),
+-        "wide"=>Run(root,shape,storage,rounds,8000,Shapes.MakeWide,static tx=>tx.Wides,Pick(Shapes.WideChanges)),
+-        "short"=>Run(root,shape,storage,rounds,20000,Shapes.MakeShort,static tx=>tx.Shorts,Pick(Shapes.ShortChanges)),
+-        _=>throw new ArgumentException(shape)
+-    };
+-    private static (Change<T>,int)[] Pick<T>(Change<T>[] changes)=>changes.Where(static change=>change.Name is "固定長1列" or "文字列・伸びる" or "全部の列").Select(static change=>(change,1)).Prepend((changes[0],10)).ToArray();
+-    private static async Task Run<T>(string root,string shape,DatabaseStorageMode storage,int rounds,int count,Func<int,T> make,Func<Database.TypedTransaction,Table<int,T>> table,(Change<T> Change,int Repeat)[] cells)where T:struct,global::Seamless.Collections.IRecord<int>{
+-        var random=new Random(23);
+-        var row=RowColumns.Default<T>();
+-        var columns=cells.ToDictionary(static cell=>cell,cell=>new UpdatedColumns(row,cell.Change.Columns));
+-        for(var round=0;round<=rounds;round++){
+-            foreach(var cell in cells.OrderBy(_=>random.Next())){
+-                foreach(var (name,kept,passes) in Modes.Database.OrderBy(_=>random.Next())){
+-                    HistoryStore.Saving=kept;
+-                    var result=await Trial(root,storage,count,make,table,cell.Change,cell.Repeat,passes?columns[cell]:null);
+-                    if(round!=0){Console.WriteLine(JsonSerializer.Serialize(new{shape,storage=storage.ToString(),change=cell.Change.Name,repeat=cell.Repeat,mode=name,round,result},Modes.Json));}
+-                }
+-            }
+-        }
+-    }
+-    private static async Task<Dictionary<string,double>> Trial<T>(string root,DatabaseStorageMode storage,int count,Func<int,T> make,Func<Database.TypedTransaction,Table<int,T>> table,Change<T> change,int repeat,UpdatedColumns? columns)where T:struct,global::Seamless.Collections.IRecord<int>{
+-        Setup.Reset(root);
+-        var result=new Dictionary<string,double>();
+-        var rows=Enumerable.Range(0,count).Select(make).ToArray();
+-        const int singles=200;
+-        using(var db=new Database(Setup.Options(root,storage))){
+-            foreach(var part in rows.Chunk(1000)){
+-                await using var tx=await db.BeginTransactionAsync();
+-                table(tx).InsertRange(part);
+-                await tx.CommitAsync();
+-            }
+-            await db.CheckpointTransactionsAsync();
+-            // この読み手がいる間、前の版は捨てられない
+-            await using var reader=await Task.Run(async()=>await db.BeginReadOnlyTransactionAsync());
+-            _=table(reader).Count();
+-            Modes.Collect();
+-            var memory=db.ResourceUsage.MemoryBytes;
+-            HistoryStore.KeptBytes=0;
+-            // 1件ずつの確定
+-            var pause=GC.GetTotalPauseDuration();
+-            var times=new List<double>();
+-            var parts=new List<double>();
+-            for(var turn=0;turn<repeat;turn++){
+-                for(var id=0;id<singles/repeat;id++){
+-                    var (stage,commit)=await Update([id],turn+2);
+-                    times.Add(stage+commit);
+-                    parts.Add(commit);
+-                }
+-            }
+-            result["single.gc"]=(GC.GetTotalPauseDuration()-pause).TotalMilliseconds;
+-            times.Sort();
+-            parts.Sort();
+-            result["single.p50"]=times[singles/2];
+-            result["single.p99"]=times[(int)(singles*.99)];
+-            result["single.commit.p50"]=parts[singles/2];
+-            // まとめての確定。1つの取引で1000件
+-            pause=GC.GetTotalPauseDuration();
+-            var allocated=GC.GetTotalAllocatedBytes(true);
+-            var stages=0.0;
+-            var commits=new List<double>();
+-            var updates=0;
+-            for(var turn=0;turn<repeat;turn++){
+-                foreach(var part in Enumerable.Range(singles,(count-singles)/repeat).Chunk(1000)){
+-                    var (stage,commit)=await Update(part,turn+2);
+-                    stages+=stage;
+-                    commits.Add(commit*1000/part.Length);
+-                    updates+=part.Length;
+-                }
+-            }
+-            result["bulk.gc"]=(GC.GetTotalPauseDuration()-pause).TotalMilliseconds;
+-            result["bulk.allocated"]=(double)(GC.GetTotalAllocatedBytes(true)-allocated)/updates;
+-            result["bulk.stage"]=stages*1000/updates;
+-            commits.Sort();
+-            result["bulk.commit"]=commits[commits.Count/2];
+-            result["bulk.commit.max"]=commits[^1];
+-            Modes.Collect();
+-            result["memory"]=(double)(db.ResourceUsage.MemoryBytes-memory)/(updates+singles);
+-            result["kept"]=(double)HistoryStore.KeptBytes/(updates+singles);
+-            var old=table(reader);
+-            var number=0;
+-            foreach(var row in old){
+-                if(!row.Equals(make(((global::Seamless.Collections.IRecord<int>)row).Key))){throw new InvalidDataException("古い時点の行が違う");}
+-                number++;
+-            }
+-            if(number!=count){throw new InvalidDataException("古い時点の件数が違う");}
+-            Modes.Collect();
+-            Read("old",old);
+-            await using var current=await db.BeginReadOnlyTransactionAsync();
+-            foreach(var row in table(current)){
+-                if(!row.Equals(rows[((global::Seamless.Collections.IRecord<int>)row).Key])){throw new InvalidDataException("今の時点の行が違う");}
+-            }
+-            Read("current",table(current));
+-            async Task<(double Stage,double Commit)> Update(int[] ids,int version){
+-                foreach(var id in ids){rows[id]=change.Next(rows[id],version);}
+-                var begin=Stopwatch.GetTimestamp();
+-                await using var tx=await db.BeginTransactionAsync();
+-                var target=(TransactionCollection<int,T>)table(tx);
+-                T Next(T row)=>rows[((global::Seamless.Collections.IRecord<int>)row).Key];
+-                var changed=columns is null?target.UpdateRange(ids,Next):target.UpdateRange(ids,Next,columns);
+-                if(changed!=ids.Length){throw new InvalidDataException("更新した件数が違う");}
+-                var staged=Stopwatch.GetTimestamp();
+-                await tx.CommitAsync();
+-                return(Stopwatch.GetElapsedTime(begin,staged).TotalMilliseconds,Stopwatch.GetElapsedTime(staged).TotalMilliseconds);
+-            }
+-        }
+-        Directory.Delete(root,true);
+-        return result;
+-        void Read(string when,Table<int,T> source){
+-            var scans=new List<double>();
+-            for(var turn=0;turn<5;turn++){
+-                var begin=Stopwatch.GetTimestamp();
+-                var number=0;
+-                foreach(var row in source){number++;}
+-                scans.Add(Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
+-                if(number!=count){throw new InvalidDataException();}
+-            }
+-            scans.Sort();
+-            result["scan."+when]=scans[2];
+-            // 更新した行だけを1件ずつ読む
+-            var limit=singles/repeat;
+-            var picks=new Random(5);
+-            var start=Stopwatch.GetTimestamp();
+-            for(var turn=0;turn<2000;turn++){
+-                if(!source.TryGetValue(picks.Next(limit),out _)){throw new InvalidDataException();}
+-            }
+-            result["point."+when]=Stopwatch.GetElapsedTime(start).TotalMicroseconds/2000;
+-        }
+-    }
+-}
+diff --git a/Benchmark/Experiments/UpdatedRows/Program.cs b/Benchmark/Experiments/UpdatedRows/Program.cs
+index a34fec38..95818e86 100644
+--- a/Benchmark/Experiments/UpdatedRows/Program.cs
++++ b/Benchmark/Experiments/UpdatedRows/Program.cs
+@@ -1,40 +1,3 @@
+-using System.Globalization;
+-using HistoryStore=Seamless.Collections.Partitioned.HistoryStore;
+-using KeptOnUpdate=Seamless.Collections.Partitioned.KeptOnUpdate;
+-using Seamless.Database;
+-using Seamless.FLinq;
+ using UpdatedRows;
+-[assembly:LinqIntercept(false)]
+-
+-if(args is ["correct",var root,var seeds,var only]){
+-    var failed=0;
+-    foreach(var form in new[]{Enum.Parse<DatabaseRecordSerialization>(only)}){
+-        foreach(var storage in new[]{DatabaseStorageMode.Memory,DatabaseStorageMode.Storage}){
+-            foreach(var kept in Enum.GetValues<KeptOnUpdate>()){
+-                for(var seed=0;seed<int.Parse(seeds,CultureInfo.InvariantCulture);seed++){
+-                    // 3回に1回は、変更集合を一時ファイルへ溢れさせる
+-                    var limit=seed%3==2?600L:512L<<20;
+-                    try{
+-                        var text=await Correct.Run(root,kept,storage,form,seed*131+7,limit);
+-                        Console.WriteLine($"ok {form} {storage} {kept} {seed} {text}");
+-                    }catch(Exception error){
+-                        failed++;
+-                        Console.WriteLine($"NG {form} {storage} {kept} {seed} {error.GetType().Name}: {error.Message} {error.StackTrace?.Split('\n').FirstOrDefault(static line=>line.Contains("Seamless"))}");
+-                    }
+-                }
+-            }
+-        }
+-    }
+-    Console.WriteLine("不合格 "+failed);
+-}else if(args is ["crash-write",var writeRoot,var mode]){
+-    await Crash.Write(writeRoot,Enum.Parse<KeptOnUpdate>(mode));
+-}else if(args is ["crash-read",var readRoot,var acknowledged]){
+-    await Crash.Read(readRoot,int.Parse(acknowledged,CultureInfo.InvariantCulture));
+-}else if(args is ["store",var shape,var least,var rounds]){
+-    HistoryStore.LeastSavedBytes=int.Parse(least,CultureInfo.InvariantCulture);
+-    StoreMeasure.Run(shape,int.Parse(rounds,CultureInfo.InvariantCulture));
+-}else if(args is ["database",var databaseRoot,var databaseShape,var databaseStorage,var databaseRounds]){
+-    await DatabaseMeasure.Run(databaseRoot,databaseShape,Enum.Parse<DatabaseStorageMode>(databaseStorage),int.Parse(databaseRounds,CultureInfo.InvariantCulture));
+-}else{
+-    throw new ArgumentException("correct, crash-write, crash-read, store or database");
+-}
++Measure.Mode=args[0];Measure.Seed=int.Parse(args[3]);
++if(args[2]=="long"){await Skip.Long(args[1]);}else{await Skip.Run(args[1]);}
+diff --git a/Benchmark/Experiments/UpdatedRows/Rows.cs b/Benchmark/Experiments/UpdatedRows/Rows.cs
+index 1c6daeb1..dd00a562 100644
+--- a/Benchmark/Experiments/UpdatedRows/Rows.cs
++++ b/Benchmark/Experiments/UpdatedRows/Rows.cs
+@@ -1,70 +1,12 @@
++using Seamless.Database;
+ using Seamless.Execution;
+-using Seamless.Transactions.Collections;
+ namespace UpdatedRows;
+-
+ [MemoryPack.MemoryPackable]
+-public readonly partial record struct TextRow(int Id,long Amount,int? Count,string? Note,int Status,DateTime Changed):global::Seamless.Collections.IRecord<int>{
++public readonly partial record struct S16(int Id,string C0,string C1,string C2,string C3,string C4,string C5,string C6,string C7,string C8,string C9,string C10,string C11,string C12,string C13,string C14,string C15):global::Seamless.Collections.IRecord<int>{
+     int global::Seamless.Collections.IRecord<int>.Key{get=>this.Id;init=>this.Id=value;}
+ }
+-/// <summary>短い固定長の行。</summary>
+-[MemoryPack.MemoryPackable]
+-public readonly partial record struct ShortRow(int Id,int Status,long Amount,long Total,long Changed):global::Seamless.Collections.IRecord<int>{
+-    int global::Seamless.Collections.IRecord<int>.Key{get=>this.Id;init=>this.Id=value;}
+-}
+-/// <summary>24列。固定長16列と文字列8列が交ざる。</summary>
+-[MemoryPack.MemoryPackable]
+-public readonly partial record struct WideRow(int Id,long N1,string? S1,int N2,DateTime D1,string? S2,long N3,int? N4,string? S3,long N5,int N6,string? S4,DateTime D2,long N7,string? S5,int N8,long N9,string? S6,int? N10,DateTime D3,string? S7,long N11,int N12,string? S8):global::Seamless.Collections.IRecord<int>{
+-    int global::Seamless.Collections.IRecord<int>.Key{get=>this.Id;init=>this.Id=value;}
+-}
+-/// <summary>24列。すべて固定長。</summary>
+-[MemoryPack.MemoryPackable]
+-public readonly partial record struct WideFixedRow(int Id,int F1,long F2,long F3,int F4,int F5,long F6,long F7,long F8,int F9,int F10,long F11,long F12,long F13,int F14,int F15,long F16,long F17,int F18,int F19,long F20,long F21,long F22,long F23):global::Seamless.Collections.IRecord<int>{
+-    int global::Seamless.Collections.IRecord<int>.Key{get=>this.Id;init=>this.Id=value;}
+-}
+-/// <summary>どの列をどう変えるか。</summary>
+-internal sealed record Change<T>(string Name,Func<T,int,T> Next,string[] Columns);
+-internal static class Shapes{
+-    internal static readonly DateTime Day=new(2026,1,1,0,0,0,DateTimeKind.Utc);
+-    internal static string Text(int seed,int length)=>new((char)('a'+(uint)seed%26),Math.Max(length,0));
+-    internal static TextRow MakeText(int id,int text)=>new(id,id*10L,id%7,Text(id,text),1,Day);
+-    internal static ShortRow MakeShort(int id)=>new(id,1,id*10L,id*3L,Day.Ticks);
+-    internal static WideRow MakeWide(int id)=>new(id,id,Text(id,12),2,Day,Text(id+1,12),3,id%5,Text(id+2,12),5,6,Text(id+3,12),Day,7,Text(id+4,12),8,9,Text(id+5,12),null,Day,Text(id+6,12),11,12,Text(id+7,12));
+-    internal static WideFixedRow MakeWideFixed(int id)=>new(id,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23);
+-    internal static readonly Change<TextRow>[] TextChanges=[
+-        new("固定長1列",static(row,version)=>row with{Amount=row.Amount+version},["Amount"]),
+-        new("文字列・同じ長さ",static(row,version)=>row with{Note=Text(row.Id+version,row.Note!.Length)},["Note"]),
+-        new("文字列・伸びる",static(row,version)=>row with{Note=Text(row.Id+version,row.Note!.Length+1)},["Note"]),
+-        new("文字列・縮む",static(row,version)=>row with{Note=Text(row.Id+version,row.Note!.Length>1?row.Note.Length-1:40)},["Note"]),
+-        new("文字列・末尾に足す",static(row,version)=>row with{Note=row.Note+"z"},["Note"]),
+-        new("半分の列",static(row,version)=>row with{Amount=row.Amount+version,Note=Text(row.Id+version,row.Note!.Length),Changed=row.Changed.AddSeconds(1)},["Amount","Note","Changed"]),
+-        new("全部の列",static(row,version)=>row with{Amount=row.Amount+version,Count=row.Count+1,Note=Text(row.Id+version,row.Note!.Length),Status=row.Status+1,Changed=row.Changed.AddSeconds(1)},["Amount","Count","Note","Status","Changed"])];
+-    internal static readonly Change<ShortRow>[] ShortChanges=[
+-        new("固定長1列",static(row,version)=>row with{Amount=row.Amount+version},["Amount"]),
+-        new("半分の列",static(row,version)=>row with{Status=row.Status+1,Total=row.Total+version},["Status","Total"]),
+-        new("全部の列",static(row,version)=>row with{Status=row.Status+1,Amount=row.Amount+version,Total=row.Total+version,Changed=row.Changed+version},["Status","Amount","Total","Changed"])];
+-    internal static readonly Change<WideRow>[] WideChanges=[
+-        new("固定長1列",static(row,version)=>row with{N7=row.N7+version},["N7"]),
+-        new("離れた固定長2列",static(row,version)=>row with{N1=row.N1+version,N12=row.N12+1},["N1","N12"]),
+-        new("文字列・同じ長さ",static(row,version)=>row with{S3=Text(row.Id+version,row.S3!.Length)},["S3"]),
+-        new("文字列・伸びる",static(row,version)=>row with{S3=Text(row.Id+version,row.S3!.Length+1)},["S3"]),
+-        new("文字列・縮む",static(row,version)=>row with{S3=Text(row.Id+version,row.S3!.Length>1?row.S3.Length-1:12)},["S3"]),
+-        new("半分の列",static(row,version)=>row with{N1=row.N1+version,S1=Text(row.Id+version,12),D1=row.D1.AddSeconds(1),N3=row.N3+version,S3=Text(row.Id+version,12),N6=row.N6+1,D2=row.D2.AddSeconds(1),S5=Text(row.Id+version,12),N9=row.N9+version,N10=version,S7=Text(row.Id+version,12),N12=row.N12+1},["N1","S1","D1","N3","S3","N6","D2","S5","N9","N10","S7","N12"]),
+-        new("全部の列",static(row,version)=>new(row.Id,row.N1+version,Text(version,12),row.N2+1,row.D1.AddSeconds(1),Text(version,12),row.N3+version,version,Text(version,12),row.N5+version,row.N6+1,Text(version,12),row.D2.AddSeconds(1),row.N7+version,Text(version,12),row.N8+1,row.N9+version,Text(version,12),version,row.D3.AddSeconds(1),Text(version,12),row.N11+version,row.N12+1,Text(version,12)),
+-            ["N1","S1","N2","D1","S2","N3","N4","S3","N5","N6","S4","D2","N7","S5","N8","N9","S6","N10","D3","S7","N11","N12","S8"])];
+-    internal static readonly Change<WideFixedRow>[] WideFixedChanges=[
+-        new("固定長1列",static(row,version)=>row with{F12=row.F12+version},["F12"]),
+-        new("離れた固定長2列",static(row,version)=>row with{F2=row.F2+version,F22=row.F22+version},["F2","F22"]),
+-        new("半分の列",static(row,version)=>row with{F2=row.F2+version,F4=row.F4+1,F6=row.F6+version,F8=row.F8+version,F10=row.F10+1,F12=row.F12+version,F14=row.F14+1,F16=row.F16+version,F18=row.F18+1,F20=row.F20+version,F22=row.F22+version},["F2","F4","F6","F8","F10","F12","F14","F16","F18","F20","F22"]),
+-        new("全部の列",static(row,version)=>new(row.Id,row.F1+1,row.F2+version,row.F3+version,row.F4+1,row.F5+1,row.F6+version,row.F7+version,row.F8+version,row.F9+1,row.F10+1,row.F11+version,row.F12+version,row.F13+version,row.F14+1,row.F15+1,row.F16+version,row.F17+version,row.F18+1,row.F19+1,row.F20+version,row.F21+version,row.F22+version,row.F23+version),
+-            Enumerable.Range(1,23).Select(static number=>"F"+number).ToArray())];
+-    /// <summary>CanonicalV1 の、列の場所の求め方。既定の値を書き出した長さから、型の印の長さを求める。</summary>
+-    internal static RowColumns Canonical<T>()where T:struct{
+-        var length=new CodecRegistry().Get<T>().GetEncodedLength(default);
+-        var fields=typeof(T).GetFields(System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public).Sum(static field=>{
+-            if(!field.FieldType.IsValueType||Nullable.GetUnderlyingType(field.FieldType) is not null){return 1;}
+-            if(field.FieldType==typeof(DateTime)){return 10;}
+-            return 1+System.Runtime.InteropServices.Marshal.SizeOf(field.FieldType);
+-        });
+-        return RowColumns.Canonical<T>(length-1-fields);
+-    }
++internal static partial class DatabaseGenerator;
++public sealed partial class Database(DatabaseContainerOptions options):DatabaseContainer(options){
++    public Table<int,S16> TS16=>this.Table<int,S16>(static row=>row.Id);
+ }
++internal static class Measure{internal static int Seed;internal static string Mode="";internal static string Text(int seed,int length)=>new((char)('a'+(uint)seed%26),length);}
+diff --git a/Benchmark/Experiments/UpdatedRows/Skip.cs b/Benchmark/Experiments/UpdatedRows/Skip.cs
+new file mode 100644
+index 00000000..c2cea4b1
+--- /dev/null
++++ b/Benchmark/Experiments/UpdatedRows/Skip.cs
+@@ -0,0 +1,117 @@
++using System.Diagnostics;
++using System.Text.Json;
++using Seamless.Database;
++using Seamless.Execution;
++using Seamless.Transactions;
++using Seamless.Transactions.Collections;
++namespace UpdatedRows;
++/// <summary>更新前の時点を見ている取引がないとき、前の行を残さない効果。</summary>
++internal static class Skip{
++    /// <summary>長い読み手が1つ居座る間に、同じ4000行を60回ずつ更新したときの、増えたメモリ。</summary>
++    internal static async Task Long(string root){
++        var random=new Random(Measure.Seed);
++        foreach(var (mode,skip) in new[]{(Measure.Mode,0)}){
++            
++            if(Directory.Exists(root)){Directory.Delete(root,true);}Directory.CreateDirectory(root);
++            var options=new DatabaseContainerOptions{
++                TransactionConcurrency=TransactionConcurrencyMode.Optimistic,StorageMode=DatabaseStorageMode.Storage,StorageDirectory=Path.Combine(root,"database"),TemporaryDirectory=Path.Combine(root,"temporary"),
++                ManagedMemoryLimitBytes=3L<<30,TransactionMemoryLimit=512L<<20,MaximumQueryWorkers=1,
++                TransactionHistory=new(){MaxRetainedMemoryBytes=1L<<30,MaxRetainedStorageBytes=2L<<30,MaxMetadataBytes=256L<<20,MaintenanceReserveMemoryBytes=4L<<20,MaintenanceReserveStorageBytes=4L<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(30)},
++            };
++            using var db=new Database(options);
++            static S16 Make(int id,int turn){string T(int i)=>Measure.Text(id+i+turn,20);return new(id,T(0),T(1),T(2),T(3),T(4),T(5),T(6),T(7),T(8),T(9),T(10),T(11),T(12),T(13),T(14),T(15));}
++            foreach(var part in Enumerable.Range(0,Count).Chunk(1000)){await using var tx=await db.BeginTransactionAsync();tx.TS16.InsertRange(part.Select(static id=>Make(id,0)));await tx.CommitAsync();}
++            await db.CheckpointTransactionsAsync();
++            var held=await Task.Run(async()=>await db.BeginReadOnlyTransactionAsync());_=held.TS16.Count();
++            Collect();var memory=db.ResourceUsage.MemoryBytes;var times=new List<double>();var result=new System.Collections.Generic.Dictionary<string,double>();
++            for(var turn=1;turn<=60;turn++){
++                foreach(var part in Enumerable.Range(0,Count).Chunk(1000)){
++                    await using var tx=await db.BeginTransactionAsync();tx.TS16.UpdateRange(part,row=>Make(row.Id,turn));
++                    var begin=Stopwatch.GetTimestamp();await tx.CommitAsync();times.Add(Stopwatch.GetElapsedTime(begin).TotalMilliseconds);
++                }
++                if(turn is 1 or 5 or 10 or 20 or 40 or 60){Collect();result[$"{turn}回後(MB)"]=(db.ResourceUsage.MemoryBytes-memory)/1048576.0;}
++            }
++            times.Sort();result["まとめて1000行(ms)"]=times[times.Count/2];
++            foreach(var row in held.TS16){if(row!=Make(row.Id,0)){throw new InvalidDataException("古い行が違う");}}
++            await held.DisposeAsync();
++            Console.WriteLine(JsonSerializer.Serialize(new{type="S",n=16,name="長い読み手で60回",mode,round=Measure.Seed,result},Json));
++        }
++    }
++    private const int Count=4000;
++    private static readonly JsonSerializerOptions Json=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
++    private static readonly string[] Cases=["読み手なし","長い読み手1つ","短い読み手が入れ替わる","合間のある読み手","途中の書き込み取引1つ","書く人4人"];
++    internal static async Task Run(string root){
++        var random=new Random(Measure.Seed*31+7);
++        foreach(var warm in new[]{true,false}){
++            foreach(var name in Cases.OrderBy(_=>random.Next()).ToArray()){
++                foreach(var (mode,skip) in new[]{(Measure.Mode,0)}){
++                    
++                    var result=await Trial(root,name);
++                    if(!warm){Console.WriteLine(JsonSerializer.Serialize(new{type="S",n=16,name,mode,round=Measure.Seed,result},Json));}
++                }
++            }
++        }
++    }
++    private static async Task<System.Collections.Generic.Dictionary<string,double>> Trial(string root,string name){
++        if(Directory.Exists(root)){Directory.Delete(root,true);}
++        Directory.CreateDirectory(root);
++        var options=new DatabaseContainerOptions{
++            TransactionConcurrency=TransactionConcurrencyMode.Optimistic,StorageMode=DatabaseStorageMode.Storage,StorageDirectory=Path.Combine(root,"database"),TemporaryDirectory=Path.Combine(root,"temporary"),
++            ManagedMemoryLimitBytes=2L<<30,TransactionMemoryLimit=512L<<20,MaximumQueryWorkers=1,
++            TransactionHistory=new(){MaxRetainedMemoryBytes=1L<<30,MaxRetainedStorageBytes=2L<<30,MaxMetadataBytes=128L<<20,MaintenanceReserveMemoryBytes=4L<<20,MaintenanceReserveStorageBytes=4L<<20,MaintenanceWaitTimeout=TimeSpan.FromSeconds(30)},
++        };
++        var result=new System.Collections.Generic.Dictionary<string,double>();
++        using(var db=new Database(options)){
++            static S16 Make(int id,int turn){string T(int i)=>Measure.Text(id+i+turn,20);return new(id,T(0),T(1),T(2),T(3),T(4),T(5),T(6),T(7),T(8),T(9),T(10),T(11),T(12),T(13),T(14),T(15));}
++            foreach(var part in Enumerable.Range(0,Count).Chunk(1000)){await using var tx=await db.BeginTransactionAsync();tx.TS16.InsertRange(part.Select(static id=>Make(id,0)));await tx.CommitAsync();}
++            await db.CheckpointTransactionsAsync();
++            Database.TypedTransaction? held=null;
++            async Task Outside(Func<Task> action){Task task;using(ExecutionContext.SuppressFlow()){task=Task.Run(action);}await task;}
++            if(name=="長い読み手1つ"){held=await Task.Run(async()=>await db.BeginReadOnlyTransactionAsync());_=held.TS16.Count();}
++            if(name=="途中の書き込み取引1つ"){held=await Task.Run(async()=>await db.BeginTransactionAsync());_=held.TS16.Count();}
++            Collect();
++            var memory=db.ResourceUsage.MemoryBytes;
++            var starts=new List<double>();var stop=false;Task? starter=null;
++            if(name is "短い読み手が入れ替わる" or "合間のある読み手"){
++                starter=Outside(async()=>{
++                    while(!Volatile.Read(ref stop)){
++                        var begin=Stopwatch.GetTimestamp();
++                        await using var read=await db.BeginReadOnlyTransactionAsync();
++                        starts.Add(Stopwatch.GetElapsedTime(begin).TotalMicroseconds);
++                        var first=read.TS16.Single(row=>row.Id==7).C3;await Task.Delay(1);
++                        if(read.TS16.Single(row=>row.Id==7).C3!=first){throw new InvalidDataException("読み手の途中で値が変わった");}
++                        if(name=="合間のある読み手"){await read.DisposeAsync();await Task.Delay(3);}
++                    }
++                });
++            }
++            var updates=0;
++            await Update(Enumerable.Range(0,Count).ToArray(),1);updates+=Count;
++            if(name=="書く人4人"){
++                var begin=Stopwatch.GetTimestamp();
++                await Task.WhenAll(Enumerable.Range(0,4).Select(writer=>Outside(async()=>{for(var turn=0;turn<150;turn++){await Update(Enumerable.Range(writer*1000+turn*4,4).ToArray(),turn+2);}})));
++                result["四人の確定1件(ms)"]=Stopwatch.GetElapsedTime(begin).TotalMilliseconds/600;updates=600*4;
++            }else{
++                var bulk=new List<double>();
++                for(var turn=2;turn<7;turn++){foreach(var part in Enumerable.Range(0,Count).Chunk(1000)){bulk.Add(await Update(part,turn));updates+=1000;}}
++                bulk.Sort();result["まとめて1000行(ms)"]=bulk[bulk.Count/2];
++                var single=new List<double>();
++                for(var id=0;id<200;id++){single.Add(await Update([id],9));updates++;}
++                single.Sort();result["1件ずつ(ms)"]=single[single.Count/2];
++            }
++            Volatile.Write(ref stop,true);if(starter is not null){await starter;}
++            Collect();
++            result["更新1件で増えるメモリ"]=(double)(db.ResourceUsage.MemoryBytes-memory)/updates;
++            
++            if(starts.Count!=0){starts.Sort();result["読み手の開始・中央(us)"]=starts[starts.Count/2];result["読み手の開始・99%(us)"]=starts[starts.Count*99/100];result["読み手の開始・最大(us)"]=starts[^1];result["読み手の数"]=starts.Count;}
++            if(held is not null){foreach(var row in held.TS16){if(row!=Make(row.Id,0)){throw new InvalidDataException("古い行が違う");}}await held.DisposeAsync();}
++            async Task<double> Update(int[] ids,int turn){
++                await using var tx=await db.BeginTransactionAsync();
++                if(tx.TS16.UpdateRange(ids,row=>Make(row.Id,turn))!=ids.Length){throw new InvalidDataException("件数が違う");}
++                var begin=Stopwatch.GetTimestamp();await tx.CommitAsync();return Stopwatch.GetElapsedTime(begin).TotalMilliseconds;
++            }
++        }
++        Directory.Delete(root,true);
++        return result;
++    }
++    private static void Collect(){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();}
++}
+diff --git a/Benchmark/Experiments/UpdatedRows/StoreMeasure.cs b/Benchmark/Experiments/UpdatedRows/StoreMeasure.cs
+deleted file mode 100644
+index 4092f285..00000000
+--- a/Benchmark/Experiments/UpdatedRows/StoreMeasure.cs
++++ /dev/null
+@@ -1,129 +0,0 @@
+-using System.Diagnostics;
+-using System.Text.Json;
+-using Seamless.Collections.Partitioned;
+-using Seamless.Collections.Serializers;
+-using Seamless.Execution;
+-using Seamless.Transactions.Collections;
+-using HistoryStore=Seamless.Collections.Partitioned.HistoryStore;
+-using Store=Seamless.Execution.Store;
+-namespace UpdatedRows;
+-
+-/// <summary>履歴の表だけを直接動かし、退避と読み戻しを比べる。</summary>
+-internal static class StoreMeasure{
+-    internal static void Run(string shape,int rounds){
+-        switch(shape){
+-            case "text40":Run(shape,rounds,static id=>Shapes.MakeText(id,40),Shapes.TextChanges);break;
+-            case "text1000":Run(shape,rounds,static id=>Shapes.MakeText(id,1000),Shapes.TextChanges);break;
+-            case "short":Run(shape,rounds,Shapes.MakeShort,Shapes.ShortChanges);break;
+-            case "wide":Run(shape,rounds,Shapes.MakeWide,Shapes.WideChanges);break;
+-            case "widefixed":Run(shape,rounds,Shapes.MakeWideFixed,Shapes.WideFixedChanges);break;
+-            default:throw new ArgumentException(shape);
+-        }
+-    }
+-    private static void Run<T>(string shape,int rounds,Func<int,T> make,Change<T>[] changes)where T:struct{
+-        var row=RowColumns.Default<T>();
+-        var random=new Random(17);
+-        var cells=(from change in changes from repeat in new[]{1,10,100} select (Change:change,Columns:new UpdatedColumns(row,change.Columns),Repeat:repeat)).ToArray();
+-        // 最初の1周は、機械語の作り直しを済ませるためで、結果に使わない
+-        for(var round=0;round<=rounds;round++){
+-            foreach(var cell in cells.OrderBy(_=>random.Next())){
+-                foreach(var (name,kept) in Modes.Store.OrderBy(_=>random.Next())){
+-                    var result=Trial(cell.Change,cell.Columns,cell.Repeat,make,kept);
+-                    if(round!=0){Console.WriteLine(JsonSerializer.Serialize(new{shape,least=HistoryStore.LeastSavedBytes,change=cell.Change.Name,repeat=cell.Repeat,mode=name,round,result},Modes.Json));}
+-                }
+-            }
+-        }
+-    }
+-    private struct Read:IHistoryStrategy<Read>{
+-        internal long Count,Sum;
+-        public static bool Invoke(ref Read self,ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long version,bool deleted){
+-            self.Count++;
+-            self.Sum+=row.Length+row[^1];
+-            return true;
+-        }
+-    }
+-    private static System.Collections.Generic.Dictionary<string,double> Trial<T>(Change<T> change,UpdatedColumns columns,int repeat,Func<int,T> make,KeptOnUpdate kept)where T:struct{
+-        var keys=20000/repeat;
+-        HistoryStore.Saving=kept;
+-        HistoryStore.KeptBytes=0;
+-        using var store=Store.CreateMemory(new(){MemoryBytes=1L<<30,DiskBytes=0});
+-        var history=store.CreatePartitionedHistory("rows","test");
+-        var rows=new T[keys];
+-        var expected=0L;
+-        for(var id=0;id<keys;id++){
+-            rows[id]=make(id);
+-            var bytes=Auto<T>.Serialize(ref rows[id]);
+-            expected+=bytes.Length+bytes[^1];
+-            history.AppendCommittedVersion(BitConverter.GetBytes(id),bytes,1,false);
+-        }
+-        var result=new System.Collections.Generic.Dictionary<string,double>();
+-        Modes.Collect();
+-        var memory=store.Budget.MemoryBytes;
+-        var times=new long[keys*repeat];
+-        var allocated=0L;
+-        var pause=GC.GetTotalPauseDuration();
+-        var at=0;
+-        for(var version=2;version<repeat+2;version++){
+-            for(var id=0;id<keys;id++){
+-                rows[id]=change.Next(rows[id],version);
+-                var bytes=Auto<T>.Serialize(ref rows[id]);
+-                var key=BitConverter.GetBytes(id);
+-                var begin=Stopwatch.GetTimestamp();
+-                history.AppendCommittedVersion(key,bytes,version,false,columns);
+-                times[at++]=Stopwatch.GetTimestamp()-begin;
+-            }
+-        }
+-        result["gc"]=(GC.GetTotalPauseDuration()-pause).TotalMilliseconds;
+-        // 確保した量は、行を作る分を除くため、別に200件だけ更新して測る
+-        Array.Sort(times);
+-        result["update.p50"]=times[times.Length/2]*1e9/Stopwatch.Frequency;
+-        result["update.p99"]=times[(int)(times.Length*.99)]*1e9/Stopwatch.Frequency;
+-        result["update.mean"]=times.Average()*1e9/Stopwatch.Frequency;
+-        Modes.Collect();
+-        result["memory"]=(double)(store.Budget.MemoryBytes-memory)/times.Length;
+-        result["kept"]=(double)HistoryStore.KeptBytes/times.Length;
+-        for(var id=0;id<keys;id++){
+-            rows[id]=change.Next(rows[id],repeat+2);
+-        }
+-        var sample=Math.Min(keys,200);
+-        var samples=Enumerable.Range(0,sample).Select(id=>(Key:BitConverter.GetBytes(id),Row:Auto<T>.Serialize(ref rows[id]).ToArray())).ToArray();
+-        var before=GC.GetAllocatedBytesForCurrentThread();
+-        foreach(var (key,bytes) in samples){history.AppendCommittedVersion(key,bytes,repeat+2,false,columns);}
+-        allocated=GC.GetAllocatedBytesForCurrentThread()-before;
+-        result["allocated"]=(double)allocated/sample;
+-        result["scan.old"]=Scan(1,expected);
+-        result["scan.current"]=Scan(long.MaxValue,null);
+-        result["point.old"]=Point(1);
+-        result["point.current"]=Point(long.MaxValue);
+-        return result;
+-        double Scan(long version,long? sum){
+-            var best=new List<double>();
+-            for(var turn=0;turn<5;turn++){
+-                var read=new Read();
+-                var begin=Stopwatch.GetTimestamp();
+-                history.IterateRecords(ref read,version);
+-                best.Add(Stopwatch.GetElapsedTime(begin).TotalNanoseconds/keys);
+-                if(read.Count!=keys||sum is {} total&&read.Sum!=total){throw new InvalidDataException("読んだ中身が違う");}
+-            }
+-            best.Sort();
+-            return best[2];
+-        }
+-        double Point(long version){
+-            var picks=new Random(3);
+-            var count=Math.Min(keys*5,5000);
+-            var chosen=Enumerable.Range(0,count).Select(_=>BitConverter.GetBytes(picks.Next(keys))).ToArray();
+-            var begin=Stopwatch.GetTimestamp();
+-            foreach(var key in chosen){
+-                if(history.ReadVisibleRecord(key,version) is null){throw new InvalidDataException();}
+-            }
+-            return Stopwatch.GetElapsedTime(begin).TotalNanoseconds/count;
+-        }
+-    }
+-}
+-internal static class Modes{
+-    internal static readonly JsonSerializerOptions Json=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
+-    internal static readonly (string Name,KeptOnUpdate Kept)[] Store=[("A",KeptOnUpdate.Row),("A'",KeptOnUpdate.Row),("B",KeptOnUpdate.Columns),("C1",KeptOnUpdate.OneRange),("C2",KeptOnUpdate.ManyRanges)];
+-    /// <summary>「A+列」は、変更集合に列の情報を載せるが、退避には使わない。載せる費用だけが分かる。</summary>
+-    internal static readonly (string Name,KeptOnUpdate Kept,bool Passes)[] Database=[("A",KeptOnUpdate.Row,false),("A'",KeptOnUpdate.Row,false),("A+列",KeptOnUpdate.Row,true),("B",KeptOnUpdate.Columns,true),("C1",KeptOnUpdate.OneRange,false),("C2",KeptOnUpdate.ManyRanges,false)];
+-    internal static void Collect(){GC.Collect();GC.WaitForPendingFinalizers();GC.Collect();}
+-}

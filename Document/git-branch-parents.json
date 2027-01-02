@@ -381,6 +381,11 @@
       "forkPoint": "b1a33a05b",
       "purpose": "起動設定に書く公開問い合わせの承認の一覧を削除し、DB に接続できる利用者は公開した問い合わせを全員実行できるようにする"
     },
+    "見本のTPC-Eを取り込み結果に合わせる": {
+      "parent": "main",
+      "forkPoint": "29c5d6b2a",
+      "purpose": "SQL Server の TPC_E を取り込んだ結果と、見本の TPC-E を同じ定義にする"
+    },
     "停止の返事を送り終えてから止める": {
       "parent": "main",
       "forkPoint": "608a0b35d",
@@ -400,6 +405,16 @@
       "parent": "main",
       "forkPoint": "bc94810c6",
       "purpose": "以前から失敗していた試験の原因を調べ、古い期待値・環境に左右される条件・製品の不具合をそれぞれ直す"
+    },
+    "どの取引も見ていない前の行を捨てる": {
+      "parent": "main",
+      "forkPoint": "b5270769a",
+      "purpose": "版付き方式で、どの取引も見ていない古い行を捨て、更新を重ねたときのメモリを減らす"
+    },
+    "古い行の片付けを速くする": {
+      "parent": "main",
+      "forkPoint": "13cc2f2c1",
+      "purpose": "消した行がなければ全件を読まず、あるときも行の中身を写さずに、版付きの表の片付けを短くする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

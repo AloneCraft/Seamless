@@ -656,10 +656,10 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
         Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
         var tables=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(definition).Tables;
         Assert.Equal(33,tables.Count);
-        Assert.All(tables,table=>Assert.Equal("TpcE",table.Schema));
-        // 仕様の外部キーは列で数えて50。2列で1本の Holding から HoldingSummary への参照があるので、49本になる。
-        Assert.Equal(49,tables.Sum(table=>table.ForeignKeys.Length));
-        Assert.Equal(50,tables.Sum(table=>table.ForeignKeys.Sum(key=>key.Columns.Length)));
+        Assert.All(tables,table=>Assert.Equal("dbo",table.Schema));
+        // 外部キーは列で数えて49。2列で1本の HOLDING から HOLDING_SUMMARY への参照があるので、48本になる。
+        Assert.Equal(48,tables.Sum(table=>table.ForeignKeys.Length));
+        Assert.Equal(49,tables.Sum(table=>table.ForeignKeys.Sum(key=>key.Columns.Length)));
         var context=new AssemblyLoadContext("TpcE_"+Guid.NewGuid(),true);
         try{
             var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
@@ -668,7 +668,7 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
                 using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType("TpcE.ApplicationDatabase")!,BenchmarkOptions())!;
                 var loaded=((Func<int>)prepare.Invoke(null,[db,42])!)();
                 db.ValidateRelations();
-                var schema=CompiledFixtureCall.GetValue(db.GetType().GetProperty("TpcE")!,db)!;
+                var schema=CompiledFixtureCall.GetValue(db.GetType().GetProperty("dbo")!,db)!;
                 var result=new Dictionary<string,Dictionary<string,object?>[]>();
                 foreach(var table in tables){
                     var collection=(System.Collections.IEnumerable)CompiledFixtureCall.GetValue(schema.GetType().GetProperty(table.Name)!,schema)!;
@@ -682,7 +682,9 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             var data=Load();
             output.WriteLine(string.Join(", ",data.Select(table=>table.Key+" "+table.Value.Length)));
             Assert.All(data,table=>Assert.NotEmpty(table.Value));
-            static string Values(Dictionary<string,object?> row,IEnumerable<string> columns)=>System.Text.Json.JsonSerializer.Serialize(columns.Select(column=>row[column]).ToArray());
+            // 桁つき小数と Bit は公開の値を JSON に書けないので、文字にしてから比べる。
+            static object? Comparable(object? value)=>value is null or byte[]?value:Convert.ToString(value,System.Globalization.CultureInfo.InvariantCulture);
+            static string Values(Dictionary<string,object?> row,IEnumerable<string> columns)=>System.Text.Json.JsonSerializer.Serialize(columns.Select(column=>Comparable(row[column])).ToArray());
             foreach(var table in tables){
                 foreach(var key in table.ForeignKeys){
                     var parent=Assert.Single(tables,item=>item.Path==key.ReferencedTable);
