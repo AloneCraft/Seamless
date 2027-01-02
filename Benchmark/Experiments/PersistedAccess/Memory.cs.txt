@@ -1,0 +1,7 @@
+using System.Diagnostics;using Seamless.Collections;
+static class Program{static void Main(string[] a){
+ var n=int.Parse(a[1]);var rounds=int.Parse(a[2]);var t=Stopwatch.GetTimestamp();
+ for(var r=0;r<rounds;r++){var root=PersistedVirtualFiles.CreateRoot()+"\\";using(var list=new BlittableList<(long,long)>(root+"x")){for(var i=0;i<n;i++){list.Add((i,i));}}PersistedVirtualFiles.DeleteRoot(root.TrimEnd('\\'));}
+ var ms=Stopwatch.GetElapsedTime(t).TotalMilliseconds;using var p=Process.GetCurrentProcess();
+ Console.WriteLine($"{a[0]} n={n} x{rounds}: {ms:F0}ms 最大{p.PeakWorkingSet64/1048576}MB 終わり{p.WorkingSet64/1048576}MB gen2={GC.CollectionCount(2)}");
+}}

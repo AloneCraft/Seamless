@@ -272,12 +272,15 @@ public abstract class RandomAccessList<T>:IReadOnlyList<T>, IDisposable, IPersis
     }
 
     protected abstract T GetItem(long index);
+    /// <summary>列挙で順に読む。続きをまとめて読む一覧は、先に読んだ値を <paramref name="window"/> に置く。</summary>
+    internal virtual T ReadNext(long index,ref object? window) => this[index];
     protected abstract void OnCountChanged();
     protected abstract void DisposeCore();
 
     public struct Enumerator(RandomAccessList<T> list,bool ownsList = false,Action? disposeAction = null):IEnumerator<T> {
         private long index = -1;
-        public T Current => list[this.index];
+        private object? window;
+        public T Current => list.ReadNext(this.index,ref this.window);
         object IEnumerator.Current => this.Current!;
         public bool MoveNext() {
             var nextIndex = this.index+1;

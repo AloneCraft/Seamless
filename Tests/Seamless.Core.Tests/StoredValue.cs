@@ -382,7 +382,7 @@ public sealed class StoredValue{
             ["Collections/Partitioned/SavedForm.cs"]=2,
             ["Collections/Partitioned/StoredShape.cs"]=3,
             ["Collections/Persisted/HashDictionary.cs"]=7,
-            ["Collections/Persisted/PersistedVirtualFiles.cs"]=1,
+            ["Collections/Persisted/PersistedFile.cs"]=2,
             ["Collections/Persisted/ScopedBufferedSequence.cs"]=1,
             ["Collections/Persisted/ScopedStoredSequence.cs"]=1,
             ["Collections/Persisted/SequentialList.cs"]=1,

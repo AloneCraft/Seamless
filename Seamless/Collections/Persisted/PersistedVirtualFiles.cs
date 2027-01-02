@@ -10,61 +10,61 @@ using System.Runtime.InteropServices;
 using System.Collections.Concurrent;
 namespace Seamless.Collections;
 /// <summary>
-/// ファイルを使わないメモリストア用の、メモリ上の仮想ファイル。ネイティブメモリを直接持ち、アクセサはポインタで読み書きする
-/// (メモリマップや直接 I/O と同じ「位置を指定して読み書き」で、要素ごとの呼び出しに余計な層を足さない)。
+/// ファイルを使わないメモリストア用の、メモリ上の仮想ファイル。
 /// 長さの変更は <see cref="Resize"/>(実ファイルの SetLength と同じ。増えた部分は 0 で埋める)。
+/// 置き場は GC が持つので、読んでいる間にほかのスレッドが長さを変えても破棄しても、読み終わるまで残る。数を数えて押さえるより速い。
 /// </summary>
-internal sealed unsafe class InMemoryFileBuffer:IDisposable {
-    private byte* pointer;
-    private long length;
-    private bool disposed;
-    public byte* Pointer => this.pointer;
-    public long Length => this.length;
+internal sealed class InMemoryFileBuffer:IDisposable {
+    /// <summary>置き場の単位。byte の配列は約2GBまでなので、まとめて持つ。</summary>
+    [InlineArray(8)]
+    private struct Unit {
+        private long first;
+    }
+    private sealed class Block(long length) {
+        private readonly Unit[] units=new Unit[checked((length+Unsafe.SizeOf<Unit>()-1)/Unsafe.SizeOf<Unit>())];
+        internal readonly long Length=length;
+        internal ref byte Start => ref Unsafe.As<Unit,byte>(ref MemoryMarshal.GetArrayDataReference(this.units));
+        internal PersistedView Open() => new(ref this.Start,this.Length);
+    }
+    private Block? block=new(0);
+    public long Length => this.block?.Length??0;
     public void Resize(long newLength) {
-        ObjectDisposedException.ThrowIf(this.disposed,this);
         ArgumentOutOfRangeException.ThrowIfNegative(newLength);
-        if(newLength==this.length) {
+        using var from=this.Open();
+        if(newLength==this.Length) {
             return;
         }
-        var resized = (byte*)NativeMemory.Realloc(this.pointer,(nuint)Math.Max(newLength,1));
-        if(newLength>this.length) {
-            NativeMemory.Clear(resized+this.length,(nuint)(newLength-this.length));
+        var resized=new Block(newLength);
+        using var to=resized.Open();
+        const int Most=1<<30;
+        var kept=Math.Min(this.Length,newLength);
+        for(var position=0L;position<kept;position+=Most) {
+            _=from.TrySpan(position,(int)Math.Min(kept-position,Most),out var bytes);
+            to.Write(position,bytes);
         }
-        this.pointer=resized;
-        this.length=newLength;
+        this.block=resized;
     }
-    /// <summary>範囲を確かめて、位置の指す領域を返す(実ファイルの範囲外の読み書きと同じく例外)。</summary>
-    public Span<byte> Span(long position,int count) {
-        if(position<0||count<0||position+count>this.length) {
-            throw new EndOfStreamException();
+    // 途中で替わっても、場所と長さの組を崩さないように、置き場は一度だけ読む
+    public PersistedView Open() {
+        var block=this.block;
+        ObjectDisposedException.ThrowIf(block is null,this);
+        return block.Open();
+    }
+    /// <summary>1か所だけ読み書きするときの場所。窓を作るより速い。</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public ref byte At(long position,int count) {
+        var block=this.block;
+        ObjectDisposedException.ThrowIf(block is null,this);
+        if(position<0||position>block.Length-count) {
+            PersistedView.ThrowOutside();
         }
-        return new Span<byte>(this.pointer+position,count);
+        return ref Unsafe.AddByteOffset(ref block.Start,(nint)position);
     }
-    public T ReadAt<T>(long position) where T:unmanaged {
-        if(position<0||position+sizeof(T)>this.length) {
-            throw new EndOfStreamException();
-        }
-        return Unsafe.ReadUnaligned<T>(this.pointer+position);
-    }
-    public void WriteAt<T>(long position,ref T value) where T:unmanaged {
-        if(position<0||position+sizeof(T)>this.length) {
-            throw new EndOfStreamException();
-        }
-        Unsafe.WriteUnaligned(this.pointer+position,value);
-    }
-    public void Dispose() {
-        if(this.disposed) {
-            return;
-        }
-        this.disposed=true;
-        NativeMemory.Free(this.pointer);
-        this.pointer=null;
-        this.length=0;
-    }
+    public void Dispose() => this.block=null;
 }
 
 /// <summary>メモリ上の仮想ファイルの <see cref="Stream"/>。位置・読み書き・長さの変更だけを持つ。ストリームを閉じても、仮想ファイルは削除するまで残る。</summary>
-internal sealed unsafe class InMemoryFileStream(InMemoryFileBuffer buffer):Stream {
+internal sealed class InMemoryFileStream(InMemoryFileBuffer buffer):Stream {
     private long position;
     public InMemoryFileBuffer Buffer => buffer;
     public override bool CanRead => true;
@@ -96,7 +96,8 @@ internal sealed unsafe class InMemoryFileStream(InMemoryFileBuffer buffer):Strea
     public override int Read(Span<byte> destination) {
         var available = Math.Max(0,buffer.Length-this.position);
         var count = (int)Math.Min(available,destination.Length);
-        new ReadOnlySpan<byte>(buffer.Pointer+this.position,count).CopyTo(destination);
+        using var view=buffer.Open();
+        view.Read(this.position,destination[..count]);
         this.position+=count;
         return count;
     }
@@ -106,7 +107,8 @@ internal sealed unsafe class InMemoryFileStream(InMemoryFileBuffer buffer):Strea
         if(end>buffer.Length) {
             buffer.Resize(end);
         }
-        source.CopyTo(new Span<byte>(buffer.Pointer+this.position,source.Length));
+        using var view=buffer.Open();
+        view.Write(this.position,source);
         this.position=end;
     }
 }
