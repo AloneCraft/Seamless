@@ -79,6 +79,12 @@ public sealed partial class ManagementStore{
         return match;
     }
 
+    /// <summary>所有者が保存し、まだ一度も公開していない DB の下書きの ID。</summary>
+    internal string? FindUnpublishedDatabase(string owner,string database)=>
+        this.DraftFiles(this.DraftRoot).Where(entry=>Normalize(entry.File.Row.Owner)==Normalize(owner)&&entry.File.Row.BaseVersion==0&&
+            entry.File.Draft!.Definition is{Kind:DefinitionKind.Database} definition&&SameDraftPath(definition.Database,database)&&
+            this.Read<DefinitionVersion>("active",definition.Id) is null).Select(entry=>entry.File.Row.DatabaseId).FirstOrDefault();
+
     // カタログ確定後、ファイルの差し替え前に停止しても、旧名を取得した別のDBには渡さない。
     private Draft? CurrentDraft(StoredDraft file,string? renamed=null,Dictionary<string,string?>? names=null){
         var draft=file.Draft!;

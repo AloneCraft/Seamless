@@ -9,6 +9,8 @@ internal sealed record RunningApplication(bool Development,Action Stop);
 internal sealed record ApplicationState(string[] Arguments,string WorkingDirectory,bool Development);
 internal sealed record ApplicationChange(string Base,string Bundle,string[] Changes,DiscardedData[] Discarded,Dictionary<string,long> Rows);
 public sealed partial class ManagementService{
+    /// <summary>起動時の候補を保存する専用の所有者。Manager や VS Code の対話的な下書きとは分ける。</summary>
+    private const string ApplicationOwner="local-owner";
     internal RunningApplication? Application{get;set;}
     internal object? HandleApplication(string operation,JsonElement payload,CancellationToken cancellation){
         if(this.Application is not{} application){throw new ManagementException("Unsupported","この Server は、この操作に対応していません。");}
@@ -79,11 +81,14 @@ public sealed partial class ManagementService{
     }
     internal static Task<SolutionSources.SolutionInput> ReadApplicationInputAsync(DevelopmentProjects projects,Type type,CancellationToken cancellation)=>
         SolutionSources.ReadSolutionInputAsync(new(projects.SchemaProject,"net10.0"){Configuration=projects.ReadConfiguration(type.Assembly)},cancellation);
-    private static (DevelopmentDatabase Database,Definition Definition) ReadApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active){
-        var original=active?.Definition??new Definition("db-"+Guid.NewGuid().ToString("N"),projects.Name,DefinitionKind.Database,type.FullName!,"",new("project",[],[]));
-        original=original with{EntryType=type.FullName!,IsSqlImport=false,Migration=null};
+    private (DevelopmentDatabase Database,Definition Definition) ReadApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active){
+        var original=this.ApplicationDefinition(projects.Name,type.FullName!,active);
         return (new(input,original,type.Assembly.Location),original);
     }
+    /// <summary>実行中の Server の DB の定義。最初の公開が途中で止まっていたら、残った下書きと同じ DB として続ける。</summary>
+    internal Definition ApplicationDefinition(string name,string type,DefinitionVersion? active)=>
+        (active?.Definition??new Definition(this.store.FindUnpublishedDatabase(ApplicationOwner,name)??"db-"+Guid.NewGuid().ToString("N"),name,DefinitionKind.Database,type,"",new("project",[],[])))
+            with{EntryType=type,IsSqlImport=false,Migration=null};
     /// <summary>実行中の Server と同じ DLL を、この管理領域の新しい版にする。既存の行は新しい形へ移す。</summary>
     private DefinitionVersion PublishApplication(SolutionSources.SolutionInput input,DevelopmentProjects projects,Type type,DefinitionVersion? active,bool development,CancellationToken cancellation){
         var (database,definition)=ReadApplication(input,projects,type,active);
@@ -117,7 +122,7 @@ internal sealed partial class NativeRuntime{
         using var read=database.BeginReadSession();
         return DatabaseTableDeclaration.Read(database.GetType()).ToDictionary(table=>table.Path,table=>TypedMigration.CountRows(database,table),StringComparer.Ordinal);
     }
-    /// <summary>行を次の版へ移し終えた古い版を消す。未配送の監査記録は先に転記する。</summary>
+    /// <summary>行を次の版へ移し終えた古い版と、公開しなかった作りかけの版を消す。未配送の監査記録は先に転記する。</summary>
     internal void RemoveSupersededGenerations(DefinitionVersion active,CancellationToken cancellation){
         var current=this.Full(active.StoragePath);
         var parent=Path.GetDirectoryName(current)!;
@@ -126,9 +131,11 @@ internal sealed partial class NativeRuntime{
         gate.Wait(cancellation);
         try{
             var old=Directory.EnumerateDirectories(parent).Where(path=>ManagementPlacement.TryVersionDirectory(Path.GetFileName(path),out var number)&&number<active.Version&&path!=current).ToArray();
-            if(old.Length==0){return;}
-            this.DrainDatabaseDeletionAudit(active.Definition.Id,old.Select(path=>Path.GetRelativePath(this.store.Root,path)).ToArray(),cancellation);
-            foreach(var path in old){
+            if(old.Length>0){this.DrainDatabaseDeletionAudit(active.Definition.Id,old.Select(path=>Path.GetRelativePath(this.store.Root,path)).ToArray(),cancellation);}
+            // 公開の途中で止められた候補。確定の記録がある物は、復旧に使うので残す。
+            var unfinished=this.store.Read<GenerationPromotion>("generationPromotion",active.Definition.Id) is null
+                ?Directory.EnumerateDirectories(parent).Where(path=>ManagementPlacement.IsPendingDirectory(Path.GetFileName(path))).ToArray():[];
+            foreach(var path in old.Concat(unfinished)){
                 ManagedFiles.CheckLinks(path);
                 Directory.Delete(path,true);
             }

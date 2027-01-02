@@ -98,20 +98,21 @@ internal static class SampleData{
                 rows約定[index]=new(new(i),other,i,number,price,day);
             }
             return ()=>{
-                db.Row.拠点.InsertRange(rows拠点);
-                db.Row.取引先.InsertRange(rows取引先);
-                db.Row.商品.InsertRange(rows商品);
-                db.Row.部品構成.InsertRange(rows部品構成);
-                db.Row.在庫.InsertRange(rows在庫);
-                db.Row.製造指図.InsertRange(rows製造指図);
-                db.Row.受注.InsertRange(rows受注);
-                db.Row.受注明細.InsertRange(rows受注明細);
-                db.Row.出荷明細.InsertRange(rows出荷明細);
-                db.Row.勘定科目.InsertRange(rows勘定科目);
-                db.Row.仕訳.InsertRange(rows仕訳);
-                db.Row.口座.InsertRange(rows口座);
-                db.Row.銘柄.InsertRange(rows銘柄);
-                db.Row.約定.InsertRange(rows約定);
+                // 表ごとに確定する。途中で止まっても、次は空の表だけに入れて続けられる。
+                if(db.Row.拠点.LongCount==0){db.Row.拠点.InsertRange(rows拠点);}
+                if(db.Row.取引先.LongCount==0){db.Row.取引先.InsertRange(rows取引先);}
+                if(db.Row.商品.LongCount==0){db.Row.商品.InsertRange(rows商品);}
+                if(db.Row.部品構成.LongCount==0){db.Row.部品構成.InsertRange(rows部品構成);}
+                if(db.Row.在庫.LongCount==0){db.Row.在庫.InsertRange(rows在庫);}
+                if(db.Row.製造指図.LongCount==0){db.Row.製造指図.InsertRange(rows製造指図);}
+                if(db.Row.受注.LongCount==0){db.Row.受注.InsertRange(rows受注);}
+                if(db.Row.受注明細.LongCount==0){db.Row.受注明細.InsertRange(rows受注明細);}
+                if(db.Row.出荷明細.LongCount==0){db.Row.出荷明細.InsertRange(rows出荷明細);}
+                if(db.Row.勘定科目.LongCount==0){db.Row.勘定科目.InsertRange(rows勘定科目);}
+                if(db.Row.仕訳.LongCount==0){db.Row.仕訳.InsertRange(rows仕訳);}
+                if(db.Row.口座.LongCount==0){db.Row.口座.InsertRange(rows口座);}
+                if(db.Row.銘柄.LongCount==0){db.Row.銘柄.InsertRange(rows銘柄);}
+                if(db.Row.約定.LongCount==0){db.Row.約定.InsertRange(rows約定);}
                 return 14*count;
             };
         }
