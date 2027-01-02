@@ -42,7 +42,7 @@ public sealed class GatewaySubjectStatus{
         var salesId=Guid.NewGuid();var ledgerId=Guid.NewGuid();
         var salesSchema=Guid.NewGuid();var ledgerSchema=Guid.NewGuid();
         var salesTable=Guid.NewGuid();var ledgerTable=Guid.NewGuid();
-        var queryId=Guid.NewGuid();var adminRole=Guid.NewGuid();var writerRole=Guid.NewGuid();
+        var adminRole=Guid.NewGuid();var writerRole=Guid.NewGuid();
         Guid instance;
         using(var store=ManagementStore.Initialize(managementRoot,"admin","TestPassword-123")){
             instance=store.InstanceId;
@@ -50,12 +50,11 @@ public sealed class GatewaySubjectStatus{
                 new(instance,null,SecurityResourceKind.Server,"gateway"),new(salesId,instance,SecurityResourceKind.Database,"sales"),
                 new(ledgerId,instance,SecurityResourceKind.Database,"ledger"),new(salesSchema,salesId,SecurityResourceKind.Schema,"dbo"),
                 new(ledgerSchema,ledgerId,SecurityResourceKind.Schema,"dbo"),new(salesTable,salesSchema,SecurityResourceKind.Table,"Rows"),
-                new(ledgerTable,ledgerSchema,SecurityResourceKind.Table,"Rows"),new(queryId,ledgerId,SecurityResourceKind.Query,"insert")
+                new(ledgerTable,ledgerSchema,SecurityResourceKind.Table,"Rows")
             ],[
                 new(adminRole,"admin",[new(instance,SecurityPermission.All)]),
                 new(writerRole,"writer",[new(salesId,SecurityPermission.Discover),new(ledgerId,SecurityPermission.Discover),
-                    new(salesTable,SecurityPermission.Read|SecurityPermission.Insert),new(ledgerTable,SecurityPermission.Insert),
-                    new(queryId,SecurityPermission.Execute)])
+                    new(salesTable,SecurityPermission.Read|SecurityPermission.Insert)])
             ],[new(admin,SecurityPrincipalKind.User,adminRole),new(writer,SecurityPrincipalKind.User,writerRole)]);
             var now=DateTimeOffset.UtcNow;
             using var initialized=StoredAuthorization.Initialize(store,policy,new(admin,admin.Value,[],now.AddHours(1),now),issuer.Settings);
@@ -88,15 +87,10 @@ public sealed class GatewaySubjectStatus{
                 """;
             await host.Transactions.InstallNativeQueryAsync(new("writer","SubjectStatusWriter",[new("Writer.cs",code)],
                 [new("insert","ledger","","System.Int32","System.Int32",false)],["ledger"]));
-            var publication=host.Transactions.InspectNativePublication("ledger","writer","insert");
-            var binding=Assert.Single(publication.Databases);
-            fingerprint=binding.SchemaFingerprint;
-            var approval=new GatewayNativeQueryResource(binding.DatabaseId,"writer","insert",publication.QueryGenerationId,publication.ManifestSha256,
-                publication.AssemblySha256,queryId,[new(binding.DatabaseId,binding.GenerationId,binding.SchemaFingerprint,binding.AssemblySha256)],
-                [new(ledgerTable,SecurityPermission.Insert)]);
+            fingerprint=host.Databases.Resolve("ledger").SchemaFingerprint!;
             settings=new GatewayAuthorizationConfiguration(managementRoot,instance,host.Transactions.WalId,
                 [Mapping("sales",salesId,salesTable),Mapping("ledger",ledgerId,ledgerTable)]){
-                ProtectTds=true,Native=new([approval]),ManagementEndpoint=new("127.0.0.1",0)
+                ProtectTds=true,Native=new(),ManagementEndpoint=new("127.0.0.1",0)
             };
 
             GatewayDatabaseResource Mapping(string name,Guid databaseId,Guid tableId){
