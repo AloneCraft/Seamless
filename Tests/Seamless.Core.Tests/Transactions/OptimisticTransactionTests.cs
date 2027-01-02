@@ -267,7 +267,7 @@ public sealed partial class OptimisticTransactionTests{
         await using var next=await owner.BeginReadOnlyAsync();Assert.Equal(100,table.Read(next,1));
     }
 
-    private sealed class Versions(int tableId):IReclaimableTransactionParticipant{
+    internal sealed class Versions(int tableId):IReclaimableTransactionParticipant{
         private readonly object gate=new();
         private readonly Dictionary<int,List<(long Version,long? Value)>> rows=new(){{1,[(0,100)]}};
         internal Action? BeforeInstall;

@@ -270,6 +270,7 @@ public sealed class HistoryStore{
         }
     }
     private HistoryRecord? Visible(byte[] key,byte[] value,long readVersion){
+        var latestVersion=Header(value).Version;
         while(true){
             var header=Header(value);
             if(header.Version<=readVersion){
@@ -280,7 +281,13 @@ public sealed class HistoryStore{
                 // 消す前の行は、消した行の中に残っている
                 value=kept;
             }else if(!TryRead(this.old,OldKey(key,header.Previous),out var older)){
-                throw new InvalidDataException("A retained history record could not be read.");
+                // たどっている間に、どの取引も見ていない途中の版が外れた。そのときは必ず最新の行が先に変わっているので、たどり直す
+                if(TryRead(this.latest,key,out var changed)&&Header(changed).Version!=latestVersion){
+                    value=changed;
+                    latestVersion=Header(changed).Version;
+                }else{
+                    throw new InvalidDataException("A retained history record could not be read.");
+                }
             }else if(older[16]==Range){
                 value=Expand(value,older);
             }else{
@@ -289,27 +296,36 @@ public sealed class HistoryStore{
         }
     }
     /// <summary>確定番号を付けて行を足す。<paramref name="deleted"/> は、消した印を足す。</summary>
-    public void AppendCommittedVersion(ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long commitVersion,bool deleted){
+    /// <param name="newestOlderReader">最新の時点より前を見ている取引のうち、いちばん新しい時点。いなければ -1。分からなければ最大値で、古い版を外さない。</param>
+    /// <returns>どの取引も見ていないので外した、途中の版の量。数え方は <see cref="EstimateAppendBytes"/> と同じ。</returns>
+    public long AppendCommittedVersion(ReadOnlySpan<byte> key,ReadOnlySpan<byte> row,long commitVersion,bool deleted,long newestOlderReader=long.MaxValue){
         ArgumentOutOfRangeException.ThrowIfNegative(commitVersion);
         var own=key.ToArray();
         lock(this.writes){
             var previous=-1L;
+            byte[]? unlinked=null;
+            var unlinkedBytes=0L;
             if(TryRead(this.latest,own,out var current)){
                 var header=Header(current);
+                if(header.Version!=commitVersion){
+                    current=this.Unlink(own,current,newestOlderReader,out unlinked,out unlinkedBytes);
+                    header=Header(current);
+                }else{
+                }
                 if(deleted&&!header.Deleted&&header.Version!=commitVersion){
                     Put(this.latest,own,Erase(current,commitVersion,header));
+                    this.RemoveOld(unlinked);
                     this.Installed(commitVersion);
-                    return;
+                    return unlinkedBytes;
                 }else if(header.Version==commitVersion){
                     if(deleted&&header.Deleted){
-                        return;
+                        return 0;
                     }else if(Restore(current) is {} kept){
                         // 同じ確定の中で消してから足し直した。残した中身は、ここで古い版の表へ移す
                         Put(this.old,OldKey(own,header.Previous),kept);
-                    }else if(header.Previous>=0&&TryRead(this.old,OldKey(own,header.Previous),out var older)&&older[16]==Range){
-                        // 同じ確定の中で書き直すと、違う範囲の元にした行がなくなる。先に丸ごとの形へ戻す
-                        Put(this.old,OldKey(own,header.Previous),Expand(current,older));
                     }else{
+                        // 同じ確定の中で書き直すと、違う範囲の元にした行がなくなる。先に丸ごとの形へ戻す
+                        this.MakeWhole(own,current,header.Previous);
                     }
                     previous=header.Previous;
                 }else{
@@ -324,7 +340,69 @@ public sealed class HistoryStore{
             }else{
             }
             Put(this.latest,own,EncodeValue(row,commitVersion,previous,deleted));
+            this.RemoveOld(unlinked);
             this.Installed(commitVersion);
+            return unlinkedBytes;
+        }
+    }
+    /// <summary>違う範囲だけを残した版 <paramref name="version"/> を、1つ新しい版 <paramref name="next"/> から丸ごとの形へ戻す。next は書き換えることがある。</summary>
+    private void MakeWhole(byte[] key,byte[] next,long version){
+        if(version>=0&&TryRead(this.old,OldKey(key,version),out var older)&&older[16]==Range){
+            Put(this.old,OldKey(key,version),Expand(next,older));
+        }else{
+        }
+    }
+    /// <summary>
+    /// 最新の行 <paramref name="current"/> の1つ前の版を、どの取引も見ていなければ、つながりから外した行を返す。
+    /// 外した版 <paramref name="unlinked"/> は、最新の行を置き換えた後に消す。途中を読んでいる取引は、置き換わった最新の行からたどり直せる。
+    /// </summary>
+    private byte[] Unlink(byte[] key,byte[] current,long newestOlderReader,out byte[]? unlinked,out long unlinkedBytes){
+        unlinked=null;
+        unlinkedBytes=0;
+        var header=Header(current);
+        if(header.Deleted||header.Previous<0||newestOlderReader>=header.Previous||!TryRead(this.old,OldKey(key,header.Previous),out var between)){
+            return current;
+        }else if(between[16]==Range){
+            between=Expand((byte[])current.Clone(),between);
+        }else if(between[16]!=Live){
+            // 消した行は、その前の中身も一緒に持っている
+            return current;
+        }else{
+        }
+        var older=Header(between).Previous;
+        this.MakeWhole(key,between,older);
+        unlinked=OldKey(key,header.Previous);
+        unlinkedBytes=this.EstimateAppendBytes(key.Length,between.Length-ValueHeader);
+        current=(byte[])current.Clone();
+        BinaryPrimitives.WriteInt64LittleEndian(current.AsSpan(8),older);
+        return current;
+    }
+    private void RemoveOld(byte[]? key){
+        if(key is not null){
+            var use=this.old.Begin(true);
+            try{
+                this.old.Remove(use,key);
+            }finally{
+                this.old.End(use);
+            }
+        }else{
+        }
+    }
+    /// <summary>古い版を全部捨てる。最新の時点より前を見ている取引がなく、これから増えることもないときに呼ぶ。</summary>
+    internal void DiscardOld(){
+        lock(this.writes){
+            if(this.old.Count!=0){
+                this.ClearOld();
+            }else{
+            }
+        }
+    }
+    private void ClearOld(){
+        var clear=this.old.Begin(true,true);
+        try{
+            this.old.Clear(clear);
+        }finally{
+            this.old.End(clear);
         }
     }
     private void Installed(long version){
@@ -408,12 +486,7 @@ public sealed class HistoryStore{
                     }
                 }
             }
-            var clear=this.old.Begin(true,true);
-            try{
-                this.old.Clear(clear);
-            }finally{
-                this.old.End(clear);
-            }
+            this.ClearOld();
         }
     }
 

@@ -51,6 +51,8 @@ public sealed class VersionedParticipantRoute{
 public interface IVersionedTransactionChanges:ITransactionChanges{
     ValueTask<PreparedTransactionParticipant> PrepareAsync(TransactionPreparationContext context,CancellationToken cancellationToken);
     void Install(TransactionInstallationContext context,PreparedTransactionParticipant preparation);
+    /// <summary>古い版だけを捨てられる保存先。なければ、共通の回収まで残る。</summary>
+    internal global::Seamless.Collections.Partitioned.HistoryStore? History=>null;
 }
 
 /// <summary>受付前に凍結した変更と設置資源。Disposeは未使用の予約だけを返す。</summary>
@@ -61,4 +63,7 @@ public abstract class PreparedTransactionParticipant:IDisposable{
 }
 
 public readonly record struct TransactionPreparationContext(TransactionContext Transaction,bool WalRequired,int MaximumFrameBytes);
-public readonly record struct TransactionInstallationContext(Guid TransactionId,long CommitVersion,long Lsn,Guid DomainId);
+public readonly record struct TransactionInstallationContext(Guid TransactionId,long CommitVersion,long Lsn,Guid DomainId){
+    /// <summary>最新の時点より前を見ている取引のうち、いちばん新しい時点。いなければ -1。分からなければ最大値で、古い版を外さない。</summary>
+    internal long NewestOlderReader{get;init;}=long.MaxValue;
+}
