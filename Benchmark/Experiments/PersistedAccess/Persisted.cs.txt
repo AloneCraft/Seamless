@@ -1,0 +1,59 @@
+using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Text.Json;
+using Seamless.Collections;
+using Seamless.Execution;
+using P=Seamless.Collections.Persisted;
+namespace Pbench;
+[MemoryPack.MemoryPackable] public partial record struct Person(int Id,string Name,string City,long Amount);
+public record struct Point(long A,long B,int C);
+static class Program{
+    static string label="",root="",kind="";static int round;static bool quiet=true;
+    static readonly JsonSerializerOptions Json=new(){Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping};
+    static void Report(string group,string name,double ns,double bytes){if(!quiet){Console.WriteLine(JsonSerializer.Serialize(new{label,round,group=kind+group,name,ns,bytes},Json));}}
+    static void Time(string group,string name,int operations,Action work){
+        var bytes=GC.GetAllocatedBytesForCurrentThread();var begin=Stopwatch.GetTimestamp();
+        work();
+        var took=Stopwatch.GetElapsedTime(begin).TotalNanoseconds/operations;
+        Report(group,name,took,(double)(GC.GetAllocatedBytesForCurrentThread()-bytes)/operations);
+    }
+    static Person Make(int i)=>new(i,"name-"+(uint)(i*2654435761L)%1000003,"city-"+i%97,i*3L);
+    static void Check(bool ok,string what){if(!ok){throw new InvalidDataException(what);}}
+    static void Main(string[] args){
+        label=args[0];root=args[1];round=int.Parse(args[2]);
+        var parts=new List<Action<int>>{n=>{kind="ファイル・";Persisted(n);},n=>{kind="メモリ・";var disk=root;root=Seamless.Collections.PersistedVirtualFiles.CreateRoot();try{Persisted(n);}finally{Seamless.Collections.PersistedVirtualFiles.DeleteRoot(root);root=disk;}}};
+        foreach(var n in new[]{5000,5000,5000,100000}){quiet=n!=100000;foreach(var part in parts){
+            if(Directory.Exists(root)){Directory.Delete(root,true);}Directory.CreateDirectory(root);
+            part(n);GC.Collect();GC.WaitForPendingFinalizers();
+        }Thread.Sleep(quiet?300:0);}
+        Directory.Delete(root,true);
+    }
+    static void Persisted(int n){
+        var random=new Random(5);var order=Enumerable.Range(0,n).ToArray();random.Shuffle(order);
+        var people=Enumerable.Range(0,n).Select(Make).ToArray();long sum;
+        using(var list=new BlittableList<Point>(root+(kind=="メモリ・"?"\\":"/")+"fixed")){
+            Time("固定長の一覧","追加",n,()=>{for(var i=0;i<n;i++){list.Add(new(i,i*2,i));}});
+            sum=0;Time("固定長の一覧","全件読み",n,()=>{foreach(var x in list){sum+=x.A;}});Check(sum==(long)n*(n-1)/2,"fixed scan");
+            sum=0;Time("固定長の一覧","番号で1件",n,()=>{foreach(var i in order){sum+=list[i].B;}});Check(sum==(long)n*(n-1),"fixed get");
+            sum=0;Time("固定長の一覧","まとめて配列へ",n,()=>{foreach(var x in list.AsSpan(0)){sum+=x.C;}});Check(sum==(long)n*(n-1)/2,"fixed span");
+        }
+        using(var list=new SerializedList<Person>(root+(kind=="メモリ・"?"\\":"/")+"list")){
+            Time("可変長の一覧","追加",n,()=>{foreach(var x in people){list.Add(x);}});
+            sum=0;Time("可変長の一覧","全件読み",n,()=>{var i=0;foreach(var x in list){if(x!=people[i++]){throw new InvalidDataException("list");}sum++;}});Check(sum==n,"list scan");
+            Time("可変長の一覧","番号で1件",n,()=>{foreach(var i in order){if(list[i].Id!=i){throw new InvalidDataException("list get");}}});
+        }
+        Time("可変長の一覧","開き直し",n,()=>{using var list=new SerializedList<Person>(root+(kind=="メモリ・"?"\\":"/")+"list");Check(list.Count==n,"reopen");});
+        using(var set=new P.Set<Person>(root+(kind=="メモリ・"?"\\":"/")+"set")){
+            Time("集合","追加",n,()=>{foreach(var i in order){set.Append(people[i]);}});
+            Time("集合","有無を調べる",n,()=>{foreach(var x in people){if(!set.Contains(x)){throw new InvalidDataException("set");}}});
+            Time("集合","並べ直して保存",n,()=>set.CompactSave());
+            Check(set.Count==n,"set count");byte[]? before=null;
+            foreach(var x in set){var copy=x;var bytes=MemoryPack.MemoryPackSerializer.Serialize(copy);if(before is not null&&before.AsSpan().SequenceCompareTo(bytes)>=0){throw new InvalidDataException("order");}before=bytes;}
+        }
+        using(var map=new P.HashDictionary<int,Person>(root+(kind=="メモリ・"?"\\":"/")+"map")){
+            Time("辞書","追加",n,()=>{foreach(var i in order){map.Set(i,people[i]);}});
+            Time("辞書","1件を引く",n,()=>{foreach(var i in order){if(!map.TryGetValue(i,out var x)||x!=people[i]){throw new InvalidDataException("map");}}});
+            sum=0;Time("辞書","全件読み",n,()=>{foreach(var x in map){sum+=x.Value.Amount;}});Check(sum==3L*n*(n-1)/2,"map scan");
+        }
+    }
+}

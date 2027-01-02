@@ -90,10 +90,13 @@ internal sealed class PersistedHashIndex:IDisposable {
                 }
                 this.reserveStorage?.Invoke(this.stream.Length);
                 this.CreateAccessor();
-                var storedCapacity=this.accessor.ReadInt64(0);
-                var entryCount=this.accessor.ReadInt64(8);
-                var listCountAtFlush=this.accessor.ReadInt64(16);
-                var formatVersion=this.accessor.ReadInt64(24);
+                long storedCapacity,entryCount,listCountAtFlush,formatVersion;
+                using(var view=this.accessor.Open()){
+                    storedCapacity=view.Read<long>(0);
+                    entryCount=view.Read<long>(8);
+                    listCountAtFlush=view.Read<long>(16);
+                    formatVersion=view.Read<long>(24);
+                }
                 if(formatVersion!=FormatVersion||storedCapacity>=0||storedCapacity==long.MinValue){
                     throw new InvalidDataException("The persisted hash index format is unsupported or invalid.");
                 }
@@ -118,15 +121,17 @@ internal sealed class PersistedHashIndex:IDisposable {
     }
 
     private void WriteHeader() {
-        this.accessor.Write(0,-this.slotCapacity);
-        this.accessor.Write(8,this.entryCount);
-        this.accessor.Write(16,this.ListCountAtFlush);
-        this.accessor.Write(24,FormatVersion);
+        using var view=this.accessor.Open();
+        view.Write(0,-this.slotCapacity);
+        view.Write(8,this.entryCount);
+        view.Write(16,this.ListCountAtFlush);
+        view.Write(24,FormatVersion);
     }
 
     private void InitializeSlots(long startSlot,long endSlotExclusive) {
+        using var view=this.accessor.Open();
         for(var slot = startSlot;slot<endSlotExclusive;slot++) {
-            this.accessor.Write(this.OffsetPosition(slot),EmptyOffset);
+            view.Write(OffsetPosition(slot),EmptyOffset);
         }
     }
 
@@ -142,8 +147,8 @@ internal sealed class PersistedHashIndex:IDisposable {
         }
     }
 
-    private long HashPosition(long slot) => HeaderLength+slot*SlotSize;
-    private long OffsetPosition(long slot) => HeaderLength+slot*SlotSize+8;
+    private static long HashPosition(long slot) => HeaderLength+slot*SlotSize;
+    private static long OffsetPosition(long slot) => HeaderLength+slot*SlotSize+8;
 
     /// <summary>索引を空にする(データ全書き換え=Rewrite の前段で使う)。</summary>
     public void Clear() {
@@ -163,17 +168,31 @@ internal sealed class PersistedHashIndex:IDisposable {
         var prepared=this.PrepareUpsert(hash,matcher,keyBytes);
         this.PublishPrepared(prepared,dataOffset);
     }
+    /// <summary>
+    /// <paramref name="slot"/> から順に、空きか、同じハッシュの登録を探す。<paramref name="slot"/> はその場所になる。
+    /// 比較は利用者の処理を呼ぶことがあるので、押さえた中身を離してから呼び出し側で行う。
+    /// </summary>
+    private long FindOffset(ulong hash,long mask,ref long slot) {
+        using var view=this.accessor.Open();
+        while(true) {
+            var offset=view.Read<long>(OffsetPosition(slot));
+            if(offset==EmptyOffset||view.Read<ulong>(HashPosition(slot))==hash) {
+                return offset;
+            }
+            slot=(slot+1)&mask;
+        }
+    }
     /// <summary>キーからデータオフセットを解決。tombstone が無いので空きスロット到達=不在。</summary>
     public bool TryGetOffset(ulong hash,IPersistedKeyMatcher matcher,ReadOnlySpan<byte> keyBytes,out long dataOffset,long knownOffset=-1) {
         var mask = this.slotCapacity-1;
         var slot = GetInitialSlot(hash,mask);
         while(true) {
-            var existingOffset = this.accessor.ReadInt64(this.OffsetPosition(slot));
+            var existingOffset = this.FindOffset(hash,mask,ref slot);
             if(existingOffset==EmptyOffset) {
                 dataOffset=EmptyOffset;
                 return false;
             }
-            if(this.accessor.ReadUInt64(this.HashPosition(slot))==hash&&(existingOffset==knownOffset||matcher.KeyEqualsAt(existingOffset,keyBytes))) {
+            if(existingOffset==knownOffset||matcher.KeyEqualsAt(existingOffset,keyBytes)) {
                 dataOffset=existingOffset;
                 return true;
             }
@@ -188,7 +207,7 @@ internal sealed class PersistedHashIndex:IDisposable {
         var mask=this.slotCapacity-1;
         var slot=GetInitialSlot(hash,mask);
         while(true){
-            var existingOffset=this.accessor.ReadInt64(this.OffsetPosition(slot));
+            var existingOffset=this.FindOffset(hash,mask,ref slot);
             if(existingOffset==EmptyOffset){
                 if(this.entryCount+1>=(long)(this.slotCapacity*LoadFactor)){
                     this.Grow();
@@ -198,7 +217,7 @@ internal sealed class PersistedHashIndex:IDisposable {
                 }
                 return new(slot,hash,false);
             }
-            if(this.accessor.ReadUInt64(this.HashPosition(slot))==hash&&matcher.KeyEqualsAt(existingOffset,keyBytes)){
+            if(matcher.KeyEqualsAt(existingOffset,keyBytes)){
                 return new(slot,hash,true);
             }
             slot=(slot+1)&mask;
@@ -207,13 +226,14 @@ internal sealed class PersistedHashIndex:IDisposable {
 
     /// <summary>確定位置への書き込みだけを行い、利用者の比較器や予算確認を再実行しない。</summary>
     internal void PublishPrepared(PreparedUpsert prepared,long dataOffset){
+        using var view=this.accessor.Open();
         if(!prepared.Exists){
-            this.accessor.Write(this.HashPosition(prepared.Slot),prepared.Hash);
+            view.Write(HashPosition(prepared.Slot),prepared.Hash);
         }
-        this.accessor.Write(this.OffsetPosition(prepared.Slot),dataOffset);
+        view.Write(OffsetPosition(prepared.Slot),dataOffset);
         if(!prepared.Exists){
             this.entryCount++;
-            this.accessor.Write(8,this.entryCount);
+            view.Write(8,this.entryCount);
         }
     }
     private void Grow(){
@@ -226,26 +246,29 @@ internal sealed class PersistedHashIndex:IDisposable {
             using(var tempStream=PersistedFile.Open(tempPath,this.tuning,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None)){
                 tempStream.SetLength(newLength);
                 using var tempAccessor=new PersistedFileAccessor(tempStream);
-                tempAccessor.Write(0,-newCapacity);
-                tempAccessor.Write(8,this.entryCount);
-                tempAccessor.Write(16,this.ListCountAtFlush);
-                tempAccessor.Write(24,FormatVersion);
-                for(var slot=0L;slot<newCapacity;slot++){
-                    tempAccessor.Write(HeaderLength+slot*SlotSize+8,EmptyOffset);
-                }
-                var newMask=newCapacity-1;
-                for(var slot=0L;slot<this.slotCapacity;slot++){
-                    var offset=this.accessor.ReadInt64(this.OffsetPosition(slot));
-                    if(offset==EmptyOffset){
-                        continue;
+                using(var from=this.accessor.Open())
+                using(var to=tempAccessor.Open()){
+                    to.Write(0,-newCapacity);
+                    to.Write(8,this.entryCount);
+                    to.Write(16,this.ListCountAtFlush);
+                    to.Write(24,FormatVersion);
+                    for(var slot=0L;slot<newCapacity;slot++){
+                        to.Write(OffsetPosition(slot),EmptyOffset);
                     }
-                    var hash=this.accessor.ReadUInt64(this.HashPosition(slot));
-                    var target=GetInitialSlot(hash,newMask);
-                    while(tempAccessor.ReadInt64(HeaderLength+target*SlotSize+8)!=EmptyOffset){
-                        target=(target+1)&newMask;
+                    var newMask=newCapacity-1;
+                    for(var slot=0L;slot<this.slotCapacity;slot++){
+                        var offset=from.Read<long>(OffsetPosition(slot));
+                        if(offset==EmptyOffset){
+                            continue;
+                        }
+                        var hash=from.Read<ulong>(HashPosition(slot));
+                        var target=GetInitialSlot(hash,newMask);
+                        while(to.Read<long>(OffsetPosition(target))!=EmptyOffset){
+                            target=(target+1)&newMask;
+                        }
+                        to.Write(HashPosition(target),hash);
+                        to.Write(OffsetPosition(target),offset);
                     }
-                    tempAccessor.Write(HeaderLength+target*SlotSize,hash);
-                    tempAccessor.Write(HeaderLength+target*SlotSize+8,offset);
                 }
                 tempAccessor.Flush();
                 PersistedFile.FlushToDisk(tempStream);

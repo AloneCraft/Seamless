@@ -410,6 +410,11 @@
       "parent": "main",
       "forkPoint": "13cc2f2c1",
       "purpose": "消した行がなければ全件を読まず、あるときも行の中身を写さずに、版付きの表の片付けを短くする"
+    },
+    "Persistedの読み書きを速くする": {
+      "parent": "main",
+      "forkPoint": "2d55b2a68",
+      "purpose": "ファイルに置くコレクションの読み書きを速くし、読んでいる最中に閉じても落ちないようにする"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

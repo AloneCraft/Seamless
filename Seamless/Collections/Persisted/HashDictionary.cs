@@ -196,7 +196,8 @@ internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueS
         key=StoredValue<TKey>.Normalize(key);
         var keyBytes = TKeySerializer.Serialize(ref key);
         if(this.TryLookupKey(keyBytes,out var recordOffset)) {
-            value=ExtractValue(this.ReadRecordPayload(recordOffset));
+            using var record=this.OpenRecord(recordOffset);
+            value=ExtractValue(record.Bytes);
             return true;
         }
         value=default;
@@ -226,11 +227,21 @@ internal sealed class SerializedDictionary<TKey, TValue, TKeySerializer, TValueS
         var count = ((RandomAccessList<Entry>)this).Count;
         for(var index = 0L;index<count;index++) {
             var recordOffset = this.GetRecordOffset(index);
-            var payload = this.ReadRecordPayload(recordOffset);
-            if(this.TryLookupKey(this.ExtractKeyBytes(payload),out var latestOffset,recordOffset)&&latestOffset==recordOffset) {
-                var entry = EntrySerializer.Deserialize(payload);
+            if(this.TryReadLatest(recordOffset,out var entry)) {
                 yield return new(entry.Key,entry.Value);
             }
+        }
+    }
+
+    /// <summary>このレコードが、そのキーの最新なら読む。</summary>
+    private bool TryReadLatest(long recordOffset,out Entry entry) {
+        using var record=this.OpenRecord(recordOffset);
+        if(this.TryLookupKey(this.ExtractKeyBytes(record.Bytes),out var latestOffset,recordOffset)&&latestOffset==recordOffset) {
+            entry=EntrySerializer.Deserialize(record.Bytes);
+            return true;
+        } else {
+            entry=default;
+            return false;
         }
     }
 

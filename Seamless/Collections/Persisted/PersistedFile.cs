@@ -80,7 +80,10 @@ internal static class PersistedFile {
     }
 }
 
-/// <summary>Buffered では既存のメモリマップを使い、Unbuffered では直接 I/O だけを使う。</summary>
+/// <summary>
+/// Buffered では既存のメモリマップを使い、Unbuffered では直接 I/O だけを使う。
+/// 中身は、<see cref="Open"/> で押さえている間だけ読み書きする。押さえている間にほかのスレッドが閉じても、離すまで解放しない。
+/// </summary>
 internal sealed class PersistedFileAccessor:IDisposable {
     private readonly MemoryMappedFile? mappedFile;
     private readonly NativeUnbufferedStream? direct;
@@ -108,67 +111,49 @@ internal sealed class PersistedFileAccessor:IDisposable {
         }
     }
 
-    public long ReadInt64(long position) { this.Read(position,out long value);return value; }
-    public ulong ReadUInt64(long position) { this.Read(position,out ulong value);return value; }
-    public int ReadInt32(long position) { this.Read(position,out int value);return value; }
-    public byte ReadByte(long position) { this.Read(position,out byte value);return value; }
-    public void Write(long position,long value) => this.Write(position,ref value);
-    public void Write(long position,ulong value) => this.Write(position,ref value);
-    public void Write(long position,int value) => this.Write(position,ref value);
-
-    public void Read<T>(long position,out T value) where T:unmanaged {
+    /// <summary>
+    /// 続けて読み書きする間、中身を押さえる。1件ずつ押さえるより速い。
+    /// 利用者の処理を呼ぶ前、ファイルを伸ばす前、閉じる前に離す。
+    /// </summary>
+    public PersistedView Open() {
         if(this.MappedAccessor is { } mapped) {
-            mapped.Read(position,out value);
-            return;
-        }
-        if(this.memory is { } memory) {
-            value=memory.ReadAt<T>(position);
-            return;
-        }
-        value=default;
-        var bytes=MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref value,1));
-        if(this.direct!.ReadAt(position,bytes)!=bytes.Length) {
-            throw new EndOfStreamException();
+            return new(mapped.SafeMemoryMappedViewHandle,mapped.PointerOffset,mapped.Capacity);
+        } else if(this.memory is { } memory) {
+            return memory.Open();
+        } else {
+            return new(this.direct!);
         }
     }
 
-    public void Write<T>(long position,ref T value) where T:unmanaged {
-        if(this.MappedAccessor is { } mapped) {
-            mapped.Write(position,ref value);
-            return;
-        }
+    /// <summary>中身が GC の持つメモリにあるか。1件ずつ読んでも、押さえる費用がかからない。</summary>
+    public bool InMemory => this.memory is not null;
+    public long ReadInt64(long position) => this.Read<long>(position);
+    public T Read<T>(long position) where T:unmanaged {
         if(this.memory is { } memory) {
-            memory.WriteAt(position,ref value);
-            return;
+            return Unsafe.ReadUnaligned<T>(ref memory.At(position,Unsafe.SizeOf<T>()));
+        } else {
+            using var view=this.Open();
+            return view.Read<T>(position);
         }
-        this.direct!.WriteAt(position,MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref value,1)));
     }
-
-    public int ReadArray(long position,byte[] bytes,int offset,int count) {
-        if(this.MappedAccessor is { } mapped) {
-            return mapped.ReadArray(position,bytes,offset,count);
-        }
+    public void Write<T>(long position,T value) where T:unmanaged {
         if(this.memory is { } memory) {
-            memory.Span(position,count).CopyTo(bytes.AsSpan(offset,count));
-            return count;
+            Unsafe.WriteUnaligned(ref memory.At(position,Unsafe.SizeOf<T>()),value);
+        } else {
+            using var view=this.Open();
+            view.Write(position,value);
         }
-        var read=this.direct!.ReadAt(position,bytes.AsSpan(offset,count));
-        if(read!=count) {
-            throw new EndOfStreamException();
-        }
-        return read;
     }
-
-    public void WriteArray(long position,byte[] bytes,int offset,int count) {
-        if(this.MappedAccessor is { } mapped) {
-            mapped.WriteArray(position,bytes,offset,count);
-            return;
+    /// <summary>値を書いてから、増やした件数を書く。1回だけ押さえる。</summary>
+    public void Write<T>(long position,ref T value,long countPosition,long count) where T:unmanaged {
+        if(this.memory is not null) {
+            this.Write(position,value);
+            this.Write(countPosition,count);
+        } else {
+            using var view=this.Open();
+            view.Write(position,value);
+            view.Write(countPosition,count);
         }
-        if(this.memory is { } memory) {
-            bytes.AsSpan(offset,count).CopyTo(memory.Span(position,count));
-            return;
-        }
-        this.direct!.WriteAt(position,bytes.AsSpan(offset,count));
     }
 
     public void Flush() {
@@ -183,4 +168,96 @@ internal sealed class PersistedFileAccessor:IDisposable {
         this.MappedAccessor?.Dispose();
         this.mappedFile?.Dispose();
     }
+}
+
+/// <summary>
+/// ファイルの中身を、離すまで解放されないように押さえた窓。直接 I/O では何も押さえず、呼ばれるたびに読み書きする。
+/// 押さえている間にほかのスレッドが閉じると、メモリマップでは次の読み書きで <see cref="ObjectDisposedException"/> になる。もう渡した場所は、離すまで読める。
+/// </summary>
+internal readonly unsafe ref struct PersistedView:IDisposable {
+    private readonly SafeBuffer? held;
+    private readonly NativeUnbufferedStream? direct;
+    private readonly ref byte start;
+    private readonly long length;
+
+    public PersistedView(SafeBuffer buffer,long offset,long length) {
+        byte* pointer=null;
+        // もう閉じていれば、ここで ObjectDisposedException になる
+        buffer.AcquirePointer(ref pointer);
+        this.held=buffer;
+        this.start=ref pointer[offset];
+        this.length=length;
+    }
+    /// <summary>GC が持つ中身。この窓が場所を指している間は解放されないので、数えて押さえない。</summary>
+    public PersistedView(ref byte start,long length) {
+        this.start=ref start;
+        this.length=length;
+    }
+    public PersistedView(NativeUnbufferedStream direct) => this.direct=direct;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private ref byte At(long position,long count) {
+        if(this.held is { IsClosed:true }) {
+            ThrowClosed();
+        } else if(position<0||position>this.length-count) {
+            ThrowOutside();
+        } else {
+        }
+        return ref Unsafe.AddByteOffset(ref this.start,(nint)position);
+    }
+    [DoesNotReturn]private static void ThrowClosed() => throw new ObjectDisposedException(nameof(PersistedFileAccessor));
+    [DoesNotReturn]internal static void ThrowOutside() => throw new EndOfStreamException();
+
+    /// <summary>メモリにある中身を、写さずに見る。離すまで読み書きできる。直接 I/O なら false。</summary>
+    public bool TrySpan(long position,int count,out Span<byte> span) {
+        if(this.direct is null) {
+            ArgumentOutOfRangeException.ThrowIfNegative(count);
+            span=MemoryMarshal.CreateSpan(ref this.At(position,count),count);
+            return true;
+        } else {
+            span=default;
+            return false;
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public T Read<T>(long position) where T:unmanaged {
+        if(this.direct is null) {
+            return Unsafe.ReadUnaligned<T>(ref this.At(position,sizeof(T)));
+        } else {
+            T value=default;
+            this.Read(position,MemoryMarshal.AsBytes(new Span<T>(ref value)));
+            return value;
+        }
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public void Write<T>(long position,T value) where T:unmanaged {
+        if(this.direct is null) {
+            Unsafe.WriteUnaligned(ref this.At(position,sizeof(T)),value);
+        } else {
+            this.Write(position,MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in value)));
+        }
+    }
+    public void Read(long position,Span<byte> to) {
+        if(this.TrySpan(position,to.Length,out var from)) {
+            from.CopyTo(to);
+        } else if(this.direct!.ReadAt(position,to)!=to.Length) {
+            throw new EndOfStreamException();
+        } else {
+        }
+    }
+    public void Write(long position,ReadOnlySpan<byte> from) {
+        if(this.TrySpan(position,from.Length,out var to)) {
+            from.CopyTo(to);
+        } else {
+            this.direct!.WriteAt(position,from);
+        }
+    }
+    public void Dispose() => this.held?.ReleasePointer();
+}
+
+/// <summary>押さえたままの1件の中身。離すまで読める。</summary>
+internal readonly ref struct PersistedRecord(PersistedView view,ReadOnlySpan<byte> bytes):IDisposable {
+    private readonly PersistedView view=view;
+    public ReadOnlySpan<byte> Bytes { get; }=bytes;
+    public void Dispose() => this.view.Dispose();
 }
