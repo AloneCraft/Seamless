@@ -38,6 +38,9 @@ public static partial class DatabaseDesigner{
         return definition;
     }
     public static CatalogObject[] Objects(Definition definition)=>ReadDatabaseStructure(definition).Objects;
+    /// <summary>ソリューションの Schema の一覧。SDK が自動で足す using が無いと、IEnumerable を返すビューを、値を返すプロパティと見誤る。</summary>
+    internal static CatalogObject[] SolutionObjects(Definition definition)=>
+        ReadDatabaseStructure(definition,AddImplicitUsings(Compilation(definition))).Objects;
     internal static (CatalogObject[] Objects,string[] Schemas) ReadDatabaseStructure(Definition definition,CSharpCompilation? input=null){
         var compilation=input??Compilation(definition);var container=Container(compilation,definition);
         var declarations=SourceStructure.Read(definition.Source).Objects;

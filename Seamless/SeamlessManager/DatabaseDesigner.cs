@@ -152,6 +152,11 @@ public static partial class DatabaseDesigner{
         }).ToArray();
         return definition with{Source=definition.Source with{Files=files}};
     }
+    internal const string ImplicitUsings="global using System;global using System.IO;global using System.Collections.Generic;global using System.Linq;"+
+        "global using System.Net.Http;global using System.Threading;global using System.Threading.Tasks;";
+    /// <summary>ソースの一覧には、SDK が自動で足す using が入らない。無いと Sum などの型が決まらず、中の参照を見落とす。</summary>
+    internal static CSharpCompilation AddImplicitUsings(CSharpCompilation compilation)=>
+        compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(ImplicitUsings,(CSharpParseOptions)compilation.SyntaxTrees.First().Options,"ImplicitUsings.g.cs"));
     internal static CSharpCompilation Compilation(Definition definition){
         var options=new CSharpParseOptions(LanguageVersion.CSharp14,preprocessorSymbols:definition.Source.Defines??[]);
         var compilation=CSharpCompilation.Create("Design",definition.Source.Files.Where(SourceEditor.IsCSharp).Select(file=>CSharpSyntaxTree.ParseText(file.Text,options,path:file.Path)),SourceEditor.PlatformReferences());

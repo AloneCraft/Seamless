@@ -5,9 +5,7 @@ namespace Seamless.Management.Server;
 /// <summary>一覧からの名前の変更で、宣言と参照を書き換える。</summary>
 internal static partial class SchemaRenames{
     internal static CSharpCompilation Analyze(Definition definition){
-        var compilation=new RuntimeCompiler().CompileSchemaForCodeAssistance(definition.Source);
-        // ソースの一覧には、SDK が自動で足す using が入らない。無いと Sum などの型が決まらず、中の参照を見落とす。
-        return compilation.AddSyntaxTrees(CSharpSyntaxTree.ParseText(ImplicitUsings,(CSharpParseOptions)compilation.SyntaxTrees.First().Options,"ImplicitUsings.g.cs"));
+        return DatabaseDesigner.AddImplicitUsings(new RuntimeCompiler().CompileSchemaForCodeAssistance(definition.Source));
     }
     /// <summary>書き換えでコンパイルエラーが増えるときは、直しきれない参照があるので変更しない。</summary>
     internal static void CheckErrors(CSharpCompilation before,Definition updated)=>CheckAddedErrors(before,Analyze(updated));

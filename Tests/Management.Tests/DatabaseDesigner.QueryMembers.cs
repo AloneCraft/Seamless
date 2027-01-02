@@ -306,9 +306,9 @@ public sealed class DatabaseDesignerQueryMembers{
         var compiler=new RuntimeCompiler();
         definition=Designer.RenameQuery(definition,"dbo0.Recent","Latest",compiler.CompileSchemaForEditing(definition.Source));
         definition=Designer.RenameQuery(definition,"dbo0.Total","Quantity",compiler.CompileSchemaForEditing(definition.Source));
-        Assert.Contains("q.dbo0.@Latest",Designer.ReadQuery(definition,"Following").Body);
-        Assert.Contains("q.dbo0.@Quantity(1)",Designer.ReadQuery(definition,"Following").Body);
-        Assert.Contains("new @Latest(",Designer.ReadQuery(definition,"dbo0.Latest").Body);
+        Assert.Contains("q.dbo0.Latest",Designer.ReadQuery(definition,"Following").Body);
+        Assert.Contains("q.dbo0.Quantity(1)",Designer.ReadQuery(definition,"Following").Body);
+        Assert.Contains("new Latest(",Designer.ReadQuery(definition,"dbo0.Latest").Body);
         Assert.Contains(definition.Source.Files,file=>file.Path=="Views/dbo0/Latest.cs");
         using var compiled=compiler.Compile(definition.Source);
         Assert.DoesNotContain(compiled.Result.Diagnostics,item=>item.Severity=="Error");
@@ -355,7 +355,7 @@ public sealed class DatabaseDesignerQueryMembers{
         Assert.Equal(original.Path,updated.Path);
         Assert.Contains("record struct @v2(",updated.Text);
         Assert.Contains("ISet<global::db1.Views.@v2> @v2",updated.Text);
-        Assert.Contains("Set.Empty<global::db1.Views.@v2>()",updated.Text);
+        Assert.Contains("Set.Empty<global::db1.Views.v2>()",updated.Text);
         Assert.Contains("record struct @v1(",updated.Text);
         Assert.DoesNotContain("v1Copy",updated.Text);
         using var compiled=compiler.Compile(renamed.Source);

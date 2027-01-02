@@ -94,7 +94,10 @@ public static partial class DatabaseDesigner{
                     throw new ManagementException("Validation","参照先が確定していない名前があります。C#のエラーを確認してください。");
                 }
             }
-            var updated=root.ReplaceTokens(identifiers,(old,_)=>SyntaxFactory.Identifier(old.LeadingTrivia,"@"+name,old.TrailingTrivia));
+            // 元の書き方に合わせる。@ は、もともと付いていた所と、予約語になる名前にだけ付ける。
+            var reserved=SyntaxFacts.GetKeywordKind(name)!=SyntaxKind.None||SyntaxFacts.GetContextualKeywordKind(name)!=SyntaxKind.None;
+            var updated=root.ReplaceTokens(identifiers,(old,_)=>SyntaxFactory.Identifier(old.LeadingTrivia,
+                reserved||old.Text.StartsWith('@')?"@"+name:name,old.TrailingTrivia));
             var fileName=file.Path;
             if(file.Path==queryFile&&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Count()==1
                 &&root.DescendantNodes().OfType<ExtensionBlockDeclarationSyntax>().Single().Members.Count==1){
@@ -119,7 +122,7 @@ public static partial class DatabaseDesigner{
             throw new ManagementException("Conflict","変更先と同名のソースファイルがあります。");
         }
         var updated=definition with{Source=definition.Source with{Files=files,Revision=Guid.NewGuid().ToString("N")}};
-        if(!Objects(updated).Any(item=>item.Id==nextPath&&item.Kind==query.Kind)){
+        if(!SolutionObjects(updated).Any(item=>item.Id==nextPath&&item.Kind==query.Kind)){
             throw new ManagementException("Validation","名前を変更した定義を読み取れません。");
         }
         return updated;

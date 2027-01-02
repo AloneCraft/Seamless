@@ -125,6 +125,7 @@ export async function ツリー(文脈, システム = false, 受信) {
                 await 文脈.要求('editSchemaDiagram', 変更);
                 if (!列) {
                     物.現在の経路 = 経路.slice(0, 経路.lastIndexOf('.') + 1) + 値;
+                    文脈.改名?.(経路, 物.現在の経路);
                     物.現在名 = 値;
                     表示.textContent = ツリー名({ ...物, name: 値 });
                 } else {
@@ -471,7 +472,7 @@ async function 表を描く(場所, { 名, id = 名 }, 文脈) {
             await 読む();
         }
     }
-    return { 状態が変わった, 片付ける: () => 格子?.捨てる(), 閉じてよいか: () => {
+    return { 状態が変わった, 名前が変わった(新しい) { ({ 名, id = 名 } = 新しい); }, 片付ける: () => 格子?.捨てる(), 閉じてよいか: () => {
         if (!変更 || 変更.件数 === 0 || 変更.捨てる) {
             return true;
         }
@@ -521,7 +522,7 @@ async function 対象を描く(場所, { 名, id, 種類 }, 文脈) {
         }
         return true;
     }
-    return { 状態が変わった: async () => {
+    return { 名前が変わった(新しい) { ({ 名, id } = 新しい); }, 状態が変わった: async () => {
         if (!作業.実行中) {
             DB = await 文脈.DB();
             await 定義を描く();

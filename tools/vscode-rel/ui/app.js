@@ -3,7 +3,7 @@ import { 要求, 管理, 知らせを受ける, 準備完了, IDE, VSCodeであ�
 import { アイコン } from './icons.js';
 import { 編集欄を作る } from './editor.js';
 import { 画面の履歴, 取り消しキー } from './history.js';
-import { 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
+import { 改名後の引数, 物の種類, 追加された物, 変更の印, 変更の文, 反映の仕方, 起動し直す案内 } from './catalog.js';
 import { 主な画面, 組々, 組の画面 } from './menu.js';
 import * as ホーム from './views/home.js';
 import * as 作成 from './views/create.js';
@@ -36,6 +36,8 @@ let ソリューション欄 = null;
 // 一覧の開閉と、DB と C# の違い。読み直しても残す。
 const 開閉 = new Map();
 const 変更々 = new Map();
+// 開発用で名前を変えた物。前の id から新しい id を引く。DB へは次の起動で反映するので、それまでは前の id で読む。
+const 改名々 = new Map();
 let 今のツリー = null;
 // SeamlessDB をまだ作っていない場所では、作る画面だけを出す。
 let 未作成 = false;
@@ -87,7 +89,11 @@ const 文脈 = (対象, 項目) => ({
         await 案内を更新();
         開く(次.view, 次.args);
     },
-    更新: () => 案内を更新()
+    更新: () => 案内を更新(),
+    /** 一覧で名前を変えた。VS Code では、画面が別なので IDE が知らせる。 */
+    改名(from, to) {
+        if (!VSCodeである) 名前が変わった({ from, to });
+    }
 });
 
 let 伝えた未保存 = 0;
@@ -144,8 +150,9 @@ function 項目を作る(鍵, 名前, 引数, 先) {
     // VS Code は画面の中にメニューがないので、対象の切り替えを画面の上に置く。
     const 対象を選べる = VSCodeである && !共通 && !引数.名;
     const 枠の鍵 = 組 ? '組|' + 組.題 : 対象を選べる ? 鍵を作る(名前, 引数, '') : 鍵;
-    const 項目 = { 場所, 枠: 枠を作る(枠の鍵), 題, 先: 共通 ? null : 先, 操作: null, 描き直す: null, 読めなかった: false, 古い: false };
+    const 項目 = { 場所, 枠: 枠を作る(枠の鍵), 名前, 引数, 題, 説明: '', 先: 共通 ? null : 先, 操作: null, 描き直す: null, 読めなかった: false, 古い: false };
     開いた.set(鍵, 項目);
+    題を決める(項目);
     document.getElementById('準備中')?.remove();
     本体.append(場所);
     const 中 = 要素('div');
@@ -175,7 +182,7 @@ function 項目を作る(鍵, 名前, 引数, 先) {
     }
     const 描く = () => {
         項目.読めなかった = false;
-        Promise.resolve(定義.描く(中, 引数, 文脈(先, 項目))).then(操作 => {
+        Promise.resolve(定義.描く(中, 項目.引数, 文脈(先, 項目))).then(操作 => {
             項目.操作 = 操作;
             if (項目.待つ引数) {
                 操作?.受け取る?.(項目.待つ引数);
@@ -221,11 +228,10 @@ function 枠を作る(枠の鍵) {
 }
 function 選ぶ(鍵) {
     選択中 = 鍵;
-    const { 枠: 選んだ枠, 題, 先 } = 開いた.get(鍵);
+    const 選んだ枠 = 開いた.get(鍵).枠;
     if (選んだ枠.今 !== 鍵) {
         選んだ枠.今 = 鍵;
-        選んだ枠.題.replaceChildren(...[先 && 要素('span.札.' + 対象名[先], {}, 対象名[先]), 題].filter(Boolean));
-        選んだ枠.閉じ.setAttribute('aria-label', 題 + 'を閉じる');
+        題を出す(開いた.get(鍵));
     }
     for (const [別, { 場所 }] of 開いた) {
         場所.hidden = 別 !== 鍵;
@@ -241,6 +247,65 @@ function 選ぶ(鍵) {
     }
     選択を示す();
     新しくする(開いた.get(鍵));
+}
+function 題を出す({ 枠, 題, 説明, 先 }) {
+    枠.題.replaceChildren(...[先 && 要素('span.札.' + 対象名[先], {}, 対象名[先]), 題].filter(Boolean));
+    枠.題.title = 説明;
+    枠.閉じ.setAttribute('aria-label', 題 + 'を閉じる');
+}
+/** 名前を変えた物なら、DB に反映する前でも、新しい名前を題にする。 */
+function 題を決める(項目) {
+    const { 名前, 引数, 場所, 枠, 先 } = 項目;
+    const 次 = 先 === 'development' && 引数.名 && 改名々.get(引数.id ?? 引数.名);
+    項目.題 = 画面表[名前].題(次 ? 改名後の引数(引数, 次) : 引数);
+    項目.説明 = 次 ? `DB では、まだ「${引数.名}」です。${反映の仕方.development}` : '';
+    場所.setAttribute('aria-label', 項目.題);
+    if (枠.今 && 開いた.get(枠.今) === 項目) 題を出す(項目);
+}
+function 名前が変わった({ from, to }) {
+    // 起動の前に続けて変えたときは、DB にある最初の名前から引く。
+    const 元 = [...改名々].find(([, 今]) => 今 === from)?.[0] ?? from;
+    if (元 === to) 改名々.delete(元);
+    else 改名々.set(元, to);
+    開いた.forEach(題を決める);
+}
+/** エディターで名前の変更を取り消したら、題も前の名前へ戻す。 */
+function 改名を確かめる({ objects }) {
+    const ある = new Set((objects ?? []).map(({ id }) => id));
+    for (const [元, 今] of 改名々) {
+        if (ある.has(元) && !ある.has(今)) 改名々.delete(元);
+    }
+    開いた.forEach(題を決める);
+}
+/** 起動し直して、新しい名前が DB に入ったら、開いている画面もその名前で読む。 */
+async function 改名を映す() {
+    if (改名々.size === 0) return;
+    const 文 = 文脈('development');
+    const DB = await 文.DB();
+    for (const [元, 今] of [...改名々]) {
+        try {
+            await 文.要求('objectDetails', { databaseId: DB.id, objectId: 今 });
+        } catch {
+            continue;
+        }
+        改名々.delete(元);
+        for (const [鍵, 項目] of [...開いた]) {
+            if (項目.先 !== 'development' || !項目.引数.名 || (項目.引数.id ?? 項目.引数.名) !== 元) continue;
+            const 引数 = 改名後の引数(項目.引数, 今);
+            const 新しい鍵 = 鍵を作る(項目.名前, 引数, 項目.先);
+            if (開いた.has(新しい鍵)) continue;
+            開いた.delete(鍵);
+            開いた.set(新しい鍵, 項目);
+            枠々.delete(項目.枠.鍵);
+            項目.枠.鍵 = 新しい鍵;
+            枠々.set(新しい鍵, 項目.枠);
+            if (項目.枠.今 === 鍵) 項目.枠.今 = 新しい鍵;
+            if (選択中 === 鍵) 選択中 = 新しい鍵;
+            項目.引数 = 引数;
+            項目.操作?.名前が変わった?.(引数);
+            題を決める(項目);
+        }
+    }
 }
 /** 起動し直した後に、前の DB の内容を出したままにしない。隠れている画面は、次に選んだときに読む。 */
 function 新しくする(項目) {
@@ -301,7 +366,7 @@ function 状態の変化を伝える() {
     for (const 項目 of 開いた.values()) {
         項目.古い = true;
     }
-    新しくする(開いた.get(選択中));
+    改名を映す().catch(() => { }).then(() => 新しくする(開いた.get(選択中)));
 }
 /** 動いている DB と今の C# の違いを調べ、一覧に印を付ける。 */
 async function 変更を調べる(先 = 対象) {
@@ -453,7 +518,11 @@ async function 案内を描く() {
 });
 知らせを受ける('refresh', () => 案内を更新());
 let ソースの版 = 0;
-知らせを受ける('schemaChanged', ソースを反映);
+知らせを受ける('schemaChanged', () => {
+    ソースを反映();
+    if (一覧なし && 改名々.size > 0) 文脈('development').要求('schemaDiagram').then(改名を確かめる, () => { });
+});
+知らせを受ける('renamed', 名前が変わった);
 知らせを受ける('queryDocument', 消息 => {
     for (const 項目 of 開いた.values()) 項目.操作?.クエリ更新?.(消息);
 });
@@ -467,6 +536,7 @@ async function ソースを反映() {
         if (版 !== ソースの版 || 元 !== 今のツリー) return;
         if (定義.errors.length) throw new Error(定義.errors[0].message);
         for (const 項目 of 開いた.values()) 項目.操作?.ソース更新?.(定義);
+        改名を確かめる(定義);
         const 新しい = await データ.ツリー(文, false, 定義);
         if (版 !== ソースの版 || 元 !== 今のツリー) return;
         const 編集 = 元.ツリー.querySelector('.名前編集');
@@ -505,8 +575,11 @@ addEventListener('keydown', 事象 => {
     履歴.反映(やり直し);
 });
 // Ctrl+0 は、出ている拡大縮小をすべて100%に戻す。表のセルでは、値を NULL にする操作が先に使う。
-addEventListener('keydown', 事象 => {
-    if (!(事象.ctrlKey || 事象.metaKey) || 事象.altKey || 事象.shiftKey || 事象.key !== '0' || 事象.defaultPrevented) return;
+// VS Code は window に届いたキーを本体の操作にも使う(Ctrl+0 ではサイドバーへ移る)。その手前の document で止める。
+document.addEventListener('keydown', 事象 => {
+    if (!(事象.ctrlKey || 事象.metaKey) || 事象.altKey || 事象.shiftKey || 事象.key !== '0') return;
+    事象.stopPropagation();
+    if (事象.defaultPrevented) return;
     事象.preventDefault();
     for (const 枠 of document.querySelectorAll('[data-zoom]')) {
         if (枠.getClientRects().length > 0) 枠.dispatchEvent(new CustomEvent('zoomreset'));

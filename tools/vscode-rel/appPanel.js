@@ -219,7 +219,7 @@ class AppBridge {
                 { modal: true, detail: preview.changes.map(c => c.path).join('\n') }, '参照も変更');
             if (choice !== '参照も変更') return;
             if (doc.isClosed || doc.getText() !== after || previous !== this.lastDiagram) throw new Error('確認中にソースが変わりました。読み直してください。');
-            return { preview, doc, after };
+            return { preview, doc, after, edit };
         }
     }
     async schemaBuffers(send, edit) {
@@ -275,6 +275,11 @@ class AppBridge {
         this.lastDiagram = diagram;
         loaded.forEach((doc, i) => { if (doc) this.schemaTexts.set(doc, changes[i].after); });
         if (proposal) this.schemaTexts.set(proposal.doc, proposal.after);
+        const { table, member } = edit ?? proposal.edit;
+        if (member && !member.column && !member.changeType) {
+            // 一覧とエディターのどちらで変えても、右側の画面のタブの名前を合わせる。
+            panels.get(this.solutionRoot)?.bridge.post({ type: 'renamed', from: table, to: table.slice(0, table.lastIndexOf('.') + 1) + member.value });
+        }
         return diagram;
     }
     async request({ id, method, params, target, long }) {

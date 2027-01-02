@@ -54,6 +54,14 @@ public sealed class SchemaRenameReferenceTests{
         Assert.Equal(source.Replace("p.Price","p.Cost").Replace("decimal Price{","decimal Cost{"),updated);
     }
     [Fact]
+    public void ViewThatReliesOnImplicitUsingsIsListedAsViewAndCanBeRenamed(){
+        // ひな形の Schema は ImplicitUsings を使うので、ビューの IEnumerable に using を書かない。
+        var source=Source.Replace("using System.Collections.Generic;\n","").Replace("using System.Linq;\n","").ReplaceLineEndings("\n");
+        var input=SchemaRelations.Define(new("1",[new("Schema.cs",source)],[]));
+        Assert.Equal("View",Seamless.Management.DatabaseDesigner.SolutionObjects(input).Single(item=>item.Id=="CheapProducts").Kind);
+        Assert.Equal(source.Replace("CheapProducts","LowProducts"),Schema(SchemaRelations.EditMember(input,"CheapProducts",new("LowProducts"))));
+    }
+    [Fact]
     public void ResultColumnRenameFollowsReferences(){
         var updated=Schema(SchemaRelations.EditMember(Before(),"CheapProducts",new("Total","Amount")));
         Assert.Equal(Source.Replace("int Amount)","int Total)").Replace("Amount:x.Price","Total:x.Price").Replace("c.Amount","c.Total"),updated);
@@ -86,8 +94,13 @@ public sealed class SchemaRenameReferenceTests{
         var table=Schema(SchemaRelations.EditMember(Before(),"Product",new("Item")));
         Assert.Equal(Source.Replace("q.Product","q.Item").Replace("struct Product{","struct Item{"),table);
         var view=Schema(SchemaRelations.EditMember(Before(),"CheapProducts",new("LowProducts")));
-        // ビューと関数の改名は、書き換えた名前に @ を付ける。
-        Assert.Equal(Source.Replace("IEnumerable<Cheap> CheapProducts","IEnumerable<Cheap> @LowProducts").Replace("q.CheapProducts","q.@LowProducts"),view);
+        Assert.Equal(Source.Replace("CheapProducts","LowProducts"),view);
+        // 文脈で予約語になる名前は、そのままでは読み取れない所があるので @ を付ける。
+        Assert.Equal(Source.Replace("CheapProducts","@record"),Schema(SchemaRelations.EditMember(Before(),"CheapProducts",new("record"))));
+        // もともと @ を付けて書いた所は、そのままにする。
+        var verbatim=SchemaRelations.Define(new("1",[new("Schema.cs",Source.Replace("q.CheapProducts.Count","q.@CheapProducts.Count"))],[]));
+        Assert.Equal(Source.Replace("q.CheapProducts.Count","q.@CheapProducts.Count").Replace("CheapProducts","LowProducts"),
+            Schema(SchemaRelations.EditMember(verbatim,"CheapProducts",new("LowProducts"))));
     }
     [Fact]
     public void RenameThatLeavesBrokenReferencesIsRefused(){
@@ -169,6 +182,8 @@ public sealed class SchemaRenameReferenceTests{
         const string client="namespace Client{static class Use{public static object Read(Missing item)=>item.Price;}}\n";
         File.WriteAllText(Path.Combine(root,"Demo.Server","Program.cs"),server);
         File.WriteAllText(Path.Combine(root,"Demo.Client","Program.cs"),client);
+        const string migration="using Demo;\nnamespace Migration{static class Use{public static int Max(Db.IReader q)=>q.Product.Max(p=>p.Price)+q.CheapProducts.Count();}}\n";
+        File.WriteAllText(Path.Combine(root,"Demo.Migration","Move.cs"),migration);
         var projects=DevelopmentProjects.Read(root)!;
         var opened=await SchemaRelations.PreviewAsync(projects,new([],null),default);
         var edit=new SchemaDiagramEdit(opened.Diagram.Revision,"Product",Member:new("Cost","Price"));
@@ -180,6 +195,15 @@ public sealed class SchemaRenameReferenceTests{
         var saved=await SchemaRelations.ReadAsync(projects,default);
         await SchemaRelations.EditAsync(projects,edit with{Revision=saved.Revision},default);
         Assert.Equal(server.Replace("p.Price","p.Cost"),File.ReadAllText(Path.Combine(root,"Demo.Server","Program.cs")));
+        var moved=migration.Replace("p.Price","p.Cost");
+        Assert.Equal(moved,File.ReadAllText(Path.Combine(root,"Demo.Migration","Move.cs")));
         Assert.Equal(client,File.ReadAllText(Path.Combine(root,"Demo.Client","Program.cs")));
+        // 表とビューの名前も、Migration まで届く。
+        foreach(var (from,to) in new[]{("Product","Item"),("CheapProducts","LowProducts")}){
+            saved=await SchemaRelations.ReadAsync(projects,default);
+            await SchemaRelations.EditAsync(projects,new(saved.Revision,from,Member:new(to)),default);
+            moved=moved.Replace("q."+from+".","q."+to+".");
+            Assert.Equal(moved,File.ReadAllText(Path.Combine(root,"Demo.Migration","Move.cs")));
+        }
     }
 }

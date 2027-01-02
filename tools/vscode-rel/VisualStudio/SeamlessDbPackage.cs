@@ -30,6 +30,7 @@ public sealed class SeamlessDbPackage:AsyncPackage{
     private const int RunSelectionCommandId=0x0102;
     private const int OpenExplorerViewCommandId=0x0103;
     private string shownRoot;
+    private string debuggedRoot;
     // 新規作成はプロジェクトを1つずつ加える。加え終わってから、内側のソリューションを開き直す。
     private DispatcherTimer added;
 
@@ -49,8 +50,12 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         SolutionEvents.OnAfterOpenProject+=(_,__)=>this.WaitForProjects();
         SolutionEvents.OnAfterOpenSolution+=(_,__)=>{this.WaitForProjects();this.ShowForSolution();};
         SolutionEvents.OnAfterOpenFolder+=(_,__)=>this.ShowForSolution();
-        SolutionEvents.OnAfterCloseSolution+=(_,__)=>this.shownRoot=null;
-        SolutionEvents.OnAfterCloseFolder+=(_,__)=>this.shownRoot=null;
+        SolutionEvents.OnAfterCloseSolution+=(_,__)=>this.shownRoot=this.debuggedRoot=null;
+        SolutionEvents.OnAfterCloseFolder+=(_,__)=>this.shownRoot=this.debuggedRoot=null;
+        KnownUIContexts.DebuggingContext.UIContextChanged+=(_,args)=>{
+            // 窓の配置が切り替わり終わってから出す。
+            if(args.Activated){_=Dispatcher.CurrentDispatcher.BeginInvoke(new Action(this.ShowWhileDebugging),DispatcherPriority.ApplicationIdle);}
+        };
     }
     // パッケージは、最初のソリューションを開いた後に読み込まれる。その分はここで出す。
     // 画面を作る処理は InitializeAsync の終わりを待つので、InitializeAsync の中で出すと待ち合って止まる。
@@ -82,6 +87,15 @@ public sealed class SeamlessDbPackage:AsyncPackage{
         var root=SeamlessDbToolWindow.CurrentPageRoot();
         if(root==null||root==this.shownRoot){return;}
         this.shownRoot=root;
+        this.OpenToolWindow();
+    }
+    // Visual Studio は、デバッグ中だけ別の窓の配置を使う。そちらにはまだこの画面がないので、起動したとたんに見えなくなる。
+    // 出した後は Visual Studio がその配置を覚える。デバッグ中に利用者が閉じた画面は、出し直さない。
+    private void ShowWhileDebugging(){
+        ThreadHelper.ThrowIfNotOnUIThread();
+        var root=SeamlessDbToolWindow.CurrentSolutionRoot();
+        if(root==null||root==this.debuggedRoot){return;}
+        this.debuggedRoot=root;
         this.OpenToolWindow();
     }
 

@@ -1,5 +1,5 @@
 import { 要素, ボタン, 入れ替え, 作業欄, 確認, 数 } from '../dom.js';
-import { 全部読む, ツリー名 } from '../catalog.js';
+import { 全部読む, ツリー名, クエリの例, 例の書き方 } from '../catalog.js';
 import { IDE, VSCodeである } from '../host.js';
 import { 文の履歴 } from '../history.js';
 import { 一覧 } from '../grid.js';
@@ -116,7 +116,7 @@ async function 描く(場所, 引数, 文脈) {
         return 結果;
     };
     const 欄 = await 文脈.編集欄を作る(欄の枠, {
-        例: 'q.Row.商品.Where(p=>p.単価>100)', 補完: 補完する,
+        例: 例の書き方.cs, 補完: 補完する,
         引数: async (code, position) => 言語.value === 'cs' ? 支援(code, position) : null,
         失敗: 説明 => 作業.知らせる(説明, '注意')
     });
@@ -138,6 +138,16 @@ async function 描く(場所, 引数, 文脈) {
     言語.addEventListener('change', () => 同期.解除());
     const 検査ボタン = ボタン('検査', () => 実行(true));
     const 案内 = 要素('span.薄い', {}, 'q は DB を表します');
+    let 例 = 例の書き方;
+    /** 例は手がかりなので、読めないときは書き方だけを出す。 */
+    async function 例を読む() {
+        try {
+            例 = await クエリの例(文脈.要求, (await 文脈.DB()).id);
+        } catch {
+            例 = 例の書き方;
+        }
+        欄.例(例[言語.value]);
+    }
     function 言語を反映() {
         const sql = 言語.value === 'sql';
         段階も.disabled = 言語.value !== 'cs';
@@ -145,7 +155,7 @@ async function 描く(場所, 引数, 文脈) {
         検査ボタン.disabled = 実行ボタン.disabled;
         検査ボタン.title = sql ? 'SQL の構文だけを検査（Ctrl+Shift+Enter）' : '実行せずに検査（Ctrl+Shift+Enter）';
         案内.textContent = sql ? 'SQL Server 方言。更新文も実行できます。' : 言語.value === 'rel' ? 'リレーションを読む式を入力します。' : 'q は DB を表します';
-        欄.例(sql ? 'SELECT * FROM [Row].[商品]' : 言語.value === 'rel' ? 'Relational.商品' : 'q.Row.商品.Where(p=>p.単価>100)');
+        欄.例(例[言語.value]);
         欄.言語(言語.value);
     }
     言語.addEventListener('change', 言語を反映);
@@ -238,8 +248,9 @@ async function 描く(場所, 引数, 文脈) {
             await 実行();
         }
     }
+    例を読む();
     await 受け取る(引数);
-    return { 受け取る, クエリ更新: 同期.受信, 片付ける: () => { 同期.解除(); 文脈.履歴.捨てる(持ち主); 欄.片付ける(); }, 閉じてよいか: 同期.閉じてよいか };
+    return { 受け取る, 状態が変わった: 例を読む, クエリ更新: 同期.受信, 片付ける: () => { 同期.解除(); 文脈.履歴.捨てる(持ち主); 欄.片付ける(); }, 閉じてよいか: 同期.閉じてよいか };
 }
 export const 画面 = { クエリ: { 題: () => 'クエリ', 一つだけ: true, 描く } };
 export function SQL行(文, 番号) {

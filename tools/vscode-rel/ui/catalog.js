@@ -63,6 +63,8 @@ export function 分類する(物々) {
 export const 完全名 = 物 => 物.schema ? 物.schema + '.' + 物.name : 物.name;
 /** 一覧の項目を開く画面と引数。 */
 export const 開く先 = 物 => 物.kind === 'Function' ? { 画面: '関数', 引数: { 名: 物.name, target: 物.target } } : ({ 画面: 種類(物.kind).画面 ?? '対象', 引数: { 名: 完全名(物), id: 物.id, 種類: 物.kind } });
+/** 名前を変えた後の、画面の引数。id は C# での経路。 */
+export const 改名後の引数 = (引数, id) => ({ ...引数, id, 名: 引数.名.slice(0, 引数.名.lastIndexOf('.') + 1) + id.slice(id.lastIndexOf('.') + 1) });
 
 const 別名 = { Int32: 'int', Int64: 'long', Int16: 'short', Byte: 'byte', SByte: 'sbyte', UInt16: 'ushort', UInt32: 'uint', UInt64: 'ulong', Boolean: 'bool', String: 'string', Decimal: 'decimal', Double: 'double', Single: 'float', Char: 'char', Object: 'object', 'Byte[]': 'byte[]' };
 /** C# で書くときの短い型。NULL を許す列には ? を付ける。 */
@@ -87,6 +89,26 @@ export async function 全部読む(読む, 条件) {
         続き = { cursor: nextCursor, versionToken };
     }
 }
+/** クエリ欄に薄く出す例。今の DB にある表を使うので、そのまま打てば動く。表がまだなければ、書き方だけを示す。 */
+export async function クエリの例(要求, databaseId) {
+    const 表々 = [];
+    for (const { name } of await 全部読む(p => 要求('schemas', p), { databaseId })) {
+        if (name !== 'System') 表々.push(...(await 全部読む(p => 要求('objects', p), { databaseId, schema: name })).filter(({ kind }) => kind === 'Table'));
+    }
+    const 表 = 表々.find(物 => !物.usesRelation) ?? 表々[0];
+    const 関係 = 表々.find(物 => 物.usesRelation);
+    const 例 = { ...例の書き方 };
+    if (表) {
+        const { columns, keyMembers } = await 要求('objectDetails', { databaseId, objectId: 表.id });
+        const 鍵 = new Set((keyMembers ?? []).map(({ name }) => name));
+        const 数の列 = columns.find(列 => !鍵.has(列.name) && /^(int|long|short|decimal|double|float)\??$/.test(短い型(列)));
+        例.cs = 'q.' + 表.id + (数の列 ? `.Where(p=>p.${数の列.clrMemberName ?? 数の列.name}>100)` : '');
+        例.sql = 'SELECT * FROM ' + [表.schema, 表.name].filter(Boolean).map(名 => '[' + 名.replaceAll(']', ']]') + ']').join('.');
+    }
+    if (関係) 例.rel = 関係.id;
+    return 例;
+}
+export const 例の書き方 = { cs: 'q.表の名前', sql: 'SELECT * FROM [表の名前]', rel: 'リレーションの名前' };
 /** スキーマ1つの中身を、見出しごとに分けて返す。DB の中の関数(origin が 0)は物の一覧に出ているので、別に登録した関数だけを足す。 */
 export function ソースと合わせる(一覧, 定義, 所属) {
     if (!定義) return 一覧;

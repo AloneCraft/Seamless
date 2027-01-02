@@ -52,7 +52,8 @@ class 仮の要素 {
 
 const 待つ = () => new Promise(返す => setTimeout(返す, 20));
 const 場所々 = { 案内: new 仮の要素('nav'), 見出し: new 仮の要素('header'), 本体: new 仮の要素('main') };
-const IDE = { running: false, 版の失敗: false, 下見: null, 受け口: null, 窓: [] };
+const 全体のキー = [];
+const IDE = { running: false, DBの表: '商品', 表の中身: [], generation: 1, 版の失敗: false, 下見: null, 受け口: null, 窓: [] };
 
 function 返事(依頼) {
     if (依頼.type === 'host' && 依頼.action === 'showError') {
@@ -65,8 +66,13 @@ function 返事(依頼) {
     const 停止 = { ok: false, code: 'Stopped', message: '開発用の Server は停止しています。' };
     switch (依頼.method) {
         case 'workspaceStatus': return { ok: true, result: { database: 'Shop' } };
-        case 'applicationStatus': return { ok: true, result: { database: 'Shop', development: { exists: true, running: IDE.running }, production: null } };
+        case 'applicationStatus': return { ok: true, result: { database: 'Shop', development: { exists: true, running: IDE.running, generation: IDE.generation }, production: null } };
         case 'databases': return IDE.版の失敗 ? 停止 : { ok: true, result: { items: [{ id: '1', name: 'Shop', definitionId: 'd', version: 1, artifactHash: 'h' }] } };
+        case 'objectDetails': return 依頼.params.objectId === 'Row.' + IDE.DBの表 ? { ok: true, result: { columns: [], keyMembers: [] } } : { ok: false, code: 'NotFound', message: 'ありません' };
+        case 'readRows':
+            IDE.表の中身.push(依頼.params.table);
+            return 依頼.params.table === 'Row.' + IDE.DBの表 ? { ok: true, result: { columns: [{ name: 'Id', type: 'System.Int32' }], keyMembers: [], rows: [], hasMore: false, version: 1 } } : { ok: false, code: 'NotFound', message: 'ありません' };
+        case 'schemaDiagram': return { ok: true, result: { errors: [], tables: [], objects: [{ id: IDE.ソースの表 }] } };
         case 'externalVendors': return { ok: true, result: [{ id: 'SqlServer', name: 'SQL Server' }, { id: 'PostgreSql', name: 'PostgreSQL' }, { id: 'MySql', name: 'MySQL' }, { id: 'Oracle', name: 'Oracle' }] };
         case 'previewExport': return IDE.下見 ? { ok: true, result: IDE.下見 } : 停止;
         case 'generations': return { ok: true, result: [] };
@@ -79,6 +85,8 @@ async function 画面を開く() {
     globalThis.document = {
         createElement: 種類 => new 仮の要素(種類), createElementNS: (空間, 種類) => new 仮の要素(種類),
         getElementById: 名 => 場所々[名],
+        addEventListener: (名, 処理) => { if (名 === 'keydown') 全体のキー.push(処理); },
+        querySelectorAll: () => [],
         body: new 仮の要素('body'),
         documentElement: new 仮の要素('html')
     };
@@ -181,6 +189,74 @@ test('書き出し画面: Oracle を出さず、ビューなども示し、起�
         assert.equal(場所々.本体.子.length, 画面の数 - 3);
         assert.equal(場所々.本体.子.filter(子 => !子.hidden).length, 1);
     });
+});
+test('名前を変えると、開いているタブもその名前になり、起動し直した後は新しい名前で読む', async t => {
+    知らせる({ type: 'open', view: '表', args: { 名: 'Row.商品', id: 'Row.商品' }, target: 'development' });
+    await 待つ();
+    const 札 = 場所々.見出し.子.at(-1);
+    const 題 = () => 札.子[0];
+    assert.match(札.文, /Row\.商品/);
+
+    await t.test('起動し直す前は、題だけを変え、DB の名前で読む', async () => {
+        知らせる({ type: 'renamed', from: 'Row.商品', to: 'Row.品物' });
+        知らせる({ type: 'renamed', from: 'Row.品物', to: 'Row.品' });
+        assert.match(札.文, /Row\.品 /);
+        assert.match(題().title, /まだ「Row\.商品」/);
+        IDE.generation++;
+        知らせる({ type: 'refresh' });
+        await 待つ();
+        assert.equal(IDE.表の中身.at(-1), 'Row.商品');
+        assert.match(札.文, /Row\.品 /);
+    });
+    await t.test('起動し直すと、新しい名前で読み、同じタブのまま', async () => {
+        const 数 = 場所々.見出し.子.length;
+        IDE.DBの表 = '品';
+        IDE.generation++;
+        知らせる({ type: 'refresh' });
+        await 待つ();
+        assert.equal(IDE.表の中身.at(-1), 'Row.品');
+        assert.equal(題().title, '');
+        知らせる({ type: 'open', view: '表', args: { 名: 'Row.品', id: 'Row.品' }, target: 'development' });
+        await 待つ();
+        assert.equal(場所々.見出し.子.length, 数);
+    });
+    await t.test('エディターで名前を戻したら、題も戻す', async () => {
+        知らせる({ type: 'renamed', from: 'Row.品', to: 'Row.別' });
+        assert.match(札.文, /Row\.別/);
+        IDE.ソースの表 = 'Row.品';
+        知らせる({ type: 'schemaChanged' });
+        await 待つ();
+        assert.match(札.文, /Row\.品 /);
+    });
+    await t.test('運用用のタブの名前は変えない', async () => {
+        知らせる({ type: 'open', view: '表', args: { 名: 'Row.在庫', id: 'Row.在庫' }, target: 'production' });
+        await 待つ();
+        知らせる({ type: 'renamed', from: 'Row.在庫', to: 'Row.倉庫' });
+        assert.match(場所々.見出し.子.at(-1).文, /Row\.在庫/);
+    });
+});
+test('Ctrl+0 は VS Code 本体へ渡さない。表のセルが先に使ったときも同じ', () => {
+    for (const defaultPrevented of [false, true]) {
+        const 呼ばれた = [];
+        const 事象 = { ctrlKey: true, key: '0', defaultPrevented, stopPropagation: () => 呼ばれた.push('止める'), preventDefault: () => 呼ばれた.push('使う') };
+        全体のキー.forEach(処理 => 処理(事象));
+        assert.deepEqual(呼ばれた, defaultPrevented ? ['止める'] : ['止める', '使う']);
+    }
+    全体のキー.forEach(処理 => 処理({ ctrlKey: true, key: '1', stopPropagation: () => assert.fail('ほかのキーは止めない') }));
+});
+test('クエリ欄の例は、今の DB にある表と数の列で作る', async () => {
+    const { クエリの例, 例の書き方 } = await import('./ui/catalog.js');
+    const 一覧 = { schemas: [{ name: 'System' }, { name: 'Row' }], objects: [
+        { id: 'Row.顧客', schema: 'Row', name: '顧客', kind: 'Table', usesRelation: true }, { id: 'Row.一覧', schema: 'Row', name: '一覧', kind: 'View' },
+        { id: 'Row.Goods', schema: 'Row', name: '品]物', kind: 'Table' }] };
+    const 読む = columns => (method, { schema }) => method === 'objectDetails' ? { columns, keyMembers: [{ name: 'Id' }] }
+        : { items: method === 'objects' && schema !== 'Row' ? assert.fail('System は読まない') : 一覧[method], hasMore: false };
+    const Id = { name: 'Id', type: 'System.Int32' };
+    assert.deepEqual(await クエリの例(読む([Id, { name: '単価', clrMemberName: 'Price', type: 'System.Decimal' }]), '1'),
+        { cs: 'q.Row.Goods.Where(p=>p.Price>100)', sql: 'SELECT * FROM [Row].[品]]物]', rel: 'Row.顧客' });
+    assert.equal((await クエリの例(読む([Id, { name: '名前', type: 'System.String' }]), '1')).cs, 'q.Row.Goods');
+    一覧.objects = [];
+    assert.deepEqual(await クエリの例(読む([]), '1'), 例の書き方);
 });
 test('SQL の検査は更新文でも実行要求を送らず、誤りの場所を表示する', async () => {
     const { 画面 } = await import('./ui/views/query.js');

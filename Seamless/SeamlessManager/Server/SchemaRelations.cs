@@ -66,7 +66,7 @@ internal static class SchemaRelations{
         input=WithDocuments(input,request.Documents);
         var source=input.Source;
         var before=Define(source);
-        if(request.Edit is not{} edit){return new(Create(input,before,SyntaxErrors(input)),[],DatabaseDesigner.Objects(before));}
+        if(request.Edit is not{} edit){return new(Create(input,before,SyntaxErrors(input)),[],DatabaseDesigner.SolutionObjects(before));}
         var found=new RenameTargets();
         var after=Change(input,before,edit,found);
         // 名前の変更の記録は、最初の変更で新しいファイルになる。
@@ -77,7 +77,7 @@ internal static class SchemaRelations{
         var errors=SyntaxErrors(next);
         if(errors.Length!=0){throw new ManagementException("Validation",errors[0].Message);}
         var others=SchemaRenames.OtherProjects(projects,found,after,request.Documents);
-        return new(Create(next,after,errors),[..updates,..others.Changes],DatabaseDesigner.Objects(after)){Unresolved=others.Unresolved};
+        return new(Create(next,after,errors),[..updates,..others.Changes],DatabaseDesigner.SolutionObjects(after)){Unresolved=others.Unresolved};
     }
     internal static async Task<SchemaDiagram> ReadAsync(DevelopmentProjects projects,CancellationToken cancellation){
         var input=await ReadInputAsync(projects,cancellation).ConfigureAwait(false);
