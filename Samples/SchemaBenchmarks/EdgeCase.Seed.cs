@@ -69,15 +69,16 @@ internal static class SampleData{
                 rows境界値[index]=new(new(i),i%2==0?long.MinValue:long.MaxValue,number/100m,label,i%2==0);
             }
             return ()=>{
-                db.Row.Parent0.InsertRange(rowsParent0);
-                db.Row.Parent1.InsertRange(rowsParent1);
-                db.Row.Child0.InsertRange(rowsChild0);
-                db.Row.AllKey.InsertRange(rowsAllKey);
-                db.Row.AllForeignKey.InsertRange(rowsAllForeignKey);
-                db.Row.Reverse.InsertRange(rowsReverse);
-                db.Row.Shared.InsertRange(rowsShared);
-                db.Row.Link.InsertRange(rowsLink);
-                db.Row.境界値.InsertRange(rows境界値);
+                // 表ごとに確定する。途中で止まっても、次は空の表だけに入れて続けられる。
+                if(db.Row.Parent0.LongCount==0){db.Row.Parent0.InsertRange(rowsParent0);}
+                if(db.Row.Parent1.LongCount==0){db.Row.Parent1.InsertRange(rowsParent1);}
+                if(db.Row.Child0.LongCount==0){db.Row.Child0.InsertRange(rowsChild0);}
+                if(db.Row.AllKey.LongCount==0){db.Row.AllKey.InsertRange(rowsAllKey);}
+                if(db.Row.AllForeignKey.LongCount==0){db.Row.AllForeignKey.InsertRange(rowsAllForeignKey);}
+                if(db.Row.Reverse.LongCount==0){db.Row.Reverse.InsertRange(rowsReverse);}
+                if(db.Row.Shared.LongCount==0){db.Row.Shared.InsertRange(rowsShared);}
+                if(db.Row.Link.LongCount==0){db.Row.Link.InsertRange(rowsLink);}
+                if(db.Row.境界値.LongCount==0){db.Row.境界値.InsertRange(rows境界値);}
                 return 9*count;
             };
         }
