@@ -36,7 +36,7 @@ internal sealed partial class PipelineTerminal{
             builder.AppendLine($"var {next}=global::System.Linq.Enumerable.{stage.Kind}({sequence},{this.TransactionalOrderLambda(stage.Func!,null,stage.Kind.ToString())});");sequence=next;
         }
         builder.AppendLine($"var __joinBuilt=false;global::System.Collections.Generic.IEnumerable<{join.ElementType}> __joinedInput(){{");
-        builder.AppendLine("// [外側/評価位置] snapshotの有界batch列挙を一件ずつ進める。result selectorと整列キーを交互に評価し、First/Lastのために先行配列化しない。callbackはproducer上。");
+        builder.AppendLine("// [外側/評価位置] snapshotの列挙を一件ずつ進める。result selectorと整列キーを交互に評価し、First/Lastのために先行配列化しない。callbackはproducer上。");
         builder.AppendLine($"foreach(var __outer in {sequence}){{");
         if(結合の計測器 is not null){builder.AppendLine($"{結合の計測器}?.Left(__outer);");}
         builder.AppendLine($"if(!__joinBuilt){{__joinBuilt=true;{lookup}.Build(__target=>{{");

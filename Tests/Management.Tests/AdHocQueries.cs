@@ -271,7 +271,7 @@ public sealed class AdHocQueries{
         var (query,expected,expectedReceivers)=operation switch{
             _ when parallel=>("input.Count()",240,new[]{("Count",240)}),
             "join-order-right-empty"=>("input.Where(row=>row.Id>3).Join(other.Where(row=>row.Id>37),left=>left.Id,right=>right.Id,(left,right)=>left.Id).OrderByDescending(row=>row).ToArray()",
-                0,new[]{("Join 左入力",64),("Join 右入力",37)}),
+                0,new[]{("Join 左入力",80),("Join 右入力",37)}),
             "join-order-empty"=>("input.Where(row=>row.Id>80).Join(other.Where(row=>row.Id>0),left=>left.Id,right=>right.Id,(left,right)=>left.Id).OrderByDescending(row=>row).ToArray()",
                 0,new[]{("Join 左入力",80),("Join 右入力",37)}),
             "join-order" or "join-order-indexed"=>("input.Where(row=>row.Id>3).Join(other.Where(row=>row.Id>0),left=>left.Id,right=>right.Id,(left,right)=>left.Id).OrderByDescending(row=>row).ToArray()",
@@ -364,6 +364,11 @@ public sealed class AdHocQueries{
             var ordinaryReplay=Record(steps.GetMethod("Final")!);
             var replay=Record(measured);
             var expectedReads=emptyJoin?expectedReceivers[..1]:expectedReceivers;
+            if(operation=="join-order-right-empty"){
+                // 左は1件ずつ読む。条件に合う最初の1件で右を読み、右が空なら、そこで止まる
+                var leftReads=table.For(read).Rows.AsEnumerable().TakeWhile(row=>row.Id<=3).Count()+1;
+                expectedReads=[("Join 左入力",leftReads),expectedReceivers[1]];
+            }
             if(isJoin){
                 var expectedJoin=operation switch{
                     "join-empty" or "join-order-empty"=>new QueryStageJoinCounts(0,0,0,true),
