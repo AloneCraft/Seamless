@@ -47,6 +47,8 @@ public sealed class TdsStrictLoginTests{
             using var timeout=new CancellationTokenSource(TimeSpan.FromSeconds(30));
             var received=new TaskCompletionSource<TdsMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
             var applicationConnections=0;
+            // 証明書を断った接続は、切れる時機によって、受け口で取り消しとして終わる。時間切れは下の WaitAsync が見つける。
+            void Fail(Exception error){if(error is not OperationCanceledException){received.TrySetException(error);}}
             await using var host=new KestrelTcpHost(new(IPAddress.Loopback,0),async connection=>{
                 Interlocked.Increment(ref applicationConnections);
                 using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed,timeout.Token);
@@ -59,7 +61,7 @@ public sealed class TdsStrictLoginTests{
                 if(login is not{} message){return;}
                 received.TrySetResult(message);
                 await writer.SendErrorAsync("Login failed.",lifetime.Token,18456);
-            },certificate,new ConnectionQuota(2),error=>received.TrySetException(error));
+            },certificate,new ConnectionQuota(2),Fail);
             await host.StartAsync(timeout.Token);
             var settings=new SqlConnectionStringBuilder{
                 DataSource=$"tcp:127.0.0.1,{host.Port}",InitialCatalog="fixture",Encrypt=SqlConnectionEncryptOption.Strict,

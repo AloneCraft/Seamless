@@ -27,6 +27,19 @@ namespace Database.Verification.Tests;
 [Collection(global::Seamless.Tests.SqlServerTestStorage.CollectionName)]
 public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
     [Fact]
+    public void ImportedTablesThatReferToEachOtherCompile(){
+        var integer=SqlServerTypeMapper.Map("int",false,4,10,0);
+        TableCatalog Table(string name,string column,string parent)=>new(name,[new(1,"Id",integer,false),new(2,column,integer with{IsNullable=true},false)],
+            new("PK_"+name,[new("Id",false)]),foreignKeys:[new($"FK_{name}_{parent}","dbo",parent,[(column,"Id")],"NO_ACTION","NO_ACTION")]);
+        var generated=CSharpDatabaseGenerator.GenerateManagedImport(
+            new DatabaseCatalog("MutualImport",[new("dbo",[Table("Employee","DepartmentId","Department"),Table("Department","ManagerId","Employee")])],"Japanese_CI_AS"),
+            new ViewImportOptions(new SqlServerViewTranslator()));
+        var analysis=new NativeDatabaseCompiler().Analyze(NativeCompilationSnapshot.Create(generated.SchemaFingerprint,
+            [..generated.Files.Select(file=>new NativeSourceFile(file.RelativePath,file.Content))]),generated.TypeFullName);
+        Assert.Empty(analysis.Diagnostics);
+    }
+
+    [Fact]
     public void ImportedSchemaExposesTableEntrancesAndCallableTableFunction(){
         var integer=SqlServerTypeMapper.Map("int",false,4,10,0);
         var first=new TableCatalog("Table_1",[
@@ -1376,8 +1389,8 @@ public sealed class SqlServerExportRoundTrip(ITestOutputHelper output){
         Assert.DoesNotContain("InitialIdentityValue",file.Content,StringComparison.Ordinal);
         Assert.Contains("IdentityColumns",file.Content,StringComparison.Ordinal);
         Assert.Contains("IdentityColumns=[",file.Content,StringComparison.Ordinal);
-        Assert.Contains("ForeignKey<global::CombinedImport.Tables.dbo.Account>]",file.Content,StringComparison.Ordinal);
-        Assert.Contains("ForeignKey<global::CombinedImport.Tables.dbo.Items>(Name=\"FK_Items_Parent\")]",file.Content,StringComparison.Ordinal);
+        Assert.Contains("ForeignKey<global::CombinedImport.Tables.dbo.Account>(Parent=\"Parent_ParentId\",Children=\"Children_ParentId\")]",file.Content,StringComparison.Ordinal);
+        Assert.Contains("ForeignKey<global::CombinedImport.Tables.dbo.Items>(Name=\"FK_Items_Parent\",Parent=\"Parent_ParentId\",Children=\"Children_ParentId\")]",file.Content,StringComparison.Ordinal);
         Assert.Contains("ForeignKeyAction.Cascade",file.Content,StringComparison.Ordinal);
         Assert.Contains("TableForeignKey<global::CombinedImport.Tables.dbo.Items>",file.Content,StringComparison.Ordinal);
         Assert.DoesNotContain("ReferencedRow=typeof",file.Content,StringComparison.Ordinal);

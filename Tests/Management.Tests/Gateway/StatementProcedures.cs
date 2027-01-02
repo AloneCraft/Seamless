@@ -412,7 +412,7 @@ public sealed class StatementProcedures(ITestOutputHelper output){
         ..Enumerable.Range(0,6).Select(static kind=>new Case("順序の番号 "+kind,"","(1,1,1,N'一',1,NULL),(2,1,1,N'二',1,NULL),(3,1,1,N'三',1,NULL)","NextNumbers "+kind))
     ];
 
-    [Theory]
+    [ExternalSqlServerTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GiveTheSameAnswersAsSqlServer(bool versioned){

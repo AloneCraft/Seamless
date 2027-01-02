@@ -16,7 +16,7 @@ using Xunit.Abstractions;
 namespace Management.Tests;
 /// <summary>製品をまたぐ共通の正解にある手続きを、変換した C# のままゲートウェイで動かし、SQL Server の答えと比べる。</summary>
 public sealed class CrossGateway(ITestOutputHelper output){
-    [Fact]
+    [ExternalSqlServerFact]
     public Task CSharpProceduresGiveTheSameAnswers()=>ManagementTransport.WithServerCertificate(async certificate=>{
         var tables=CrossProductFiles.Tables();
         var sources=CrossProductFiles.Sources();

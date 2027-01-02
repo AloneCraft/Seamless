@@ -220,7 +220,7 @@ public sealed partial class RelationalCSharpWriter{
     ];
 
     // 論理最適化(言語仕様7.3)のあり・なしの両方で比べる。
-    [Theory,Trait("Category","Integration")]
+    [global::Database.Verification.Tests.SqlServerTheory,Trait("Category","Integration")]
     [InlineData(true)]
     [InlineData(false)]
     public void AdventureWorksSalesPersonViewsMatchSqlServer(bool optimize){

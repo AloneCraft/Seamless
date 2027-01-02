@@ -31,7 +31,7 @@ public sealed class IntegerArithmetic(ITestOutputHelper output){
         "INSERT dbo.Items(Id,Small,Other,Middle,Total) VALUES(5,CAST(3.5 AS money),CAST(3.5 AS smallmoney),CAST(-3.5 AS money),3.9)","INSERT dbo.Items(Id,Small,Other,Middle,Total) SELECT 6,CAST(3.5 AS money),1,CAST(-3.5 AS smallmoney),CAST(2.5 AS money)",
         "INSERT dbo.Items(Id,Small,Other,Middle,Total) VALUES(7,CAST(300 AS money),0,0,0)","UPDATE dbo.Items SET Total=CAST(3000000000 AS money)","INSERT dbo.Items(Id,Small,Other,Middle,Total) VALUES(4,256,0,0,0)"];
 
-    [Theory]
+    [ExternalSqlServerTheory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task GivesTheAnswersOfSqlServer(bool versioned){
