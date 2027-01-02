@@ -5,6 +5,8 @@ const path = require('node:path');
 
 const pendingKey = 'seamless.pending';
 const samePath = (left, right) => path.relative(left, right) === '';
+// 開き直した窓へ渡す予定は、時刻 at があれば10分で捨てる。
+const expired = pending => pending.at !== undefined && Date.now() - pending.at > 10 * 60 * 1000;
 
 function hasProject(folder, depth = 2) {
     return fs.readdirSync(folder, { withFileTypes: true }).some(entry => entry.isDirectory()
@@ -56,7 +58,7 @@ async function chooseFolder(vscode, state, 作り方) {
         canSelectFolders: true, canSelectFiles: false, canSelectMany: false
     });
     if (chosen?.length) {
-        await state.update(pendingKey, { step: 'choose', root: chosen[0].fsPath, 作り方, at: Date.now() });
+        await state.update(pendingKey, { step: 'show', root: chosen[0].fsPath, then: { view: '作成', args: { 作り方 } }, at: Date.now() });
         // 開いているフォルダーがあるときは、作業を閉じないように別の窓で開く。
         await vscode.commands.executeCommand('vscode.openFolder', chosen[0], { forceNewWindow: !!vscode.workspace.workspaceFolders?.length });
     }
@@ -86,18 +88,16 @@ async function createHere(vscode, state, connect, root, { name, sample, rename, 
 async function resume(vscode, state, connect, show) {
     const pending = state.get(pendingKey);
     const folders = vscode.workspace.workspaceFolders ?? [];
-    if (pending?.step === 'show' && folders.some(folder => samePath(folder.uri.fsPath, pending.root))) {
+    if (!pending || expired(pending)) {
+        return false;
+    }
+    if (pending.step === 'show' && folders.some(folder => samePath(folder.uri.fsPath, pending.root))) {
         await state.update(pendingKey, undefined);
         show(pending.root, pending.then);
         return true;
     }
-    if (pending?.step === 'choose' && Date.now() - pending.at <= 10 * 60 * 1000 && folders.some(folder => samePath(folder.uri.fsPath, pending.root))) {
-        await state.update(pendingKey, undefined);
-        show(pending.root, { view: '作成', args: { 作り方: pending.作り方 } });
-        return true;
-    }
-    // 名前を変えるのは、フォルダーを閉じた窓だけ。古い予定は実行しない。
-    if (pending?.step !== 'create' || folders.length > 0 || Date.now() - pending.at > 10 * 60 * 1000) {
+    // 名前を変えるのは、フォルダーを閉じた窓だけ。
+    if (pending.step !== 'create' || folders.length > 0) {
         return false;
     }
     await state.update(pendingKey, undefined);
@@ -123,4 +123,4 @@ async function resume(vscode, state, connect, show) {
     return true;
 }
 
-module.exports = { chooseFolder, createHere, isEmptyPlace, renameSolution, resume };
+module.exports = { chooseFolder, createHere, isEmptyPlace, resume };
