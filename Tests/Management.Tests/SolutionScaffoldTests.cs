@@ -46,6 +46,105 @@ public sealed class SolutionScaffoldTests:IDisposable{
     [InlineData("A.slnx","<Solution><Project Path=\"x/x.csproj\"/></Solution>")]
     public void PlacesWithOtherProjectsAreRefused(string file,string text)=>
         Assert.NotNull(SolutionScaffold.Inspect(this.Folder("Refused",(file,text))).Reason);
+    /// <summary>テンプレートの代わりに、部品を使わない4プロジェクトを用意する。items は全プロジェクトに足す項目。</summary>
+    private (string Staging,string Target) Staged(string name,string items=""){
+        var target=this.Folder(name);
+        var staging=this.Folder(name+"/.seamless/new",[
+            ..new[]{"Schema","Server","Client","Migration"}.Select(role=>($"{name}.{role}/{name}.{role}.csproj","<Project Sdk=\"Microsoft.NET.Sdk\"/>")),
+            ("Directory.Build.props","<Project><PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup><ItemGroup>"+items+"</ItemGroup></Project>"),
+            ("Directory.Build.targets","<Project/>"),
+            ("Directory.Packages.props","<Project/>"),
+            ("NuGet.Config","<configuration><packageSources><clear/></packageSources></configuration>"),
+            (name+".slnx","<Solution><Configurations><BuildType Name=\"Debug\"/><BuildType Name=\"Release\"/></Configurations>"+
+                string.Concat(new[]{"Schema","Server","Client","Migration"}.Select(role=>$"<Project Path=\"{name}.{role}/{name}.{role}.csproj\"/>"))+"</Solution>")]);
+        return(staging,target);
+    }
+    /// <summary>復元が obj の直下に書くファイルの、中身と更新時刻。</summary>
+    private static string[] RestoredFiles(string folder)=>
+        [..Directory.GetDirectories(folder,"*.*").Select(path=>Path.Combine(path,"obj")).Where(Directory.Exists).SelectMany(Directory.GetFiles).Order(StringComparer.Ordinal)
+            .Select(path=>Path.GetRelativePath(folder,path)+" "+File.GetLastWriteTimeUtc(path).Ticks+" "+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path))))];
+    /// <summary>作った直後は復元済みで、F5 や IDE の復元も、取り込みのビルドも、同じファイルを書き直さない。書き直すと、重なったときに片方が失敗する。</summary>
+    [Fact]
+    public async Task ANewSolutionIsRestoredSoLaterRestoresWriteNothing(){
+        const string name="実用見本";
+        var (staging,folder)=this.Staged(name);
+        await SolutionScaffold.PlaceAsync(staging,folder,name,name,default);
+        var restored=RestoredFiles(folder);
+        Assert.Equal(4,restored.Count(file=>file.Contains("project.assets.json",StringComparison.Ordinal)));
+        await SolutionCommands.DotnetAsync(["restore",name+".slnx"],folder,"復元",default);
+        Assert.Equal(restored,RestoredFiles(folder));
+        await SolutionCommands.BuildAsync(DevelopmentProjects.Read(folder)!,"Release",default);
+        Assert.Equal(restored,RestoredFiles(folder));
+    }
+    /// <summary>ソリューションを置くと、開いている IDE が復元を始める。自分の復元と重ならないように、復元が終わるまで置かない。</summary>
+    [Fact]
+    public async Task TheSolutionAppearsOnlyAfterTheRestore(){
+        // ソリューションが先にあると、無い部品を求めて復元が失敗する。
+        var (staging,folder)=this.Staged("Late","<PackageReference Include=\"Missing.Package\" Version=\"1.0.0\" Condition=\"Exists('$(MSBuildThisFileDirectory)Late.slnx')\"/>");
+        await SolutionScaffold.PlaceAsync(staging,folder,"Late","Late",default);
+        Assert.True(File.Exists(Path.Combine(folder,"Late.slnx")));
+    }
+    [Fact]
+    public async Task AFailedRestoreLeavesThePlaceAsItWas(){
+        var (staging,folder)=this.Staged("Offline","<PackageReference Include=\"Missing.Package\" Version=\"1.0.0\"/>");
+        const string existing="<Solution/>";
+        File.WriteAllText(Path.Combine(folder,"Offline.slnx"),existing);
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>SolutionScaffold.PlaceAsync(staging,folder,"Offline","Offline",default));
+        Assert.Equal("BuildFailed",error.Code);
+        Assert.Contains("Missing.Package",error.Message,StringComparison.Ordinal);
+        Assert.Equal([".seamless","Offline.slnx"],Directory.GetFileSystemEntries(folder).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(existing,File.ReadAllText(Path.Combine(folder,"Offline.slnx")));
+    }
+    /// <summary>復元の間に利用者や IDE が書いたソリューションの変更は、消さずに残す。</summary>
+    [Fact]
+    public async Task ChangesToTheSolutionDuringTheRestoreAreKept(){
+        var (staging,folder)=this.Staged("Busy");
+        var solution=Path.Combine(folder,"Busy.slnx");
+        File.WriteAllText(solution,"<Solution/>");
+        var placing=SolutionScaffold.PlaceAsync(staging,folder,"Busy","Busy",default);
+        // 復元用のソリューションができるのは、復元を始める直前。
+        await Until(()=>File.Exists(Path.Combine(staging,"restore.slnx")));
+        File.WriteAllText(solution,"<Solution><Folder Name=\"/メモ/\"/></Solution>");
+        await placing;
+        var text=File.ReadAllText(solution);
+        Assert.Contains("/メモ/",text,StringComparison.Ordinal);
+        Assert.Contains("Busy.Server.csproj",text,StringComparison.Ordinal);
+    }
+    /// <summary>片付けるファイルをほかのプログラムが開いていても、手を放すまで待って全部を戻し、復元の失敗の理由を伝える。</summary>
+    [Fact]
+    public async Task AFailedRestoreWaitsForFilesInUseAndKeepsItsReason(){
+        var (staging,folder)=this.Staged("Used","<PackageReference Include=\"Missing.Package\" Version=\"1.0.0\"/>");
+        var placing=SolutionScaffold.PlaceAsync(staging,folder,"Used","Used",default);
+        await Until(()=>File.Exists(Path.Combine(staging,"restore.slnx")));
+        using(new FileStream(Path.Combine(folder,"Directory.Build.targets"),FileMode.Open,FileAccess.Read,FileShare.Read)){
+            // 片付けは obj から始まる。
+            var created=Path.Combine(folder,"Used.Schema","obj");
+            await Until(()=>Directory.Exists(created));
+            await Until(()=>!Directory.Exists(created));
+            await Task.Delay(500);
+        }
+        var error=await Assert.ThrowsAsync<ManagementException>(()=>placing);
+        Assert.Contains("Missing.Package",error.Message,StringComparison.Ordinal);
+        Assert.Equal([".seamless"],Directory.GetFileSystemEntries(folder).Select(Path.GetFileName));
+    }
+    private static async Task Until(Func<bool> done){
+        var clock=System.Diagnostics.Stopwatch.StartNew();
+        while(!done()){
+            Assert.True(clock.Elapsed<TimeSpan.FromMinutes(1),"待っている状態になりません。");
+            await Task.Delay(5);
+        }
+    }
+    /// <summary>窓を閉じても作成は続くので、作っている間に開き直したときは、ほかのプロジェクトと取り違えずにそう伝える。</summary>
+    [Fact]
+    public async Task APlaceBeingCreatedSaysSoUntilItIsFinished(){
+        var folder=this.Folder("Making",Projects("Shop"));
+        await using(new WorkFolder(folder,"new")){
+            Assert.Contains("作っています",SolutionScaffold.Inspect(folder).Reason,StringComparison.Ordinal);
+        }
+        // 停電などで印だけが残っても、作っている途中とは数えない。
+        File.WriteAllText(Path.Combine(folder,".seamless","new-"+Guid.NewGuid().ToString("N")+".lock"),"");
+        Assert.DoesNotContain("作っています",SolutionScaffold.Inspect(folder).Reason,StringComparison.Ordinal);
+    }
     /// <summary>前の作成が途中で終わり、作業用のフォルダーが残っていても、また作れる。</summary>
     [Fact]
     public async Task WorkFilesLeftByAnInterruptedCreationDoNotStopTheNextOne(){
@@ -123,6 +222,7 @@ public sealed class SolutionScaffoldTests:IDisposable{
         var warning=@"C:\Shop\Schema.cs(1,1): warning CS8618: The error handler is null [C:\Shop\Shop.csproj]";
         var problem=@"C:\Shop\Schema.cs(3,5): error CS1002: ; が必要です";
         Assert.Equal(problem,SolutionCommands.DescribeProblems(warning+"\n"+problem+@" [C:\Shop\Shop.Schema.csproj]"+"\r\n"+problem+@" [C:\Shop\Shop.Schema.csproj::TargetFramework=net10.0]"));
+        Assert.Equal(problem,SolutionCommands.DescribeProblems(problem+@" [C:\Shop\Shop.slnx]"));
         Assert.Equal("MSBUILD : error MSB1009: Project file does not exist.",SolutionCommands.DescribeProblems("MSBUILD : error MSB1009: Project file does not exist."));
         Assert.EndsWith("ほかに 2 件あります。",SolutionCommands.DescribeProblems(string.Join('\n',Enumerable.Range(1,12).Select(line=>$"A.cs({line},1): error CS0103: x"))));
         Assert.Equal("止まりました",SolutionCommands.DescribeProblems("止まりました\n"));

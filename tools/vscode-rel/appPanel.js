@@ -407,6 +407,8 @@ class AppBridge {
         }
     }
     dispose() {
+        // 待っていた要求は、この後で失敗として終わる。閉じた画面には返せない。
+        this.post = () => { };
         this.queryDocuments.clear();
         this.short.dispose();
         this.long.dispose();
@@ -466,12 +468,13 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
         const uiUri = vscode.Uri.joinPath(context.extensionUri, 'ui');
         // 一覧から開くときは、焦点を一覧に残す。名前の編集を打ち切らないため。
         const column = options.preserveFocus ? { viewColumn: vscode.ViewColumn.Active, preserveFocus: true } : vscode.ViewColumn.Active;
-        const panel = vscode.window.createWebviewPanel('seamlessDb', 'SeamlessDB - ' + path.basename(solutionRoot), column, {
+        const title = 'SeamlessDB - ' + path.basename(solutionRoot);
+        const panel = vscode.window.createWebviewPanel('seamlessDb', title, column, {
             enableScripts: true, retainContextWhenHidden: true, localResourceRoots: [uiUri]
         });
         const bridge = new AppBridge(vscode, solutionRoot, message => panel.webview.postMessage(message),
             options.createClient ?? (() => new ManagementBridgeClient(serverDll, solutionRoot)), options.onChanged,
-            count => { panel.title = (count > 0 ? '● ' : '') + 'SeamlessDB - ' + path.basename(solutionRoot); }, 画面の設定(context.globalState));
+            count => { panel.title = (count > 0 ? '● ' : '') + title; }, 画面の設定(context.globalState));
         entry = { panel, bridge };
         panels.set(solutionRoot, entry);
         panel.webview.onDidReceiveMessage(message => bridge.receive(message));
@@ -481,7 +484,17 @@ function openApp(vscode, context, serverDll, solutionRoot, { view, args, target 
             stop();
             panels.delete(solutionRoot);
             bridge.dispose();
+            if (!bridge.ready) {
+                offerReopen();
+            }
         });
+        // 中身が出る前に閉じられると、開いたことに気付けない。選んでいた画面へ戻れるようにする。
+        async function offerReopen() {
+            const answer = await vscode.window.showWarningMessage(title + ' は、準備が終わる前に閉じられました。', '開き直す');
+            if (answer) {
+                openApp(vscode, context, serverDll, solutionRoot, bridge.queued.at(-1), options);
+            }
+        }
         const html = fs.readFileSync(path.join(uiUri.fsPath, 'index.html'), 'utf8');
         panel.webview.html = renderHtml(panel.webview, uiUri, html, vscode.Uri.joinPath);
     } else {

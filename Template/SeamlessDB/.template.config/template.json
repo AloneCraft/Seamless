@@ -36,7 +36,8 @@
       "modifiers": [
         { "condition": "(sample != \"none\")", "exclude": ["SeamlessDbApp.Schema/EmptyDatabase.cs"] },
         { "condition": "(sample != \"edgecase\")", "exclude": ["SeamlessDbApp.Schema/EdgeCase.cs", "SeamlessDbApp.Schema/EdgeCase.Seed.cs"] },
-        { "condition": "(sample != \"enterprise\")", "exclude": ["SeamlessDbApp.Schema/Enterprise.cs", "SeamlessDbApp.Schema/Enterprise.Seed.cs"] }
+        { "condition": "(sample != \"enterprise\")", "exclude": ["SeamlessDbApp.Schema/Enterprise.cs", "SeamlessDbApp.Schema/Enterprise.Seed.cs"] },
+        { "condition": "(sample != \"tpce\")", "exclude": ["SeamlessDbApp.Schema/TpcE.cs", "SeamlessDbApp.Schema/TpcE.Seed.cs"] }
       ],
       "exclude": [
         "**/[Bb]in/**",
@@ -58,7 +59,8 @@
       "choices": [
         { "choice": "none", "displayName": "なし", "description": "表のない空の構成" },
         { "choice": "edgecase", "displayName": "限界を試す見本", "description": "複合キーや外部キーの端の形を含む表。各表6行入り" },
-        { "choice": "enterprise", "displayName": "実用を模した見本", "description": "製造、受注、会計などの表。各表6行入り" }
+        { "choice": "enterprise", "displayName": "実用を模した見本", "description": "製造、受注、会計などの表。各表6行入り" },
+        { "choice": "tpce", "displayName": "TPC-E の表", "description": "証券会社の取引を模した TPC-E の33表。小さな作り物のデータ入り" }
       ]
     },
     "projectIdentifier": {

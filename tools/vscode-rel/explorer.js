@@ -184,8 +184,9 @@ function register(vscode, context, serverDll, open = openApp) {
             provider.sourceSaved(fileName);
         }
     }), vscode.workspace.onDidChangeWorkspaceFolders?.(() => provider.render()) ?? { dispose() { } });
+    // 作るときだけに使う。途中で窓を閉じても、作り終わるまで続ける。
     const connect = async (root, use) => {
-        const client = new ManagementBridgeClient(serverDll, root);
+        const client = new ManagementBridgeClient(serverDll, root, { detached: true });
         try {
             return await use(client);
         } finally {
@@ -194,7 +195,7 @@ function register(vscode, context, serverDll, open = openApp) {
     };
     // 作り方を先に選び、その後で場所を決める。
     command('seamless.newSolution', async () => {
-        const 作り方 = (await vscode.window.showQuickPick(作り方々, { title: 'SeamlessDB を作る', placeHolder: '作り方を選んでください' }))?.作り方;
+        const 作り方 = (await vscode.window.showQuickPick(作り方々, { title: 'SeamlessDB を作る', placeHolder: '作り方を選んでください', ignoreFocusOut: true }))?.作り方;
         if (!作り方) {
             return undefined;
         }

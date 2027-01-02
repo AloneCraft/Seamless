@@ -146,6 +146,7 @@ function 項目を作る(鍵, 名前, 引数, 先) {
     const 枠の鍵 = 組 ? '組|' + 組.題 : 対象を選べる ? 鍵を作る(名前, 引数, '') : 鍵;
     const 項目 = { 場所, 枠: 枠を作る(枠の鍵), 題, 先: 共通 ? null : 先, 操作: null, 描き直す: null, 読めなかった: false, 古い: false };
     開いた.set(鍵, 項目);
+    document.getElementById('準備中')?.remove();
     本体.append(場所);
     const 中 = 要素('div');
     // 対象を持たない画面からは、今選んでいる DB の画面へ移る。
