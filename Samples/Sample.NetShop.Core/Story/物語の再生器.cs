@@ -34,7 +34,6 @@ public sealed class 物語の再生器{
         new 保存と巻き戻し章(),
         new 商店DB章(),
         new 注文処理章(),
-        new 繁忙期章(),
         new FLinq章(),
         new 決算章(),
         new 障害復旧章(),

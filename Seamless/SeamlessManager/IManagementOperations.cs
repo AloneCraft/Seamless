@@ -2,9 +2,6 @@ namespace Seamless.Management;
 
 /// <summary>画面が共用する管理操作。実行先の所有権と認証は各実行形態が管理する。</summary>
 public interface IManagementOperations{
-    /// <summary>接続先のサーバープロセスにデバッガーが接続中かを取得する。</summary>
-    Task<bool> IsDebuggerAttachedAsync(CancellationToken cancellationToken=default)=>
-        throw new ManagementException("Unsupported","この接続先はデバッガーの接続状態の取得に対応していません。");
     Task<DatabaseCalibrationSettings> ReadCalibrationSettingsAsync(string databaseId,CancellationToken cancellationToken=default)=>
         Task.FromException<DatabaseCalibrationSettings>(new ManagementException("Unsupported","この接続は DB の省メモリ設定に対応していません。"));
     Task<DatabaseCalibrationSettings> SaveCalibrationSettingsAsync(DatabaseCalibrationSettingsEdit edit,CancellationToken cancellationToken=default)=>
@@ -39,8 +36,6 @@ public interface IManagementOperations{
     Task<AuthorizationChangeResult> AuthorizationChangeResultAsync(Guid operationId,CancellationToken cancellationToken=default)=>Task.FromException<AuthorizationChangeResult>(new ManagementException("Unsupported","共通ロール管理に対応していません。"));
     Task<ServerInfo> InfoAsync(CancellationToken cancellationToken=default);
     Task<CatalogPage<CatalogDatabase>> DatabasesAsync(long cursor=0,string versionToken="",CancellationToken cancellationToken=default);
-    Task<Page<DraftSummary>> UnpublishedDatabasesAsync(long cursor=0,CancellationToken cancellationToken=default)=>
-        Task.FromException<Page<DraftSummary>>(new ManagementException("Unsupported","この接続は未公開DBの一覧に対応していません。"));
     Task<CatalogDatabase> RenameDatabaseAsync(RenameDatabaseRequest request,CancellationToken cancellationToken=default)=>
         Task.FromException<CatalogDatabase>(new ManagementException("Unsupported","この接続はDB名変更に対応していません。"));
     Task<CatalogPage<CatalogObject>> ObjectsAsync(CatalogRequest request,CancellationToken cancellationToken=default);
@@ -53,8 +48,6 @@ public interface IManagementOperations{
     Task<ValidationDatabase> CreateValidationDraftAsync(DraftKey key,CancellationToken cancellationToken=default);
     Task DropValidationAsync(string id,CancellationToken cancellationToken=default);
     Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default);
-    Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        Task.FromException<bool>(new ManagementException("Unsupported","この接続は未公開DBの下書き破棄に対応していません。"));
     Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default);
     Task<OperationInfo> GetOperationAsync(Guid id,CancellationToken cancellationToken=default);
     /// <summary>実行中の適用の進み具合。他の操作の順番待ちをせずに答える。対応しない接続や、実行中でない操作は null。</summary>

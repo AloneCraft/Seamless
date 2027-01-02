@@ -73,8 +73,6 @@ public sealed record Draft(Definition Definition,string Owner,long Revision,long
     public DatabaseDraftChange? DatabaseChange{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public QueryDraftRename[]? QueryRenames{get;init;}
-    /// <summary>破棄を確認した未公開 DB の内容と版を照合するキーを返す。</summary>
-    public DraftKey DiscardKey()=>new(this.Definition.Id,this.Revision){ExpectedDraft=DraftContent.From(this)};
 }
 internal sealed record DraftContent(string DefinitionHash,DatabaseDraftChange? DatabaseChange,QueryDraftRename[] QueryRenames){
     internal static DraftContent From(Draft draft)=>new(draft.Definition.Hash(),draft.DatabaseChange,draft.QueryRenames??[]);
@@ -98,9 +96,6 @@ public sealed record SaveDraftRequest(Definition Definition,long ExpectedRevisio
     public QueryDraftRename[]? QueryRenames{get;init;}
 }
 public sealed record DraftKey(string Id,long Revision){
-    [System.Text.Json.Serialization.JsonInclude]
-    [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    internal DraftContent? ExpectedDraft{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? BundleHash{get;init;}
     [System.Text.Json.Serialization.JsonIgnore(Condition=System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

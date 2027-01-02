@@ -6,7 +6,6 @@ export const 種類 = {
     HistoryScan: '版付き表の走査方式',
     NumaCountPlacement: 'NUMA 件数取得のワーカー配置',
     OrderBySpillPlacement: '外部ソートの退避先',
-    GroupBySpillPlacement: 'グループ化の退避先',
     SharedWhereStorePlacement: '共有フィルターの作業領域'
 };
 export const 方式 = {
@@ -96,7 +95,6 @@ export const 理由 = {
     NoMatchingPlacementCalibration: '今回の実行条件に合う校正記録がありません。',
     SourcePlacementUnverified: '入力と既定の作業領域が同じディスクにあることを確認できませんでした。',
     CalibratedVolumeUnavailable: '校正済みの候補に、今回使える独立したディスク領域がありません。',
-    GroupByCalibrationIneligible: 'キー型、値型、比較方法、または退避までにできたグループの条件が校正対象から外れています。',
     SharedWhereCalibrationIneligible: '共有フィルターの入力型が校正対象から外れています。'
 };
 export const 校正項目 = {

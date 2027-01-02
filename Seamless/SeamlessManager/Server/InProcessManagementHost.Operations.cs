@@ -22,8 +22,6 @@ public sealed partial class InProcessManagementHost{
     public Draft? FindDraft(string id)=>this.Invoke((service,user)=>service.FindDraft(user,id));
     public Task<Draft?> FindDraftAsync(string id,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.FindDraft(user,id),cancellationToken).AsTask();
-    public Task<Page<DraftSummary>> UnpublishedDatabasesAsync(long cursor=0,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.UnpublishedDatabases(user,cursor),cancellationToken).AsTask();
     public DefinitionVersion GetDefinition(string id)=>this.Invoke((service,user)=>service.GetDefinition(user,id));
     public Task<DefinitionVersion> GetDefinitionAsync(string id,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.GetDefinition(user,id),cancellationToken).AsTask();
@@ -47,8 +45,6 @@ public sealed partial class InProcessManagementHost{
     public ChangePreview Preview(DraftKey key)=>this.Invoke((service,user)=>service.Preview(user,key));
     public Task<ChangePreview> PreviewAsync(DraftKey key,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Preview(user,key,cancellationToken),cancellationToken).AsTask();
-    public Task<bool> DiscardUnpublishedDatabaseAsync(DraftKey key,CancellationToken cancellationToken=default)=>
-        this.InvokeAsync((service,user)=>service.DiscardUnpublishedDatabase(user,key),cancellationToken).AsTask();
     public OperationInfo Apply(ApplyRequest request)=>this.Invoke((service,user)=>service.Apply(user,request));
     public Task<OperationInfo> ApplyAsync(ApplyRequest request,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.Apply(user,request),cancellationToken).AsTask();
@@ -80,8 +76,6 @@ public sealed partial class InProcessManagementHost{
         this.InvokeAsync((service,user)=>service.QueryPlans(user,request),cancellationToken).AsTask();
     public Task<RecoveryGuideDocument> RecoveryGuideAsync(RecoveryScenario scenario,CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.RecoveryGuide(user,scenario),cancellationToken).AsTask();
-    Task<bool> IManagementOperations.IsDebuggerAttachedAsync(CancellationToken cancellationToken)=>
-        this.InvokeAsync(static(_,_)=>System.Diagnostics.Debugger.IsAttached,cancellationToken).AsTask();
     public Task<ServerHealthSnapshot> ServerHealthAsync(CancellationToken cancellationToken=default)=>
         this.InvokeAsync((service,user)=>service.ServerHealth(user,cancellationToken),cancellationToken).AsTask();
     public Task<ServerSettingsSnapshot> ServerSettingsAsync(CancellationToken cancellationToken=default)=>

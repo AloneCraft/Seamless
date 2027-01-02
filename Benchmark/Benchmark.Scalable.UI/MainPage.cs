@@ -14,7 +14,7 @@ public sealed class MainPage:TabbedPage{
     private readonly Entry シード=new(){Text="42",Keyboard=Keyboard.Numeric};
     private readonly Picker バックエンド=new(){ItemsSource=new[]{"Partitioned","Persisted"},SelectedIndex=0};
     private readonly Picker 処理=new(){ItemsSource=Enum.GetNames<Workload>(),SelectedIndex=0};
-    private readonly Picker 実装=new(){ItemsSource=Enum.GetNames<ScalableImplementation>(),SelectedIndex=1};
+    private readonly Picker 実装=new(){ItemsSource=Enum.GetNames<ScalableImplementation>(),SelectedIndex=0};
     private readonly CheckBox 自動調整=new();
     private readonly Label 進捗=new(){Text="待機中",AutomationId="大規模.進捗"};
     private readonly ProgressTimelineView 測定タイムライン=new(){AutomationId="大規模.タイムライン"};
@@ -46,7 +46,7 @@ public sealed class MainPage:TabbedPage{
         this.開始.Clicked+=async (_,_)=>await this.手動開始Async();
         this.Children.Add(new ContentPage{Title="測定",Content=new ScrollView{Content=new VerticalStackLayout{Padding=16,Spacing=8,Children={
             new Label{Text="大規模ストリーミング測定",FontSize=24},new Label{Text="件数"},this.件数,new Label{Text="入力シード"},this.シード,this.バックエンド,this.処理,this.実装,
-            new Label{Text="ScopedはSeamlessの予算付きLINQです。並べ替えと結合は必要に応じてディスクを使います。CollectionsはNativeのコレクションAPIで実行します。"},
+            new Label{Text="Nativeは上限のある専用の処理で、並べ替えはディスクを使います。Systemは標準のLINQで、作業領域が上限を超える件数では実行しません。CollectionsはNativeのコレクションAPIで実行します。"},
             new HorizontalStackLayout{Children={this.自動調整,new Label{Text="中間区間で再構成し、内容を検証して切り替える"}}},
             new Label{Text="Persistedの辞書は追記・上書き型です。削除を含むCollections測定はPartitionedで行います。比較時は処理の違いを確認してください。"},
             new HorizontalStackLayout{Children={this.開始,中止,説明}},this.進捗,this.測定タイムライン,this.結果

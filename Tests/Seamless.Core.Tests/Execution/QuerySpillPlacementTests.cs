@@ -9,7 +9,6 @@ namespace Seamless.Core.Tests.Execution.校正試験;
 public sealed class QuerySpillPlacement{
     [Theory]
     [InlineData(検証対象.OrderBy,検証対象.MergeRuns)]
-    [InlineData(検証対象.GroupBy,"distinct-prefix")]
     [InlineData(検証対象.SharedWhere,"replay")]
     public void MeasuredPlacementRequiresTheSameShapeAndAnAvailableSeparateVolume(string operation,string shape){
         var ルート=Path.GetTempPath();

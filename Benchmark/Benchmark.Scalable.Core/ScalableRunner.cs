@@ -106,8 +106,8 @@ public sealed class ScalableRunner(BenchmarkRepository repository){
         return timer.Elapsed.TotalNanoseconds;
     }
     private static string Execute(ScalableData data,ScalableRequest request,CancellationToken cancellationToken,global::Seamless.Execution.Store owner,out long diskBytes,ContentDigest content){
-        if(request.ActualImplementation!=ScalableImplementation.Native){return ScalableLinq.Execute(data,request,owner,cancellationToken,out diskBytes,content);}
         diskBytes=0;
+        if(request.ActualImplementation!=ScalableImplementation.Native){return ScalableLinq.Execute(data,request,owner,cancellationToken,content);}
         long expected=0,actual=0,count=0;
         long expectedCount=request.Count;
         switch(request.Workload){

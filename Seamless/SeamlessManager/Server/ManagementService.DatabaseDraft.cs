@@ -13,31 +13,11 @@ internal sealed record DatabaseGenerationRemoval(Guid OperationId,string Databas
 
 public sealed partial class ManagementService{
     // 稼働用カタログには混ぜず、作成者が保管した未公開DBだけを返す。
-    public Page<DraftSummary> UnpublishedDatabases(UserAccount user,long cursor=0)=>this.DraftPage(cursor,
+    internal Page<DraftSummary> UnpublishedDatabases(UserAccount user,long cursor=0)=>this.DraftPage(cursor,
         draft=>draft.DatabaseChange is{ExpectedName:null}&&draft.BaseVersion==0&&draft.Definition.Kind==DefinitionKind.Database
             &&ManagementStore.Normalize(draft.Owner)==ManagementStore.Normalize(user.Name)&&Can(user,draft.Definition.Database,ManagementPermission.Edit)
             &&this.store.Read<DefinitionVersion>("active",draft.Definition.Id) is null&&this.store.Read<string>("retiredDatabase",draft.Definition.Id) is null,
         draft=>new(new(draft.Definition.Id,draft.Definition.Database,draft.Definition.Kind,draft.Definition.EntryType,draft.Definition.EntryMember,draft.Definition.WritesData),draft.Revision,0,draft.SavedAt));
-
-    internal bool DiscardUnpublishedDatabase(UserAccount user,DraftKey key){
-        lock(this.store.Gate){
-            // 版 0 は確認前に保管済みの下書きが無かったことを示す。
-            if(key.Revision==0&&this.FindDraft(this.CurrentActor(user),key.Id) is null&&
-                this.store.Read<DefinitionVersion>("active",key.Id) is null){return true;}
-            var draft=this.GetDraft(this.CurrentActor(user),key.Id,key.Revision);
-            // 破棄して同じ ID で作り直すと改訂番号も再利用される。
-            if(key.ExpectedDraft is not{} confirmed||!confirmed.Matches(draft)){
-                throw new ManagementException("Conflict","破棄の確認後に下書きが変わりました。内容を確認してください。");
-            }
-            if(draft.Definition.Kind!=DefinitionKind.Database||draft.BaseVersion!=0||this.store.Read<DefinitionVersion>("active",key.Id) is not null||
-                this.running.Keys.Any(id=>this.store.Read<OperationInfo>("operation",id.ToString("N"))?.DefinitionId==key.Id)){
-                throw new ManagementException("Conflict","公開処理中、または公開済みのDBは下書き破棄できません。");
-            }
-            this.store.DeleteDraftFile(draft.Owner,key.Id);
-            this.ReleaseSourceBuilds(key.Id,0);
-            return true;
-        }
-    }
 
     private void CheckDatabaseDraft(UserAccount user,Definition definition,DatabaseDraftChange? change,DefinitionVersion? active){
         if(definition.Kind==DefinitionKind.Database&&active is null&&this.store.Read<string>("retiredDatabase",definition.Id) is not null){

@@ -182,7 +182,6 @@ public sealed partial class ManagementServer:IAsyncDisposable{
             if(request.Operation=="login"){await this.Send(stream,request.Id,"result",this.service.Login(ManagementJson.ReadRequest<LoginRequest>(request.Payload)));return;}
             UserAccount Authenticate(){if(owner is not null){return owner.Account();}if(localUser is not null){return this.service.AuthenticateLocal(localUser);}return this.service.Authenticate(request.Token);}
             var user=Authenticate();
-            if(request.Operation=="debuggerAttached"){await this.Send(stream,request.Id,"result",System.Diagnostics.Debugger.IsAttached,operationToken);return;}
             if(request.Operation=="localIdentity"){if(localUser is null&&owner is null){throw new ManagementException("Unsupported","この接続はローカルIPCではありません。");}await this.Send(stream,request.Id,"result",new UserInfo(user.Name,user.Grants,user.Disabled));return;}
             // 満杯の実行枠を待たず、処理中の操作を取り消せる制御経路を維持する。
             if(request.Operation=="cancel"){await this.Send(stream,request.Id,"result",this.Cancel(user,request.Payload),operationToken);return;}
@@ -251,11 +250,9 @@ public sealed partial class ManagementServer:IAsyncDisposable{
                 "definition"=>this.service.GetDefinition(user,Id(request.Payload)),
                 "draft"=>this.service.GetDraft(user,Id(request.Payload)),
                 "findDraft"=>new DraftLookup(this.service.FindDraft(user,Id(request.Payload))),
-                "unpublishedDatabases"=>this.service.UnpublishedDatabases(user,Cursor(request.Payload)),
                 "saveDraft"=>this.service.SaveDraft(user,ManagementJson.ReadRequest<SaveDraftRequest>(request.Payload)),
                 "build"=>this.service.Build(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
                 "preview"=>this.service.Preview(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
-                "discardUnpublishedDatabase"=>this.service.DiscardUnpublishedDatabase(user,ManagementJson.ReadRequest<DraftKey>(request.Payload)),
                 "apply"=>this.service.Apply(user,ManagementJson.ReadRequest<ApplyRequest>(request.Payload)),
                 "operation"=>this.service.GetOperation(user,ManagementJson.ReadRequest<Guid>(request.Payload)),
                 "validation"=>this.Validation(user,request.Payload),

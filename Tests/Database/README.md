@@ -26,7 +26,7 @@
 |---|---|
 | 整数 GROUP BY（29a） | 通常の経路から呼ばれていない（試験用の入口だけ）。方式選択の関数は Query/整数グループ集計校正Tests.cs が直接確かめている |
 | 常駐結合の費用モデル（20・32a・32n） | 比較の入口（`ImportedJoinComparisonMode.ResidentModel`）からだけ選ばれ、通常の選択では使われない |
-| 退避領域の配置（14・32o・33ほか） | DB の通常の入口からは届かない。3つの判断（GroupBySpillPlacement・OrderBySpillPlacement・SharedWhereStorePlacement）はどれも、入力が保存先を持つ集合（`IQueryStorageSource`）であることを前提にし、集計と共有の絞り込みはさらに要素が `int` であることを求める。DB の表は行の型を持つ辞書で、ビューは `ExecutionScope.Query` を通らない。SQL の `ORDER BY`（`SqlBoundedOperators.SortInScope`）は通るが、入力が SQL の行なので保存先が分からず、いつも「InputStorageUnknown」で既定の作業フォルダになる。切り替えは Seamless.Core.Tests の ScopedQuery.cs（`PlacementSnapshotControlsNewGroupBySpillsAndSharedWhereStores`）と QueryIntermediateTests.cs（`OrderByUsesMatchingSortMeasurementOnlyWhenRunsAreWritten`）が、集合を直接使って確かめている |
+| 退避領域の配置（14・32o・33ほか） | DB の通常の入口からは届かない。2つの判断（OrderBySpillPlacement・SharedWhereStorePlacement）はどちらも、入力が保存先を持つ集合（`IQueryStorageSource`）であることを前提にし、共有の絞り込みはさらに要素が `int` であることを求める。DB の表は行の型を持つ辞書なので、どちらにも当てはまらない。SQL の `ORDER BY`（`SqlBoundedOperators.SortInScope`）は通るが、入力が SQL の行なので保存先が分からず、いつも「InputStorageUnknown」で既定の作業フォルダになる。切り替えは Seamless.Core.Tests の QueryIntermediateTests.cs（`SharedWhereUsesMatchingMeasurementForNewStores`・`OrderByUsesMatchingSortMeasurementOnlyWhenRunsAreWritten`）が、集合を直接使って確かめている |
 | 適応 NUMA 件数集計（38d） | 複数 NUMA ノードの機械でないと候補側に入れない。未着手 |
 | 相関 COUNT | 校正値ではなく、メモリの予約の可否で選ぶ |
 
