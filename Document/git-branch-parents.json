@@ -361,6 +361,11 @@
       "forkPoint": "132988a59",
       "purpose": "VS Code 拡張の作成と画面を開く処理から、重複と使われていない状態を除く。動きは変えない"
     },
+    "保存の呼び出し数の試験を直す": {
+      "parent": "main",
+      "forkPoint": "f0164e8db",
+      "purpose": "主キー結合の改善で増えた、値をバイトにする呼び出しの数を試験に反映する"
+    },
     "見本からShopを外す": {
       "parent": "main",
       "forkPoint": "5469cd27a",
@@ -370,6 +375,11 @@
       "parent": "main",
       "forkPoint": "0c75a9220",
       "purpose": "開発用の Server の最初の起動を途中で止めても、次の起動で使えるようにする。運用用から写した開発用に見本の行を入れない"
+    },
+    "見本の作成画面の直しとTPC-Eの見本": {
+      "parent": "main",
+      "forkPoint": "2ad944f3a",
+      "purpose": "見本の作成画面が途中で閉じても分かるようにし、作った直後の F5 の復元の失敗を直し、見本に TPC-E の33表を加える"
     }
   },
   "rule": "Merge each child into its immediate recorded fork parent; return deepest children first.",

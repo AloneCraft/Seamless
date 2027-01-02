@@ -648,4 +648,50 @@ public sealed class SchemaBenchmarkTests(Xunit.Abstractions.ITestOutputHelper ou
             Assert.Equal(["Id1","Id0"],Assert.Single(Assert.Single(tables,table=>table.Path=="Row.Reverse").ForeignKeys).Columns);
         }
     }
+    /// <summary>TpcE は Table だけの1組なので、2組の比較には入れず、表の数・外部キー・データだけを確かめる。</summary>
+    [Fact]
+    public void TpcETablesCompileAndKeepForeignKeys(){
+        var definition=new Definition("bench","TpcE",DefinitionKind.Database,"TpcE.ApplicationDatabase","",new("1",[new("TpcE.cs",File.ReadAllText(PathOf("TpcE")))],[]));
+        using var compiled=new RuntimeCompiler().Compile(definition.Source with{Files=[..definition.Source.Files,new("Seed.cs",File.ReadAllText(PathOf("TpcE.Seed")))]});
+        Assert.True(compiled.AssemblyBytes.Length>0,string.Join(Environment.NewLine,compiled.Result.Diagnostics.Where(item=>item.Severity=="Error")));
+        var tables=Seamless.Management.DatabaseDesigner.ReadRelationshipModel(definition).Tables;
+        Assert.Equal(33,tables.Count);
+        Assert.All(tables,table=>Assert.Equal("TpcE",table.Schema));
+        // 仕様の外部キーは列で数えて50。2列で1本の Holding から HoldingSummary への参照があるので、49本になる。
+        Assert.Equal(49,tables.Sum(table=>table.ForeignKeys.Length));
+        Assert.Equal(50,tables.Sum(table=>table.ForeignKeys.Sum(key=>key.Columns.Length)));
+        var context=new AssemblyLoadContext("TpcE_"+Guid.NewGuid(),true);
+        try{
+            var assembly=context.LoadFromStream(new MemoryStream(compiled.AssemblyBytes));
+            var prepare=CompiledFixtureCall.Bind(assembly.GetType("TpcE.SampleData")!.GetMethod("Prepare")!);
+            Dictionary<string,Dictionary<string,object?>[]> Load(){
+                using var db=(DatabaseContainer)Activator.CreateInstance(assembly.GetType("TpcE.ApplicationDatabase")!,BenchmarkOptions())!;
+                var loaded=((Func<int>)prepare.Invoke(null,[db,42])!)();
+                db.ValidateRelations();
+                var schema=CompiledFixtureCall.GetValue(db.GetType().GetProperty("TpcE")!,db)!;
+                var result=new Dictionary<string,Dictionary<string,object?>[]>();
+                foreach(var table in tables){
+                    var collection=(System.Collections.IEnumerable)CompiledFixtureCall.GetValue(schema.GetType().GetProperty(table.Name)!,schema)!;
+                    var rowType=collection.GetType().GetGenericArguments()[^1];
+                    var getters=table.Columns.Select(column=>(column.Name,Get:CompiledFixtureCall.Bind(rowType.GetProperty(column.Name)!.GetMethod!))).ToArray();
+                    result.Add(table.Name,collection.Cast<object>().Select(row=>getters.ToDictionary(getter=>getter.Name,getter=>getter.Get.Invoke(row,[]))).ToArray());
+                }
+                Assert.Equal(loaded,result.Values.Sum(rows=>rows.Length));
+                return result;
+            }
+            var data=Load();
+            output.WriteLine(string.Join(", ",data.Select(table=>table.Key+" "+table.Value.Length)));
+            Assert.All(data,table=>Assert.NotEmpty(table.Value));
+            static string Values(Dictionary<string,object?> row,IEnumerable<string> columns)=>System.Text.Json.JsonSerializer.Serialize(columns.Select(column=>row[column]).ToArray());
+            foreach(var table in tables){
+                foreach(var key in table.ForeignKeys){
+                    var parent=Assert.Single(tables,item=>item.Path==key.ReferencedTable);
+                    var parents=data[parent.Name].Select(row=>Values(row,key.ReferencedColumns)).ToHashSet();
+                    Assert.All(data[table.Name],row=>Assert.Contains(Values(row,key.Columns),parents));
+                }
+            }
+            string[] Rows(Dictionary<string,Dictionary<string,object?>[]> source)=>source.SelectMany(table=>table.Value.Select(row=>table.Key+Values(row,row.Keys))).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(Rows(data),Rows(Load()));
+        }finally{context.Unload();}
+    }
 }

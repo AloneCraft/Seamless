@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { AppBridge, renderHtml } = require('./appPanel');
+const { AppBridge, openApp, renderHtml } = require('./appPanel');
 
 class CancellationTokenSource {
     constructor() { this.token = { isCancellationRequested: false }; }
@@ -29,6 +29,52 @@ test('画面が準備できるまで、開く指示をためておく', async ()
     assert.equal(posted.length, 0);
     await bridge.receive({ type: 'ready' });
     assert.deepEqual(posted, [{ type: 'open', view: '表', args: { 名: 'dbo.Orders' }, target: 'production' }]);
+});
+
+test('準備が終わる前に閉じた画面には返事を送らず、選んでいた画面で開き直せる', async () => {
+    const panels = [];
+    const warnings = [];
+    let answer = '開き直す';
+    const listen = () => ({ dispose() { } });
+    const vscode = {
+        Uri: { joinPath: (root, name) => ({ fsPath: path.join(root.fsPath, name) }) }, ViewColumn: {},
+        workspace: { onDidOpenTextDocument: listen, onDidChangeTextDocument: listen, onDidCloseTextDocument: listen },
+        window: {
+            showWarningMessage: async (...values) => { warnings.push(values); return answer; },
+            createWebviewPanel: (type, title) => {
+                const webview = {
+                    asWebviewUri: uri => uri.fsPath, onDidReceiveMessage: run => { panel.receive = run; }, postMessage: message => panel.posted.push(message)
+                };
+                const panel = {
+                    posted: [],
+                    // VS Code は、閉じた画面の題や中身に触ると失敗する。
+                    get title() { assert.ok(!this.closed, '閉じた画面の題を読みました。'); return title; },
+                    get webview() { assert.ok(!this.closed, '閉じた画面に触りました。'); return webview; },
+                    onDidDispose: run => { panel.close = () => { panel.closed = true; run(); }; }
+                };
+                panels.push(panel);
+                return panel;
+            }
+        }
+    };
+    const createClient = () => {
+        let fail;
+        return { request: () => new Promise((_, reject) => { fail = reject; }), dispose() { fail?.(new Error('終了しました')); } };
+    };
+    openApp(vscode, { extensionUri: { fsPath: __dirname } }, 'Server.dll', 'G:\\見本', { view: '作成', args: { 作り方: 'sample' } }, { createClient });
+    const waiting = panels[0].receive({ type: 'request', id: 1, method: 'workspaceStatus' });
+    panels[0].close();
+    await waiting;
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(warnings, [['SeamlessDB - 見本 は、準備が終わる前に閉じられました。', '開き直す']]);
+    assert.equal(panels.length, 2);
+    await panels[1].receive({ type: 'ready' });
+    assert.deepEqual(panels[1].posted, [{ type: 'open', view: '作成', args: { 作り方: 'sample' }, target: undefined }]);
+    // 中身が出た後に閉じたときは、利用者が選んだことなので何も出さない。
+    panels[1].close();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(warnings.length, 1);
+    assert.equal(panels.length, 2);
 });
 
 test('長い処理を別の橋渡しで動かし、進み具合・取り消し・失敗を画面へ返す', async () => {

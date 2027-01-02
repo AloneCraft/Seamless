@@ -7,6 +7,7 @@ public sealed class SampleTemplateCopies{
     [Theory]
     [InlineData("EdgeCase")]
     [InlineData("Enterprise")]
+    [InlineData("TpcE")]
     public void TemplateCopyMatchesTheSample(string name){
         foreach(var file in new[]{name+".cs",name+".Seed.cs"}){
             var expected=Read("Samples/SchemaBenchmarks/"+file).Replace("namespace "+name,"namespace SeamlessDbApp.Schema",StringComparison.Ordinal);

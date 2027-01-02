@@ -11,6 +11,8 @@ class ManagementBridgeClient {
         this.serverDll = serverDll;
         this.solutionRoot = solutionRoot;
         this.spawnFn = options.spawn || spawn;
+        // VS Code が終わっても、受け付けた要求を最後まで続ける。続けないと、作りかけのファイルが残る。
+        this.detached = options.detached ?? false;
         this.process = null;
         this.buffer = '';
         this.sequence = 0;
@@ -31,7 +33,8 @@ class ManagementBridgeClient {
         const child = this.spawnFn('dotnet', args, {
             cwd: path.dirname(this.serverDll),
             stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true
+            windowsHide: true,
+            detached: this.detached
         });
         this.process = child;
         child.stdout.setEncoding('utf8');
