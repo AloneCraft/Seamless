@@ -2,7 +2,7 @@
 各 DB はスキーマ定義と同名の `.Seed.cs` の組で使う。EdgeCase と Enterprise は、Table は Row、Relation は Relational に置く。DB 内で同じ制約名を再利用できないため、Relational の外部キー名には Rel_ を付けた。
 - EdgeCase は各 9 表。二つの親で列を共有する Child0、逆順、全列キー、全列外部キー、同じ親への二つの外部キー、Unicode と整数の端を含む。生成器が使う C は列名に使えない。
 - Enterprise は各 14 表。部品構成、製造指図、在庫、受注、出荷、仕訳、口座と約定を含む。名称に複数の言語を入れる。TPC-E の規格値を測るものではない。
-- TpcE は TPC-E の33表。Table だけの1組で、スキーマ名は TpcE。データは SampleData.Prepare(db, 42) で作る決まった行数の小さな作り物で、規模は変えられない。2組の比較と下の3方式の比較には使わない。TPC-E の公式の計測ではない。定義とデータは `FullyQualifiedName~TpcETablesCompileAndKeepForeignKeys` で確かめる。
+- TpcE は TPC-E の33表。Table だけの1組で、スキーマ名・表名・列名・型・外部キーは、SQL Server の TPC_E を取り込んだ結果と同じ（スキーマ名は dbo）。データは SampleData.Prepare(db, 42) で作る決まった行数の小さな作り物で、規模は変えられない。2組の比較と下の3方式の比較には使わない。TPC-E の公式の計測ではない。定義とデータは `FullyQualifiedName~TpcETablesCompileAndKeepForeignKeys` で確かめる。取り込んだ結果との一致は、TPC_E のある SQL Server を環境変数 `SEAMLESS_SQLSERVER_TEST_CONNECTION` で指して、`FullyQualifiedName~TpcESampleImport` で確かめる。
 ## 再現
 リポジトリ直下で次を実行する。テスト用の一時領域は F ドライブの専用フォルダーに置く。
 ```powershell

@@ -49,9 +49,9 @@ namespace SeamlessDbApp.Schema{
         public int CountRows(int minimum)=>db.Row.拠点.Count(row=>row.拠点番号>=minimum);
 #endif
 #if (sample == "tpce")
-        public Tables.TpcE.Customer[] AllRows()=>db.TpcE.Customer.ToArray();
-        public Tables.TpcE.Customer[] FindRows(int minimum)=>db.TpcE.Customer.Where(row=>row.Id>=minimum).ToArray();
-        public int CountRows(int minimum)=>db.TpcE.Customer.Count(row=>row.Id>=minimum);
+        public Tables.dbo.CUSTOMER[] AllRows()=>db.dbo.CUSTOMER.ToArray();
+        public Tables.dbo.CUSTOMER[] FindRows(int minimum)=>db.dbo.CUSTOMER.Where(row=>row.C_ID>=minimum).ToArray();
+        public int CountRows(int minimum)=>db.dbo.CUSTOMER.Count(row=>row.C_ID>=minimum);
 #endif
     }
 }
